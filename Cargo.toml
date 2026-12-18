@@ -28,7 +28,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.3"
-heapless = "0.8.0"
+heapless = "0.9.4"
 embedded-hal = "1.0.0"
 portable-atomic = { version = "1.6.0", features = ["fallback"] }
 
