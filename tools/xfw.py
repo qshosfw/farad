@@ -1979,7 +1979,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
         print(f"  Auth Trailer ({len(p.auth_tlvs)} record(s)):")
         for tag, val in p.auth_tlvs:
             aname = "Ascon-128-MAC" if tag == TLV_AUTH_ASCON_MAC else ("LMS-Ascon PQ" if tag == TLV_AUTH_LMS_ASCON else f"0x{tag:04X}")
-            print(f"    • {aname} (key_id={val[:4].hex()}, signer={val[4:8].rstrip(b'\\x00').decode('ascii', 'replace')})")
+            signer = val[4:8].rstrip(b"\x00").decode("ascii", "replace")
+            print(f"    • {aname} (key_id={val[:4].hex()}, signer={signer})")
     if p.manifest:
         print(f"  Manifest:   {json.dumps(p.manifest, sort_keys=True)}")
     return 0

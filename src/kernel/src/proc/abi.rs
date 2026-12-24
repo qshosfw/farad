@@ -4,6 +4,11 @@
 //! from [`::abi::types`] alongside kernel IPC message descriptors.
 
 pub use crate::ipc::{KrxIpcMessage, ipc_flags, ipc_msg_type, ipc_target};
+pub use ::abi::{
+    AdcChannel, AdcConfig, AdcEncoding, AdcMode, AdcSampleTime, AdcStatus, CompHyst, CompVref,
+    DacConfig, DacMode, DacShape, DacStatus, DacWave, adc_flag, adc_status_flag, dac_flag,
+    dac_hw_cap, dac_status_flag,
+};
 pub use ::abi::types::*;
 
 #[cfg(test)]

@@ -30,6 +30,8 @@
 
 /* Domain 0x5: AUD */
 #define OP_AUD             0x50u /* [AudioOutput] */
+#define OP_ADC             0x51u /* [AudioCapture] */
+#define OP_DAC             0x52u /* [AudioOutput] */
 
 /* Domain 0x6: GFX */
 #define OP_GFX_DRAW        0x60u /* [DisplayDirect] */
@@ -44,7 +46,7 @@
 #define OP_IO_SERIAL       0x81u /* [SerialComm] */
 #define OP_IO_BUS          0x82u /* [BusAccess] */
 
-#define KRX_OP_COUNT       22u
+#define KRX_OP_COUNT       24u
 
 /* Sub-opcodes (mirrored from abi::sub) */
 /* sys_prop */
@@ -158,6 +160,25 @@
 #define SUB_AUD_CAP_STOP           3u
 #define SUB_AUD_DAC_TONE           4u
 #define SUB_AUD_BEEP               5u
+
+/* adc */
+#define SUB_ADC_START              0u
+#define SUB_ADC_READ               1u
+#define SUB_ADC_STOP               2u
+#define SUB_ADC_SAMPLE             3u
+#define SUB_ADC_STATUS             4u
+#define SUB_ADC_WATCHDOG           5u
+#define SUB_ADC_COMP               6u
+#define SUB_ADC_CAPS               7u
+
+/* dac */
+#define SUB_DAC_PLAY               0u
+#define SUB_DAC_WRITE              1u
+#define SUB_DAC_RETUNE             2u
+#define SUB_DAC_PARK               3u
+#define SUB_DAC_STOP               4u
+#define SUB_DAC_STATUS             5u
+#define SUB_DAC_CAPS               6u
 
 /* gfx_draw */
 #define SUB_GFX_DRAW_RECT          1u

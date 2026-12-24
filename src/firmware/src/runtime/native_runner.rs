@@ -511,7 +511,10 @@ pub unsafe fn native_on_render(_canvas: &mut Canvas, status_bar: &mut StatusBarC
 }
 
 pub(crate) fn teardown_slot_and_hw(pid: kernel::proc::Pid, persist_tray: bool) {
-    crate::audio_capture_mut().stop_capture();
+    crate::services::release_analog_for_pid(pid.0);
+    if !crate::analog_mut().adc_is_active() {
+        crate::audio_capture_mut().stop_capture();
+    }
     #[cfg(feature = "usb")]
     if let Some(usb) = crate::hardware::active_usb_driver_mut() {
         usb.ext_ctl(::abi::sub::io_serial::USB_ATTACH as usize, 0, 0);

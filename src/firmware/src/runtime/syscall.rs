@@ -1,4 +1,4 @@
-//! Unified Single-Entry System Call Router (`kern_call` — 22 orthogonal operations).
+//! Unified Single-Entry System Call Router (`kern_call` — 24 orthogonal operations).
 //!
 //! Routes all KRX system calls through one AAPCS-Thumb entry point (`kern_call(op, a0, a1, a2)`)
 //! with centralized `OpDesc` capability enforcement, stack guard, and `GuestBounds` sandboxing.
@@ -233,6 +233,8 @@ static OP_HANDLERS: [OpHandler; ::abi::OP_TABLE.len()] = [
     radio::op_rf_bulk,
     // AUD (0x5)
     audio::op_aud,
+    audio::op_adc,
+    audio::op_dac,
     // GFX (0x6)
     display::op_gfx_draw,
     display::op_gfx_text,

@@ -12,8 +12,9 @@ pub mod swap;
 pub mod textinput;
 pub mod util;
 pub use abi::{
-    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_DARK_GRAY, COLOR_FILL, COLOR_INVERT,
-    COLOR_LIGHT_GRAY, Cap, CapabilitySet, FONT_MUMATRIX, FONT_TOMTHUMB, I2C_FLAG_NO_RESTART,
+    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, AdcChannel, AdcConfig, AdcMode, AdcSampleTime, AdcStatus,
+    COLOR_CLEAR, COLOR_DARK_GRAY, COLOR_FILL, COLOR_INVERT, COLOR_LIGHT_GRAY, Cap, CapabilitySet,
+    DacConfig, DacShape, DacStatus, DacWave, FONT_MUMATRIX, FONT_TOMTHUMB, I2C_FLAG_NO_RESTART,
     INTERFACE_SVC_AX25, INTERFACE_SVC_CW, INTERFACE_SVC_DATA, INTERFACE_SVC_DTMF,
     INTERFACE_SVC_SPECTRUM, INTERFACE_SVC_TRIGGER, KRX_ABI_VERSION, KRX_CUSTOM_TRAY_ACTIVE,
     KRX_CUSTOM_TRAY_PERSIST, KRX_EV_BUS, KRX_EV_CHAR, KRX_EV_ENCODER, KRX_EV_IPC, KRX_EV_KEY,
@@ -43,8 +44,9 @@ pub use abi::{
     TUNER_CFG_DEEMPH_BYPASS, TUNER_CFG_MONO, TUNER_CFG_SOFT_MUTE_LOW, TUNER_OP_CLOSE,
     TUNER_OP_GET_STATUS, TUNER_OP_OPEN, TUNER_OP_SCAN_STEP, TUNER_OP_SEEK, TUNER_OP_SET_CFG,
     TUNER_OP_TUNE, TUNER_ST_AFC_RAIL, TUNER_ST_PILOT, TUNER_ST_READY, TUNER_ST_SEEK_FAIL,
-    TUNER_ST_STEREO, VERSION, domain, hash_app_action, hook, hook_id, icon, idx, ipc_flags,
-    ipc_msg_type, ipc_target, pack_xy, prop, scope, sub, types,
+    TUNER_ST_STEREO, VERSION, adc_flag, adc_status_flag, dac_flag, dac_status_flag, domain,
+    hash_app_action, hook, hook_id, icon, idx, ipc_flags, ipc_msg_type, ipc_target, pack_xy, prop,
+    scope, sub, types,
 };
 pub use hooks::{
     KrxHookEntry, scan_hook_first, scan_hooks, scan_hooks_buf, scan_hooks_step, scan_hooks_window,

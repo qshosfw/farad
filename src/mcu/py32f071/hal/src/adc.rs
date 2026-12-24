@@ -95,6 +95,84 @@ impl Adc {
         }
     }
 
+    /// Configure per-channel acquisition time (`cycles_code`: `0`=1.5, `1`=7.5, `2`=13.5,
+    /// `3`=28.5, `5`=55.5, `7`=239.5 cycles) in `ADC_SMPR1`/`SMPR2`/`SMPR3`.
+    pub fn set_sample_time(channel: u8, cycles_code: u8) {
+        let ch = channel as u32;
+        let val = (cycles_code as u32) & 0x07;
+        unsafe {
+            let (reg, shift) = if ch < 10 {
+                (adc::ADC_SMPR2, ch * 3)
+            } else if ch < 18 {
+                (adc::ADC_SMPR1, (ch - 10) * 3)
+            } else {
+                (adc::ADC_SMPR3, (ch - 18) * 3)
+            };
+            let cur = reg.read_volatile();
+            reg.write_volatile((cur & !(0x07 << shift)) | (val << shift));
+        }
+    }
+
+    /// Perform one blocking 12-bit ADC conversion (`0..=4095`) on hardware `channel` (`0..=17`).
+    ///
+    /// Caller must ensure regular-group DMA capture is stopped before invoking this method.
+    pub fn read_channel_raw(channel: u8, cycles_code: u8) -> u16 {
+        Self::set_sample_time(channel, cycles_code);
+        unsafe {
+            let mut cr2 = adc::ADC_CR2.read_volatile();
+            if (cr2 & adc::CR2_ADON) == 0 {
+                cr2 |= adc::CR2_ADON | adc::CR2_EXTSEL_SWSTART;
+                adc::ADC_CR2.write_volatile(cr2);
+                crate::delay::delay_us(150);
+            }
+            if (channel == 16 || channel == 17) && (cr2 & adc::CR2_TSVREFE) == 0 {
+                cr2 |= adc::CR2_TSVREFE;
+                adc::ADC_CR2.write_volatile(cr2);
+                crate::delay::delay_us(20);
+            }
+            adc::ADC_SQR1.write_volatile(0);
+            adc::ADC_SQR3.write_volatile(channel as u32 & 0x1F);
+            adc::ADC_SR.write_volatile(!adc::SR_EOC);
+            adc::ADC_CR2.write_volatile(cr2 | adc::CR2_EXTTRIG | adc::CR2_SWSTART);
+            let mut timeout = 50_000u32;
+            while (adc::ADC_SR.read_volatile() & adc::SR_EOC) == 0 && timeout > 0 {
+                timeout -= 1;
+            }
+            if timeout == 0 {
+                0
+            } else {
+                (adc::ADC_DR.read_volatile() & 0x0FFF) as u16
+            }
+        }
+    }
+
+    /// Arm or disarm hardware analog watchdog (`ADC_LTR` / `ADC_HTR` / `ADC_CR1_AWDEN`).
+    pub fn arm_watchdog(channel: u8, low: u16, high: u16, enable: bool) {
+        unsafe {
+            adc::ADC_LTR.write_volatile((low & 0x0FFF) as u32);
+            adc::ADC_HTR.write_volatile((high & 0x0FFF) as u32);
+            let mut cr1 = adc::ADC_CR1.read_volatile()
+                & !(adc::CR1_AWDCH_MASK | adc::CR1_AWDEN | adc::CR1_AWDSGL);
+            if enable {
+                cr1 |= (channel as u32 & 0x1F) | adc::CR1_AWDSGL | adc::CR1_AWDEN;
+            }
+            adc::ADC_CR1.write_volatile(cr1);
+            adc::ADC_SR.write_volatile(!adc::SR_AWD);
+        }
+    }
+
+    /// Poll hardware analog watchdog latch (`SR_AWD`); optionally clear the flag.
+    #[inline]
+    pub fn poll_watchdog(clear: bool) -> bool {
+        unsafe {
+            let hit = (adc::ADC_SR.read_volatile() & adc::SR_AWD) != 0;
+            if hit && clear {
+                adc::ADC_SR.write_volatile(!adc::SR_AWD);
+            }
+            hit
+        }
+    }
+
     /// Read latest 12-bit injected channel result from JDR1.
     #[inline]
     pub fn read_jdr1_raw(&self) -> u16 {

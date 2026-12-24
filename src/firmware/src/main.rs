@@ -73,6 +73,8 @@ pub static mut POWER_SERVICE: SystemPower = SystemPower::empty();
 pub static mut CANVAS: gfx::Canvas = gfx::Canvas::new();
 pub static mut AUDIO_CAPTURE: drivers::audio::AudioCaptureDriver<bsp::BspVoiceAdc> =
     drivers::audio::AudioCaptureDriver::new(bsp::BspVoiceAdc);
+pub static mut ANALOG_CTRL: drivers::analog::AnalogController<bsp::BspDacTone, bsp::BspVoiceAdc> =
+    drivers::analog::AnalogController::new(bsp::BspDacTone, bsp::BspVoiceAdc, 48_000_000);
 
 #[inline(never)]
 pub fn master_config() -> &'static mut MasterConfig {
@@ -104,6 +106,11 @@ pub fn calibration_mut() -> &'static mut calib::ActiveCalib {
 
 pub fn audio_capture_mut() -> &'static mut drivers::audio::AudioCaptureDriver<bsp::BspVoiceAdc> {
     unsafe { &mut *core::ptr::addr_of_mut!(AUDIO_CAPTURE) }
+}
+
+pub fn analog_mut() -> &'static mut drivers::analog::AnalogController<bsp::BspDacTone, bsp::BspVoiceAdc>
+{
+    unsafe { &mut *core::ptr::addr_of_mut!(ANALOG_CTRL) }
 }
 
 #[inline(never)]

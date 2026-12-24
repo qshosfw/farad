@@ -1,4 +1,4 @@
-//! Declarative Orthogonal Kernel Operation Table (`abi!`, 22 operations across 9 domains).
+//! Declarative Orthogonal Kernel Operation Table (`abi!`, 24 operations across 9 domains).
 //!
 //! Single source of truth for KRX `kern_call(op, a0, a1, a2)` operation IDs,
 //! sub-opcode constants (`sub::*`), argument signatures (`Sig`), and capability tokens (`Cap`).
@@ -316,6 +316,8 @@ abi! {
     }
     AUD 0x5 {
         Aud       = 0 (Val, Val, Val) [AudioOutput],
+        Adc       = 1 (Val, Val, Val) [AudioCapture],
+        Dac       = 2 (Val, Val, Val) [AudioOutput],
     }
     GFX 0x6 {
         GfxDraw   = 0 (Val, Val, Val) [DisplayDirect] @ op_flags::RAW_U32,
@@ -445,6 +447,25 @@ abi_sub! {
         DAC_TONE     = 4,
         BEEP         = 5,
     }
+    adc {
+        START        = 0,
+        READ         = 1,
+        STOP         = 2,
+        SAMPLE       = 3,
+        STATUS       = 4,
+        WATCHDOG     = 5,
+        COMP         = 6,
+        CAPS         = 7,
+    }
+    dac {
+        PLAY         = 0,
+        WRITE        = 1,
+        RETUNE       = 2,
+        PARK         = 3,
+        STOP         = 4,
+        STATUS       = 5,
+        CAPS         = 6,
+    }
     gfx_draw {
         RECT       = 1,
         FILL_RECT  = 2,
@@ -495,7 +516,7 @@ mod tests {
 
     #[test]
     fn op_table_ids_are_unique_and_sorted() {
-        assert_eq!(OP_TABLE.len(), 22);
+        assert_eq!(OP_TABLE.len(), 24);
         for w in OP_TABLE.windows(2) {
             assert!(
                 w[0].id < w[1].id,
@@ -507,6 +528,18 @@ mod tests {
         assert_eq!(Op::SysProp.domain(), domain::SYS);
         assert_eq!(Op::RfVfo.domain(), domain::RF);
         assert_eq!(Op::RfVfo.index(), 1);
+        assert_eq!(Op::Adc.id(), 0x51);
+        assert_eq!(Op::Dac.id(), 0x52);
+        assert_eq!(Op::Adc.domain(), domain::AUD);
+        assert_eq!(Op::Dac.domain(), domain::AUD);
+        assert_eq!(
+            Op::find_desc(Op::Adc.id()).unwrap().cap(),
+            Some(Cap::AudioCapture)
+        );
+        assert_eq!(
+            Op::find_desc(Op::Dac.id()).unwrap().cap(),
+            Some(Cap::AudioOutput)
+        );
         assert_eq!(
             Op::find_desc(Op::SysSec.id()).unwrap().cap(),
             Some(Cap::Preferences)

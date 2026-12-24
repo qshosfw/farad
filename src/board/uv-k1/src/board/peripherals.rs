@@ -316,6 +316,7 @@ impl kern_platform_traits::usb::UsbBus for BspUsbBus {
 pub struct BspVoiceAdc;
 
 impl BspVoiceAdc {
+    #[cfg(target_arch = "arm")]
     unsafe fn adc_convert_single(cr2: u32) -> i32 {
         use py32_pac as pac;
         unsafe {
@@ -329,6 +330,7 @@ impl BspVoiceAdc {
         }
     }
 
+    #[cfg(target_arch = "arm")]
     unsafe fn adc_select_channel(ch: u32) {
         use py32_pac as pac;
         unsafe {
@@ -349,23 +351,31 @@ impl kern_platform_traits::time::Delay for BspVoiceAdc {
     }
 }
 
+#[cfg(target_arch = "arm")]
+#[inline(always)]
+const fn adc_sample_time_code(st: kern_platform_traits::audio::AdcSampleTime) -> u8 {
+    use kern_platform_traits::audio::AdcSampleTime;
+    match st {
+        AdcSampleTime::Auto => 2,        // 13.5 cycles balanced
+        AdcSampleTime::Fast1_5 => 0,     // 1.5 cycles ultra-fast
+        AdcSampleTime::Fast7_5 => 1,     // 7.5 cycles fast audio
+        AdcSampleTime::Balanced13_5 => 2, // 13.5 cycles DMA audio default
+        AdcSampleTime::Medium28_5 => 3,  // 28.5 cycles
+        AdcSampleTime::Medium55_5 => 5,  // 55.5 cycles
+        AdcSampleTime::Slow239_5 => 7,   // 239.5 cycles high-Z precision
+    }
+}
+
 impl kern_platform_traits::audio::VoiceAdcBackend for BspVoiceAdc {
     fn begin_voice_bias(&mut self) {
-        use py32_pac as pac;
+        #[cfg(target_arch = "arm")]
         unsafe {
             board_pins::VOICE_DAC.configure_analog();
-            let apb1 = pac::rcc::RCC_APB1ENR.read_volatile();
-            pac::rcc::RCC_APB1ENR.write_volatile(apb1 | pac::rcc::APB1ENR_DAC);
-
-            pac::dac::DAC_DHR12R1.write_volatile(2048);
-            // Disable output buffer (BOFF1=1) so the R-2R ladder provides a high-Z mid-rail
-            // bias on PA4 without fighting the AC-coupled AF/envelope signal; TEN1=0 auto-latches.
-            pac::dac::DAC_CR.write_volatile(pac::dac::CR_EN1 | pac::dac::CR_BOFF1);
-
-            let mut cr2 = pac::adc::ADC_CR2.read_volatile();
-            if (cr2 & pac::adc::CR2_ADON) == 0 {
-                cr2 |= pac::adc::CR2_ADON | pac::adc::CR2_EXTSEL_SWSTART;
-                pac::adc::ADC_CR2.write_volatile(cr2);
+            hal::audio_dma::set_dac_bias(2048, true);
+            let mut cr2 = py32_pac::adc::ADC_CR2.read_volatile();
+            if (cr2 & py32_pac::adc::CR2_ADON) == 0 {
+                cr2 |= py32_pac::adc::CR2_ADON | py32_pac::adc::CR2_EXTSEL_SWSTART;
+                py32_pac::adc::ADC_CR2.write_volatile(cr2);
                 hal::delay::delay_us(150);
             }
             Self::adc_select_channel(4);
@@ -375,6 +385,7 @@ impl kern_platform_traits::audio::VoiceAdcBackend for BspVoiceAdc {
 
     #[inline(always)]
     fn select_voice_channel(&mut self) {
+        #[cfg(target_arch = "arm")]
         unsafe {
             Self::adc_select_channel(4);
         }
@@ -382,19 +393,19 @@ impl kern_platform_traits::audio::VoiceAdcBackend for BspVoiceAdc {
 
     #[inline(always)]
     fn read_voice_sample(&mut self) -> i32 {
+        #[cfg(target_arch = "arm")]
         unsafe {
             let cr2 = py32_pac::adc::ADC_CR2.read_volatile();
             Self::adc_convert_single(cr2)
         }
+        #[cfg(not(target_arch = "arm"))]
+        2048
     }
 
     fn end_voice_bias(&mut self) {
-        use py32_pac as pac;
+        #[cfg(target_arch = "arm")]
         unsafe {
-            pac::dac::DAC_CR.write_volatile(0);
-            let apb1 = pac::rcc::RCC_APB1ENR.read_volatile();
-            pac::rcc::RCC_APB1ENR.write_volatile(apb1 & !pac::rcc::APB1ENR_DAC);
-            board_pins::VOICE_DAC.configure_analog();
+            hal::audio_dma::set_dac_bias(2048, false);
             Self::adc_select_channel(8);
         }
     }
@@ -405,12 +416,142 @@ impl kern_platform_traits::audio::VoiceAdcBackend for BspVoiceAdc {
     }
 }
 
-// --- On-Chip DAC1 Tone Voice (PA4 / DAC1 CH1 + TIM7 TRGO triangle generator) ---
+impl kern_platform_traits::audio::AdcControl for BspVoiceAdc {
+    fn read_channel_raw(
+        &mut self,
+        channel: u8,
+        sample_time: kern_platform_traits::audio::AdcSampleTime,
+    ) -> u16 {
+        #[cfg(target_arch = "arm")]
+        {
+            if channel == 4 {
+                board_pins::VOICE_DAC.configure_analog();
+            }
+            let code = adc_sample_time_code(sample_time);
+            hal::adc::Adc::read_channel_raw(channel, code)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            let _ = (channel, sample_time);
+            2048
+        }
+    }
 
-/// MCU `DAC1` baseband tone generator, fully decoupled from the RF transceiver.
+    fn read_rail_and_temp(&mut self) -> (u16, i16) {
+        #[cfg(target_arch = "arm")]
+        {
+            let adc = hal::adc::Adc;
+            let (_, vdda_mv, temp_deci_c) = adc.sample_injected_telemetry();
+            (vdda_mv, temp_deci_c)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        (3300, 250)
+    }
+
+    fn start_dma_capture(
+        &mut self,
+        sysclk_hz: u32,
+        channel: u8,
+        rate_hz: u32,
+        sample_time: kern_platform_traits::audio::AdcSampleTime,
+    ) {
+        #[cfg(target_arch = "arm")]
+        {
+            if channel == 4 {
+                board_pins::VOICE_DAC.configure_analog();
+            }
+            let code = adc_sample_time_code(sample_time);
+            hal::audio_dma::start_rx_dma_channel(sysclk_hz, channel, rate_hz, code);
+        }
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (sysclk_hz, channel, rate_hz, sample_time);
+    }
+
+    fn stop_dma_capture(&mut self) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::stop_rx_dma();
+    }
+
+    fn arm_watchdog(&mut self, channel: u8, low: u16, high: u16, enable: bool) {
+        #[cfg(target_arch = "arm")]
+        hal::adc::Adc::arm_watchdog(channel, low, high, enable);
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (channel, low, high, enable);
+    }
+
+    fn poll_watchdog(&mut self, clear: bool) -> bool {
+        #[cfg(target_arch = "arm")]
+        {
+            hal::adc::Adc::poll_watchdog(clear)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            let _ = clear;
+            false
+        }
+    }
+
+    fn comparator_ctl(&mut self, id: u8, enable: bool, hyst: u8, vref_idx: u8) -> Option<bool> {
+        #[cfg(target_arch = "arm")]
+        {
+            use hal::comp::{AnalogComparator, ComparatorHysteresis, InvertingInput};
+            let h = match hyst & 0x03 {
+                0 => ComparatorHysteresis::None,
+                1 => ComparatorHysteresis::Low,
+                2 => ComparatorHysteresis::Medium,
+                _ => ComparatorHysteresis::High,
+            };
+            let inm = match vref_idx & 0x03 {
+                0 => InvertingInput::Vref1_4,
+                1 => InvertingInput::Vref1_2,
+                2 => InvertingInput::Vref3_4,
+                _ => InvertingInput::VrefInt,
+            };
+            match (id, enable) {
+                (1, false) => {
+                    AnalogComparator::disable_comp1();
+                    Some(false)
+                }
+                (1, true) => {
+                    AnalogComparator::enable_comp1(inm, h);
+                    Some(AnalogComparator::read_comp1())
+                }
+                (2, false) => {
+                    AnalogComparator::disable_comp2();
+                    Some(false)
+                }
+                (2, true) => {
+                    AnalogComparator::enable_comp2(inm, h);
+                    Some(AnalogComparator::read_comp2())
+                }
+                _ => None,
+            }
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            let _ = (id, enable, hyst, vref_idx);
+            None
+        }
+    }
+
+    #[inline(always)]
+    fn is_ext_channel_allowed(&self, channel: u8) -> bool {
+        // UV-K1/K5v3 PCB safety: PA0..PA3 = SPI2 Flash, PA5..PA7 = SPI1 LCD, PB0 = VBAT divider.
+        // Only PB1 (ADC1_IN9) is an unshared external analog pin.
+        channel == 9
+    }
+
+    #[inline(always)]
+    fn voice_channel(&self) -> u8 {
+        4
+    }
+}
+
+// --- On-Chip DAC1 Dynamic Waveform & Analog Output (PA4 / DAC1 CH1 + TIM7 + DMA1_Ch7) ---
+
+/// MCU `DAC1` baseband waveform & analog generator, fully decoupled from the RF transceiver.
 ///
-/// Shares `PA4` / `DAC1` with [`BspVoiceAdc`]; the firmware arbitrates the two so a tone is
-/// never started while voice capture holds the DC bias.
+/// Shares `PA4` / `DAC1` with [`BspVoiceAdc`]; firmware arbitrates all modes through [`DacLease`].
 #[derive(Clone, Copy, Default)]
 pub struct BspDacTone;
 
@@ -430,5 +571,117 @@ impl kern_platform_traits::audio::DacToneOut for BspDacTone {
     fn stop(&mut self) {
         #[cfg(target_arch = "arm")]
         hal::audio_dma::stop_dac_tone();
+    }
+}
+
+impl kern_platform_traits::audio::DacOutput for BspDacTone {
+    fn set_dc(&mut self, code12: u16, buffered: bool) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::start_dac_dc(code12, buffered);
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (code12, buffered);
+    }
+
+    fn write_code(&mut self, code12: u16) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::write_dac_code(code12);
+        #[cfg(not(target_arch = "arm"))]
+        let _ = code12;
+    }
+
+    fn start_triangle(&mut self, freq_hz: u32, amplitude: u16, dc_offset: u16, buffered: bool) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::start_dac_hw_wave(
+            false,
+            freq_hz,
+            hal::rcc::sysclk_hz(),
+            amplitude,
+            dc_offset,
+            buffered,
+        );
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (freq_hz, amplitude, dc_offset, buffered);
+    }
+
+    fn start_noise(&mut self, rate_hz: u32, amplitude: u16, dc_offset: u16, buffered: bool) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::start_dac_hw_wave(
+            true,
+            rate_hz,
+            hal::rcc::sysclk_hz(),
+            amplitude,
+            dc_offset,
+            buffered,
+        );
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (rate_hz, amplitude, dc_offset, buffered);
+    }
+
+    fn start_wave_dma_slice(
+        &mut self,
+        samples: &[u16],
+        sysclk_hz: u32,
+        rate_hz: u32,
+        buffered: bool,
+    ) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::start_wave_dma_slice(samples, sysclk_hz, rate_hz, buffered);
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (samples, sysclk_hz, rate_hz, buffered);
+    }
+
+    fn write_tx_dma_samples(&mut self, offset: usize, src: &[u16]) -> usize {
+        #[cfg(target_arch = "arm")]
+        {
+            hal::audio_dma::write_tx_dma_samples(offset, src)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            if offset >= 64 {
+                0
+            } else {
+                src.len().min(64 - offset)
+            }
+        }
+    }
+
+    fn start_pcm_dma(&mut self, sysclk_hz: u32, rate_hz: u32, buffered: bool) {
+        #[cfg(target_arch = "arm")]
+        hal::audio_dma::start_tx_dma(sysclk_hz, rate_hz, buffered);
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (sysclk_hz, rate_hz, buffered);
+    }
+
+    fn retune_rate(&mut self, sysclk_hz: u32, freq_hz: u32, amplitude: u16, dc_offset: u16) {
+        #[cfg(target_arch = "arm")]
+        {
+            let _ = (amplitude, dc_offset);
+            hal::audio_dma::retune_dac_trgo(sysclk_hz, freq_hz, dc_offset);
+        }
+        #[cfg(not(target_arch = "arm"))]
+        let _ = (sysclk_hz, freq_hz, amplitude, dc_offset);
+    }
+
+    fn read_code(&self) -> u16 {
+        #[cfg(target_arch = "arm")]
+        {
+            hal::audio_dma::read_dac_dor()
+        }
+        #[cfg(not(target_arch = "arm"))]
+        2048
+    }
+
+    #[inline(always)]
+    fn hw_caps(&self) -> u32 {
+        // abi::dac_hw_cap::PY32F071_DEFAULT
+        (1 << 0)
+            | (1 << 1)
+            | (1 << 2)
+            | (1 << 3)
+            | (1 << 4)
+            | (1 << 5)
+            | (1 << 6)
+            | (1 << 7)
+            | (1 << 8)
     }
 }

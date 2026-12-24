@@ -75,6 +75,7 @@ pub(crate) fn reap_pid_only(pid: kernel::proc::Pid) {
     if pid.0 == 0 {
         return;
     }
+    crate::services::release_analog_for_pid(pid.0);
     lease_manager_mut().revoke_all_for_owner(pid);
     status_tray_mut().clear_icon(pid);
     #[cfg(feature = "krx_native")]

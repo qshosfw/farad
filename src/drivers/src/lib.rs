@@ -1,5 +1,6 @@
 #![no_std]
 
+pub mod analog;
 pub mod audio;
 pub mod backlight;
 pub mod battery;

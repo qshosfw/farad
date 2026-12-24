@@ -8,7 +8,8 @@ fn required_live_cap(id: u8) -> Option<::abi::Cap> {
     use ::abi::{Cap, prop};
     match id {
         prop::KEY_F_ACTIVE | prop::KEY_LOCKED => Some(Cap::Keypad),
-        prop::AUD_PATH..=prop::AUD_CAPTURING => Some(Cap::AudioOutput),
+        prop::AUD_PATH | prop::AUD_PLAYING => Some(Cap::AudioOutput),
+        prop::AUD_CAPTURING | prop::AUD_MIC_LEVEL => Some(Cap::AudioCapture),
         prop::MODAL_STATE..=prop::TRAY_ICON => Some(Cap::DisplayDirect),
         prop::RF_FREQ..=0xFE => Some(Cap::RadioRx),
         _ => None,
@@ -58,9 +59,11 @@ pub fn live_prop_get(id: u8) -> usize {
             #[cfg(not(feature = "usb"))]
             0
         }
-        prop::AUD_PLAYING => crate::kern_hw().audio.is_active() as usize,
+        prop::AUD_PLAYING => (crate::kern_hw().audio.is_active()
+            || !crate::analog_mut().dac_mode().is_idle()) as usize,
         prop::AUD_MIC_LEVEL | prop::RF_FREQ..=0xFE => super::super::radio::radio_prop_get(id),
-        prop::AUD_CAPTURING => crate::audio_capture_mut().is_capturing() as usize,
+        prop::AUD_CAPTURING => (crate::audio_capture_mut().is_capturing()
+            || crate::analog_mut().adc_is_active()) as usize,
         prop::MODAL_STATE => {
             let m = crate::orchestrator::compositor::active_modal_mut();
             (m.is_active() as usize) | ((m.is_animating() as usize) << 1)

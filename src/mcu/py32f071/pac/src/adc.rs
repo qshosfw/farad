@@ -54,6 +54,10 @@ pub const SR_JEOC: u32 = 1 << 2;
 
 // ── CR1 Bit Definitions ────────────────────────────────────────────────────
 
+/// End of conversion interrupt enable
+pub const CR1_EOCIE: u32 = 1 << 5;
+/// Analog watchdog channel mask (bits 4:0)
+pub const CR1_AWDCH_MASK: u32 = 0x1F;
 /// Analog watchdog interrupt enable
 pub const CR1_AWDIE: u32 = 1 << 6;
 /// Scan mode enable
@@ -69,6 +73,10 @@ pub const CR1_JAUTO: u32 = 1 << 10;
 
 /// ADC enable
 pub const CR2_ADON: u32 = 1 << 0;
+/// Continuous conversion mode
+pub const CR2_CONT: u32 = 1 << 1;
+/// Data alignment (0 = right-aligned, 1 = left-aligned)
+pub const CR2_ALIGN: u32 = 1 << 11;
 /// DMA request enable for the regular group
 pub const CR2_DMA: u32 = 1 << 8;
 /// External trigger event selection for injected group: JSWSTART (bits 14:12 = 0b111)

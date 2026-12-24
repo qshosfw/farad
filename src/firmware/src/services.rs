@@ -184,12 +184,48 @@ fn dac_voice() -> melody::DacVoice<bsp::BspDacTone, bsp::BspAudioPa> {
         dac: bsp::BspDacTone,
         pa: bsp::BspAudioPa,
         led: bsp::set_status_led,
-        capture_busy: crate::audio_capture_mut().is_capturing(),
+        capture_busy: crate::audio_capture_mut().is_capturing()
+            || crate::analog_mut().adc_is_active(),
     }
 }
 
 /// Play a non-blocking `DAC1` (`PA4` + `TIM7`) tone completely decoupled from the transceiver.
-/// Keeps RF reception, RSSI and squelch undisturbed; refused while voice capture owns `PA4`.
+/// Keeps RF reception, RSSI and squelch undisturbed; arbitrated through `AnalogController`.
+pub fn play_dac_tone_for_pid(pid: u8, freq_hz: u16, duration_ms: u16) {
+    if freq_hz == 0 || duration_ms == 0 {
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        let mut pa = bsp::BspAudioPa;
+        let analog = crate::analog_mut();
+        if analog.start_legacy_tone(pid, freq_hz, &mut pa).is_ok() {
+            analog.arm_dac_duration_ms(duration_ms.min(DAC_NOTE_MAX_MS), py32_hal::delay::millis());
+            bsp::set_status_led(bsp::StatusLed::Orange);
+        }
+    }
+    #[cfg(test)]
+    {
+        struct NoopPa;
+        impl kern_platform_traits::audio::AudioPa for NoopPa {
+            fn set_power(&mut self, _on: bool) {}
+            fn is_enabled(&self) -> bool {
+                false
+            }
+            fn claims(&self) -> u8 {
+                0
+            }
+            fn set_claims(&mut self, _mask: u8) {}
+        }
+        let mut pa = NoopPa;
+        let analog = crate::analog_mut();
+        if analog.start_legacy_tone(pid, freq_hz, &mut pa).is_ok() {
+            analog.arm_dac_duration_ms(duration_ms.min(DAC_NOTE_MAX_MS), 0);
+        }
+    }
+}
+
+/// Play a non-blocking `DAC1` (`PA4` + `TIM7`) tone from internal/firmware callers.
 pub fn play_dac_tone(freq_hz: u16, duration_ms: u16) {
     if freq_hz == 0 || duration_ms == 0 {
         return;
@@ -203,17 +239,70 @@ pub fn play_dac_tone(freq_hz: u16, duration_ms: u16) {
         .enqueue(&mut dac_voice(), &note);
 }
 
-/// Advance the `DAC1` tone voice sequencer.
+/// Advance the `DAC1` tone voice sequencer and dynamic analog controller (timed DAC, DualTone, polled ADC, watchdog).
 pub fn tick_dac_tone(now_ms: u32) {
     let seq = &mut crate::radio_state().dac_seq;
     if seq.is_active() {
         seq.tick(&mut dac_voice(), now_ms);
     }
+    #[cfg(not(test))]
+    {
+        let mut pa = bsp::BspAudioPa;
+        let was_tone = matches!(
+            crate::analog_mut().dac_mode(),
+            kern_platform_traits::audio::DacMode::Tone
+        );
+        let was_timed = crate::analog_mut().dac_is_timed();
+        crate::analog_mut().tick_at(now_ms, &mut pa);
+        if was_tone
+            && was_timed
+            && crate::analog_mut().dac_mode() == kern_platform_traits::audio::DacMode::Bias
+        {
+            bsp::set_status_led(bsp::StatusLed::Off);
+        }
+    }
+    #[cfg(test)]
+    {
+        let _ = now_ms;
+        crate::analog_mut().tick();
+    }
 }
 
-/// Immediately stop the `DAC1` tone voice and release its speaker PA claim.
+/// Immediately stop the `DAC1` tone/wave voice and release its speaker PA claim.
 pub fn abort_dac_tone() {
     crate::radio_state().dac_seq.abort(&mut dac_voice());
+    #[cfg(not(test))]
+    {
+        let mut pa = bsp::BspAudioPa;
+        crate::analog_mut().stop_dac_unconditional(&mut pa);
+    }
+}
+
+/// Release all DAC and ADC resources owned by `pid` on exit, kill, or fault.
+pub fn release_analog_for_pid(pid: u8) {
+    if pid == 0 {
+        return;
+    }
+    #[cfg(not(test))]
+    {
+        let mut pa = bsp::BspAudioPa;
+        crate::analog_mut().release_pid(pid, &mut pa);
+    }
+    #[cfg(test)]
+    {
+        struct NoopPa;
+        impl kern_platform_traits::audio::AudioPa for NoopPa {
+            fn set_power(&mut self, _on: bool) {}
+            fn is_enabled(&self) -> bool {
+                false
+            }
+            fn claims(&self) -> u8 {
+                0
+            }
+            fn set_claims(&mut self, _mask: u8) {}
+        }
+        crate::analog_mut().release_pid(pid, &mut NoopPa);
+    }
 }
 
 /// System-wide PTT key event handler (`Momentary`, `Toggle`, `DoublePressLatch`),

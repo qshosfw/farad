@@ -58,12 +58,12 @@ pub const Key = enum(u8) {
 
 /// ABI v5 operation identifiers (`src/abi/src/ops.rs`, mirrored by `sdk/c/krx_ops.h`).
 pub const Op = struct {
-    pub const SYS_PROP: u32  = 0x00;
+    pub const SYS_PROP: u32 = 0x00;
     pub const SYS_QUERY: u32 = 0x01;
-    pub const SYS_CTL: u32   = 0x02;
-    pub const SYS_DIV: u32   = 0x03;
-    pub const SYS_SEC: u32   = 0x04;
-    pub const PROC_CTL: u32  = 0x10;
+    pub const SYS_CTL: u32 = 0x02;
+    pub const SYS_DIV: u32 = 0x03;
+    pub const SYS_SEC: u32 = 0x04;
+    pub const PROC_CTL: u32 = 0x10;
     pub const PROC_EXEC: u32 = 0x11;
     pub const IPC: u32       = 0x20;
     pub const FS_READ: u32   = 0x30;
@@ -73,6 +73,8 @@ pub const Op = struct {
     pub const RF_VFO: u32    = 0x41;
     pub const RF_BULK: u32   = 0x42;
     pub const AUD: u32       = 0x50;
+    pub const ADC: u32       = 0x51;
+    pub const DAC: u32       = 0x52;
     pub const GFX_DRAW: u32  = 0x60;
     pub const GFX_TEXT: u32  = 0x61;
     pub const UI_MODAL: u32  = 0x70;
@@ -98,6 +100,142 @@ pub const SubAud = struct {
     pub const CAP_STOP: u32  = 3;
     pub const DAC_TONE: u32  = 4;
     pub const BEEP: u32      = 5;
+};
+
+pub const SubAdc = struct {
+    pub const START: u32    = 0;
+    pub const READ: u32     = 1;
+    pub const STOP: u32     = 2;
+    pub const SAMPLE: u32   = 3;
+    pub const STATUS: u32   = 4;
+    pub const WATCHDOG: u32 = 5;
+    pub const COMP: u32     = 6;
+    pub const CAPS: u32     = 7;
+};
+
+pub const SubDac = struct {
+    pub const PLAY: u32   = 0;
+    pub const WRITE: u32  = 1;
+    pub const RETUNE: u32 = 2;
+    pub const PARK: u32   = 3;
+    pub const STOP: u32   = 4;
+    pub const STATUS: u32 = 5;
+    pub const CAPS: u32   = 6;
+};
+
+pub const DacWave = enum(u8) {
+    dc = 0,
+    triangle = 1,
+    noise = 2,
+    sine = 3,
+    square = 4,
+    sawtooth = 5,
+    dual_tone = 6,
+    wavetable = 7,
+    pcm_stream = 8,
+};
+
+pub const DacMode = enum(u8) {
+    idle = 0,
+    tone = 1,
+    bias = 2,
+    wave_dma = 3,
+    tx_dma = 4,
+    synth = 5,
+};
+
+pub const AdcChannel = enum(u8) {
+    voice = 0,
+    vbat = 1,
+    temp = 2,
+    vrefint = 3,
+    ext = 4,
+};
+
+pub const AdcSampleTime = enum(u8) {
+    auto = 0,
+    fast_1_5 = 1,
+    fast_7_5 = 2,
+    balanced_13_5 = 3,
+    medium_28_5 = 4,
+    medium_55_5 = 5,
+    slow_239_5 = 6,
+};
+
+pub const AdcEncoding = enum(u8) {
+    pcm16 = 0,
+    raw12 = 1,
+    pcm8 = 2,
+};
+
+pub const DacConfig = extern struct {
+    size: u16 = @sizeOf(DacConfig),
+    duration_ms: u16 = 0,
+    wave: u8,
+    duty_pct: u8 = 50,
+    flags: u8 = 1,
+    channel: u8 = 0,
+    freq_hz: u32,
+    freq2_hz: u32 = 0,
+    amplitude: u16,
+    dc_offset: u16 = 2048,
+    samples_ptr: u32 = 0,
+    samples_len: u16 = 0,
+    repeat: u16 = 0,
+    reserved: u32 = 0,
+};
+
+pub const DacStatus = extern struct {
+    size: u16 = @sizeOf(DacStatus),
+    mode: u8 = 0,
+    wave: u8 = 0,
+    freq_hz: u32 = 0,
+    rate_hz: u32 = 0,
+    owner_pid: u8 = 0,
+    duty_pct: u8 = 0,
+    flags: u8 = 0,
+    pending_conflict: u8 = 0,
+    dc_offset: u16 = 0,
+    amplitude: u16 = 0,
+    hw_caps: u32 = 0,
+    underruns: u16 = 0,
+    last_dor: u16 = 0,
+    reserved: u32 = 0,
+};
+
+pub const AdcConfig = extern struct {
+    size: u16 = @sizeOf(AdcConfig),
+    flags: u16 = 0x06,
+    rate_hz: u32,
+    channel: u8,
+    sample_time: u8 = 0,
+    encoding: u8 = 0,
+    oversample: u8 = 1,
+    raw_channel: u8 = 0,
+    hpf_shift: u8 = 6,
+    thr_low: u16 = 0,
+    thr_high: u16 = 4095,
+    target_blocks: u16 = 0,
+    reserved: [12]u8 = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+};
+
+pub const AdcStatus = extern struct {
+    size: u16 = @sizeOf(AdcStatus),
+    active: u8 = 0,
+    channel: u8 = 0,
+    rate_hz: u32 = 0,
+    blocks_done: u32 = 0,
+    overruns: u16 = 0,
+    last_raw: u16 = 0,
+    peak: u16 = 0,
+    mean_mv: u16 = 0,
+    owner_pid: u8 = 0,
+    owner_mode: u8 = 0,
+    flags: u8 = 0,
+    last_err: u8 = 0,
+    vdda_mv: u16 = 0,
+    temp_deci_c: i16 = 0,
+    reserved: u32 = 0,
 };
 
 pub const SubGfxDraw = struct {
@@ -228,6 +366,78 @@ pub const ApiTable = extern struct {
 
     pub inline fn playDacTone(self: *const ApiTable, freq_hz: u16, duration_ms: u16) void {
         _ = self.call(Op.AUD, SubAud.DAC_TONE | (@as(u32, freq_hz) << 8), duration_ms, 0);
+    }
+
+    pub inline fn dacPlay(self: *const ApiTable, cfg: *const DacConfig) u8 {
+        return @truncate(self.call(Op.DAC, SubDac.PLAY, 0, @intFromPtr(cfg)));
+    }
+
+    pub inline fn dacWrite(self: *const ApiTable, samples: []const u16, rate_hz: u32) u32 {
+        const n: u32 = @intCast(@min(samples.len, 64));
+        return self.call(Op.DAC, SubDac.WRITE | (n << 8), @intFromPtr(samples.ptr), rate_hz);
+    }
+
+    pub inline fn dacRetune(self: *const ApiTable, freq_hz: u32, amplitude: u16, dc_offset: u16) u8 {
+        const amp_dc: u32 = @as(u32, amplitude) | (@as(u32, dc_offset & 0x0FFF) << 16);
+        return @truncate(self.call(Op.DAC, SubDac.RETUNE, freq_hz, amp_dc));
+    }
+
+    pub inline fn dacPark(self: *const ApiTable) u8 {
+        return @truncate(self.call(Op.DAC, SubDac.PARK, 0, 0));
+    }
+
+    pub inline fn dacStop(self: *const ApiTable) u8 {
+        return @truncate(self.call(Op.DAC, SubDac.STOP, 0, 0));
+    }
+
+    pub inline fn dacStatus(self: *const ApiTable, out: *DacStatus) u8 {
+        out.size = @sizeOf(DacStatus);
+        return @truncate(self.call(Op.DAC, SubDac.STATUS, @intFromPtr(out), 0));
+    }
+
+    pub inline fn dacCaps(self: *const ApiTable) u32 {
+        return self.call(Op.DAC, SubDac.CAPS, 0, 0);
+    }
+
+    pub inline fn adcStart(self: *const ApiTable, cfg: *const AdcConfig) u8 {
+        return @truncate(self.call(Op.ADC, SubAdc.START, @intFromPtr(cfg), 0));
+    }
+
+    pub inline fn adcRead(self: *const ApiTable, dst: []u8) u16 {
+        return @truncate(self.call(Op.ADC, SubAdc.READ, @intFromPtr(dst.ptr), @intCast(dst.len)));
+    }
+
+    pub inline fn adcStop(self: *const ApiTable, force: bool) u8 {
+        return @truncate(self.call(Op.ADC, SubAdc.STOP, @intFromBool(force), 0));
+    }
+
+    pub inline fn adcSample(self: *const ApiTable, ch: AdcChannel, raw_ch: u8, sample_time: AdcSampleTime, oversample: u8) i32 {
+        const a0 = SubAdc.SAMPLE | (@as(u32, @intFromEnum(ch)) << 8) | (@as(u32, raw_ch) << 16);
+        const a1 = @as(u32, @intFromEnum(sample_time)) | (@as(u32, oversample) << 8);
+        const r = self.call(Op.ADC, a0, a1, 0);
+        return if (r == 0xFFFF_FFFF) -1 else @intCast(r & 0xFFFF);
+    }
+
+    pub inline fn adcStatus(self: *const ApiTable, out: *AdcStatus, clear_wd: bool) u8 {
+        out.size = @sizeOf(AdcStatus);
+        return @truncate(self.call(Op.ADC, SubAdc.STATUS | (@as(u32, @intFromBool(clear_wd)) << 8), @intFromPtr(out), 0));
+    }
+
+    pub inline fn adcWatchdog(self: *const ApiTable, ch: u8, low: u16, high: u16, enable: bool) u8 {
+        const a0 = SubAdc.WATCHDOG | (@as(u32, ch & 0x1F) << 8);
+        const a1 = @as(u32, low & 0x0FFF) | (@as(u32, high & 0x0FFF) << 16) | (@as(u32, @intFromBool(enable)) << 31);
+        return @truncate(self.call(Op.ADC, a0, a1, 0));
+    }
+
+    pub inline fn adcComp(self: *const ApiTable, comp_id: u8, enable: bool, hyst: u8, vref: u8) i32 {
+        const a0 = SubAdc.COMP | (@as(u32, comp_id) << 8);
+        const a1 = @as(u32, @intFromBool(enable)) | (@as(u32, hyst & 0x03) << 8) | (@as(u32, vref & 0x03) << 16);
+        const r = self.call(Op.ADC, a0, a1, 0);
+        return if (r == 0xFFFF_FFFF) -1 else @intCast(r & 1);
+    }
+
+    pub inline fn adcCaps(self: *const ApiTable) u32 {
+        return self.call(Op.ADC, SubAdc.CAPS, 0, 0);
     }
 
     pub inline fn registerHook(self: *const ApiTable, hook_id: u16, version: u16, handler: HookFn) bool {
