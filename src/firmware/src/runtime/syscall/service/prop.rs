@@ -60,10 +60,10 @@ pub fn live_prop_get(id: u8) -> usize {
             0
         }
         prop::AUD_PLAYING => (crate::kern_hw().audio.is_active()
-            || !crate::analog_mut().dac_mode().is_idle()) as usize,
+            || crate::analog_ref().dac_owner_pid() != ::abi::OWNER_NONE) as usize,
         prop::AUD_MIC_LEVEL | prop::RF_FREQ..=0xFE => super::super::radio::radio_prop_get(id),
-        prop::AUD_CAPTURING => (crate::audio_capture_mut().is_capturing()
-            || crate::analog_mut().adc_is_active()) as usize,
+        prop::AUD_CAPTURING => (crate::audio_capture_ref().is_capturing()
+            || crate::analog_ref().adc_owner_pid() != ::abi::OWNER_NONE) as usize,
         prop::MODAL_STATE => {
             let m = crate::orchestrator::compositor::active_modal_mut();
             (m.is_active() as usize) | ((m.is_animating() as usize) << 1)

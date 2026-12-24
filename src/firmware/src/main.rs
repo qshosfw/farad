@@ -74,7 +74,7 @@ pub static mut CANVAS: gfx::Canvas = gfx::Canvas::new();
 pub static mut AUDIO_CAPTURE: drivers::audio::AudioCaptureDriver<bsp::BspVoiceAdc> =
     drivers::audio::AudioCaptureDriver::new(bsp::BspVoiceAdc);
 pub static mut ANALOG_CTRL: drivers::analog::AnalogController<bsp::BspDacTone, bsp::BspVoiceAdc> =
-    drivers::analog::AnalogController::new(bsp::BspDacTone, bsp::BspVoiceAdc, 48_000_000);
+    drivers::analog::AnalogController::new(bsp::BspDacTone, bsp::BspVoiceAdc);
 
 #[inline(never)]
 pub fn master_config() -> &'static mut MasterConfig {
@@ -108,9 +108,20 @@ pub fn audio_capture_mut() -> &'static mut drivers::audio::AudioCaptureDriver<bs
     unsafe { &mut *core::ptr::addr_of_mut!(AUDIO_CAPTURE) }
 }
 
-pub fn analog_mut() -> &'static mut drivers::analog::AnalogController<bsp::BspDacTone, bsp::BspVoiceAdc>
-{
+#[inline(always)]
+pub fn audio_capture_ref() -> &'static drivers::audio::AudioCaptureDriver<bsp::BspVoiceAdc> {
+    unsafe { &*core::ptr::addr_of!(AUDIO_CAPTURE) }
+}
+
+pub fn analog_mut()
+-> &'static mut drivers::analog::AnalogController<bsp::BspDacTone, bsp::BspVoiceAdc> {
     unsafe { &mut *core::ptr::addr_of_mut!(ANALOG_CTRL) }
+}
+
+#[inline(always)]
+pub fn analog_ref()
+-> &'static drivers::analog::AnalogController<bsp::BspDacTone, bsp::BspVoiceAdc> {
+    unsafe { &*core::ptr::addr_of!(ANALOG_CTRL) }
 }
 
 #[inline(never)]

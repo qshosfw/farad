@@ -450,17 +450,15 @@ abi_sub! {
     adc {
         START        = 0,
         READ         = 1,
-        STOP         = 2,
-        SAMPLE       = 3,
+        SAMPLE       = 2,
+        STOP         = 3,
         STATUS       = 4,
-        WATCHDOG     = 5,
-        COMP         = 6,
-        CAPS         = 7,
+        COMP         = 5,
     }
     dac {
         PLAY         = 0,
         WRITE        = 1,
-        RETUNE       = 2,
+        TUNE         = 2,
         PARK         = 3,
         STOP         = 4,
         STATUS       = 5,

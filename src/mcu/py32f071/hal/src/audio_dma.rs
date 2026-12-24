@@ -1,37 +1,39 @@
 //! Bidirectional `DMA1` Baseband Audio & Dynamic Analog Control (`TIM6`/`ADC1` RX + `TIM7`/`DAC1` TX).
 //!
-//! Hardware allocation:
+//! Hardware allocation (zero `.bss`, `.uninit` DMA buffers):
 //! - RX: `ADC1` (`PA4` CH4 voice / board-safe external or internal channels) <- `TIM6` `TRGO` @
 //!   dynamic `1_000..=96_000 Hz` -> `DMA1_Ch1` circular ping-pong `2 × 64 × u16` (`256 B` `.uninit`).
-//! - TX / Waveform: `TIM7` `TRGO` @ dynamic `1..=96_000 Hz` -> `DMA1_Ch7` circular ping-pong
-//!   `2 × 32 × u16` (`128 B` `.uninit`) -> `DAC1_DHR12R1` (`PA4`, 12-bit, optional `BOFF1`).
-//! - Native hardware DAC: zero-DMA DC level, hardware triangle (`MAMP` `1..4095`, `1..48 kHz`),
-//!   hardware LFSR noise (`MAMP` `1..4095`), and immediate `SWTRIG1` sample writes.
+//! - TX / Waveform: `TIM7` `TRGO` @ dynamic `1..=96_000 Hz` -> `DMA1_Ch7` circular buffer
+//!   `128 × u16` (`256 B` `.uninit`) -> `DAC1_DHR12R1` (`PA4`, 12-bit, optional `BOFF1`).
+//! - Native hardware DAC: zero-DMA DC level, hardware triangle (`MAMP` `1..4095`), and
+//!   hardware LFSR noise (`MAMP` `1..4095`).
 
 use crate::pac::{adc, dac, dma, rcc, tim};
 
 pub const AUDIO_RX_HALF_SAMPLES: usize = 64;
 pub const AUDIO_RX_BUF_SAMPLES: usize = AUDIO_RX_HALF_SAMPLES * 2;
-pub const AUDIO_TX_HALF_SAMPLES: usize = 32;
+pub const AUDIO_TX_HALF_SAMPLES: usize = 64;
 pub const AUDIO_TX_BUF_SAMPLES: usize = AUDIO_TX_HALF_SAMPLES * 2;
 
-/// `DAC1` mid-rail code (`VDDA / 2`) used as the quiet park level.
 const DAC_MID_RAIL: u16 = 2048;
-/// Default triangle base code (`1792 + 511` peaks just under mid-rail headroom).
 const DAC_TONE_BASE: u32 = 1792;
-/// Basic timer master mode `MMS = 010` (update event drives `TRGO`).
 const CR2_MMS_UPDATE: u32 = 0b010 << 4;
 
 const TIM6: tim::TimerInstance = tim::TimerInstance(tim::TIM6_BASE);
 const TIM7: tim::TimerInstance = tim::TimerInstance(tim::TIM7_BASE);
 
-/// `DMA1_Ch1` circular RX ping-pong buffer (`2 × 64 × u16 = 256 B`).
+/// `DMA1_Ch1` circular RX ping-pong buffer (`2 × 64 × u16 = 256 B`, `.uninit`).
 #[unsafe(link_section = ".uninit")]
 static mut AUDIO_RX_PINGPONG: [u16; AUDIO_RX_BUF_SAMPLES] = [0; AUDIO_RX_BUF_SAMPLES];
 
-/// `DMA1_Ch7` circular TX / wavetable ping-pong buffer (`2 × 32 × u16 = 128 B`).
+/// `DMA1_Ch7` circular TX / wavetable / PCM ping-pong buffer (`128 × u16 = 256 B`, `.uninit`).
 #[unsafe(link_section = ".uninit")]
 static mut AUDIO_TX_PINGPONG: [u16; AUDIO_TX_BUF_SAMPLES] = [0; AUDIO_TX_BUF_SAMPLES];
+
+/// Software read cursor for draining unread samples from the currently completed RX DMA half.
+static mut RX_DRAIN_POS: u8 = 0;
+/// Active completed RX DMA half index (`0` = lower half, `1` = upper half) while draining.
+static mut RX_HALF_IDX: u8 = 0;
 
 #[inline(always)]
 fn apb1_set(bits: u32) {
@@ -45,8 +47,6 @@ fn apb1_clear(bits: u32) {
 
 /// Compute exact 16-bit `(PSC, ARR)` for a basic timer TRGO rate `1..=96_000 Hz`
 /// using the `PY32F071` hardware 32÷32 divider (`div::udiv`).
-///
-/// Guarantees `psc <= 0xFFFF` and `arr <= 0xFFFF` for any `sysclk_hz`.
 #[inline(always)]
 pub fn trgo_pace(sysclk_hz: u32, rate_hz: u32) -> (u32, u32) {
     let hz = rate_hz.clamp(1, 96_000);
@@ -57,7 +57,9 @@ pub fn trgo_pace(sysclk_hz: u32, rate_hz: u32) -> (u32, u32) {
     if ticks <= 65_536 {
         (0, (ticks - 1).clamp(1, 0xFFFF))
     } else {
-        let div = crate::div::udiv(ticks, 65_536).saturating_add(1).clamp(2, 65_536);
+        let div = crate::div::udiv(ticks, 65_536)
+            .saturating_add(1)
+            .clamp(2, 65_536);
         let psc = (div - 1).min(0xFFFF);
         let arr = crate::div::udiv(ticks, div)
             .saturating_sub(1)
@@ -66,7 +68,6 @@ pub fn trgo_pace(sysclk_hz: u32, rate_hz: u32) -> (u32, u32) {
     }
 }
 
-/// Run a basic timer as a free-running `TRGO` pacer with explicit `(psc, arr)`.
 fn start_trgo_pace(t: tim::TimerInstance, psc: u32, arr: u32) {
     unsafe {
         t.cr1().write_volatile(0);
@@ -83,7 +84,6 @@ fn stop_pacer(t: tim::TimerInstance) {
     unsafe { t.cr1().write_volatile(0) }
 }
 
-/// Configure `PA4` as analog and enable `TIM7` + `DAC1` + `DMA1` peripheral clocks.
 #[inline(always)]
 fn enable_dac_clocks() {
     crate::gpio::Pin::new(crate::pac::gpio::GPIOA_BASE, 4).configure_analog();
@@ -93,7 +93,6 @@ fn enable_dac_clocks() {
     }
 }
 
-/// Configure one `DMA1` channel as a 16-bit circular ping-pong transfer.
 fn arm_circular_dma(ch: u8, periph: u32, mem: u32, len: usize, extra: u32) {
     unsafe {
         dma::ccr(ch).write_volatile(0);
@@ -115,12 +114,7 @@ fn arm_circular_dma(ch: u8, periph: u32, mem: u32, len: usize, extra: u32) {
 
 /// Configure `TIM6` @ dynamic `rate_hz` TRGO + `ADC1` (`channel`, `cycles_code`) + `DMA1_Ch1`
 /// circular ping-pong RX capture.
-pub fn start_rx_dma_channel(
-    sysclk_hz: u32,
-    channel: u8,
-    rate_hz: u32,
-    cycles_code: u8,
-) {
+pub fn start_rx_dma_channel(sysclk_hz: u32, channel: u8, rate_hz: u32, cycles_code: u8) {
     let (psc, arr) = trgo_pace(sysclk_hz, rate_hz.clamp(1_000, 96_000));
     apb1_set(rcc::APB1ENR_TIM6);
     unsafe {
@@ -135,8 +129,10 @@ pub fn start_rx_dma_channel(
         adc::ADC_SQR3.write_volatile(channel as u32 & 0x1F);
         cr2 = adc::ADC_CR2.read_volatile();
         adc::ADC_CR2.write_volatile(cr2 | adc::CR2_DMA | adc::CR2_EXTTRIG);
+        dma::DMA_IFCR.write_volatile(dma::htif(1) | dma::tcif(1));
+        RX_DRAIN_POS = 0;
     }
-        crate::adc::Adc::set_sample_time(channel, cycles_code);
+    crate::adc::Adc::set_sample_time(channel, cycles_code);
     arm_circular_dma(
         1,
         adc::ADC_DR as u32,
@@ -157,6 +153,9 @@ pub fn stop_rx_dma() {
     stop_pacer(TIM6);
     unsafe {
         dma::ccr(1).write_volatile(0);
+        dma::DMA_IFCR.write_volatile(dma::htif(1) | dma::tcif(1));
+        RX_DRAIN_POS = 0;
+        RX_HALF_IDX = 0;
         if (rcc::RCC_APB2ENR.read_volatile() & rcc::APB2ENR_ADC1) != 0 {
             let cr2 = adc::ADC_CR2.read_volatile() & !(adc::CR2_DMA | adc::CR2_EXTTRIG);
             adc::ADC_CR2.write_volatile(cr2 | adc::CR2_EXTSEL_SWSTART);
@@ -182,12 +181,69 @@ pub fn poll_rx_half() -> Option<&'static [u16; AUDIO_RX_HALF_SAMPLES]> {
     }
 }
 
+/// Number of unread 12-bit samples available in the completed RX DMA half.
+pub fn rx_dma_ready() -> usize {
+    unsafe {
+        if (dma::ccr(1).read_volatile() & dma::CCR_EN) == 0 {
+            return 0;
+        }
+        let isr = dma::DMA_ISR.read_volatile();
+        let has_half = (isr & (dma::htif(1) | dma::tcif(1))) != 0;
+        if has_half {
+            AUDIO_RX_HALF_SAMPLES.saturating_sub(RX_DRAIN_POS as usize)
+        } else {
+            0
+        }
+    }
+}
+
+/// Drain up to `dst.len()` unread 12-bit samples from the completed RX DMA half.
+pub fn rx_dma_read(dst: &mut [u16]) -> usize {
+    if dst.is_empty() {
+        return 0;
+    }
+    let isr = unsafe { dma::DMA_ISR.read_volatile() };
+    let base = core::ptr::addr_of!(AUDIO_RX_PINGPONG) as *const u16;
+    let (half, pos) = unsafe {
+        if RX_DRAIN_POS > 0 {
+            let h = if RX_HALF_IDX == 0 {
+                base
+            } else {
+                base.add(AUDIO_RX_HALF_SAMPLES)
+            };
+            (&*(h as *const [u16; AUDIO_RX_HALF_SAMPLES]), RX_DRAIN_POS as usize)
+        } else if (isr & dma::htif(1)) != 0 {
+            dma::DMA_IFCR.write_volatile(dma::htif(1));
+            RX_HALF_IDX = 0;
+            (&*(base as *const [u16; AUDIO_RX_HALF_SAMPLES]), 0usize)
+        } else if (isr & dma::tcif(1)) != 0 {
+            dma::DMA_IFCR.write_volatile(dma::tcif(1));
+            RX_HALF_IDX = 1;
+            (
+                &*(base.add(AUDIO_RX_HALF_SAMPLES) as *const [u16; AUDIO_RX_HALF_SAMPLES]),
+                0usize,
+            )
+        } else {
+            return 0;
+        }
+    };
+    let avail = AUDIO_RX_HALF_SAMPLES.saturating_sub(pos);
+    let n = dst.len().min(avail);
+    dst[..n].copy_from_slice(&half[pos..pos + n]);
+    let next = pos + n;
+    unsafe {
+        RX_DRAIN_POS = if next >= AUDIO_RX_HALF_SAMPLES {
+            0
+        } else {
+            next as u8
+        };
+    }
+    n
+}
+
 // ── DAC1 Full Waveform Synthesis, DMA Streaming & Hardware Analog Control ────
 
 /// Output a constant 12-bit DC level (`0..=4095`) on `DAC1` (`PA4`) with zero DMA and zero timer.
-///
-/// `buffered = true` drives low-Z speaker/line outputs (`BOFF1 = 0`);
-/// `buffered = false` provides a high-Z summing bias (`BOFF1 = 1`).
 pub fn start_dac_dc(code12: u16, buffered: bool) {
     stop_pacer(TIM7);
     unsafe { dma::ccr(7).write_volatile(0) }
@@ -225,7 +281,6 @@ pub fn set_dac_bias(code12: u16, enable: bool) {
     }
 }
 
-/// Configure and start circular `DMA1_Ch7` -> `DAC1_DHR12R1` playback from `AUDIO_TX_PINGPONG`.
 fn arm_tx_dma_playback(sysclk_hz: u32, rate_hz: u32, buf_len: usize, buffered: bool) {
     let (psc, arr) = trgo_pace(sysclk_hz, rate_hz);
     let boff = if buffered { 0 } else { dac::CR_BOFF1 };
@@ -290,8 +345,7 @@ pub fn stop_tx_dma() {
     unsafe { dma::ccr(7).write_volatile(0) }
 }
 
-/// Poll `DMA1_Ch7` half/full transfer flags and return the writable `32`-sample TX slice
-/// that the DMA engine has just finished sending.
+/// Poll `DMA1_Ch7` half/full transfer flags and return the writable `64`-sample TX slice.
 pub fn poll_tx_half() -> Option<&'static mut [u16; AUDIO_TX_HALF_SAMPLES]> {
     unsafe {
         let isr = dma::DMA_ISR.read_volatile();
@@ -309,10 +363,7 @@ pub fn poll_tx_half() -> Option<&'static mut [u16; AUDIO_TX_HALF_SAMPLES]> {
     }
 }
 
-/// Start (or retune) a hardware zero-DMA triangle or noise waveform on `DAC1` (`PA4`) + `TIM7` `TRGO`.
-///
-/// `is_noise = false`: hardware triangle centered at `dc_offset` with nearest hardware `MAMP`
-/// (`1..4095`) at `freq_hz` (`1..=48_000 Hz`). `is_noise = true`: hardware LFSR noise at `rate_hz`.
+/// Start hardware zero-DMA triangle or LFSR noise waveform on `DAC1` (`PA4`) + `TIM7` `TRGO`.
 pub fn start_dac_hw_wave(
     is_noise: bool,
     freq_hz: u32,
@@ -321,14 +372,26 @@ pub fn start_dac_hw_wave(
     dc_offset: u16,
     buffered: bool,
 ) {
-    let (mamp_bits, tri_peak) = dac::mamp_for_amplitude(amplitude);
+    let (mamp_bits, tri_peak, period_ticks) = dac::mamp_for_amplitude(amplitude);
     let base = if is_noise {
-        (dc_offset.min(4095) as u32)
+        (dc_offset.min(4095)) as u32
     } else {
         let dc = (dc_offset.min(4095)) as u32;
-        dc.saturating_sub(tri_peak >> 1).min(4095u32.saturating_sub(tri_peak))
+        dc.saturating_sub(tri_peak >> 1)
+            .min(4095u32.saturating_sub(tri_peak))
     };
-    let (psc, arr) = trgo_pace(sysclk_hz, freq_hz.clamp(1, 96_000));
+    let trgo_hz = if is_noise {
+        freq_hz.clamp(1, 96_000)
+    } else {
+        freq_hz.saturating_mul(period_ticks).clamp(1, 96_000_000)
+    };
+    let (psc, arr) = if trgo_hz > 96_000 && sysclk_hz >= trgo_hz {
+        // High triangle rate: keep PSC=0 and let ARR directly divide sysclk / trgo_hz.
+        let ticks = crate::div::udiv(sysclk_hz, trgo_hz).max(2);
+        (0, (ticks - 1).clamp(1, 0xFFFF))
+    } else {
+        trgo_pace(sysclk_hz, trgo_hz.min(96_000))
+    };
     let wave_bits = if is_noise {
         dac::CR_WAVE1_NOISE
     } else {
@@ -351,17 +414,14 @@ pub fn start_dac_hw_wave(
 pub fn retune_dac_trgo(sysclk_hz: u32, rate_hz: u32, dc_offset: u16) {
     let (psc, arr) = trgo_pace(sysclk_hz, rate_hz);
     unsafe {
-        if (dac::DAC_CR.read_volatile() & dac::CR_EN1) != 0 {
-            let _ = dc_offset;
+        if (dac::DAC_CR.read_volatile() & dac::CR_EN1) != 0 && dc_offset > 0 {
+            dac::DAC_DHR12R1.write_volatile((dc_offset & 0x0FFF) as u32);
         }
     }
     start_trgo_pace(TIM7, psc, arr);
 }
 
 /// Start (or retune) the hardware `DAC1` (`PA4`) triangle-wave tone paced by `TIM7` `TRGO`.
-///
-/// Amplitude `511` LSB gives one triangle period every `2 × 511 ≈ 1024` `TRGO` ticks, so
-/// `ARR = sysclk / (hz << 10)` via the hardware 32÷32 divider.
 pub fn start_dac_tone_hz(freq_hz: u16, sysclk_hz: u32) {
     let hz = (freq_hz as u32).clamp(120, 4000);
     let arr = crate::div::udiv(sysclk_hz, hz << 10)
@@ -392,7 +452,7 @@ pub fn mute_dac_tone() {
     }
 }
 
-/// Power down `TIM7`, `DMA1_Ch7`, and `DAC1`, returning `PA4` to high-Z analog (zero load on `AF_OUT`).
+/// Power down `TIM7`, `DMA1_Ch7`, and `DAC1`, returning `PA4` to high-Z analog.
 pub fn stop_dac_tone() {
     stop_pacer(TIM7);
     unsafe {
@@ -416,10 +476,15 @@ mod tests {
     #[test]
     fn trgo_pace_fits_16bit_across_full_audio_and_sweep_range() {
         for sysclk in [48_000_000u32, 72_000_000u32] {
-            for rate in [1u32, 20, 440, 1_000, 8_000, 10_500, 24_000, 38_400, 48_000, 96_000] {
+            for rate in [
+                1u32, 20, 440, 1_000, 8_000, 10_500, 24_000, 38_400, 48_000, 96_000,
+            ] {
                 let (psc, arr) = trgo_pace(sysclk, rate);
                 assert!(psc <= 0xFFFF, "psc overflow for {sysclk} Hz @ {rate} Hz");
-                assert!(arr >= 1 && arr <= 0xFFFF, "arr overflow for {sysclk} Hz @ {rate} Hz");
+                assert!(
+                    (1..=0xFFFF).contains(&arr),
+                    "arr overflow for {sysclk} Hz @ {rate} Hz"
+                );
             }
         }
         assert_eq!(trgo_pace(48_000_000, 48_000), (0, 999));

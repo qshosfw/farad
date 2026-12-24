@@ -164,17 +164,15 @@
 /* adc */
 #define SUB_ADC_START              0u
 #define SUB_ADC_READ               1u
-#define SUB_ADC_STOP               2u
-#define SUB_ADC_SAMPLE             3u
+#define SUB_ADC_SAMPLE             2u
+#define SUB_ADC_STOP               3u
 #define SUB_ADC_STATUS             4u
-#define SUB_ADC_WATCHDOG           5u
-#define SUB_ADC_COMP               6u
-#define SUB_ADC_CAPS               7u
+#define SUB_ADC_COMP               5u
 
 /* dac */
 #define SUB_DAC_PLAY               0u
 #define SUB_DAC_WRITE              1u
-#define SUB_DAC_RETUNE             2u
+#define SUB_DAC_TUNE               2u
 #define SUB_DAC_PARK               3u
 #define SUB_DAC_STOP               4u
 #define SUB_DAC_STATUS             5u

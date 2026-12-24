@@ -509,7 +509,10 @@ unsafe fn fill_proc_info(index: u8, out_info: *mut KrxProcInfo) -> usize {
         } else if slot.state == kernel::proc::ProcState::Running {
             pflags |= kernel::proc::abi::KRX_PROC_FLAG_FOREGROUND;
         }
-        if crate::orchestrator::lease_manager().has_owner(slot.pid) {
+        if crate::orchestrator::lease_manager().has_owner(slot.pid)
+            || crate::analog_ref().owns_pid(slot.pid.0)
+            || crate::audio_capture_ref().owner_pid() == slot.pid.0
+        {
             pflags |= kernel::proc::abi::KRX_PROC_FLAG_HAS_LEASE;
         }
         info.flags = pflags;
@@ -612,6 +615,35 @@ pub unsafe fn op_proc_ctl(a0: usize, a1: usize, a2: usize) -> usize {
             usize::from(!super::super::background::BgManager::set_wait_mask(
                 pid, target, a1 as u16,
             ))
+        }
+        proc_ctl::LEASE => {
+            let pid = Pid(active_caller_pid());
+            let Some(kind) = kernel::proc::LeaseKind::from_u8((a0 >> 16) as u8) else {
+                return ::abi::Status::InvalidArg.to_raw();
+            };
+            match target {
+                0 => {
+                    let now = py32_hal::delay::millis();
+                    match crate::orchestrator::lease_manager_mut().acquire(
+                        pid,
+                        kind,
+                        a1 as u32,
+                        now,
+                    ) {
+                        Ok(()) => 0,
+                        Err(_) => ::abi::Status::Busy.to_raw(),
+                    }
+                }
+                1 => match crate::orchestrator::lease_manager_mut().release(pid, kind) {
+                    Ok(()) => 0,
+                    Err(kernel::proc::LeaseError::NotOwner) => ::abi::Status::Busy.to_raw(),
+                    Err(_) => ::abi::Status::InvalidState.to_raw(),
+                },
+                2 => crate::orchestrator::lease_manager()
+                    .holder(kind)
+                    .map_or(0, |h| h.0 as usize),
+                _ => ::abi::Status::InvalidArg.to_raw(),
+            }
         }
         _ => 1,
     }

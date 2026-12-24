@@ -21,9 +21,9 @@ pub mod tables;
 pub mod types;
 
 pub use audio::{
-    AdcChannel, AdcConfig, AdcEncoding, AdcMode, AdcSampleTime, AdcStatus, CompHyst, CompVref,
-    DacConfig, DacMode, DacShape, DacStatus, DacWave, adc_flag, adc_status_flag, dac_flag,
-    dac_hw_cap, dac_status_flag,
+    AdcChannel, AdcConfig, AdcFormat, AdcSampleTime, AdcStatus, DacConfig, DacStatus, DacWave,
+    OWNER_KERNEL_TONE, OWNER_NONE, adc_cap, adc_flag, adc_status_flag, dac_cap, dac_flag,
+    dac_status_flag, is_proc_owner,
 };
 pub use cap::{Cap, CapIter, CapabilitySet};
 pub use ops::{ArgKind, OP_TABLE, Op, OpDesc, Sig, domain, idx, missing_caps, op_flags, sub};

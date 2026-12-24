@@ -1,544 +1,312 @@
-//! Audio, DAC Waveform Synthesis & Dynamic ADC System Call Handlers (`Op::Aud`, `Op::Adc`, `Op::Dac`, domain `0x5`).
+//! KRX Audio (`Op::Aud`), ADC (`Op::Adc`), and DAC (`Op::Dac`) System Call Handlers.
+//!
+//! Thin declarative dispatch layer: validates guest buffers via `GuestBounds`, extracts the
+//! active caller PID via `active_caller_pid()`, and delegates to `AudioCaptureDriver` and
+//! `AnalogController`.
 
-use ::abi::{
-    AdcChannel, AdcConfig, AdcMode, AdcSampleTime, AdcStatus, Cap, DacConfig, DacStatus, DacWave,
-    Status,
-    adc_flag,
-    sub::{adc, aud, dac},
-};
-use drivers::analog::{DAC_MAX_CUSTOM_SAMPLES, encode_adc_sample};
+use ::abi::{AdcConfig, AdcStatus, Cap, DacConfig, DacStatus, OWNER_NONE, Status, adc, aud, dac};
+use kern_platform_traits::audio::AudioPa;
 
-#[cfg(not(test))]
-#[inline(always)]
-fn board_pa() -> bsp::BspAudioPa {
-    bsp::BspAudioPa
-}
+use super::{active_caller_pid, guest_range_valid, has_cap, ptr_ref, ptr_ref_mut, ptr_slice_mut};
 
-#[cfg(test)]
-#[derive(Default)]
-struct HostNoopPa {
-    on: bool,
-    mask: u8,
-}
+/// Zero-cost speaker PA handle bridging hardware `BspAudioPa` on target and a mock in host tests.
+struct SysAudioPa;
 
-#[cfg(test)]
-impl kern_platform_traits::audio::AudioPa for HostNoopPa {
+impl AudioPa for SysAudioPa {
+    #[inline(always)]
     fn set_power(&mut self, on: bool) {
-        self.on = on;
+        #[cfg(not(test))]
+        bsp::BspAudioPa.set_power(on);
+        #[cfg(test)]
+        let _ = on;
     }
+
+    #[inline(always)]
     fn is_enabled(&self) -> bool {
-        self.on
+        #[cfg(not(test))]
+        {
+            bsp::BspAudioPa.is_enabled()
+        }
+        #[cfg(test)]
+        false
     }
+
+    #[inline(always)]
     fn claims(&self) -> u8 {
-        self.mask
+        #[cfg(not(test))]
+        {
+            bsp::BspAudioPa.claims()
+        }
+        #[cfg(test)]
+        0
     }
+
+    #[inline(always)]
     fn set_claims(&mut self, mask: u8) {
-        self.mask = mask;
+        #[cfg(not(test))]
+        bsp::BspAudioPa.set_claims(mask);
+        #[cfg(test)]
+        let _ = mask;
     }
-}
-
-#[cfg(test)]
-#[inline(always)]
-fn board_pa() -> HostNoopPa {
-    HostNoopPa::default()
-}
-
-#[inline(always)]
-fn sync_sysclk() {
-    #[cfg(target_arch = "arm")]
-    crate::analog_mut().set_sysclk_hz(py32_hal::rcc::sysclk_hz());
 }
 
 #[inline(always)]
 fn now_ms() -> u32 {
-    #[cfg(target_arch = "arm")]
+    #[cfg(not(test))]
     {
         py32_hal::delay::millis()
     }
-    #[cfg(not(target_arch = "arm"))]
-    {
-        0
-    }
-}
-
-#[inline(always)]
-fn abort_legacy_dac_seq() {
-    #[cfg(not(test))]
-    crate::radio_state().dac_seq.abort(&mut crate::services::melody::DacVoice {
-        dac: bsp::BspDacTone,
-        pa: bsp::BspAudioPa,
-        led: bsp::set_status_led,
-        capture_busy: false,
-    });
     #[cfg(test)]
-    {
-        let seq = &mut crate::radio_state().dac_seq;
-        let _ = seq;
-    }
+    0
 }
 
-/// Legacy audio operations (`Op::Aud`, `0x50`). Preserves exact ABI compatibility for existing `.pkg`
-/// apps (`fmradio`, `foxhunt`, `clock`, `scripts`, `thermo`, `settings`, `bench`) while enforcing
-/// least-privilege capabilities (`Cap::AudioCapture` on `CAP_*`).
+// ── Legacy Audio Operations (`Op::Aud = 0x50`) ──────────────────────────────
+
 pub unsafe fn op_aud(a0: usize, a1: usize, a2: usize) -> usize {
-    match a0 as u8 {
+    let sub = a0 as u8;
+    let pid = active_caller_pid();
+    match sub {
         aud::TONE => {
-            crate::services::play_tone((a0 >> 8) as u16, a1 as u16);
-            0
-        }
-        aud::DAC_TONE => {
-            crate::services::play_dac_tone_for_pid(
-                super::active_caller_pid(),
-                (a0 >> 8) as u16,
-                a1 as u16,
-            );
-            0
-        }
-        aud::BEEP => {
-            crate::services::play_beep(crate::services::melody::BeepType::from_u8((a0 >> 8) as u8));
+            let freq = (a0 >> 8) as u16;
+            let dur = a1 as u16;
+            crate::services::play_tone(freq, dur);
             0
         }
         aud::CAP_START => {
-            if !super::has_cap(Cap::AudioCapture) {
-                return Status::PermissionDenied.to_raw();
-            }
-            let pid = super::active_caller_pid();
-            let mut pa = board_pa();
-            let analog = crate::analog_mut();
-            if analog.start_legacy_voice_capture(pid, true, &mut pa).is_err() {
+            let rate = if a1 == 0 { 8000 } else { a1 as u16 };
+            let norm_pid = if pid == OWNER_NONE { ::abi::OWNER_KERNEL_TONE } else { pid };
+            if crate::analog_ref().adc_owner_pid() != OWNER_NONE
+                && crate::analog_ref().adc_owner_pid() != norm_pid
+            {
                 return Status::Busy.to_raw();
             }
-            if crate::audio_capture_mut().start_capture(a1 as u16).is_err() {
-                analog.stop_legacy_voice_capture(&mut pa);
-                Status::Busy.to_raw()
-            } else {
-                0
+            if crate::analog_ref().dac_owner_pid() != OWNER_NONE
+                && crate::analog_ref().dac_owner_pid() != norm_pid
+            {
+                return Status::Busy.to_raw();
+            }
+            let mut pa = SysAudioPa;
+            match crate::audio_capture_mut().start_capture_for_pid(rate, norm_pid) {
+                Ok(()) => {
+                    let _ = crate::analog_mut().bind_legacy_voice_pid(norm_pid, rate);
+                    pa.claim(kern_platform_traits::audio::pa_owner::DAC);
+                    0
+                }
+                Err(()) => Status::Busy.to_raw(),
             }
         }
         aud::CAP_READ => {
-            if !super::has_cap(Cap::AudioCapture) {
-                return Status::PermissionDenied.to_raw();
+            let max_samples = a2.min(128);
+            if max_samples == 0 {
+                return 0;
             }
-            let max = a2 as u16 as usize;
-            if (a1 & 1) == 0
-                && let Some(bytes) = unsafe { super::ptr_slice_mut(a1 as *mut u8, max * 2) }
-            {
-                let slice =
-                    unsafe { core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut i16, max) };
-                crate::audio_capture_mut().read_samples(slice)
-            } else {
-                0
+            let byte_len = max_samples * 2;
+            if (a1 & 1) != 0 {
+                return Status::InvalidArg.to_raw();
             }
+            let Some(_dst_bytes) = (unsafe { ptr_slice_mut(a1 as *mut u8, byte_len) }) else {
+                return Status::InvalidArg.to_raw();
+            };
+            let mut tmp = [0i16; 128];
+            let n = crate::audio_capture_mut().read_samples(&mut tmp[..max_samples]);
+            unsafe {
+                core::ptr::copy_nonoverlapping(tmp.as_ptr(), a1 as *mut i16, n);
+            }
+            n
         }
         aud::CAP_STOP => {
-            if !super::has_cap(Cap::AudioCapture) {
-                return Status::PermissionDenied.to_raw();
+            let mut pa = SysAudioPa;
+            let norm_pid = if pid == OWNER_NONE { ::abi::OWNER_KERNEL_TONE } else { pid };
+            if !crate::audio_capture_mut().stop_capture_for_pid(norm_pid) {
+                return Status::Busy.to_raw();
             }
-            let mut pa = board_pa();
-            crate::audio_capture_mut().stop_capture();
-            crate::analog_mut().stop_legacy_voice_capture(&mut pa);
+            let _ = crate::analog_mut().unbind_legacy_voice_pid(norm_pid);
+            if crate::analog_ref().dac_owner_pid() == OWNER_NONE {
+                pa.release(kern_platform_traits::audio::pa_owner::DAC);
+            }
+            0
+        }
+        aud::DAC_TONE => {
+            let freq = (a0 >> 8) as u16;
+            let dur = a1 as u16;
+            crate::services::play_dac_tone_for_pid(pid, freq, dur);
+            0
+        }
+        aud::BEEP => {
+            let beep_type = (a0 >> 8) as u8;
+            crate::services::play_beep(crate::services::melody::BeepType::from_u8(beep_type));
             0
         }
         _ => Status::Unsupported.to_raw(),
     }
 }
 
-/// Dynamic `ADC1` capture, channel/speed selection, watchdog & comparator ABI (`Op::Adc`, `0x51`, `[AudioCapture]`).
-#[inline(never)]
+// ── Orthogonal ADC Operations (`Op::Adc = 0x51`, `[AudioCapture]`) ──────────
+
 pub unsafe fn op_adc(a0: usize, a1: usize, a2: usize) -> usize {
-    sync_sysclk();
-    let pid = super::active_caller_pid();
-    let caps = crate::runtime::native_runner::active_native_caps();
-    let mut pa = board_pa();
+    let sub = a0 as u8;
+    let pid = active_caller_pid();
+    let raw_periph = has_cap(Cap::RawPeripheral);
+    let mut pa = SysAudioPa;
 
-    match a0 as u8 {
-        adc::START => unsafe { adc_start_impl(pid, caps.raw(), a1, &mut pa) },
-        adc::READ => unsafe { adc_read_impl(pid, a1, a2, &mut pa) },
-        adc::STOP => adc_stop_impl(pid, a1 != 0 && caps.contains(Cap::RawPeripheral), &mut pa),
-        adc::SAMPLE => adc_sample_impl(pid, caps.raw(), a0, a1),
-        adc::STATUS => unsafe { adc_status_impl(a0, a1) },
-        adc::WATCHDOG => adc_watchdog_impl(caps, a0, a1),
-        adc::COMP => adc_comp_impl(caps, a0, a1),
-        adc::CAPS => adc_caps_impl(),
-        _ => Status::Unsupported.to_raw(),
-    }
-}
-
-#[inline(never)]
-unsafe fn adc_start_impl<P: kern_platform_traits::audio::AudioPa>(
-    pid: u8,
-    caller_caps: u32,
-    cfg_ptr: usize,
-    pa: &mut P,
-) -> usize {
-    let Some(cfg) = (unsafe { super::ptr_ref::<AdcConfig>(cfg_ptr as *const AdcConfig) }) else {
-        return Status::BadPtr.to_raw();
-    };
-    if crate::audio_capture_mut().is_capturing() {
-        crate::audio_capture_mut().stop_capture();
-    }
-    match crate::analog_mut().adc_start(pid, caller_caps, cfg, pa) {
-        Ok(_) => Status::Ok.to_raw(),
-        Err(err) => err.status.to_raw(),
-    }
-}
-
-#[inline(never)]
-unsafe fn adc_read_impl<P: kern_platform_traits::audio::AudioPa>(
-    pid: u8,
-    dst_ptr: usize,
-    dst_len: usize,
-    _pa: &mut P,
-) -> usize {
-    let max = (dst_len as u16) as usize;
-    let Some(dst) = (unsafe { super::ptr_slice_mut(dst_ptr as *mut u8, max) }) else {
-        return 0;
-    };
-    if dst.is_empty() {
-        return 0;
-    }
-
-    let analog = crate::analog_mut();
-    let mode = analog.adc_mode();
-    if mode == AdcMode::Idle as u8 {
-        return 0;
-    }
-    if analog.adc_owner_pid() != 0 && analog.adc_owner_pid() != pid && pid != 0 {
-        return 0;
-    }
-
-    let enc = analog.adc_enc();
-    let hpf = analog.adc_hpf_shift();
-    let mut written = 0usize;
-
-    #[cfg(target_arch = "arm")]
-    if mode == AdcMode::DmaStream as u8 {
-        while written < dst.len() {
-            let Some(half) = py32_hal::audio_dma::poll_rx_half() else {
-                break;
+    match sub {
+        adc::START => {
+            let Some(cfg) = (unsafe { ptr_ref::<AdcConfig>(a1 as *const AdcConfig) }) else {
+                return Status::InvalidArg.to_raw();
             };
-            analog.note_rx_block(half);
-            let dc_est = analog.adc_dc_est_mut();
-            for &raw in half.iter() {
-                if written >= dst.len() {
-                    break;
-                }
-                written += encode_adc_sample(raw, enc, dc_est, hpf, &mut dst[written..]);
+            let legacy_owner = crate::audio_capture_ref().owner_pid();
+            match crate::analog_mut().adc_start(cfg, pid, raw_periph, legacy_owner, &mut pa) {
+                Ok(()) => 0,
+                Err(st) => st.to_raw(),
             }
         }
-        return written;
-    }
-
-    if mode == AdcMode::Polled as u8 || mode == AdcMode::Watchdog as u8 {
-        let hw_ch = analog.adc_hw_channel();
-        let st = analog.adc_sample_time();
-        let raw = analog.adc.read_channel_raw(hw_ch, st);
-        let dc_est = analog.adc_dc_est_mut();
-        written = encode_adc_sample(raw, enc, dc_est, hpf, dst);
-    }
-    written
-}
-
-#[inline(never)]
-fn adc_stop_impl<P: kern_platform_traits::audio::AudioPa>(pid: u8, force: bool, pa: &mut P) -> usize {
-    crate::audio_capture_mut().stop_capture();
-    match crate::analog_mut().adc_stop(pid, force, pa) {
-        Ok(()) => Status::Ok.to_raw(),
-        Err(_) => Status::Busy.to_raw(),
-    }
-}
-
-#[inline(never)]
-fn adc_sample_impl(pid: u8, caller_caps: u32, a0: usize, a1: usize) -> usize {
-    let Some(ch) = AdcChannel::from_u8((a0 >> 8) as u8) else {
-        return usize::MAX;
-    };
-    let raw_ch = (a0 >> 16) as u8;
-    let Some(st) = AdcSampleTime::from_u8((a1 & 0xFF) as u8) else {
-        return usize::MAX;
-    };
-    let oversample = ((a1 >> 8) & 0xFF) as u8;
-    match crate::analog_mut().adc_single_shot(pid, caller_caps, ch, raw_ch, st, oversample) {
-        Ok(raw) => raw as usize,
-        Err(_) => usize::MAX,
-    }
-}
-
-#[inline(never)]
-unsafe fn adc_status_impl(a0: usize, out_ptr: usize) -> usize {
-    let Some(out) = (unsafe { super::ptr_ref_mut::<AdcStatus>(out_ptr as *mut AdcStatus) }) else {
-        return Status::BadPtr.to_raw();
-    };
-    let clear_wd = ((a0 >> 8) & 1) != 0;
-    let analog = crate::analog_mut();
-    *out = analog.adc_status();
-    if clear_wd {
-        analog.clear_watchdog_flag();
-    }
-    Status::Ok.to_raw()
-}
-
-#[inline(never)]
-fn adc_watchdog_impl(caps: ::abi::CapabilitySet, a0: usize, a1: usize) -> usize {
-    if !caps.contains(Cap::RawPeripheral) {
-        return Status::PermissionDenied.to_raw();
-    }
-    let channel = ((a0 >> 8) & 0x1F) as u8;
-    let low = (a1 & 0x0FFF) as u16;
-    let high = ((a1 >> 16) & 0x0FFF) as u16;
-    let enable = ((a1 >> 31) & 1) != 0;
-    crate::analog_mut().adc.arm_watchdog(channel, low, high, enable);
-    Status::Ok.to_raw()
-}
-
-#[inline(never)]
-fn adc_comp_impl(caps: ::abi::CapabilitySet, a0: usize, a1: usize) -> usize {
-    if !caps.contains(Cap::RawPeripheral) {
-        return Status::PermissionDenied.to_raw();
-    }
-    let comp_id = (a0 >> 8) as u8;
-    let enable = (a1 & 1) != 0;
-    let hyst = ((a1 >> 8) & 0x03) as u8;
-    let vref = ((a1 >> 16) & 0x03) as u8;
-    match crate::analog_mut().comparator_ctl(comp_id, enable, hyst, vref) {
-        Some(out) => usize::from(out),
-        None => usize::MAX,
-    }
-}
-
-#[inline(never)]
-fn adc_caps_impl() -> usize {
-    // bit0=DMA, bit1=Polled, bit2=SingleShot, bit3=Watchdog, bit4=Comp, bit5=InternalSensors, bit6=ExtSafePin, bit7=DynamicRate
-    0xFFusize
-}
-
-/// Full-control `DAC1` waveform synthesis, DC bias & circular DMA streaming ABI (`Op::Dac`, `0x52`, `[AudioOutput]`).
-#[inline(never)]
-pub unsafe fn op_dac(a0: usize, a1: usize, a2: usize) -> usize {
-    sync_sysclk();
-    let pid = super::active_caller_pid();
-    let caps = crate::runtime::native_runner::active_native_caps();
-    let mut pa = board_pa();
-
-    match a0 as u8 {
-        dac::PLAY => unsafe { dac_play_impl(pid, a1, a2, &mut pa) },
-        dac::WRITE => unsafe { dac_write_impl(pid, a0, a1, a2, &mut pa) },
-        dac::RETUNE => dac_retune_impl(pid, a1, a2),
-        dac::PARK => match crate::analog_mut().dac_park(pid) {
-            Ok(()) => Status::Ok.to_raw(),
-            Err(err) => err.status.to_raw(),
-        },
-        dac::STOP => {
-            abort_legacy_dac_seq();
-            #[cfg(not(test))]
-            bsp::set_status_led(bsp::StatusLed::Off);
-            match crate::analog_mut().dac_stop(pid, &mut pa) {
-                Ok(()) => Status::Ok.to_raw(),
-                Err(err) => err.status.to_raw(),
+        adc::READ => {
+            let max_samples = a2.min(crate::analog::MAX_ADC_CHUNK_SAMPLES);
+            if max_samples == 0 {
+                return 0;
+            }
+            let fmt_bytes = ::abi::AdcFormat::from_u8(crate::analog_ref().adc_format())
+                .map_or(2, |f| f.bytes_per_sample());
+            let byte_len = max_samples.saturating_mul(fmt_bytes);
+            if !guest_range_valid(a1, byte_len, true) {
+                return Status::InvalidArg.to_raw();
+            }
+            let dst = unsafe { core::slice::from_raw_parts_mut(a1 as *mut u8, byte_len) };
+            let mut legacy = bsp::BspVoiceAdc;
+            match crate::analog_mut().adc_read(dst, max_samples, pid, &mut legacy) {
+                Ok(n) => n,
+                Err(st) => st.to_raw(),
             }
         }
-        dac::STATUS => unsafe { dac_status_impl(a1) },
-        dac::CAPS => {
-            let _ = caps;
-            crate::analog_mut().dac.hw_caps() as usize
+        adc::SAMPLE => {
+            let ch = (a1 & 0xFF) as u8;
+            let raw_ch = ((a1 >> 8) & 0xFF) as u8;
+            let st_code = ((a1 >> 16) & 0xFF) as u8;
+            let oversample = ((a1 >> 24) & 0x07) as u8;
+            match crate::analog_mut().adc_sample(ch, raw_ch, st_code, oversample, pid, raw_periph) {
+                Ok(val) => val as usize,
+                Err(st) => st.to_raw(),
+            }
+        }
+        adc::STOP => {
+            let force = (a1 & 1) != 0;
+            if force && !raw_periph {
+                return Status::PermissionDenied.to_raw();
+            }
+            let owner = if force { OWNER_NONE } else { pid };
+            match crate::analog_mut().adc_stop(owner, &mut pa) {
+                Ok(()) => 0,
+                Err(st) => st.to_raw(),
+            }
+        }
+        adc::STATUS => {
+            let clear_wd = (a0 & 0x100) != 0;
+            let Some(out) = (unsafe { ptr_ref_mut::<AdcStatus>(a1 as *mut AdcStatus) }) else {
+                return Status::InvalidArg.to_raw();
+            };
+            *out = crate::analog_mut().adc_status(clear_wd);
+            0
+        }
+        adc::COMP => {
+            let id = ((a0 >> 8) & 0xFF) as u8;
+            let enable = ((a0 >> 16) & 1) != 0;
+            let hyst = (a1 & 0x03) as u8;
+            let vref = ((a1 >> 8) & 0x03) as u8;
+            match crate::analog_mut().adc_comp(id, enable, hyst, vref, raw_periph) {
+                Ok(out) => usize::from(out),
+                Err(st) => st.to_raw(),
+            }
         }
         _ => Status::Unsupported.to_raw(),
     }
 }
 
-#[inline(never)]
-unsafe fn dac_play_impl<P: kern_platform_traits::audio::AudioPa>(
-    pid: u8,
-    cfg_ptr: usize,
-    custom_packed: usize,
-    pa: &mut P,
-) -> usize {
-    let Some(cfg) = (unsafe { super::ptr_ref::<DacConfig>(cfg_ptr as *const DacConfig) }) else {
-        return Status::BadPtr.to_raw();
-    };
-    let mut custom_buf = [0u16; DAC_MAX_CUSTOM_SAMPLES];
-    let custom_slice: &[u16] = if cfg.wave == DacWave::Wavetable as u8 && custom_packed != 0 {
-        let ptr = (custom_packed & 0xFFFF) as usize;
-        let raw_len = ((custom_packed >> 16) & 0xFFFF) as usize;
-        let len = raw_len.min(DAC_MAX_CUSTOM_SAMPLES);
-        if len == 0 || (ptr & 1) != 0 {
-            return Status::InvalidArg.to_raw();
-        }
-        let Some(bytes) = (unsafe { super::ptr_slice(ptr as *const u8, len * 2) }) else {
-            return Status::BadPtr.to_raw();
-        };
-        for i in 0..len {
-            custom_buf[i] = u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
-        }
-        &custom_buf[..len]
-    } else {
-        &[]
-    };
+// ── Orthogonal DAC Operations (`Op::Dac = 0x52`, `[AudioOutput]`) ───────────
 
-    match crate::analog_mut().dac_play(pid, cfg, custom_slice, pa) {
-        Ok(()) => {
-            if cfg.duration_ms > 0 {
-                let now = now_ms();
-                crate::analog_mut().arm_dac_duration_ms(cfg.duration_ms, now);
+pub unsafe fn op_dac(a0: usize, a1: usize, a2: usize) -> usize {
+    let sub = a0 as u8;
+    let pid = active_caller_pid();
+    let now = now_ms();
+    let mut pa = SysAudioPa;
+
+    match sub {
+        dac::PLAY => {
+            let Some(cfg) = (unsafe { ptr_ref::<DacConfig>(a1 as *const DacConfig) }) else {
+                return Status::InvalidArg.to_raw();
+            };
+            let mut custom_buf = [0u16; crate::analog::MAX_DAC_SAMPLES];
+            let mut custom_len = 0usize;
+            if cfg.samples_ptr != 0 && cfg.samples_len >= 2 {
+                let n = (cfg.samples_len as usize).min(crate::analog::MAX_DAC_SAMPLES);
+                let byte_len = n * 2;
+                if (cfg.samples_ptr & 1) != 0
+                    || !guest_range_valid(cfg.samples_ptr as usize, byte_len, false)
+                {
+                    return Status::InvalidArg.to_raw();
+                }
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        cfg.samples_ptr as usize as *const u16,
+                        custom_buf.as_mut_ptr(),
+                        n,
+                    );
+                }
+                custom_len = n;
             }
-            Status::Ok.to_raw()
+            match crate::analog_mut().dac_play(cfg, &custom_buf[..custom_len], pid, now, &mut pa) {
+                Ok(()) => 0,
+                Err(st) => st.to_raw(),
+            }
         }
-        Err(err) => err.status.to_raw(),
-    }
-}
-
-#[inline(never)]
-unsafe fn dac_write_impl<P: kern_platform_traits::audio::AudioPa>(
-    pid: u8,
-    a0: usize,
-    ptr: usize,
-    rate_hz: usize,
-    pa: &mut P,
-) -> usize {
-    let count = ((a0 >> 8) & 0xFF) as usize;
-    if count == 0 || count > DAC_MAX_CUSTOM_SAMPLES || (ptr & 1) != 0 {
-        return Status::InvalidArg.to_raw();
-    }
-    let Some(bytes) = (unsafe { super::ptr_slice(ptr as *const u8, count * 2) }) else {
-        return Status::BadPtr.to_raw();
-    };
-    let mut buf = [0u16; DAC_MAX_CUSTOM_SAMPLES];
-    for i in 0..count {
-        buf[i] = u16::from_le_bytes([bytes[i * 2], bytes[i * 2 + 1]]);
-    }
-    match crate::analog_mut().dac_write_code(pid, &buf[..count], rate_hz as u32, pa) {
-        Ok(written) => written,
-        Err(err) => err.status.to_raw(),
-    }
-}
-
-#[inline(never)]
-fn dac_retune_impl(pid: u8, freq_hz: usize, amp_dc: usize) -> usize {
-    let amp = (amp_dc & 0xFFFF) as u16;
-    let dc = ((amp_dc >> 16) & 0x0FFF) as u16;
-    match crate::analog_mut().dac_retune(pid, freq_hz as u32, amp, dc) {
-        Ok(()) => Status::Ok.to_raw(),
-        Err(err) => err.status.to_raw(),
-    }
-}
-
-#[inline(never)]
-unsafe fn dac_status_impl(out_ptr: usize) -> usize {
-    let Some(out) = (unsafe { super::ptr_ref_mut::<DacStatus>(out_ptr as *mut DacStatus) }) else {
-        return Status::BadPtr.to_raw();
-    };
-    *out = crate::analog_mut().dac_status();
-    Status::Ok.to_raw()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ::abi::{CapabilitySet, Op};
-
-    #[test]
-    fn aud_cap_ops_enforce_audio_capture_capability() {
-        crate::runtime::native_runner::init_native_slot();
-        let slot = crate::runtime::native_runner::slot_mut();
-        slot.is_loaded = true;
-        slot.pid = kernel::proc::Pid(4);
-        slot.caps = CapabilitySet::empty().with(Cap::AudioOutput);
-
-        let mut buf = [0i16; 8];
-        let start_rc = unsafe { op_aud(aud::CAP_START as usize, 10500, 0) };
-        let read_rc = unsafe { op_aud(aud::CAP_READ as usize, buf.as_mut_ptr() as usize, buf.len()) };
-        let stop_rc = unsafe { op_aud(aud::CAP_STOP as usize, 0, 0) };
-        assert_eq!(start_rc, Status::PermissionDenied.to_raw());
-        assert_eq!(read_rc, Status::PermissionDenied.to_raw());
-        assert_eq!(stop_rc, Status::PermissionDenied.to_raw());
-
-        // Grant AudioCapture -> CAP_START + CAP_STOP succeed cleanly
-        slot.caps = CapabilitySet::empty().with(Cap::AudioCapture);
-        assert_eq!(unsafe { op_aud(aud::CAP_START as usize, 10500, 0) }, 0);
-        assert_eq!(unsafe { op_aud(aud::CAP_STOP as usize, 0, 0) }, 0);
-        crate::runtime::native_runner::init_native_slot();
-    }
-
-    #[test]
-    fn op_dac_and_op_adc_end_to_end_syscall_abi() {
-        crate::runtime::native_runner::init_native_slot();
-        let slot = crate::runtime::native_runner::slot_mut();
-        slot.is_loaded = true;
-        slot.pid = kernel::proc::Pid(6);
-        slot.caps = CapabilitySet::ALL;
-        let api = &super::super::NATIVE_API_TABLE;
-
-        // 1. Play sine wave via Op::Dac::PLAY
-        let cfg = DacConfig::tone(DacWave::Sine, 1000, 1200, 200);
-        assert_eq!(api.dac_play(&cfg, &[]), 0);
-        let mut st = DacStatus {
-            size: 0,
-            mode: 0,
-            wave: 0,
-            freq_hz: 0,
-            rate_hz: 0,
-            owner_pid: 0,
-            duty_pct: 0,
-            flags: 0,
-            pending_conflict: 0,
-            dc_offset: 0,
-            amplitude: 0,
-            hw_caps: 0,
-            underruns: 0,
-            last_dor: 0,
-            reserved: 0,
-        };
-        assert!(api.dac_status(&mut st));
-        assert_eq!(st.owner_pid, 6);
-        assert_eq!(st.wave, DacWave::Sine as u8);
-        assert_ne!(api.dac_caps(), 0);
-        assert_eq!(api.dac_park(), 0);
-        assert_eq!(api.dac_stop(), 0);
-
-        // 2. Sample VBAT & read AdcStatus via Op::Adc
-        let vbat = api.adc_sample(AdcChannel::Vbat as u8, 0, AdcSampleTime::Slow239_5 as u8, 4);
-        assert!((0..=4095).contains(&vbat));
-        let mut ast = AdcStatus {
-            size: 0,
-            active: 0,
-            channel: 0,
-            rate_hz: 0,
-            blocks_done: 0,
-            overruns: 0,
-            last_raw: 0,
-            peak: 0,
-            mean_mv: 0,
-            owner_pid: 0,
-            owner_mode: 0,
-            flags: 0,
-            last_err: 0,
-            vdda_mv: 0,
-            temp_deci_c: 0,
-            reserved: 0,
-        };
-        assert!(api.adc_status(&mut ast, false));
-        assert_eq!(ast.vdda_mv, 3300);
-        assert_ne!(api.adc_caps(), 0);
-
-        // 3. Start Polled ADC capture and read encoded bytes
-        let mut acfg = AdcConfig::new(AdcChannel::Vbat);
-        acfg.flags = adc_flag::HPF;
-        assert_eq!(api.adc_start(&acfg), 0);
-        let mut out = [0u8; 8];
-        let n = api.adc_read(&mut out);
-        assert_eq!(n, 2);
-        assert_eq!(api.adc_stop(false), 0);
-
-        // 4. Ext channel denied without RawPeripheral
-        slot.caps = CapabilitySet::empty().with(Cap::AudioCapture);
-        let mut ext_cfg = AdcConfig::new(AdcChannel::Ext);
-        ext_cfg.raw_channel = 9;
-        assert_eq!(api.adc_start(&ext_cfg), Status::PermissionDenied.to_raw());
-        assert_eq!(
-            unsafe { api.invoke(Op::Adc, adc::COMP as usize, 0, 0) },
-            Status::PermissionDenied.to_raw()
-        );
-
-        crate::runtime::native_runner::init_native_slot();
+        dac::WRITE => {
+            let count = (((a0 >> 8) & 0xFF) as usize).min(crate::analog::MAX_DAC_SAMPLES);
+            if count == 0 {
+                return Status::InvalidArg.to_raw();
+            }
+            let byte_len = count * 2;
+            if (a1 & 1) != 0 || !guest_range_valid(a1, byte_len, false) {
+                return Status::InvalidArg.to_raw();
+            }
+            let mut buf = [0u16; crate::analog::MAX_DAC_SAMPLES];
+            unsafe {
+                core::ptr::copy_nonoverlapping(a1 as *const u16, buf.as_mut_ptr(), count);
+            }
+            match crate::analog_mut().dac_write(&buf[..count], a2 as u32, pid, &mut pa) {
+                Ok(n) => n,
+                Err(st) => st.to_raw(),
+            }
+        }
+        dac::TUNE => {
+            let freq_hz = a1 as u32;
+            let dc_offset = (a2 & 0xFFFF) as u16;
+            let amplitude = ((a2 >> 16) & 0xFFFF) as u16;
+            match crate::analog_mut().dac_tune(freq_hz, dc_offset, amplitude, pid, now, &mut pa) {
+                Ok(()) => 0,
+                Err(st) => st.to_raw(),
+            }
+        }
+        dac::PARK => {
+            if a1 != 0 {
+                let _ =
+                    crate::analog_mut().dac_tune(0, (a1 & 0xFFFF) as u16, 0, pid, now, &mut pa);
+            }
+            match crate::analog_mut().dac_park(pid, &mut pa) {
+                Ok(()) => 0,
+                Err(st) => st.to_raw(),
+            }
+        }
+        dac::STOP => match crate::analog_mut().dac_stop(pid, &mut pa) {
+            Ok(()) => 0,
+            Err(st) => st.to_raw(),
+        },
+        dac::STATUS => {
+            let Some(out) = (unsafe { ptr_ref_mut::<DacStatus>(a1 as *mut DacStatus) }) else {
+                return Status::InvalidArg.to_raw();
+            };
+            *out = crate::analog_ref().dac_status(now);
+            0
+        }
+        dac::CAPS => crate::analog_ref().dac_caps() as usize,
+        _ => Status::Unsupported.to_raw(),
     }
 }

@@ -295,9 +295,13 @@ impl Orchestrator {
     fn quench_app_radio(app_id: usize) {
         crate::services::abort_dac_tone();
         if let Some(pcb) = proc_table().find_by_app(app_id) {
-            crate::services::release_analog_for_pid(pcb.pid.0);
-            if crate::analog_mut().dac_mode().is_idle() && !crate::analog_mut().adc_is_active() {
-                crate::audio_capture_mut().stop_capture();
+            let pid = pcb.pid.0;
+            crate::services::release_analog_for_pid(pid);
+            if crate::audio_capture_ref().owner_pid() == pid
+                || (crate::audio_capture_ref().owner_pid() == ::abi::OWNER_KERNEL_TONE
+                    && crate::analog_ref().adc_owner_pid() == ::abi::OWNER_NONE)
+            {
+                crate::audio_capture_mut().stop_capture_forced();
             }
         }
         // The BK4829 bit-banged bus has no host twin; lifecycle tests exercise the rest.

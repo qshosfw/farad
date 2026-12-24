@@ -805,7 +805,7 @@ static inline void krx_play_tone(const KrxApiTable* api, u16 freq_hz, u16 durati
     krx_call(api, OP_AUD, SUB_AUD_TONE | ((u32)freq_hz << 8), (u32)duration_ms, 0u);
 }
 
-/* Square-wave tone on the DAC1 baseband path (independent of the RF transceiver). */
+/* Triangle-wave tone on the DAC1 baseband path (independent of the RF transceiver). */
 static inline void krx_play_dac_tone(const KrxApiTable* api, u16 freq_hz, u16 duration_ms) {
     krx_call(api, OP_AUD, SUB_AUD_DAC_TONE | ((u32)freq_hz << 8), (u32)duration_ms, 0u);
 }
@@ -814,267 +814,223 @@ static inline void krx_play_beep(const KrxApiTable* api, u8 beep_id) {
     krx_call(api, OP_AUD, SUB_AUD_BEEP | ((u32)beep_id << 8), 0u, 0u);
 }
 
-/* ── Dynamic DAC Waveform Synthesis & Circular DMA Streaming (OP_DAC 0x52) ─── */
+static inline u32 krx_proc_lease(const KrxApiTable* api, u8 op, u8 kind, u32 timeout_ms) {
+    u32 a0 = (u32)SUB_PROC_CTL_LEASE | ((u32)op << 8) | ((u32)kind << 16);
+    return krx_call(api, OP_PROC_CTL, a0, timeout_ms, 0u);
+}
 
-#define KRX_DAC_WAVE_DC          0u
-#define KRX_DAC_WAVE_TRIANGLE    1u
-#define KRX_DAC_WAVE_NOISE       2u
-#define KRX_DAC_WAVE_SINE        3u
-#define KRX_DAC_WAVE_SQUARE      4u
-#define KRX_DAC_WAVE_SAWTOOTH    5u
+/* ── Orthogonal DAC1 Waveform Synthesis & PCM Streaming (OP_DAC 0x52) ──────── */
+
+#define KRX_OWNER_NONE           0u
+#define KRX_OWNER_KERNEL_TONE    0xFFu
+
+#define KRX_DAC_WAVE_SILENCE     0u
+#define KRX_DAC_WAVE_SINE        1u
+#define KRX_DAC_WAVE_TRIANGLE    2u
+#define KRX_DAC_WAVE_SQUARE      3u
+#define KRX_DAC_WAVE_SAW         4u
+#define KRX_DAC_WAVE_NOISE       5u
 #define KRX_DAC_WAVE_DUAL_TONE   6u
-#define KRX_DAC_WAVE_WAVETABLE   7u
-#define KRX_DAC_WAVE_PCM_STREAM  8u
+#define KRX_DAC_WAVE_CUSTOM      7u
+#define KRX_DAC_WAVE_PCM         8u
 
-#define KRX_DAC_MODE_IDLE        0u
-#define KRX_DAC_MODE_TONE        1u
-#define KRX_DAC_MODE_BIAS        2u
-#define KRX_DAC_MODE_WAVE_DMA    3u
-#define KRX_DAC_MODE_TX_DMA      4u
-#define KRX_DAC_MODE_SYNTH       5u
+#define KRX_DAC_FLAG_REPEAT      (1u << 0)
 
-#define KRX_DAC_FLAG_BUFFERED    (1u << 0)
-#define KRX_DAC_FLAG_USE_PA      (1u << 1)
-#define KRX_DAC_FLAG_LOOP        (1u << 2)
-#define KRX_DAC_FLAG_DMA         (1u << 3)
-#define KRX_DAC_FLAG_PREEMPT     (1u << 4)
-#define KRX_DAC_FLAG_HW_NATIVE   (1u << 5)
+#define KRX_DAC_STATUS_ACTIVE     (1u << 0)
+#define KRX_DAC_STATUS_DMA        (1u << 1)
+#define KRX_DAC_STATUS_BUFFERED   (1u << 2)
+#define KRX_DAC_STATUS_TIMED      (1u << 3)
+#define KRX_DAC_STATUS_PA_CLAIMED (1u << 4)
 
-#define KRX_DAC_STATUS_BUFFERED   (1u << 0)
-#define KRX_DAC_STATUS_PA_CLAIMED (1u << 1)
-#define KRX_DAC_STATUS_DMA_ACTIVE (1u << 2)
-#define KRX_DAC_STATUS_HW_NATIVE  (1u << 3)
-#define KRX_DAC_STATUS_TIMED      (1u << 4)
+#define KRX_DAC_CAP_DC            (1u << 0)
+#define KRX_DAC_CAP_HW_TRIANGLE   (1u << 1)
+#define KRX_DAC_CAP_HW_NOISE      (1u << 2)
+#define KRX_DAC_CAP_DMA_WAVE      (1u << 3)
+#define KRX_DAC_CAP_DMA_PCM       (1u << 4)
+#define KRX_DAC_CAP_BUFFERED      (1u << 5)
+#define KRX_DAC_CAP_TIMED         (1u << 6)
 
 typedef struct {
     u16 size;
-    u16 duration_ms;
+    u16 flags;
     u8  wave;
-    u8  duty_pct;
-    u8  flags;
-    u8  channel;
+    u8  buffered;
+    u16 amplitude;
     u32 freq_hz;
     u32 freq2_hz;
-    u16 amplitude;
     u16 dc_offset;
+    u16 duration_ms;
     u32 samples_ptr;
     u16 samples_len;
-    u16 repeat;
-    u32 reserved;
+    u16 reserved;
+    u32 _pad;
 } KrxDacConfig;
 
 typedef struct {
     u16 size;
-    u8  mode;
+    u16 flags;
     u8  wave;
-    u32 freq_hz;
-    u32 rate_hz;
     u8  owner_pid;
-    u8  duty_pct;
-    u8  flags;
-    u8  pending_conflict;
-    u16 dc_offset;
-    u16 amplitude;
-    u32 hw_caps;
-    u16 underruns;
-    u16 last_dor;
-    u32 reserved;
+    u16 current_code;
+    u32 freq_hz;
+    u16 remaining_ms;
+    u16 hw_caps;
 } KrxDacStatus;
 
 _Static_assert(sizeof(KrxDacConfig) == 32, "KrxDacConfig must be 32 bytes");
-_Static_assert(sizeof(KrxDacStatus) == 32, "KrxDacStatus must be 32 bytes");
+_Static_assert(sizeof(KrxDacStatus) == 16, "KrxDacStatus must be 16 bytes");
 
 static inline void krx_dac_config_init(KrxDacConfig* cfg, u8 wave, u32 freq_hz, u16 amplitude) {
     cfg->size = (u16)sizeof(KrxDacConfig);
-    cfg->duration_ms = 0u;
+    cfg->flags = 0u;
     cfg->wave = wave;
-    cfg->duty_pct = 50u;
-    cfg->flags = KRX_DAC_FLAG_BUFFERED;
-    cfg->channel = 0u;
+    cfg->buffered = 1u;
+    cfg->amplitude = amplitude;
     cfg->freq_hz = freq_hz;
     cfg->freq2_hz = 0u;
-    cfg->amplitude = amplitude;
     cfg->dc_offset = 2048u;
+    cfg->duration_ms = 0u;
     cfg->samples_ptr = 0u;
     cfg->samples_len = 0u;
-    cfg->repeat = 0u;
     cfg->reserved = 0u;
+    cfg->_pad = 0u;
 }
 
-static inline u8 krx_dac_play(const KrxApiTable* api, const KrxDacConfig* cfg) {
-    return (u8)krx_call(api, OP_DAC, SUB_DAC_PLAY, 0u, (u32)cfg);
-}
-
-static inline u8 krx_dac_play_wavetable(
-    const KrxApiTable* api, KrxDacConfig* cfg, const u16* samples, u16 count
-) {
-    u16 n = count > 64u ? 64u : count;
-    cfg->samples_ptr = (u32)samples;
-    cfg->samples_len = n;
-    cfg->wave = KRX_DAC_WAVE_WAVETABLE;
-    cfg->size = (u16)sizeof(KrxDacConfig);
-    return (u8)krx_call(api, OP_DAC, SUB_DAC_PLAY, 0u, (u32)cfg);
+static inline u32 krx_dac_play(const KrxApiTable* api, const KrxDacConfig* cfg) {
+    return krx_call(api, OP_DAC, SUB_DAC_PLAY, (u32)cfg, 0u);
 }
 
 static inline u32 krx_dac_write(const KrxApiTable* api, const u16* samples, u8 count, u32 rate_hz) {
-    return krx_call(api, OP_DAC, SUB_DAC_WRITE | ((u32)count << 8), (u32)samples, rate_hz);
+    u8 n = count > 128u ? 128u : count;
+    return krx_call(api, OP_DAC, SUB_DAC_WRITE | ((u32)n << 8), (u32)samples, rate_hz);
 }
 
-static inline u8 krx_dac_retune(const KrxApiTable* api, u32 freq_hz, u16 amplitude, u16 dc_offset) {
-    u32 amp_dc = (u32)amplitude | ((u32)(dc_offset & 0x0FFFu) << 16);
-    return (u8)krx_call(api, OP_DAC, SUB_DAC_RETUNE, freq_hz, amp_dc);
+static inline u32 krx_dac_tune(const KrxApiTable* api, u32 freq_hz, u16 dc_offset, u16 amplitude) {
+    return krx_call(api, OP_DAC, SUB_DAC_TUNE, freq_hz, (u32)dc_offset | ((u32)amplitude << 16));
 }
 
-static inline u8 krx_dac_park(const KrxApiTable* api) {
-    return (u8)krx_call(api, OP_DAC, SUB_DAC_PARK, 0u, 0u);
+static inline u32 krx_dac_park(const KrxApiTable* api) {
+    return krx_call(api, OP_DAC, SUB_DAC_PARK, 0u, 0u);
 }
 
-static inline u8 krx_dac_stop(const KrxApiTable* api) {
-    return (u8)krx_call(api, OP_DAC, SUB_DAC_STOP, 0u, 0u);
+static inline u32 krx_dac_stop(const KrxApiTable* api) {
+    return krx_call(api, OP_DAC, SUB_DAC_STOP, 0u, 0u);
 }
 
-static inline u8 krx_dac_status(const KrxApiTable* api, KrxDacStatus* out) {
+static inline u32 krx_dac_status(const KrxApiTable* api, KrxDacStatus* out) {
     out->size = (u16)sizeof(KrxDacStatus);
-    return (u8)krx_call(api, OP_DAC, SUB_DAC_STATUS, (u32)out, 0u);
+    return krx_call(api, OP_DAC, SUB_DAC_STATUS, (u32)out, 0u);
 }
 
 static inline u32 krx_dac_caps(const KrxApiTable* api) {
     return krx_call(api, OP_DAC, SUB_DAC_CAPS, 0u, 0u);
 }
 
-/* ── Dynamic ADC Capture, Channel/Speed Selection, Watchdog & Comp (OP_ADC) ── */
+/* ── Orthogonal ADC1 Capture, Sampling, Watchdog & Comparator (OP_ADC 0x51) ── */
 
 #define KRX_ADC_CH_VOICE      0u
-#define KRX_ADC_CH_VBAT       1u
-#define KRX_ADC_CH_TEMP       2u
-#define KRX_ADC_CH_VREFINT    3u
-#define KRX_ADC_CH_EXT        4u
+#define KRX_ADC_CH_EXT        1u
+#define KRX_ADC_CH_VREFINT    2u
+#define KRX_ADC_CH_TEMP       3u
+#define KRX_ADC_CH_VBAT       4u
+#define KRX_ADC_CH_RAW        5u
 
-#define KRX_ADC_ST_AUTO          0u
-#define KRX_ADC_ST_FAST_1_5      1u
-#define KRX_ADC_ST_FAST_7_5      2u
-#define KRX_ADC_ST_BALANCED_13_5 3u
-#define KRX_ADC_ST_MEDIUM_28_5   4u
-#define KRX_ADC_ST_MEDIUM_55_5   5u
-#define KRX_ADC_ST_SLOW_239_5    6u
+#define KRX_ADC_FMT_PCM16     0u
+#define KRX_ADC_FMT_RAW12     1u
+#define KRX_ADC_FMT_U8        2u
 
-#define KRX_ADC_ENC_PCM16     0u
-#define KRX_ADC_ENC_RAW12     1u
-#define KRX_ADC_ENC_PCM8      2u
+#define KRX_ADC_ST_1_5        0u
+#define KRX_ADC_ST_7_5        1u
+#define KRX_ADC_ST_13_5       2u
+#define KRX_ADC_ST_28_5       3u
+#define KRX_ADC_ST_41_5       4u
+#define KRX_ADC_ST_239_5      5u
 
-#define KRX_ADC_MODE_IDLE        0u
-#define KRX_ADC_MODE_POLLED      1u
-#define KRX_ADC_MODE_DMA_STREAM  2u
-#define KRX_ADC_MODE_SINGLE_SHOT 3u
-#define KRX_ADC_MODE_WATCHDOG    4u
+#define KRX_ADC_FLAG_DMA      (1u << 0)
+#define KRX_ADC_FLAG_HPF      (1u << 1)
+#define KRX_ADC_FLAG_WATCHDOG (1u << 2)
 
-#define KRX_ADC_FLAG_DMA         (1u << 0)
-#define KRX_ADC_FLAG_BIAS_INJECT (1u << 1)
-#define KRX_ADC_FLAG_HPF         (1u << 2)
-#define KRX_ADC_FLAG_WATCHDOG    (1u << 3)
-#define KRX_ADC_FLAG_CLEAR_WD    (1u << 4)
-#define KRX_ADC_FLAG_FREE_RUN    (1u << 5)
-
-#define KRX_ADC_STATUS_DMA_ACTIVE   (1u << 0)
-#define KRX_ADC_STATUS_BIAS_ACTIVE  (1u << 1)
-#define KRX_ADC_STATUS_WD_ARMED     (1u << 2)
-#define KRX_ADC_STATUS_WD_TRIGGERED (1u << 3)
-#define KRX_ADC_STATUS_HPF_ACTIVE   (1u << 4)
+#define KRX_ADC_STATUS_ACTIVE   (1u << 0)
+#define KRX_ADC_STATUS_DMA      (1u << 1)
+#define KRX_ADC_STATUS_WD_ARMED (1u << 2)
+#define KRX_ADC_STATUS_WD_TRIP  (1u << 3)
+#define KRX_ADC_STATUS_DONE     (1u << 4)
+#define KRX_ADC_STATUS_HPF      (1u << 5)
 
 typedef struct {
     u16 size;
     u16 flags;
-    u32 rate_hz;
     u8  channel;
+    u8  raw_ch;
+    u8  format;
     u8  sample_time;
-    u8  encoding;
-    u8  oversample;
-    u8  raw_channel;
+    u32 rate_hz;
+    u32 max_samples;
+    u16 wd_low;
+    u16 wd_high;
     u8  hpf_shift;
-    u16 thr_low;
-    u16 thr_high;
-    u16 target_blocks;
-    u8  reserved[12];
+    u8  oversample_log2;
+    u8  reserved[10];
 } KrxAdcConfig;
 
 typedef struct {
     u16 size;
-    u8  active;
+    u16 flags;
     u8  channel;
-    u32 rate_hz;
-    u32 blocks_done;
-    u16 overruns;
-    u16 last_raw;
-    u16 peak;
-    u16 mean_mv;
     u8  owner_pid;
-    u8  owner_mode;
-    u8  flags;
-    u8  last_err;
-    u16 vdda_mv;
-    i16 temp_deci_c;
-    u32 reserved;
+    u8  hw_channel;
+    u8  format;
+    u16 actual_rate_hz;
+    u16 ready_samples;
+    u32 total_samples;
 } KrxAdcStatus;
 
 _Static_assert(sizeof(KrxAdcConfig) == 32, "KrxAdcConfig must be 32 bytes");
-_Static_assert(sizeof(KrxAdcStatus) == 32, "KrxAdcStatus must be 32 bytes");
+_Static_assert(sizeof(KrxAdcStatus) == 16, "KrxAdcStatus must be 16 bytes");
 
 static inline void krx_adc_config_init(KrxAdcConfig* cfg, u8 ch, u32 rate_hz, u8 use_dma) {
     u8 i;
     cfg->size = (u16)sizeof(KrxAdcConfig);
-    cfg->flags = KRX_ADC_FLAG_HPF | (ch == KRX_ADC_CH_VOICE ? KRX_ADC_FLAG_BIAS_INJECT : 0u) | (use_dma ? (KRX_ADC_FLAG_DMA | KRX_ADC_FLAG_FREE_RUN) : 0u);
-    cfg->rate_hz = rate_hz;
+    cfg->flags = (use_dma ? KRX_ADC_FLAG_DMA : 0u) | (ch == KRX_ADC_CH_VOICE ? KRX_ADC_FLAG_HPF : 0u);
     cfg->channel = ch;
-    cfg->sample_time = KRX_ADC_ST_AUTO;
-    cfg->encoding = KRX_ADC_ENC_PCM16;
-    cfg->oversample = 1u;
-    cfg->raw_channel = 0u;
-    cfg->hpf_shift = 6u;
-    cfg->thr_low = 0u;
-    cfg->thr_high = 4095u;
-    cfg->target_blocks = 0u;
-    for (i = 0u; i < 12u; ++i) cfg->reserved[i] = 0u;
+    cfg->raw_ch = 0u;
+    cfg->format = (ch == KRX_ADC_CH_VOICE) ? KRX_ADC_FMT_PCM16 : KRX_ADC_FMT_RAW12;
+    cfg->sample_time = (ch == KRX_ADC_CH_VOICE) ? KRX_ADC_ST_13_5 : KRX_ADC_ST_239_5;
+    cfg->rate_hz = rate_hz;
+    cfg->max_samples = 0u;
+    cfg->wd_low = 0u;
+    cfg->wd_high = 4095u;
+    cfg->hpf_shift = (ch == KRX_ADC_CH_VOICE) ? 4u : 0u;
+    cfg->oversample_log2 = 0u;
+    for (i = 0u; i < 10u; ++i) cfg->reserved[i] = 0u;
 }
 
-static inline u8 krx_adc_start(const KrxApiTable* api, const KrxAdcConfig* cfg) {
-    return (u8)krx_call(api, OP_ADC, SUB_ADC_START, (u32)cfg, 0u);
+static inline u32 krx_adc_start(const KrxApiTable* api, const KrxAdcConfig* cfg) {
+    return krx_call(api, OP_ADC, SUB_ADC_START, (u32)cfg, 0u);
 }
 
-static inline u16 krx_adc_read(const KrxApiTable* api, u8* dst, u16 max_bytes) {
-    return (u16)krx_call(api, OP_ADC, SUB_ADC_READ, (u32)dst, (u32)max_bytes);
+static inline u32 krx_adc_read(const KrxApiTable* api, u8* dst, u16 max_samples) {
+    return krx_call(api, OP_ADC, SUB_ADC_READ, (u32)dst, (u32)max_samples);
 }
 
-static inline u8 krx_adc_stop(const KrxApiTable* api, u8 force) {
-    return (u8)krx_call(api, OP_ADC, SUB_ADC_STOP, (u32)force, 0u);
+static inline u32 krx_adc_stop(const KrxApiTable* api, u8 force) {
+    return krx_call(api, OP_ADC, SUB_ADC_STOP, (u32)force, 0u);
 }
 
-static inline i32 krx_adc_sample(const KrxApiTable* api, u8 ch, u8 raw_ch, u8 sample_time, u8 oversample) {
-    u32 a0 = (u32)SUB_ADC_SAMPLE | ((u32)ch << 8) | ((u32)raw_ch << 16);
-    u32 a1 = (u32)sample_time | ((u32)oversample << 8);
-    u32 r = krx_call(api, OP_ADC, a0, a1, 0u);
-    return (r == 0xFFFFFFFFu) ? -1 : (i32)r;
+static inline u32 krx_adc_sample(const KrxApiTable* api, u8 ch, u8 raw_ch, u8 sample_time, u8 oversample_log2) {
+    u32 a1 = (u32)ch | ((u32)raw_ch << 8) | ((u32)sample_time << 16) | ((u32)(oversample_log2 & 7u) << 24);
+    return krx_call(api, OP_ADC, SUB_ADC_SAMPLE, a1, 0u);
 }
 
-static inline u8 krx_adc_status(const KrxApiTable* api, KrxAdcStatus* out, u8 clear_wd) {
+static inline u32 krx_adc_status(const KrxApiTable* api, KrxAdcStatus* out, u8 clear_wd) {
     out->size = (u16)sizeof(KrxAdcStatus);
-    return (u8)krx_call(api, OP_ADC, SUB_ADC_STATUS | ((u32)(clear_wd ? 1u : 0u) << 8), (u32)out, 0u);
+    return krx_call(api, OP_ADC, SUB_ADC_STATUS | ((u32)(clear_wd ? 1u : 0u) << 8), (u32)out, 0u);
 }
 
-static inline u8 krx_adc_watchdog(const KrxApiTable* api, u8 ch, u16 low, u16 high, u8 enable) {
-    u32 a0 = (u32)SUB_ADC_WATCHDOG | ((u32)ch << 8);
-    u32 a1 = ((u32)(low & 0x0FFFu)) | ((u32)(high & 0x0FFFu) << 16) | ((u32)(enable ? 1u : 0u) << 31);
-    return (u8)krx_call(api, OP_ADC, a0, a1, 0u);
-}
-
-static inline i32 krx_adc_comp(const KrxApiTable* api, u8 comp_id, u8 enable, u8 hyst, u8 vref) {
-    u32 a0 = (u32)SUB_ADC_COMP | ((u32)comp_id << 8);
-    u32 a1 = (u32)(enable ? 1u : 0u) | ((u32)(hyst & 3u) << 8) | ((u32)(vref & 3u) << 16);
-    u32 r = krx_call(api, OP_ADC, a0, a1, 0u);
-    return (r == 0xFFFFFFFFu) ? -1 : (i32)r;
-}
-
-static inline u32 krx_adc_caps(const KrxApiTable* api) {
-    return krx_call(api, OP_ADC, SUB_ADC_CAPS, 0u, 0u);
+static inline u32 krx_adc_comp(const KrxApiTable* api, u8 comp_id, u8 enable, u8 hyst, u8 vref) {
+    u32 a0 = (u32)SUB_ADC_COMP | ((u32)(comp_id & 3u) << 8) | ((u32)(enable ? 1u : 0u) << 16);
+    u32 a1 = (u32)(hyst & 3u) | ((u32)(vref & 3u) << 8);
+    return krx_call(api, OP_ADC, a0, a1, 0u);
 }
 
 // ── Inline Helpers: GFX ──────────────────────────────────────────────────────

@@ -13,6 +13,7 @@
 //!    - BK4829 REG_70: Tone generator synthesis gain (bits 6:0, 0..=127).
 //!    - BK1080 REG_05: Digital volume attenuation for the FM broadcast receiver.
 
+use ::abi::{OWNER_KERNEL_TONE, OWNER_NONE, is_proc_owner};
 use kern_platform_traits::audio::{AudioPa, VoiceAdcBackend, pa_owner};
 use kern_platform_traits::time::Delay;
 
@@ -122,6 +123,7 @@ impl<P: AudioPa + Default> Default for AudioAmplifier<P> {
 pub struct AudioCaptureDriver<B> {
     backend: B,
     active: bool,
+    owner_pid: u8,
     period_us: u16,
     dc_bias_est: i32,
 }
@@ -131,14 +133,30 @@ impl<B: VoiceAdcBackend + Delay> AudioCaptureDriver<B> {
         Self {
             backend,
             active: false,
+            owner_pid: OWNER_NONE,
             period_us: 0,
             dc_bias_est: 0,
         }
     }
 
+    /// Start legacy voice capture owned by kernel (`OWNER_KERNEL_TONE`).
     pub fn start_capture(&mut self, rate_hz: u16) -> Result<(), ()> {
+        self.start_capture_for_pid(rate_hz, OWNER_KERNEL_TONE)
+    }
+
+    /// Start legacy voice capture scoped to caller `pid` (`1..=254` or `OWNER_KERNEL_TONE`).
+    /// Fails with `Err(())` if another live process currently holds voice capture.
+    pub fn start_capture_for_pid(&mut self, rate_hz: u16, pid: u8) -> Result<(), ()> {
+        let norm = if pid == OWNER_NONE {
+            OWNER_KERNEL_TONE
+        } else {
+            pid
+        };
         if self.active {
-            return Ok(());
+            if self.owner_pid == norm {
+                return Ok(());
+            }
+            return Err(());
         }
 
         self.backend.begin_voice_bias();
@@ -157,6 +175,7 @@ impl<B: VoiceAdcBackend + Delay> AudioCaptureDriver<B> {
         self.period_us = (1_000_000 / (rate as u32)).max(10) as u16;
         self.dc_bias_est = sum >> 3;
         self.active = true;
+        self.owner_pid = norm;
         Ok(())
     }
 
@@ -195,16 +214,53 @@ impl<B: VoiceAdcBackend + Delay> AudioCaptureDriver<B> {
         out_samples.len()
     }
 
+    /// Stop legacy voice capture unconditionally (kernel scope).
     pub fn stop_capture(&mut self) {
+        self.stop_capture_forced();
+    }
+
+    /// Stop legacy voice capture only if `pid` owns it (`true` if stopped or already idle, `false` if held by another).
+    pub fn stop_capture_for_pid(&mut self, pid: u8) -> bool {
         if !self.active {
+            return true;
+        }
+        if self.owner_pid == pid {
+            self.stop_capture_forced();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Unconditionally stop voice capture and clear owner PID (used by kernel abort & PID reaping).
+    pub fn stop_capture_forced(&mut self) {
+        if !self.active {
+            self.owner_pid = OWNER_NONE;
             return;
         }
         self.backend.end_voice_bias();
         self.active = false;
+        self.owner_pid = OWNER_NONE;
     }
 
+    #[inline(always)]
     pub fn is_capturing(&self) -> bool {
         self.active
+    }
+
+    #[inline(always)]
+    pub fn owner_pid(&self) -> u8 {
+        if self.active {
+            self.owner_pid
+        } else {
+            OWNER_NONE
+        }
+    }
+
+    /// Returns `true` if a userland process (`1..=254`) currently owns voice capture.
+    #[inline(always)]
+    pub fn is_proc_owned(&self) -> bool {
+        self.active && is_proc_owner(self.owner_pid)
     }
 }
 
@@ -283,5 +339,60 @@ mod tests {
         assert!(amp.is_ext_path() && amp.pa.on);
         amp.shutdown();
         assert!(!amp.is_active());
+    }
+
+    #[derive(Default)]
+    struct MockVoiceAdc {
+        bias_on: bool,
+        abort: bool,
+    }
+
+    impl VoiceAdcBackend for MockVoiceAdc {
+        fn begin_voice_bias(&mut self) {
+            self.bias_on = true;
+        }
+        fn select_voice_channel(&mut self) {}
+        fn read_voice_sample(&mut self) -> i32 {
+            2048
+        }
+        fn end_voice_bias(&mut self) {
+            self.bias_on = false;
+        }
+        fn should_abort(&self) -> bool {
+            self.abort
+        }
+    }
+
+    impl Delay for MockVoiceAdc {
+        fn delay_us(&mut self, _us: u32) {}
+        fn delay_ms(&mut self, _ms: u32) {}
+    }
+
+    #[test]
+    fn audio_capture_enforces_pid_ownership_and_forced_reap() {
+        let mut cap = AudioCaptureDriver::new(MockVoiceAdc::default());
+        assert_eq!(cap.owner_pid(), OWNER_NONE);
+        assert!(cap.start_capture_for_pid(8000, 4).is_ok());
+        assert!(cap.is_capturing());
+        assert!(cap.is_proc_owned());
+        assert_eq!(cap.owner_pid(), 4);
+        assert!(cap.backend.bias_on);
+
+        // Competing PID 7 cannot hijack PID 4's active voice capture.
+        assert!(cap.start_capture_for_pid(8000, 7).is_err());
+        assert!(!cap.stop_capture_for_pid(7));
+        assert!(cap.is_capturing());
+
+        // Owner PID 4 stops cleanly and clears bias.
+        assert!(cap.stop_capture_for_pid(4));
+        assert!(!cap.is_capturing());
+        assert_eq!(cap.owner_pid(), OWNER_NONE);
+        assert!(!cap.backend.bias_on);
+
+        // Forced reap clears any active owner.
+        assert!(cap.start_capture_for_pid(8000, 9).is_ok());
+        cap.stop_capture_forced();
+        assert!(!cap.is_capturing());
+        assert_eq!(cap.owner_pid(), OWNER_NONE);
     }
 }

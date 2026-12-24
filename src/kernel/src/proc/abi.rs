@@ -5,9 +5,9 @@
 
 pub use crate::ipc::{KrxIpcMessage, ipc_flags, ipc_msg_type, ipc_target};
 pub use ::abi::{
-    AdcChannel, AdcConfig, AdcEncoding, AdcMode, AdcSampleTime, AdcStatus, CompHyst, CompVref,
-    DacConfig, DacMode, DacShape, DacStatus, DacWave, adc_flag, adc_status_flag, dac_flag,
-    dac_hw_cap, dac_status_flag,
+    AdcChannel, AdcConfig, AdcFormat, AdcSampleTime, AdcStatus, DacConfig, DacStatus, DacWave,
+    OWNER_KERNEL_TONE, OWNER_NONE, adc_cap, adc_flag, adc_status_flag, dac_cap, dac_flag,
+    dac_status_flag, is_proc_owner,
 };
 pub use ::abi::types::*;
 

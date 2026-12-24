@@ -900,81 +900,6 @@ impl KrxApiTable {
     }
 
     #[inline(always)]
-    pub fn dac_play(&self, cfg: &crate::DacConfig) -> usize {
-        self.call_op(
-            Op::Dac,
-            crate::sub::dac::PLAY as usize,
-            cfg as *const crate::DacConfig as usize,
-            0,
-        )
-    }
-
-    #[inline(always)]
-    pub fn dac_write_code(&self, code12: u16) -> usize {
-        self.call_op(
-            Op::Dac,
-            crate::sub::dac::WRITE as usize,
-            (code12 & 0x0FFF) as usize,
-            0,
-        )
-    }
-
-    #[inline(always)]
-    pub fn dac_park(&self) -> usize {
-        self.call_op(Op::Dac, crate::sub::dac::PARK as usize, 0, 0)
-    }
-
-    #[inline(always)]
-    pub fn dac_stop(&self) -> usize {
-        self.call_op(Op::Dac, crate::sub::dac::STOP as usize, 0, 0)
-    }
-
-    #[inline(always)]
-    pub fn dac_status(&self, out: &mut crate::DacStatus) -> usize {
-        self.call_op(
-            Op::Dac,
-            crate::sub::dac::STATUS as usize,
-            out as *mut crate::DacStatus as usize,
-            0,
-        )
-    }
-
-    #[inline(always)]
-    pub fn adc_start(&self, cfg: &crate::AdcConfig) -> usize {
-        self.call_op(
-            Op::Adc,
-            crate::sub::adc::START as usize,
-            cfg as *const crate::AdcConfig as usize,
-            0,
-        )
-    }
-
-    #[inline(always)]
-    pub fn adc_read(&self, dst: *mut u8, max_samples: usize) -> usize {
-        self.call_op(
-            Op::Adc,
-            crate::sub::adc::READ as usize,
-            dst as usize,
-            max_samples,
-        )
-    }
-
-    #[inline(always)]
-    pub fn adc_stop(&self) -> usize {
-        self.call_op(Op::Adc, crate::sub::adc::STOP as usize, 0, 0)
-    }
-
-    #[inline(always)]
-    pub fn adc_status(&self, out: &mut crate::AdcStatus) -> usize {
-        self.call_op(
-            Op::Adc,
-            crate::sub::adc::STATUS as usize,
-            out as *mut crate::AdcStatus as usize,
-            0,
-        )
-    }
-
-    #[inline(always)]
     pub fn battery_mv(&self) -> u16 {
         self.prop_get32(crate::prop::BATT_MV) as u16
     }
@@ -1316,6 +1241,15 @@ impl KrxApiTable {
         self.call_op(Op::ProcCtl, a0, out as *mut KrxProcInfo as usize, 0) == 0
     }
 
+    /// Acquire (`op = 0`), release (`op = 1`), or query holder PID (`op = 2`) of a resource lease (`LeaseKind`).
+    #[inline(always)]
+    pub fn proc_lease(&self, op: u8, kind: u8, timeout_ms: u32) -> Result<usize, crate::Status> {
+        let a0 = (crate::sub::proc_ctl::LEASE as usize)
+            | (((op & 0xFF) as usize) << 8)
+            | (((kind & 0xFF) as usize) << 16);
+        crate::Status::from_raw(self.call_op(Op::ProcCtl, a0, timeout_ms as usize, 0))
+    }
+
     /// Register a Thumb-1 handler for a canonical Farad kernel hook (`abi::hook::*`) or
     /// inter-module service interface on the unified `ServiceRegistry`.
     #[inline(always)]
@@ -1347,135 +1281,148 @@ impl KrxApiTable {
         self.call_op(Op::ProcCtl, a0, 0, 0) == 0
     }
 
+    // ── Orthogonal DAC (`Op::Dac`) & ADC (`Op::Adc`) Primitives ───────────────
+
     /// Configure and start `DAC1` output (`Op::Dac::PLAY`).
-    /// `custom` is an optional slice of 12-bit codes for `DacWave::Wavetable`.
-    /// Returns `Status::Ok.code()` (`0`) on success, or a non-zero [`crate::Status`] code.
     #[inline(always)]
-    pub fn dac_play(&self, cfg: &DacConfig, custom: &[u16]) -> usize {
-        let (ptr, len) = if custom.is_empty() {
-            (0usize, 0usize)
-        } else {
-            (custom.as_ptr() as usize, custom.len())
-        };
-        self.call_op(
+    pub fn dac_play(&self, cfg: &crate::DacConfig) -> Result<(), crate::Status> {
+        let rc = self.call_op(
             Op::Dac,
             crate::sub::dac::PLAY as usize,
-            cfg as *const DacConfig as usize,
-            ptr | (len << 16),
-        )
+            cfg as *const crate::DacConfig as usize,
+            0,
+        );
+        crate::Status::from_raw(rc).map(|_| ())
     }
 
-    /// Write 1..=64 12-bit DAC codes (`Op::Dac::WRITE`): single code writes DC/SWTRIG, slice streams DMA.
+    /// Stream 12-bit PCM samples into active owned DAC (`Op::Dac::WRITE`).
     #[inline(always)]
-    pub fn dac_write(&self, codes: &[u16], rate_hz: u32) -> usize {
-        let a0 = (crate::sub::dac::WRITE as usize) | (((codes.len().min(64)) & 0xFF) << 8);
-        self.call_op(Op::Dac, a0, codes.as_ptr() as usize, rate_hz as usize)
+    pub fn dac_write(&self, samples: &[u16], rate_hz: u32) -> Result<usize, crate::Status> {
+        let count = samples.len().min(128);
+        let a0 = (crate::sub::dac::WRITE as usize) | (count << 8);
+        let rc = self.call_op(Op::Dac, a0, samples.as_ptr() as usize, rate_hz as usize);
+        crate::Status::from_raw(rc)
     }
 
-    /// Park `PA4` / `DAC1` at quiet mid-rail DC (`2048`) keeping the caller's lease (`Op::Dac::PARK`).
+    /// Live-retune active owned DAC frequency, DC bias, and amplitude (`Op::Dac::TUNE`).
     #[inline(always)]
-    pub fn dac_park(&self) -> usize {
-        self.call_op(Op::Dac, crate::sub::dac::PARK as usize, 0, 0)
+    pub fn dac_tune(
+        &self,
+        freq_hz: u32,
+        dc_offset: u16,
+        amplitude: u16,
+    ) -> Result<(), crate::Status> {
+        let a2 = (dc_offset as usize) | ((amplitude as usize) << 16);
+        let rc = self.call_op(Op::Dac, crate::sub::dac::TUNE as usize, freq_hz as usize, a2);
+        crate::Status::from_raw(rc).map(|_| ())
     }
 
-    /// Stop `DAC1` output (`PA4` -> high-Z) and release the caller's lease (`Op::Dac::STOP`).
+    /// Park active owned DAC at mid-rail DC keeping PA warm (`Op::Dac::PARK`).
     #[inline(always)]
-    pub fn dac_stop(&self) -> usize {
-        self.call_op(Op::Dac, crate::sub::dac::STOP as usize, 0, 0)
+    pub fn dac_park(&self, dc_offset: u16) -> Result<(), crate::Status> {
+        let rc = self.call_op(Op::Dac, crate::sub::dac::PARK as usize, dc_offset as usize, 0);
+        crate::Status::from_raw(rc).map(|_| ())
     }
 
-    /// Query live 32-byte [`DacStatus`] (`Op::Dac::STATUS`).
+    /// Stop active owned DAC and release speaker PA (`Op::Dac::STOP`).
     #[inline(always)]
-    pub fn dac_status(&self, out: &mut DacStatus) -> bool {
-        self.call_op(
+    pub fn dac_stop(&self) -> Result<(), crate::Status> {
+        let rc = self.call_op(Op::Dac, crate::sub::dac::STOP as usize, 0, 0);
+        crate::Status::from_raw(rc).map(|_| ())
+    }
+
+    /// Query live 16-byte [`crate::DacStatus`] (`Op::Dac::STATUS`).
+    #[inline(always)]
+    pub fn dac_status(&self, out: &mut crate::DacStatus) -> Result<(), crate::Status> {
+        let rc = self.call_op(
             Op::Dac,
             crate::sub::dac::STATUS as usize,
-            out as *mut DacStatus as usize,
+            out as *mut crate::DacStatus as usize,
             0,
-        ) == 0
+        );
+        crate::Status::from_raw(rc).map(|_| ())
     }
 
-    /// Start dynamic `ADC1` capture from a 32-byte [`AdcConfig`] (`Op::Adc::START`).
-    #[inline(always)]
-    pub fn adc_start(&self, cfg: &AdcConfig) -> usize {
-        self.call_op(
-            Op::Adc,
-            crate::sub::adc::START as usize,
-            cfg as *const AdcConfig as usize,
-            0,
-        )
-    }
-
-    /// Read available ADC samples into `dst` according to active [`AdcEncoding`] (`Op::Adc::READ`).
-    /// Returns bytes written (`0` when no samples are ready).
-    #[inline(always)]
-    pub fn adc_read(&self, dst: &mut [u8]) -> usize {
-        self.call_op(
-            Op::Adc,
-            crate::sub::adc::READ as usize,
-            dst.as_mut_ptr() as usize,
-            dst.len(),
-        )
-    }
-
-    /// Stop active `ADC1` capture (`force != 0` overrides owner check with `RawPeripheral`).
-    #[inline(always)]
-    pub fn adc_stop(&self, force: bool) -> usize {
-        self.call_op(Op::Adc, crate::sub::adc::STOP as usize, usize::from(force), 0)
-    }
-
-    /// Perform a single-shot ADC conversion on `channel` (`Op::Adc::SAMPLE`).
-    #[inline(always)]
-    pub fn adc_sample(&self, channel: u8, raw_channel: u8, sample_time: u8, oversample: u8) -> i32 {
-        let a0 = (crate::sub::adc::SAMPLE as usize)
-            | (((channel as usize) & 0xFF) << 8)
-            | (((raw_channel as usize) & 0xFF) << 16);
-        let a1 = ((sample_time as usize) & 0xFF) | (((oversample as usize) & 0xFF) << 8);
-        let r = self.call_op(Op::Adc, a0, a1, 0);
-        if r == usize::MAX {
-            -1
-        } else {
-            (r & 0xFFFF) as i32
-        }
-    }
-
-    /// Query live 32-byte [`AdcStatus`] (`Op::Adc::STATUS`).
-    #[inline(always)]
-    pub fn adc_status(&self, out: &mut AdcStatus, clear_wd: bool) -> bool {
-        let a0 = (crate::sub::adc::STATUS as usize) | (usize::from(clear_wd) << 8);
-        self.call_op(Op::Adc, a0, out as *mut AdcStatus as usize, 0) == 0
-    }
-
-    /// Arm/disarm hardware ADC analog watchdog `(channel, low, high)` (`Op::Adc::WATCHDOG`).
-    #[inline(always)]
-    pub fn adc_watchdog(&self, channel: u8, low: u16, high: u16, enable: bool) -> usize {
-        let a0 = (crate::sub::adc::WATCHDOG as usize) | (((channel as usize) & 0x1F) << 8);
-        let a1 = ((low as usize) & 0x0FFF)
-            | (((high as usize) & 0x0FFF) << 16)
-            | (usize::from(enable) << 31);
-        self.call_op(Op::Adc, a0, a1, 0)
-    }
-
-    /// Enable/disable and read optional hardware analog comparator `comp_id` (`1` or `2`) (`Op::Adc::COMP`).
-    /// Returns `0` or `1` for comparator output, or `-1` if unsupported / denied.
-    #[inline(always)]
-    pub fn adc_comp(&self, comp_id: u8, enable: bool, hyst: u8, vref: u8) -> i32 {
-        let a0 = (crate::sub::adc::COMP as usize) | (((comp_id as usize) & 0xFF) << 8);
-        let a1 = (usize::from(enable)) | (((hyst as usize) & 0x03) << 8) | (((vref as usize) & 0x03) << 16);
-        let r = self.call_op(Op::Adc, a0, a1, 0);
-        if r == usize::MAX { -1 } else { (r & 1) as i32 }
-    }
-
-    /// Query silicon ADC capability bitmask & max DMA sample rate (`Op::Adc::CAPS`).
-    #[inline(always)]
-    pub fn adc_caps(&self) -> u32 {
-        self.call_op(Op::Adc, crate::sub::adc::CAPS as usize, 0, 0) as u32
-    }
-
-    /// Query silicon DAC capability bitmask (`abi::dac_hw_cap`) (`Op::Dac::CAPS`).
+    /// Query hardware DAC capability bitmask (`abi::dac_cap::*`) (`Op::Dac::CAPS`).
     #[inline(always)]
     pub fn dac_caps(&self) -> u32 {
         self.call_op(Op::Dac, crate::sub::dac::CAPS as usize, 0, 0) as u32
+    }
+
+    /// Start dynamic `ADC1` capture (`Op::Adc::START`).
+    #[inline(always)]
+    pub fn adc_start(&self, cfg: &crate::AdcConfig) -> Result<(), crate::Status> {
+        let rc = self.call_op(
+            Op::Adc,
+            crate::sub::adc::START as usize,
+            cfg as *const crate::AdcConfig as usize,
+            0,
+        );
+        crate::Status::from_raw(rc).map(|_| ())
+    }
+
+    /// Read captured ADC samples into `dst` according to active format (`Op::Adc::READ`).
+    #[inline(always)]
+    pub fn adc_read(&self, dst: &mut [u8], max_samples: usize) -> Result<usize, crate::Status> {
+        let rc = self.call_op(
+            Op::Adc,
+            crate::sub::adc::READ as usize,
+            dst.as_mut_ptr() as usize,
+            max_samples,
+        );
+        crate::Status::from_raw(rc)
+    }
+
+    /// Stop active owned `ADC1` capture (`Op::Adc::STOP`).
+    #[inline(always)]
+    pub fn adc_stop(&self, force: bool) -> Result<(), crate::Status> {
+        let rc = self.call_op(Op::Adc, crate::sub::adc::STOP as usize, usize::from(force), 0);
+        crate::Status::from_raw(rc).map(|_| ())
+    }
+
+    /// Perform a synchronous single/oversampled 12-bit ADC conversion (`Op::Adc::SAMPLE`).
+    #[inline(always)]
+    pub fn adc_sample(
+        &self,
+        channel: crate::AdcChannel,
+        raw_ch: u8,
+        sample_time: crate::AdcSampleTime,
+        oversample_log2: u8,
+    ) -> Result<u16, crate::Status> {
+        let a1 = (channel as usize)
+            | ((raw_ch as usize) << 8)
+            | ((sample_time as usize) << 16)
+            | (((oversample_log2 & 0x07) as usize) << 24);
+        crate::Status::from_raw(self.call_op(Op::Adc, crate::sub::adc::SAMPLE as usize, a1, 0))
+            .map(|v| (v & 0x0FFF) as u16)
+    }
+
+    /// Query live 16-byte [`crate::AdcStatus`] (`Op::Adc::STATUS`).
+    #[inline(always)]
+    pub fn adc_status(
+        &self,
+        out: &mut crate::AdcStatus,
+        clear_wd: bool,
+    ) -> Result<(), crate::Status> {
+        let a0 = (crate::sub::adc::STATUS as usize) | (usize::from(clear_wd) << 8);
+        let rc = self.call_op(Op::Adc, a0, out as *mut crate::AdcStatus as usize, 0);
+        crate::Status::from_raw(rc).map(|_| ())
+    }
+
+    /// Control on-chip analog comparator `id` (`1` or `2`, requires `RawPeripheral`) (`Op::Adc::COMP`).
+    #[inline(always)]
+    pub fn adc_comp(
+        &self,
+        id: u8,
+        enable: bool,
+        hyst: u8,
+        vref: u8,
+    ) -> Result<bool, crate::Status> {
+        let a0 = (crate::sub::adc::COMP as usize)
+            | (((id & 0x03) as usize) << 8)
+            | (usize::from(enable) << 16);
+        let a1 = ((hyst & 0x03) as usize) | (((vref & 0x03) as usize) << 8);
+        crate::Status::from_raw(self.call_op(Op::Adc, a0, a1, 0)).map(|v| v != 0)
     }
 
     #[inline(always)]

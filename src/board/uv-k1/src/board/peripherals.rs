@@ -351,21 +351,6 @@ impl kern_platform_traits::time::Delay for BspVoiceAdc {
     }
 }
 
-#[cfg(target_arch = "arm")]
-#[inline(always)]
-const fn adc_sample_time_code(st: kern_platform_traits::audio::AdcSampleTime) -> u8 {
-    use kern_platform_traits::audio::AdcSampleTime;
-    match st {
-        AdcSampleTime::Auto => 2,        // 13.5 cycles balanced
-        AdcSampleTime::Fast1_5 => 0,     // 1.5 cycles ultra-fast
-        AdcSampleTime::Fast7_5 => 1,     // 7.5 cycles fast audio
-        AdcSampleTime::Balanced13_5 => 2, // 13.5 cycles DMA audio default
-        AdcSampleTime::Medium28_5 => 3,  // 28.5 cycles
-        AdcSampleTime::Medium55_5 => 5,  // 55.5 cycles
-        AdcSampleTime::Slow239_5 => 7,   // 239.5 cycles high-Z precision
-    }
-}
-
 impl kern_platform_traits::audio::VoiceAdcBackend for BspVoiceAdc {
     fn begin_voice_bias(&mut self) {
         #[cfg(target_arch = "arm")]
@@ -417,6 +402,12 @@ impl kern_platform_traits::audio::VoiceAdcBackend for BspVoiceAdc {
 }
 
 impl kern_platform_traits::audio::AdcControl for BspVoiceAdc {
+    #[inline(always)]
+    fn hw_caps(&self) -> u32 {
+        // abi::adc_cap::PY32F071_DEFAULT
+        (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6) | (1 << 7)
+    }
+
     fn read_channel_raw(
         &mut self,
         channel: u8,
@@ -427,8 +418,7 @@ impl kern_platform_traits::audio::AdcControl for BspVoiceAdc {
             if channel == 4 {
                 board_pins::VOICE_DAC.configure_analog();
             }
-            let code = adc_sample_time_code(sample_time);
-            hal::adc::Adc::read_channel_raw(channel, code)
+            hal::adc::Adc::read_channel_raw(channel, sample_time.smpr_code())
         }
         #[cfg(not(target_arch = "arm"))]
         {
@@ -437,18 +427,7 @@ impl kern_platform_traits::audio::AdcControl for BspVoiceAdc {
         }
     }
 
-    fn read_rail_and_temp(&mut self) -> (u16, i16) {
-        #[cfg(target_arch = "arm")]
-        {
-            let adc = hal::adc::Adc;
-            let (_, vdda_mv, temp_deci_c) = adc.sample_injected_telemetry();
-            (vdda_mv, temp_deci_c)
-        }
-        #[cfg(not(target_arch = "arm"))]
-        (3300, 250)
-    }
-
-    fn start_dma_capture(
+    fn start_dma(
         &mut self,
         sysclk_hz: u32,
         channel: u8,
@@ -460,19 +439,46 @@ impl kern_platform_traits::audio::AdcControl for BspVoiceAdc {
             if channel == 4 {
                 board_pins::VOICE_DAC.configure_analog();
             }
-            let code = adc_sample_time_code(sample_time);
-            hal::audio_dma::start_rx_dma_channel(sysclk_hz, channel, rate_hz, code);
+            hal::audio_dma::start_rx_dma_channel(
+                sysclk_hz,
+                channel,
+                rate_hz,
+                sample_time.smpr_code(),
+            );
         }
         #[cfg(not(target_arch = "arm"))]
         let _ = (sysclk_hz, channel, rate_hz, sample_time);
     }
 
-    fn stop_dma_capture(&mut self) {
+    fn stop_dma(&mut self) {
         #[cfg(target_arch = "arm")]
         hal::audio_dma::stop_rx_dma();
     }
 
-    fn arm_watchdog(&mut self, channel: u8, low: u16, high: u16, enable: bool) {
+    fn dma_ready(&self) -> usize {
+        #[cfg(target_arch = "arm")]
+        {
+            hal::audio_dma::rx_dma_ready()
+        }
+        #[cfg(not(target_arch = "arm"))]
+        0
+    }
+
+    fn dma_read(&mut self, dst: &mut [u16]) -> usize {
+        #[cfg(target_arch = "arm")]
+        {
+            hal::audio_dma::rx_dma_read(dst)
+        }
+        #[cfg(not(target_arch = "arm"))]
+        {
+            for (i, slot) in dst.iter_mut().enumerate() {
+                *slot = 2048 + ((i as u16) & 0x0F);
+            }
+            dst.len()
+        }
+    }
+
+    fn set_watchdog(&mut self, channel: u8, low: u16, high: u16, enable: bool) {
         #[cfg(target_arch = "arm")]
         hal::adc::Adc::arm_watchdog(channel, low, high, enable);
         #[cfg(not(target_arch = "arm"))]
@@ -545,13 +551,23 @@ impl kern_platform_traits::audio::AdcControl for BspVoiceAdc {
     fn voice_channel(&self) -> u8 {
         4
     }
+
+    #[inline(always)]
+    fn ext_channel(&self) -> u8 {
+        9
+    }
+
+    #[inline(always)]
+    fn vbat_channel(&self) -> u8 {
+        8
+    }
 }
 
 // --- On-Chip DAC1 Dynamic Waveform & Analog Output (PA4 / DAC1 CH1 + TIM7 + DMA1_Ch7) ---
 
 /// MCU `DAC1` baseband waveform & analog generator, fully decoupled from the RF transceiver.
 ///
-/// Shares `PA4` / `DAC1` with [`BspVoiceAdc`]; firmware arbitrates all modes through [`DacLease`].
+/// Shares `PA4` / `DAC1` with [`BspVoiceAdc`]; firmware arbitrates PID ownership centrally.
 #[derive(Clone, Copy, Default)]
 pub struct BspDacTone;
 
@@ -575,6 +591,12 @@ impl kern_platform_traits::audio::DacToneOut for BspDacTone {
 }
 
 impl kern_platform_traits::audio::DacOutput for BspDacTone {
+    #[inline(always)]
+    fn hw_caps(&self) -> u32 {
+        // abi::dac_cap::PY32F071_DEFAULT
+        (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6)
+    }
+
     fn set_dc(&mut self, code12: u16, buffered: bool) {
         #[cfg(target_arch = "arm")]
         hal::audio_dma::start_dac_dc(code12, buffered);
@@ -617,30 +639,24 @@ impl kern_platform_traits::audio::DacOutput for BspDacTone {
         let _ = (rate_hz, amplitude, dc_offset, buffered);
     }
 
-    fn start_wave_dma_slice(
-        &mut self,
-        samples: &[u16],
-        sysclk_hz: u32,
-        rate_hz: u32,
-        buffered: bool,
-    ) {
+    fn start_wave_dma(&mut self, samples: &[u16], sysclk_hz: u32, rate_hz: u32, buffered: bool) {
         #[cfg(target_arch = "arm")]
         hal::audio_dma::start_wave_dma_slice(samples, sysclk_hz, rate_hz, buffered);
         #[cfg(not(target_arch = "arm"))]
         let _ = (samples, sysclk_hz, rate_hz, buffered);
     }
 
-    fn write_tx_dma_samples(&mut self, offset: usize, src: &[u16]) -> usize {
+    fn write_tx_dma(&mut self, offset: usize, src: &[u16]) -> usize {
         #[cfg(target_arch = "arm")]
         {
             hal::audio_dma::write_tx_dma_samples(offset, src)
         }
         #[cfg(not(target_arch = "arm"))]
         {
-            if offset >= 64 {
+            if offset >= 128 {
                 0
             } else {
-                src.len().min(64 - offset)
+                src.len().min(128 - offset)
             }
         }
     }
@@ -652,14 +668,11 @@ impl kern_platform_traits::audio::DacOutput for BspDacTone {
         let _ = (sysclk_hz, rate_hz, buffered);
     }
 
-    fn retune_rate(&mut self, sysclk_hz: u32, freq_hz: u32, amplitude: u16, dc_offset: u16) {
+    fn tune_live(&mut self, sysclk_hz: u32, rate_hz: u32, dc_offset: u16) {
         #[cfg(target_arch = "arm")]
-        {
-            let _ = (amplitude, dc_offset);
-            hal::audio_dma::retune_dac_trgo(sysclk_hz, freq_hz, dc_offset);
-        }
+        hal::audio_dma::retune_dac_trgo(sysclk_hz, rate_hz, dc_offset);
         #[cfg(not(target_arch = "arm"))]
-        let _ = (sysclk_hz, freq_hz, amplitude, dc_offset);
+        let _ = (sysclk_hz, rate_hz, dc_offset);
     }
 
     fn read_code(&self) -> u16 {
@@ -669,19 +682,5 @@ impl kern_platform_traits::audio::DacOutput for BspDacTone {
         }
         #[cfg(not(target_arch = "arm"))]
         2048
-    }
-
-    #[inline(always)]
-    fn hw_caps(&self) -> u32 {
-        // abi::dac_hw_cap::PY32F071_DEFAULT
-        (1 << 0)
-            | (1 << 1)
-            | (1 << 2)
-            | (1 << 3)
-            | (1 << 4)
-            | (1 << 5)
-            | (1 << 6)
-            | (1 << 7)
-            | (1 << 8)
     }
 }

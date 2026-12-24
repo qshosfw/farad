@@ -67,17 +67,14 @@ impl Adc {
     }
 
     /// Configure single-channel analog watchdog thresholds (12-bit counts).
+    #[inline]
     pub fn configure_watchdog(&self, channel: u8, low: u16, high: u16, enable_irq: bool) {
-        unsafe {
-            adc::ADC_LTR.write_volatile((low & 0x0FFF) as u32);
-            adc::ADC_HTR.write_volatile((high & 0x0FFF) as u32);
-            let mut cr1 = adc::ADC_CR1.read_volatile() & !(0x1F | adc::CR1_AWDIE);
-            cr1 |= (channel as u32 & 0x1F) | adc::CR1_AWDSGL | adc::CR1_AWDEN;
-            if enable_irq {
-                cr1 |= adc::CR1_AWDIE;
+        Self::arm_watchdog(channel, low, high, true);
+        if enable_irq {
+            unsafe {
+                let cr1 = adc::ADC_CR1.read_volatile() | adc::CR1_AWDIE;
+                adc::ADC_CR1.write_volatile(cr1);
             }
-            adc::ADC_CR1.write_volatile(cr1);
-            adc::ADC_SR.write_volatile(!adc::SR_AWD);
         }
     }
 

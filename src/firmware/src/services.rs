@@ -184,62 +184,49 @@ fn dac_voice() -> melody::DacVoice<bsp::BspDacTone, bsp::BspAudioPa> {
         dac: bsp::BspDacTone,
         pa: bsp::BspAudioPa,
         led: bsp::set_status_led,
-        capture_busy: crate::audio_capture_mut().is_capturing()
-            || crate::analog_mut().adc_is_active(),
+        capture_busy: crate::audio_capture_ref().is_capturing()
+            || crate::analog_ref().adc_owner_pid() != ::abi::OWNER_NONE,
     }
 }
 
+#[cfg(test)]
+struct NoopPa;
+
+#[cfg(test)]
+impl kern_platform_traits::audio::AudioPa for NoopPa {
+    fn set_power(&mut self, _on: bool) {}
+    fn is_enabled(&self) -> bool {
+        false
+    }
+    fn claims(&self) -> u8 {
+        0
+    }
+    fn set_claims(&mut self, _mask: u8) {}
+}
+
 /// Play a non-blocking `DAC1` (`PA4` + `TIM7`) tone completely decoupled from the transceiver.
-/// Keeps RF reception, RSSI and squelch undisturbed; arbitrated through `AnalogController`.
+/// Keeps RF reception, RSSI and squelch undisturbed; PID-arbitrated through `AnalogController`.
 pub fn play_dac_tone_for_pid(pid: u8, freq_hz: u16, duration_ms: u16) {
     if freq_hz == 0 || duration_ms == 0 {
         return;
     }
+    let cfg =
+        ::abi::DacConfig::triangle_timed(freq_hz as u32, 1023, duration_ms.min(DAC_NOTE_MAX_MS));
     #[cfg(not(test))]
     {
         let mut pa = bsp::BspAudioPa;
-        let analog = crate::analog_mut();
-        if analog.start_legacy_tone(pid, freq_hz, &mut pa).is_ok() {
-            analog.arm_dac_duration_ms(duration_ms.min(DAC_NOTE_MAX_MS), py32_hal::delay::millis());
+        let now = py32_hal::delay::millis();
+        if crate::analog_mut().dac_play(&cfg, &[], pid, now, &mut pa).is_ok() {
             bsp::set_status_led(bsp::StatusLed::Orange);
         }
     }
     #[cfg(test)]
     {
-        struct NoopPa;
-        impl kern_platform_traits::audio::AudioPa for NoopPa {
-            fn set_power(&mut self, _on: bool) {}
-            fn is_enabled(&self) -> bool {
-                false
-            }
-            fn claims(&self) -> u8 {
-                0
-            }
-            fn set_claims(&mut self, _mask: u8) {}
-        }
-        let mut pa = NoopPa;
-        let analog = crate::analog_mut();
-        if analog.start_legacy_tone(pid, freq_hz, &mut pa).is_ok() {
-            analog.arm_dac_duration_ms(duration_ms.min(DAC_NOTE_MAX_MS), 0);
-        }
+        let _ = crate::analog_mut().dac_play(&cfg, &[], pid, 0, &mut NoopPa);
     }
 }
 
-/// Play a non-blocking `DAC1` (`PA4` + `TIM7`) tone from internal/firmware callers.
-pub fn play_dac_tone(freq_hz: u16, duration_ms: u16) {
-    if freq_hz == 0 || duration_ms == 0 {
-        return;
-    }
-    let note = [melody::ToneNote::new(
-        freq_hz,
-        duration_ms.min(DAC_NOTE_MAX_MS),
-    )];
-    crate::radio_state()
-        .dac_seq
-        .enqueue(&mut dac_voice(), &note);
-}
-
-/// Advance the `DAC1` tone voice sequencer and dynamic analog controller (timed DAC, DualTone, polled ADC, watchdog).
+/// Advance the `DAC1` tone voice sequencer and dynamic analog controller (timed DAC & ADC watchdog).
 pub fn tick_dac_tone(now_ms: u32) {
     let seq = &mut crate::radio_state().dac_seq;
     if seq.is_active() {
@@ -248,23 +235,20 @@ pub fn tick_dac_tone(now_ms: u32) {
     #[cfg(not(test))]
     {
         let mut pa = bsp::BspAudioPa;
-        let was_tone = matches!(
-            crate::analog_mut().dac_mode(),
-            kern_platform_traits::audio::DacMode::Tone
-        );
-        let was_timed = crate::analog_mut().dac_is_timed();
-        crate::analog_mut().tick_at(now_ms, &mut pa);
-        if was_tone
-            && was_timed
-            && crate::analog_mut().dac_mode() == kern_platform_traits::audio::DacMode::Bias
+        let st_before = crate::analog_ref().dac_status(now_ms);
+        crate::analog_mut().tick(now_ms, &mut pa);
+        let st_after = crate::analog_ref().dac_status(now_ms);
+        if (st_before.hdr.flags & ::abi::dac_status_flag::TIMED) != 0
+            && (st_after.hdr.flags & ::abi::dac_status_flag::ACTIVE) == 0
+            && !seq.is_active()
         {
             bsp::set_status_led(bsp::StatusLed::Off);
         }
     }
     #[cfg(test)]
     {
-        let _ = now_ms;
-        crate::analog_mut().tick();
+        let _ = seq;
+        crate::analog_mut().tick(now_ms, &mut NoopPa);
     }
 }
 
@@ -274,14 +258,21 @@ pub fn abort_dac_tone() {
     #[cfg(not(test))]
     {
         let mut pa = bsp::BspAudioPa;
-        crate::analog_mut().stop_dac_unconditional(&mut pa);
+        let _ = crate::analog_mut().dac_stop(::abi::OWNER_NONE, &mut pa);
+    }
+    #[cfg(test)]
+    {
+        let _ = crate::analog_mut().dac_stop(::abi::OWNER_NONE, &mut NoopPa);
     }
 }
 
-/// Release all DAC and ADC resources owned by `pid` on exit, kill, or fault.
+/// Release all DAC, ADC, and legacy voice capture resources owned by `pid` on exit, kill, or fault.
 pub fn release_analog_for_pid(pid: u8) {
     if pid == 0 {
         return;
+    }
+    if crate::audio_capture_ref().owner_pid() == pid {
+        crate::audio_capture_mut().stop_capture_forced();
     }
     #[cfg(not(test))]
     {
@@ -290,17 +281,6 @@ pub fn release_analog_for_pid(pid: u8) {
     }
     #[cfg(test)]
     {
-        struct NoopPa;
-        impl kern_platform_traits::audio::AudioPa for NoopPa {
-            fn set_power(&mut self, _on: bool) {}
-            fn is_enabled(&self) -> bool {
-                false
-            }
-            fn claims(&self) -> u8 {
-                0
-            }
-            fn set_claims(&mut self, _mask: u8) {}
-        }
         crate::analog_mut().release_pid(pid, &mut NoopPa);
     }
 }

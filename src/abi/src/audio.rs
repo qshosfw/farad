@@ -1,365 +1,123 @@
-//! Dynamic DAC, Waveform Synthesis, and ADC Capture ABI Descriptors (`#![no_std]`).
+//! Orthogonal DAC/ADC & Audio ABI Descriptors (`#![no_std]`).
 //!
 //! All structures are naturally aligned `#[repr(C, align(4))]` and strictly power-of-two
-//! (`32 B`) so Thumb-1 Cortex-M0+ accesses never emit `__aeabi_uread4`/`__aeabi_uwrite4`,
-//! and C, Rust, Zig, and Luau callers share an identical binary contract.
+//! (`32 B` config, `16 B` status) so Cortex-M0+ Thumb-1 accesses never emit unaligned
+//! helpers and C, Rust, Zig, and Luau callers share one byte-exact contract.
 
-// ── DAC Waveform Shapes & Flags ──────────────────────────────────────────────
+use crate::platform::AbiStructHdr;
 
-/// Waveform shape or output engine selected for `Op::Dac::PLAY`.
+// ── Canonical Analog Peripheral Ownership (PID-based) ───────────────────────
+
+/// Unowned / idle analog peripheral (`owner_pid == 0`).
+pub const OWNER_NONE: u8 = 0;
+
+/// Reserved owner PID for the kernel's internal non-blocking `ToneSequencer`.
+pub const OWNER_KERNEL_TONE: u8 = 0xFF;
+
+/// True when `pid` identifies a real userland/system Farad process (`1..=254`).
+#[inline(always)]
+pub const fn is_proc_owner(pid: u8) -> bool {
+    pid != OWNER_NONE && pid != OWNER_KERNEL_TONE
+}
+
+// ── DAC Primitives (`Op::Dac = 0x52`, `[AudioOutput]`) ──────────────────────
+
+/// Waveform primitive for `Op::Dac::PLAY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DacWave {
-    /// Constant 12-bit DC voltage level (`0..=4095`), zero timer, zero DMA.
-    Dc = 0,
-    /// Hardware zero-DMA triangle wave (`MAMP` amplitude, `TIM7` `TRGO`).
-    Triangle = 1,
-    /// Hardware zero-DMA LFSR white-noise generator (`MAMP` amplitude, `TIM7` `TRGO`).
-    Noise = 2,
-    /// Smooth 12-bit sine wave synthesized into circular `DMA1_Ch7` wavetable.
-    Sine = 3,
-    /// Variable-duty square wave (`duty_pct` `1..=99%`) synthesized into circular `DMA1_Ch7`.
-    Square = 4,
-    /// Linear sawtooth / ramp wave synthesized into circular `DMA1_Ch7`.
-    Sawtooth = 5,
-    /// Dual-tone sum (`freq_hz` + `freq2_hz`, e.g. DTMF / MT63 / musical intervals).
+    /// Constant 12-bit DC voltage level (`dc_offset`, zero timer, zero DMA).
+    Silence = 0,
+    /// Smooth 12-bit sine wave synthesized into circular `DMA1_Ch7`.
+    Sine = 1,
+    /// Hardware zero-DMA triangle wave (`MAMP1` amplitude, `TIM7` `TRGO`).
+    Triangle = 2,
+    /// 12-bit 50%-duty square wave synthesized into circular `DMA1_Ch7`.
+    Square = 3,
+    /// 12-bit linear sawtooth wave synthesized into circular `DMA1_Ch7`.
+    Saw = 4,
+    /// Hardware zero-DMA LFSR white-noise generator (`MAMP1` amplitude, `TIM7` `TRGO`).
+    Noise = 5,
+    /// Dual-tone sum (`freq_hz` + `freq2_hz`: DTMF, Quik-Call I, musical intervals).
     DualTone = 6,
-    /// Caller-supplied 12-bit waveform table (`samples_ptr` / `samples_len`).
-    Wavetable = 7,
-    /// Continuous dynamic-rate circular DMA PCM stream (`1_000..=96_000 Hz`).
-    PcmStream = 8,
+    /// Arbitrary caller-supplied 12-bit periodic waveform table (`samples_ptr`, `samples_len`).
+    Custom = 7,
+    /// Streamed 12-bit unsigned PCM sample buffer (`samples_ptr`, `samples_len`).
+    Pcm = 8,
 }
 
 impl DacWave {
     #[inline(always)]
     pub const fn from_u8(v: u8) -> Option<Self> {
         match v {
-            0 => Some(Self::Dc),
-            1 => Some(Self::Triangle),
-            2 => Some(Self::Noise),
-            3 => Some(Self::Sine),
-            4 => Some(Self::Square),
-            5 => Some(Self::Sawtooth),
+            0 => Some(Self::Silence),
+            1 => Some(Self::Sine),
+            2 => Some(Self::Triangle),
+            3 => Some(Self::Square),
+            4 => Some(Self::Saw),
+            5 => Some(Self::Noise),
             6 => Some(Self::DualTone),
-            7 => Some(Self::Wavetable),
-            8 => Some(Self::PcmStream),
+            7 => Some(Self::Custom),
+            8 => Some(Self::Pcm),
             _ => None,
         }
     }
 }
 
-/// Active DAC hardware mode reported in [`DacStatus::mode`] (`#[repr(u8)]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum DacMode {
-    Idle = 0,
-    Tone = 1,
-    Bias = 2,
-    WaveDma = 3,
-    TxDma = 4,
-    Synth = 5,
-}
-
-impl DacMode {
-    #[inline(always)]
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Idle),
-            1 => Some(Self::Tone),
-            2 => Some(Self::Bias),
-            3 => Some(Self::WaveDma),
-            4 => Some(Self::TxDma),
-            5 => Some(Self::Synth),
-            _ => None,
-        }
-    }
-}
-
-/// Logical DAC synthesis shape identifier (`#[repr(u8)]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum DacShape {
-    Dc = 0,
-    Triangle = 1,
-    Noise = 2,
-    Sine = 3,
-    Square = 4,
-    Sawtooth = 5,
-    DualTone = 6,
-    Wavetable = 7,
-    PcmStream = 8,
-}
-
-impl DacShape {
-    #[inline(always)]
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Dc),
-            1 => Some(Self::Triangle),
-            2 => Some(Self::Noise),
-            3 => Some(Self::Sine),
-            4 => Some(Self::Square),
-            5 => Some(Self::Sawtooth),
-            6 => Some(Self::DualTone),
-            7 => Some(Self::Wavetable),
-            8 => Some(Self::PcmStream),
-            _ => None,
-        }
-    }
-}
-
-/// Flags for [`DacConfig::flags`].
+/// Option flags in `DacConfig::hdr.flags`.
 pub mod dac_flag {
-    /// Enable low-impedance DAC output buffer (`BOFF1 = 0`). When clear, high-Z bias (`BOFF1 = 1`).
-    pub const BUFFERED: u8 = 1 << 0;
-    /// Claim speaker PA (`pa_owner::DAC`) while waveform is active.
-    pub const USE_PA: u8 = 1 << 1;
-    /// Loop custom wavetable indefinitely (`repeat == 0`) rather than playing once.
-    pub const LOOP: u8 = 1 << 2;
-    /// Prefer DMA engine over CPU-paced synthesis whenever available.
-    pub const DMA: u8 = 1 << 3;
-    /// Explicitly preempt an existing non-tone holder of `DAC1` / `PA4`.
-    pub const PREEMPT: u8 = 1 << 4;
-    /// Request native zero-DMA hardware wave generator (`Triangle` / `Noise` / `Dc`).
-    pub const HW_NATIVE: u8 = 1 << 5;
+    /// Loop playback continuously (`Pcm` / `Custom`); when clear on `Pcm`, plays once and stops.
+    pub const REPEAT: u16 = 1 << 0;
 }
 
-/// Silicon DAC capability bitmask reported in [`DacStatus::hw_caps`] and `Op::Dac::CAPS`.
-pub mod dac_hw_cap {
-    pub const DC: u32 = 1 << 0;
-    pub const TRIANGLE: u32 = 1 << 1;
-    pub const NOISE: u32 = 1 << 2;
-    pub const DMA_STREAM: u32 = 1 << 3;
-    pub const WAVETABLE: u32 = 1 << 4;
-    pub const SW_TRIGGER: u32 = 1 << 5;
-    pub const PARK: u32 = 1 << 6;
-    pub const BUFFER_BYPASS: u32 = 1 << 7;
-    pub const DYNAMIC_RATE: u32 = 1 << 8;
-    /// Standard PY32F071 `DAC1` hardware capabilities (`PA4`, 12-bit, `TIM7` `TRGO`, `DMA1_Ch7`).
-    pub const PY32F071_DEFAULT: u32 = DC
-        | TRIANGLE
-        | NOISE
-        | DMA_STREAM
-        | WAVETABLE
-        | SW_TRIGGER
-        | PARK
-        | BUFFER_BYPASS
-        | DYNAMIC_RATE;
-}
-
-/// Live status flags reported in [`DacStatus::flags`].
+/// Live state flags in `DacStatus::hdr.flags`.
 pub mod dac_status_flag {
-    pub const BUFFERED: u8 = 1 << 0;
-    pub const PA_CLAIMED: u8 = 1 << 1;
-    pub const DMA_ACTIVE: u8 = 1 << 2;
-    pub const HW_NATIVE: u8 = 1 << 3;
-    pub const TIMED: u8 = 1 << 4;
+    pub const ACTIVE: u16 = 1 << 0;
+    pub const DMA: u16 = 1 << 1;
+    pub const BUFFERED: u16 = 1 << 2;
+    pub const TIMED: u16 = 1 << 3;
+    pub const PA_CLAIMED: u16 = 1 << 4;
 }
 
-// ── ADC Channels, Speed Tiers, Encodings & Flags ─────────────────────────────
-
-/// Logical ADC input channel selector (`#[repr(u8)]`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AdcChannel {
-    /// Board-agnostic voice / discriminator `AF_OUT` analog tap (`PA4` / `ADC1_IN4` on UV-K1).
-    Voice = 0,
-    /// Battery voltage divider (`PB0` / `ADC1_IN8`).
-    Vbat = 1,
-    /// Internal MCU die temperature sensor (`ADC1_IN16`).
-    Temp = 2,
-    /// Internal bandgap reference (`ADC1_IN17`; used to compute exact `VDDA_mV`).
-    VrefInt = 3,
-    /// Explicit hardware ADC channel (`raw_channel`), gated by `Cap::RawPeripheral` + board safety.
-    Ext = 4,
+/// Hardware DAC capability bits reported in `DacStatus::hw_caps` and `Op::Dac::CAPS`.
+pub mod dac_cap {
+    pub const DC: u16 = 1 << 0;
+    pub const HW_TRIANGLE: u16 = 1 << 1;
+    pub const HW_NOISE: u16 = 1 << 2;
+    pub const DMA_WAVE: u16 = 1 << 3;
+    pub const DMA_PCM: u16 = 1 << 4;
+    pub const BUFFERED: u16 = 1 << 5;
+    pub const TIMED: u16 = 1 << 6;
+    pub const PY32F071_DEFAULT: u16 =
+        DC | HW_TRIANGLE | HW_NOISE | DMA_WAVE | DMA_PCM | BUFFERED | TIMED;
 }
 
-impl AdcChannel {
-    #[inline(always)]
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Voice),
-            1 => Some(Self::Vbat),
-            2 => Some(Self::Temp),
-            3 => Some(Self::VrefInt),
-            4 => Some(Self::Ext),
-            _ => None,
-        }
-    }
-}
-
-/// Hardware ADC acquisition speed tier (maps to MCU `SMPR` sample cycles).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AdcSampleTime {
-    /// Automatically select optimal cycles for the requested rate and channel.
-    Auto = 0,
-    /// Ultra-fast (~1.5 ADC cycles, up to ~1 MSPS on PY32F071).
-    Fast1_5 = 1,
-    /// High-speed dynamic audio / baseband (~7.5 ADC cycles).
-    Fast7_5 = 2,
-    /// Balanced audio / discriminator DMA default (~13.5 ADC cycles).
-    Balanced13_5 = 3,
-    /// General-purpose analog sensing (~28.5 ADC cycles).
-    Medium28_5 = 4,
-    /// Medium-impedance sensors (~55.5 ADC cycles).
-    Medium55_5 = 5,
-    /// High-impedance DC / battery divider precision (~239.5 ADC cycles).
-    Slow239_5 = 6,
-}
-
-impl AdcSampleTime {
-    #[inline(always)]
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Auto),
-            1 => Some(Self::Fast1_5),
-            2 => Some(Self::Fast7_5),
-            3 => Some(Self::Balanced13_5),
-            4 => Some(Self::Medium28_5),
-            5 => Some(Self::Medium55_5),
-            6 => Some(Self::Slow239_5),
-            _ => None,
-        }
-    }
-}
-
-/// Output sample encoding returned by `Op::Adc::READ`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AdcEncoding {
-    /// Signed 16-bit PCM centered around mid-rail / adaptive IIR DC removal (`i16`).
-    Pcm16 = 0,
-    /// Raw unsigned 12-bit ADC counts (`0..=4095`, `u16`).
-    Raw12 = 1,
-    /// Unsigned 8-bit samples (`0..=255`, `u8`) for compact USB CDC / flash recording.
-    Pcm8 = 2,
-}
-
-impl AdcEncoding {
-    #[inline(always)]
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Pcm16),
-            1 => Some(Self::Raw12),
-            2 => Some(Self::Pcm8),
-            _ => None,
-        }
-    }
-
-    #[inline(always)]
-    pub const fn bytes_per_sample(self) -> usize {
-        match self {
-            Self::Pcm16 | Self::Raw12 => 2,
-            Self::Pcm8 => 1,
-        }
-    }
-}
-
-/// Active ADC runtime mode reported in [`AdcStatus::active`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum AdcMode {
-    Idle = 0,
-    Polled = 1,
-    DmaStream = 2,
-    SingleShot = 3,
-    Watchdog = 4,
-}
-
-impl AdcMode {
-    #[inline(always)]
-    pub const fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::Idle),
-            1 => Some(Self::Polled),
-            2 => Some(Self::DmaStream),
-            3 => Some(Self::SingleShot),
-            4 => Some(Self::Watchdog),
-            _ => None,
-        }
-    }
-}
-
-/// Flags for [`AdcConfig::flags`].
-pub mod adc_flag {
-    /// Use hardware timer-paced circular DMA (`TIM6` + `DMA1_Ch1`, zero CPU overhead).
-    pub const DMA: u16 = 1 << 0;
-    /// Inject high-Z mid-rail DC bias on `PA4` (`DAC1` `BOFF1 = 1`) for AC-coupled voice/AF capture.
-    pub const BIAS_INJECT: u16 = 1 << 1;
-    /// Enable adaptive IIR DC-removal high-pass filter on `Pcm16` output.
-    pub const HPF: u16 = 1 << 2;
-    /// Arm hardware ADC analog watchdog (`thr_low`..=`thr_high`) alongside capture.
-    pub const WATCHDOG: u16 = 1 << 3;
-    /// Clear latched analog watchdog flag when polling.
-    pub const CLEAR_WD: u16 = 1 << 4;
-    /// Allow unlimited continuous blocks (ignores `target_blocks`).
-    pub const FREE_RUN: u16 = 1 << 5;
-}
-
-/// Live status flags reported in [`AdcStatus::flags`].
-pub mod adc_status_flag {
-    pub const DMA_ACTIVE: u8 = 1 << 0;
-    pub const BIAS_ACTIVE: u8 = 1 << 1;
-    pub const WD_ARMED: u8 = 1 << 2;
-    pub const WD_TRIGGERED: u8 = 1 << 3;
-    pub const HPF_ACTIVE: u8 = 1 << 4;
-}
-
-/// Hardware analog comparator hysteresis setting (`Op::Adc::COMP`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CompHyst {
-    None = 0,
-    Low = 1,
-    Medium = 2,
-    High = 3,
-}
-
-/// Hardware analog comparator inverting reference divider (`Op::Adc::COMP`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CompVref {
-    Quarter = 0,
-    Half = 1,
-    ThreeQuarter = 2,
-    VrefInt = 3,
-}
-
-// ── Self-Sized 32-Byte Binary Descriptors ────────────────────────────────────
-
-/// 32-byte (`2^5`, align 4) DAC & waveform synthesis descriptor (`Op::Dac::PLAY`).
+/// Declarative 32-byte DAC output descriptor (`Op::Dac::PLAY`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C, align(4))]
 pub struct DacConfig {
-    /// Struct byte size (`32`) for forward/backward ABI sizing.
-    pub size: u16,
-    /// Optional auto-stop/park duration in milliseconds (`0` = continuous until `PARK`/`STOP`).
-    pub duration_ms: u16,
-    /// [`DacWave`] shape selector.
+    /// Self-sized ABI header (`size = 32`, `flags = dac_flag::*`).
+    pub hdr: AbiStructHdr,
+    /// Waveform primitive (`DacWave::*`).
     pub wave: u8,
-    /// Square wave duty cycle (`1..=99`, `50` = symmetric).
-    pub duty_pct: u8,
-    /// [`dac_flag`] bitmask.
-    pub flags: u8,
-    /// DAC output channel (`0` = `DAC1` / `PA4`).
-    pub channel: u8,
-    /// Primary frequency in Hz (`1..=48000`; ignored for `Dc` where `dc_offset` is used).
-    pub freq_hz: u32,
-    /// Secondary frequency in Hz (`DualTone`) or explicit DMA sample rate in Hz (`Wavetable`/`PcmStream`).
-    pub freq2_hz: u32,
-    /// Peak amplitude (`0..=4095`; for `Triangle`/`Noise` hardware wave selects nearest `MAMP`).
+    /// `1` = buffered drive + speaker PA claim, `0` = line / high-Z electrical output only.
+    pub buffered: u8,
+    /// Peak-to-peak amplitude (`0..=4095`; `0` defaults to full scale `4095`).
     pub amplitude: u16,
-    /// DC baseline code (`0..=4095`, default `2048` = `VDDA / 2`).
+    /// Primary frequency in Hz (`Sine`/`Triangle`/`Square`/`Saw`/`DualTone`), or sample rate in Hz (`Noise`/`Custom`/`Pcm`).
+    pub freq_hz: u32,
+    /// Secondary frequency in Hz (`DualTone`).
+    pub freq2_hz: u32,
+    /// DC bias code (`0..=4095`; `2048` = mid-rail).
     pub dc_offset: u16,
-    /// Optional userland pointer (`*const u16` 12-bit codes) for `DacWave::Wavetable`.
+    /// Optional auto-stop duration in ms (`0` = continuous until `STOP` or owner exit).
+    pub duration_ms: u16,
+    /// Guest pointer to `u16` 12-bit samples (`Custom`/`Pcm`), `0` for built-in waves.
     pub samples_ptr: u32,
-    /// Sample count at `samples_ptr` (`8..=64` for wavetable, `1..=64` for one-shot).
+    /// Sample count at `samples_ptr` (`2..=128` for `Custom`/`Pcm`).
     pub samples_len: u16,
-    /// Wavetable repeat count (`0` = infinite loop, `> 0` = finite repeats).
-    pub repeat: u16,
-    /// Reserved for future stereo / phase / modulation descriptors (`0`).
-    pub reserved: u32,
+    pub reserved: u16,
+    pub _pad: u32,
 }
 
 const _: () = {
@@ -368,139 +126,242 @@ const _: () = {
 };
 
 impl DacConfig {
-    pub const SIZE: u16 = 32;
-    pub const DEFAULT_DC: u16 = 2048;
-
-    #[inline(always)]
-    pub const fn new(wave: DacWave) -> Self {
+    /// Declarative sine/square/saw/triangle/noise tone builder.
+    pub const fn tone(wave: DacWave, freq_hz: u32, amplitude: u16, duration_ms: u16) -> Self {
         Self {
-            size: Self::SIZE,
-            duration_ms: 0,
+            hdr: AbiStructHdr {
+                size: 32,
+                flags: 0,
+            },
             wave: wave as u8,
-            duty_pct: 50,
-            flags: dac_flag::BUFFERED,
-            channel: 0,
-            freq_hz: 1000,
+            buffered: 1,
+            amplitude,
+            freq_hz,
             freq2_hz: 0,
-            amplitude: 1024,
-            dc_offset: Self::DEFAULT_DC,
+            dc_offset: 2048,
+            duration_ms,
             samples_ptr: 0,
             samples_len: 0,
-            repeat: 0,
             reserved: 0,
+            _pad: 0,
         }
     }
 
-    #[inline(always)]
+    /// Declarative dual-tone builder (`f1 + f2`, e.g. DTMF or musical chord).
+    pub const fn dual_tone(f1_hz: u32, f2_hz: u32, amplitude: u16, duration_ms: u16) -> Self {
+        let mut c = Self::tone(DacWave::DualTone, f1_hz, amplitude, duration_ms);
+        c.freq2_hz = f2_hz;
+        c
+    }
+
+    /// Declarative constant 12-bit DC output builder.
     pub const fn dc(code12: u16, buffered: bool) -> Self {
-        let mut c = Self::new(DacWave::Dc);
+        let mut c = Self::tone(DacWave::Silence, 0, 0, 0);
         c.dc_offset = code12;
-        c.flags = if buffered { dac_flag::BUFFERED } else { 0 };
+        c.buffered = u8::from(buffered);
         c
     }
 
-    #[inline(always)]
-    pub const fn tone(wave: DacWave, freq_hz: u32, amplitude: u16, duration_ms: u16) -> Self {
-        let mut c = Self::new(wave);
-        c.freq_hz = freq_hz;
-        c.amplitude = amplitude;
-        c.duration_ms = duration_ms;
-        c.flags = dac_flag::BUFFERED | dac_flag::USE_PA;
-        c
-    }
-
-    #[inline(always)]
-    pub const fn dual_tone(
-        freq1_hz: u32,
-        freq2_hz: u32,
-        amplitude: u16,
-        duration_ms: u16,
-    ) -> Self {
-        let mut c = Self::new(DacWave::DualTone);
-        c.freq_hz = freq1_hz;
-        c.freq2_hz = freq2_hz;
-        c.amplitude = amplitude;
-        c.duration_ms = duration_ms;
-        c.flags = dac_flag::BUFFERED | dac_flag::USE_PA;
-        c
+    /// Declarative hardware triangle wave builder with optional timed auto-stop.
+    pub const fn triangle_timed(freq_hz: u32, amplitude: u16, duration_ms: u16) -> Self {
+        Self::tone(DacWave::Triangle, freq_hz, amplitude, duration_ms)
     }
 }
 
-/// 32-byte (`2^5`, align 4) live DAC status & conflict descriptor (`Op::Dac::STATUS`).
+/// Compact 16-byte live DAC1 status descriptor (`Op::Dac::STATUS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C, align(4))]
 pub struct DacStatus {
-    /// Struct byte size (`32`, populated by kernel).
-    pub size: u16,
-    /// Active hardware mode (`DacMode`: `Idle`/`Tone`/`Bias`/`WaveDma`/`TxDma`/`Synth`).
-    pub mode: u8,
-    /// Active [`DacWave`] (`0` when idle).
+    /// Self-sized ABI header (`size = 16`, `flags = dac_status_flag::*`).
+    pub hdr: AbiStructHdr,
+    /// Active waveform (`DacWave`, `0` = idle).
     pub wave: u8,
-    /// Active primary frequency in Hz.
-    pub freq_hz: u32,
-    /// Active `TIM7` / `DMA1_Ch7` sample rate in Hz (`0` when DC / SWTRIG).
-    pub rate_hz: u32,
-    /// PID currently owning `DAC1` / `PA4` (`0` = none).
+    /// Owning process PID (`0` = idle, `1..=254` = owner PID, `0xFF` = kernel tone sequencer).
     pub owner_pid: u8,
-    /// Active square wave duty cycle (`1..=99`).
-    pub duty_pct: u8,
-    /// [`dac_status_flag`] bitmask.
-    pub flags: u8,
-    /// Active `DacMode` that rejected the caller's last claim attempt (`0` = none).
-    pub pending_conflict: u8,
-    /// Active DC center code (`0..=4095`).
-    pub dc_offset: u16,
-    /// Active peak amplitude (`0..=4095`).
-    pub amplitude: u16,
-    /// Silicon [`dac_hw_cap`] bitmask supported by this MCU/board.
-    pub hw_caps: u32,
-    /// TX DMA underrun counter since boot.
-    pub underruns: u16,
-    /// Live `DAC_DOR1` output code (`0..=4095`).
-    pub last_dor: u16,
-    /// Reserved (`0`).
-    pub reserved: u32,
+    /// Current 12-bit `DAC1` output register (`0..=4095`).
+    pub current_code: u16,
+    /// Active primary frequency / sample rate in Hz.
+    pub freq_hz: u32,
+    /// Remaining timed duration in ms (`0` = untimed or idle).
+    pub remaining_ms: u16,
+    /// Hardware capability bitmask (`dac_cap::*`).
+    pub hw_caps: u16,
 }
 
 const _: () = {
-    assert!(core::mem::size_of::<DacStatus>() == 32);
+    assert!(core::mem::size_of::<DacStatus>() == 16);
     assert!(core::mem::align_of::<DacStatus>() == 4);
 };
 
-impl DacStatus {
-    pub const SIZE: u16 = 32;
+// ── ADC Primitives (`Op::Adc = 0x51`, `[AudioCapture]`) ─────────────────────
+
+/// Input source for `ADC1` operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AdcChannel {
+    /// On-board `PA4` / `ADC1_IN4` (RX AF discriminator or mic bias with DC bias).
+    Voice = 0,
+    /// Board-validated external analog pin (UV-K1/K10Pro: `PB1` / `ADC1_IN9`; requires `RawPeripheral`).
+    Ext = 1,
+    /// Internal 1.2 V bandgap reference (`ADC1_IN17`).
+    VrefInt = 2,
+    /// Internal MCU die temperature sensor (`ADC1_IN16`).
+    Temp = 3,
+    /// Board battery divider (`PB0` / `ADC1_IN8` on UV-K1).
+    Vbat = 4,
+    /// Explicit hardware `ADC1_IN<raw_ch>` channel (`0..=17`; requires `RawPeripheral` + board pin allowlist).
+    Raw = 5,
 }
 
-/// 32-byte (`2^5`, align 4) dynamic ADC & capture configuration (`Op::Adc::START`).
+impl AdcChannel {
+    #[inline(always)]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Voice),
+            1 => Some(Self::Ext),
+            2 => Some(Self::VrefInt),
+            3 => Some(Self::Temp),
+            4 => Some(Self::Vbat),
+            5 => Some(Self::Raw),
+            _ => None,
+        }
+    }
+}
+
+/// Output sample encoding for `Op::Adc::READ`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AdcFormat {
+    /// Signed 16-bit DC-centered PCM (default: `(raw12 - dc_est) << 4`).
+    Pcm16 = 0,
+    /// Raw unsigned 12-bit ADC codes (`0..=4095`) packed as little-endian `u16`.
+    Raw12 = 1,
+    /// Unsigned 8-bit offset-binary (`0..=255`) for low-memory DSP/envelopes.
+    U8 = 2,
+}
+
+impl AdcFormat {
+    #[inline(always)]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Pcm16),
+            1 => Some(Self::Raw12),
+            2 => Some(Self::U8),
+            _ => None,
+        }
+    }
+
+    /// Bytes written per sample.
+    #[inline(always)]
+    pub const fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::U8 => 1,
+            Self::Pcm16 | Self::Raw12 => 2,
+        }
+    }
+}
+
+/// Hardware `ADC1` sampling aperture (`SMPR` register tiers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AdcSampleTime {
+    Cyc1_5 = 0,
+    Cyc7_5 = 1,
+    Cyc13_5 = 2,
+    Cyc28_5 = 3,
+    Cyc41_5 = 4,
+    Cyc239_5 = 5,
+}
+
+impl AdcSampleTime {
+    #[inline(always)]
+    pub const fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Cyc1_5),
+            1 => Some(Self::Cyc7_5),
+            2 => Some(Self::Cyc13_5),
+            3 => Some(Self::Cyc28_5),
+            4 => Some(Self::Cyc41_5),
+            5 => Some(Self::Cyc239_5),
+            _ => None,
+        }
+    }
+
+    /// PY32F071 `ADC_SMPR` 3-bit acquisition code (`0, 1, 2, 3, 4, 7`).
+    #[inline(always)]
+    pub const fn smpr_code(self) -> u8 {
+        match self {
+            Self::Cyc1_5 => 0,
+            Self::Cyc7_5 => 1,
+            Self::Cyc13_5 => 2,
+            Self::Cyc28_5 => 3,
+            Self::Cyc41_5 => 4,
+            Self::Cyc239_5 => 7,
+        }
+    }
+}
+
+/// Option flags in `AdcConfig::hdr.flags`.
+pub mod adc_flag {
+    /// Pace conversions via `TIM6` `TRGO` + `DMA1_Ch1` circular ping-pong.
+    pub const DMA: u16 = 1 << 0;
+    /// Enable adaptive IIR DC-blocking high-pass filter (`hpf_shift` `1..=15`, default `4`).
+    pub const HPF: u16 = 1 << 1;
+    /// Arm hardware `ADC1` analog watchdog for `[wd_low, wd_high]`.
+    pub const WATCHDOG: u16 = 1 << 2;
+}
+
+/// Live state flags in `AdcStatus::hdr.flags`.
+pub mod adc_status_flag {
+    pub const ACTIVE: u16 = 1 << 0;
+    pub const DMA: u16 = 1 << 1;
+    pub const WD_ARMED: u16 = 1 << 2;
+    pub const WD_TRIP: u16 = 1 << 3;
+    pub const DONE: u16 = 1 << 4;
+    pub const HPF: u16 = 1 << 5;
+}
+
+/// Hardware ADC capability bits reported in `AdcControl::hw_caps`.
+pub mod adc_cap {
+    pub const SINGLE: u16 = 1 << 0;
+    pub const DMA: u16 = 1 << 1;
+    pub const WATCHDOG: u16 = 1 << 2;
+    pub const OVERSAMPLE: u16 = 1 << 3;
+    pub const COMP: u16 = 1 << 4;
+    pub const HPF: u16 = 1 << 5;
+    pub const EXT_PIN: u16 = 1 << 6;
+    pub const INTERNAL: u16 = 1 << 7;
+    pub const PY32F071_DEFAULT: u16 =
+        SINGLE | DMA | WATCHDOG | OVERSAMPLE | COMP | HPF | EXT_PIN | INTERNAL;
+}
+
+/// Declarative 32-byte ADC1 capture configuration (`Op::Adc::START`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C, align(4))]
 pub struct AdcConfig {
-    /// Struct byte size (`32`) for forward/backward ABI sizing.
-    pub size: u16,
-    /// [`adc_flag`] bitmask (`DMA`, `BIAS_INJECT`, `HPF`, `WATCHDOG`, `FREE_RUN`).
-    pub flags: u16,
-    /// Sample rate in Hz (`1_000..=96_000` for DMA, `100..=96_000` for polled).
-    pub rate_hz: u32,
-    /// [`AdcChannel`] selector (`Voice`, `Vbat`, `Temp`, `VrefInt`, `Ext`).
+    /// Self-sized ABI header (`size = 32`, `flags = adc_flag::*`).
+    pub hdr: AbiStructHdr,
+    /// Input source (`AdcChannel`).
     pub channel: u8,
-    /// [`AdcSampleTime`] acquisition speed tier (`Auto`..`Slow239_5`).
+    /// Hardware channel index (`0..=17`) when `channel == AdcChannel::Raw`.
+    pub raw_ch: u8,
+    /// Output sample format (`AdcFormat`).
+    pub format: u8,
+    /// Sampling aperture (`AdcSampleTime`).
     pub sample_time: u8,
-    /// [`AdcEncoding`] output format (`Pcm16`, `Raw12`, `Pcm8`).
-    pub encoding: u8,
-    /// Oversampling factor for single-shot / decimation (`1`, `2`, `4`, `8`, `16`).
-    pub oversample: u8,
-    /// Hardware ADC channel `0..=17` when `channel == AdcChannel::Ext`.
-    pub raw_channel: u8,
-    /// IIR DC-removal shift (`0` = off, `1..=10`, default `6`) when `adc_flag::HPF` is set.
+    /// Requested sample rate in Hz (`0` = on-demand polled capture).
+    pub rate_hz: u32,
+    /// Maximum samples to acquire before auto-stop (`0` = continuous until `STOP`).
+    pub max_samples: u32,
+    /// Hardware analog watchdog low threshold (`0..=4095`).
+    pub wd_low: u16,
+    /// Hardware analog watchdog high threshold (`0..=4095`).
+    pub wd_high: u16,
+    /// DC-blocking IIR shift (`1..=15`; `0` with `ADC_FLAG_HPF` defaults to `4`).
     pub hpf_shift: u8,
-    /// Analog watchdog low threshold (`0..=4095`).
-    pub thr_low: u16,
-    /// Analog watchdog high threshold (`0..=4095`).
-    pub thr_high: u16,
-    /// Auto-stop after N DMA half-buffers (`0` = continuous).
-    pub target_blocks: u16,
-    /// Reserved (`0`).
-    pub reserved: [u8; 12],
+    /// Oversampling log2 (`0..=4` -> `1x..16x` averaging in polled mode).
+    pub oversample_log2: u8,
+    pub reserved: [u8; 10],
 }
 
 const _: () = {
@@ -509,137 +370,130 @@ const _: () = {
 };
 
 impl AdcConfig {
-    pub const SIZE: u16 = 32;
-
-    #[inline(always)]
-    pub const fn new(channel: AdcChannel) -> Self {
+    /// Declarative voice/AF audio capture builder (`PA4`, DMA + DC-blocker by default).
+    pub const fn voice(rate_hz: u32) -> Self {
         Self {
-            size: Self::SIZE,
-            flags: adc_flag::HPF | adc_flag::BIAS_INJECT,
-            rate_hz: 24_000,
-            channel: channel as u8,
-            sample_time: AdcSampleTime::Auto as u8,
-            encoding: AdcEncoding::Pcm16 as u8,
-            oversample: 1,
-            raw_channel: 0,
-            hpf_shift: 6,
-            thr_low: 0,
-            thr_high: 4095,
-            target_blocks: 0,
-            reserved: [0; 12],
-        }
-    }
-
-    #[inline(always)]
-    pub const fn dma_voice(rate_hz: u32, encoding: AdcEncoding) -> Self {
-        Self {
-            size: Self::SIZE,
-            flags: adc_flag::DMA | adc_flag::BIAS_INJECT | adc_flag::HPF | adc_flag::FREE_RUN,
-            rate_hz,
+            hdr: AbiStructHdr {
+                size: 32,
+                flags: adc_flag::DMA | adc_flag::HPF,
+            },
             channel: AdcChannel::Voice as u8,
-            sample_time: AdcSampleTime::Balanced13_5 as u8,
-            encoding: encoding as u8,
-            oversample: 1,
-            raw_channel: 0,
-            hpf_shift: 6,
-            thr_low: 0,
-            thr_high: 4095,
-            target_blocks: 0,
-            reserved: [0; 12],
+            raw_ch: 0,
+            format: AdcFormat::Pcm16 as u8,
+            sample_time: AdcSampleTime::Cyc13_5 as u8,
+            rate_hz,
+            max_samples: 0,
+            wd_low: 0,
+            wd_high: 4095,
+            hpf_shift: 4,
+            oversample_log2: 0,
+            reserved: [0; 10],
         }
     }
 
-    #[inline(always)]
-    pub const fn polled_voice(rate_hz: u32) -> Self {
-        let mut c = Self::new(AdcChannel::Voice);
-        c.rate_hz = rate_hz;
-        c
+    /// Declarative external analog pin capture builder (`Ext`, DMA + raw12 by default).
+    pub const fn ext(rate_hz: u32, format: AdcFormat) -> Self {
+        Self {
+            hdr: AbiStructHdr {
+                size: 32,
+                flags: adc_flag::DMA,
+            },
+            channel: AdcChannel::Ext as u8,
+            raw_ch: 0,
+            format: format as u8,
+            sample_time: AdcSampleTime::Cyc239_5 as u8,
+            rate_hz,
+            max_samples: 0,
+            wd_low: 0,
+            wd_high: 4095,
+            hpf_shift: 0,
+            oversample_log2: 0,
+            reserved: [0; 10],
+        }
+    }
+
+    /// Declarative on-demand polled capture builder (any channel).
+    pub const fn polled(channel: AdcChannel, raw_ch: u8, sample_time: AdcSampleTime) -> Self {
+        Self {
+            hdr: AbiStructHdr {
+                size: 32,
+                flags: 0,
+            },
+            channel: channel as u8,
+            raw_ch,
+            format: AdcFormat::Raw12 as u8,
+            sample_time: sample_time as u8,
+            rate_hz: 0,
+            max_samples: 0,
+            wd_low: 0,
+            wd_high: 4095,
+            hpf_shift: 0,
+            oversample_log2: 2,
+            reserved: [0; 10],
+        }
     }
 }
 
-/// 32-byte (`2^5`, align 4) live ADC status, metering, and rail telemetry (`Op::Adc::STATUS`).
+/// Compact 16-byte live ADC1 status descriptor (`Op::Adc::STATUS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C, align(4))]
 pub struct AdcStatus {
-    /// Struct byte size (`32`, populated by kernel).
-    pub size: u16,
-    /// Active [`AdcMode`] (`Idle`/`Polled`/`DmaStream`/`SingleShot`/`Watchdog`).
-    pub active: u8,
-    /// Active [`AdcChannel`].
+    /// Self-sized ABI header (`size = 16`, `flags = adc_status_flag::*`).
+    pub hdr: AbiStructHdr,
+    /// Active logical input source (`AdcChannel`).
     pub channel: u8,
-    /// Active sample rate in Hz.
-    pub rate_hz: u32,
-    /// Completed half-buffer blocks since capture start.
-    pub blocks_done: u32,
-    /// Dropped DMA half-buffers (overrun count).
-    pub overruns: u16,
-    /// Most recent raw 12-bit ADC sample (`0..=4095`).
-    pub last_raw: u16,
-    /// Recent block peak amplitude (12-bit counts).
-    pub peak: u16,
-    /// Calibrated millivolts (e.g. `VBAT` / `VDDA`) or `0` when uncalibrated channel.
-    pub mean_mv: u16,
-    /// PID currently holding `ADC1` / capture (`0` = idle).
+    /// Owning process PID (`0` = idle, `1..=254` = owner PID).
     pub owner_pid: u8,
-    /// Active `DacMode` if `PA4` DC bias is currently engaged (`0` = none).
-    pub owner_mode: u8,
-    /// [`adc_status_flag`] bitmask.
-    pub flags: u8,
-    /// Last `SampleError` code (`0` = OK).
-    pub last_err: u8,
-    /// Live measured `VDDA` rail in millivolts.
-    pub vdda_mv: u16,
-    /// Live MCU die temperature in `0.1 °C`.
-    pub temp_deci_c: i16,
-    /// Reserved (`0`).
-    pub reserved: u32,
+    /// Active hardware `ADC1` channel index (`0..=17`).
+    pub hw_channel: u8,
+    /// Active output format (`AdcFormat`).
+    pub format: u8,
+    /// Actual paced sample rate in Hz (`0` = polled).
+    pub actual_rate_hz: u16,
+    /// Samples currently ready in DMA ring.
+    pub ready_samples: u16,
+    /// Total samples acquired in current session.
+    pub total_samples: u32,
 }
 
 const _: () = {
-    assert!(core::mem::size_of::<AdcStatus>() == 32);
+    assert!(core::mem::size_of::<AdcStatus>() == 16);
     assert!(core::mem::align_of::<AdcStatus>() == 4);
 };
-
-impl AdcStatus {
-    pub const SIZE: u16 = 32;
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn audio_abi_structs_are_power_of_two_and_aligned() {
+    fn audio_abi_structs_are_naturally_aligned_power_of_two() {
         assert_eq!(core::mem::size_of::<DacConfig>(), 32);
         assert_eq!(core::mem::align_of::<DacConfig>(), 4);
-        assert_eq!(core::mem::size_of::<DacStatus>(), 32);
+        assert_eq!(core::mem::size_of::<DacStatus>(), 16);
         assert_eq!(core::mem::align_of::<DacStatus>(), 4);
         assert_eq!(core::mem::size_of::<AdcConfig>(), 32);
         assert_eq!(core::mem::align_of::<AdcConfig>(), 4);
-        assert_eq!(core::mem::size_of::<AdcStatus>(), 32);
+        assert_eq!(core::mem::size_of::<AdcStatus>(), 16);
         assert_eq!(core::mem::align_of::<AdcStatus>(), 4);
+        assert!(is_proc_owner(1));
+        assert!(is_proc_owner(254));
+        assert!(!is_proc_owner(OWNER_NONE));
+        assert!(!is_proc_owner(OWNER_KERNEL_TONE));
     }
 
     #[test]
-    fn audio_enums_roundtrip_from_u8() {
-        for v in 0..=8u8 {
-            assert_eq!(DacWave::from_u8(v).map(|w| w as u8), Some(v));
-        }
-        assert_eq!(DacWave::from_u8(9), None);
-        for v in 0..=6u8 {
-            assert_eq!(AdcSampleTime::from_u8(v).map(|s| s as u8), Some(v));
-        }
-        assert_eq!(AdcSampleTime::from_u8(7), None);
-        for v in 0..=5u8 {
-            assert_eq!(DacMode::from_u8(v).map(|m| m as u8), Some(v));
-        }
-        assert_eq!(DacMode::from_u8(6), None);
-        for v in 0..=8u8 {
-            assert_eq!(DacShape::from_u8(v).map(|s| s as u8), Some(v));
-        }
-        assert_eq!(DacShape::from_u8(9), None);
-        assert_eq!(AdcEncoding::Pcm16.bytes_per_sample(), 2);
-        assert_eq!(AdcEncoding::Raw12.bytes_per_sample(), 2);
-        assert_eq!(AdcEncoding::Pcm8.bytes_per_sample(), 1);
+    fn audio_config_builders_are_declarative_and_sized() {
+        let tone = DacConfig::tone(DacWave::Sine, 1000, 3072, 200);
+        assert_eq!(tone.hdr.size, 32);
+        assert_eq!(tone.wave, DacWave::Sine as u8);
+        assert_eq!(tone.freq_hz, 1000);
+        assert_eq!(tone.dc_offset, 2048);
+        let dual = DacConfig::dual_tone(697, 1209, 2048, 100);
+        assert_eq!(dual.freq2_hz, 1209);
+        let voice = AdcConfig::voice(10_500);
+        assert_eq!(voice.hdr.size, 32);
+        assert_eq!(voice.channel, AdcChannel::Voice as u8);
+        assert_eq!(voice.format, AdcFormat::Pcm16 as u8);
+        assert_eq!(AdcSampleTime::Cyc239_5.smpr_code(), 7);
     }
 }

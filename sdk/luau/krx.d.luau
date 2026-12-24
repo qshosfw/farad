@@ -52,7 +52,7 @@ export type KrxAudio = {
     dac_tone: (freq_hz: number, duration_ms: number) -> (),
     dac_play: (wave: number, freq_hz: number, amplitude: number) -> number,
     dac_stop: () -> number,
-    adc_sample: (ch: number, sample_time: number, oversample: number) -> number,
+    adc_sample: (ch: number, sample_time: number, oversample_log2: number) -> number,
 }
 
 export type KrxSys = {

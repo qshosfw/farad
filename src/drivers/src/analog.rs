@@ -1,1335 +1,1349 @@
-//! Hardware-agnostic Dynamic Analog Controller (`DAC1` + `ADC1` + `AudioPa`).
+//! Board-Agnostic Analog Audio Controller (`DAC1` Waveforms/PCM + `ADC1` Capture).
 //!
-//! Owns PID-scoped [`DacLease`] arbitration, arbitrary waveform synthesis & DMA playback,
-//! dynamic `ADC1` capture (DMA / polled / single-shot / hardware analog watchdog / comparator),
-//! `PA4` contention checks between DAC and ADC, and automatic cleanup on process exit/fault.
+//! Owns PID-scoped arbitration between `DAC1` (`PA4`) and `ADC1` (Voice / Ext / VrefInt /
+//! Temp / Vbat / Raw) and coordinates cleanly with legacy `Op::Aud` voice capture without
+//! importing any MCU PAC or board pin definitions into Layer 2 (`drivers`).
 
-use abi::{
-    AdcChannel, AdcConfig, AdcEncoding, AdcMode, AdcSampleTime, AdcStatus, Cap, DacConfig,
-    DacMode as AbiDacMode, DacStatus, DacWave, Status, adc_flag, adc_status_flag, dac_flag,
-    dac_status_flag,
+use ::abi::{
+    AbiStructHdr, AdcChannel, AdcConfig, AdcFormat, AdcSampleTime, AdcStatus, DacConfig, DacStatus,
+    DacWave, OWNER_KERNEL_TONE, OWNER_NONE, Status, adc_flag, adc_status_flag, dac_flag,
+    dac_status_flag, is_proc_owner,
 };
-use kern_platform_traits::audio::{
-    AdcControl, AdcSampleTime as HalSampleTime, AudioPa, DacClaim, DacConflict, DacLease, DacMode,
-    DacOutput, DacShape, pa_owner,
-};
-use utils::div::udiv;
-use utils::dsp::{
-    adc_block_metrics_u12, adc_raw12_to_pcm16, adc_raw12_to_u8, fill_dual_tone_block_u12,
-    fill_wavetable_u12,
-};
+use kern_platform_traits::audio::{AdcControl, AudioPa, DacOutput, pa_owner};
 
-/// PCM ring buffer capacity in samples (power of two).
-pub const ADC_RING_LEN: usize = 256;
-/// Wavetable synthesis resolution (fits `AUDIO_TX_PINGPONG` 64 u16s).
-pub const DAC_WAVE_LEN: usize = 32;
-/// Maximum 12-bit codes accepted in a single `DAC_WRITE_CODE` wavetable/PCM write.
-pub const DAC_MAX_CUSTOM_SAMPLES: usize = 64;
+pub const MAX_ADC_RATE_HZ: u32 = 96_000;
+pub const MIN_ADC_RATE_HZ: u32 = 1_000;
+pub const MAX_ADC_CHUNK_SAMPLES: usize = 128;
+pub const MAX_DAC_SAMPLES: usize = 128;
+pub const SYSCLK_DEFAULT_HZ: u32 = 48_000_000;
+pub const DAC_MID_RAIL: u16 = 2048;
 
-/// Report returned when a DAC start request cannot claim `PA4`/`DAC1`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DacClaimError {
-    pub status: Status,
-    pub conflict: DacConflict,
+/// Quarter-wave 12-bit sine lookup table (`0..=π/2`, 65 entries = 130 B `.rodata`).
+static SIN_Q12: [u16; 65] = [
+    2048, 2098, 2148, 2199, 2249, 2299, 2348, 2398, 2447, 2497, 2545, 2594, 2642, 2690, 2738, 2785,
+    2831, 2878, 2923, 2968, 3013, 3057, 3100, 3143, 3185, 3227, 3267, 3307, 3347, 3385, 3423, 3459,
+    3495, 3531, 3565, 3598, 3630, 3662, 3692, 3722, 3750, 3777, 3804, 3829, 3853, 3876, 3898, 3919,
+    3939, 3958, 3975, 3992, 4007, 4021, 4034, 4045, 4056, 4065, 4073, 4080, 4085, 4089, 4093, 4094,
+    4095,
+];
+
+/// Shared `128 × u16` (`256 B` `.uninit`) DAC circular wavetable / PCM ping-pong staging buffer.
+#[unsafe(link_section = ".uninit")]
+static mut DAC_TX_BUF: [u16; MAX_DAC_SAMPLES] = [0; MAX_DAC_SAMPLES];
+
+/// Generate one 12-bit sine sample (`≤ 2 LSB` error) for phase `0..=255` centered at `dc`.
+#[inline(always)]
+fn sine_sample(phase: u8, dc: u16, half_amp: u16) -> u16 {
+    let q = (phase >> 6) & 0x03;
+    let r = (phase & 0x3F) as usize;
+    let lin = if (q & 1) == 0 {
+        SIN_Q12[r] as i32
+    } else if r == 0 {
+        ((SIN_Q12[63] as i32) + (SIN_Q12[64] as i32)) >> 1
+    } else {
+        SIN_Q12[64 - r] as i32
+    };
+    let signed = if q < 2 { lin - 2048 } else { 2048 - lin };
+    (((signed * (half_amp as i32)) >> 11) + (dc as i32)).clamp(0, 4095) as u16
 }
 
-/// Report returned when an ADC start request fails validation or contention check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AdcStartError {
-    pub status: Status,
-    pub conflict: DacConflict,
+/// Active DAC waveform state tracked for status readback and live retuning.
+#[derive(Clone, Copy)]
+struct DacState {
+    owner_pid: u8,
+    wave: DacWave,
+    buffered: bool,
+    pa_claimed: bool,
+    freq_hz: u32,
+    freq2_hz: u32,
+    amplitude: u16,
+    dc_offset: u16,
+    rate_hz: u16,
+    started_ms: u32,
+    duration_ms: u16,
+    has_deadline: bool,
+    tx_pos: usize,
+    tx_ring_len: usize,
 }
 
-/// Hardware-agnostic analog subsystem controller.
+impl DacState {
+    const fn idle() -> Self {
+        Self {
+            owner_pid: OWNER_NONE,
+            wave: DacWave::Silence,
+            buffered: false,
+            pa_claimed: false,
+            freq_hz: 0,
+            freq2_hz: 0,
+            amplitude: 0,
+            dc_offset: DAC_MID_RAIL,
+            rate_hz: 0,
+            started_ms: 0,
+            duration_ms: 0,
+            has_deadline: false,
+            tx_pos: 0,
+            tx_ring_len: 0,
+        }
+    }
+}
+
+/// Active ADC streaming capture state.
+#[derive(Clone, Copy)]
+struct AdcState {
+    owner_pid: u8,
+    active: bool,
+    done: bool,
+    channel: AdcChannel,
+    raw_channel: u8,
+    format: AdcFormat,
+    sample_time: AdcSampleTime,
+    flags: u16,
+    actual_rate_hz: u16,
+    max_samples: u32,
+    total_samples: u32,
+    oversample_log2: u8,
+    hpf_shift: u8,
+    wd_low: u16,
+    wd_high: u16,
+    wd_enabled: bool,
+    wd_tripped: bool,
+    dc_prev_x: i32,
+    dc_prev_y: i32,
+    legacy_voice: bool,
+}
+
+impl AdcState {
+    const fn idle() -> Self {
+        Self {
+            owner_pid: OWNER_NONE,
+            active: false,
+            done: false,
+            channel: AdcChannel::Voice,
+            raw_channel: 4,
+            format: AdcFormat::Pcm16,
+            sample_time: AdcSampleTime::Cyc13_5,
+            flags: 0,
+            actual_rate_hz: 0,
+            max_samples: 0,
+            total_samples: 0,
+            oversample_log2: 0,
+            hpf_shift: 4,
+            wd_low: 0,
+            wd_high: 4095,
+            wd_enabled: false,
+            wd_tripped: false,
+            dc_prev_x: 0,
+            dc_prev_y: 0,
+            legacy_voice: false,
+        }
+    }
+}
+
+/// Board-agnostic `DAC1` + `ADC1` controller with canonical PID ownership.
 pub struct AnalogController<D, A> {
-    pub dac: D,
-    pub adc: A,
+    dac: D,
+    adc: A,
     sysclk_hz: u32,
-
-    // ── DAC1 state & lease ───────────────────────────────────────────────────
-    dac_lease: DacLease,
-    dac_shape: DacShape,
-    dac_amp: u16,
-    dac_dc: u16,
-    dac_duty: u8,
-    dac_buffered: bool,
-    dac_use_pa: bool,
-    dac_freq_hz: u32,
-    dac_f2_hz: u32,
-    dac_rate_hz: u32,
-    dac_duration_ms: u16,
-    dac_deadline_ms: u32,
-    dual_phase1: u32,
-    dual_phase2: u32,
-
-    // ── ADC1 state ───────────────────────────────────────────────────────────
-    adc_owner_pid: u8,
-    adc_mode: u8,
-    adc_channel: u8,
-    adc_hw_channel: u8,
-    adc_sample_time: HalSampleTime,
-    adc_rate_hz: u32,
-    adc_flags: u16,
-    adc_enc: u8,
-    adc_hpf_shift: u8,
-    adc_wd_low: u16,
-    adc_wd_high: u16,
-    adc_wd_triggered: bool,
-    adc_dc_est: i32,
-    adc_last_raw: u16,
-    adc_peak: u16,
-    adc_blocks_done: u32,
-    adc_overruns: u16,
-    adc_comp_out: bool,
-    adc_vdda_mv: u16,
-    adc_temp_deci_c: i16,
+    dac_state: DacState,
+    adc_state: AdcState,
 }
 
 impl<D: DacOutput, A: AdcControl> AnalogController<D, A> {
-    pub const fn new(dac: D, adc: A, sysclk_hz: u32) -> Self {
+    pub const fn new(dac: D, adc: A) -> Self {
         Self {
             dac,
             adc,
-            sysclk_hz,
-            dac_lease: DacLease::new(),
-            dac_shape: DacShape::Dc,
-            dac_amp: 512,
-            dac_dc: 2048,
-            dac_duty: 50,
-            dac_buffered: true,
-            dac_use_pa: false,
-            dac_freq_hz: 0,
-            dac_f2_hz: 0,
-            dac_rate_hz: 8_000,
-            dac_duration_ms: 0,
-            dac_deadline_ms: 0,
-            dual_phase1: 0,
-            dual_phase2: 0,
-            adc_owner_pid: 0,
-            adc_mode: AdcMode::Idle as u8,
-            adc_channel: AdcChannel::Voice as u8,
-            adc_hw_channel: 4,
-            adc_sample_time: HalSampleTime::Balanced13_5,
-            adc_rate_hz: 10_500,
-            adc_flags: 0,
-            adc_enc: AdcEncoding::Pcm16 as u8,
-            adc_hpf_shift: 6,
-            adc_wd_low: 0,
-            adc_wd_high: 4095,
-            adc_wd_triggered: false,
-            adc_dc_est: 2048,
-            adc_last_raw: 2048,
-            adc_peak: 0,
-            adc_blocks_done: 0,
-            adc_overruns: 0,
-            adc_comp_out: false,
-            adc_vdda_mv: 3300,
-            adc_temp_deci_c: 250,
+            sysclk_hz: SYSCLK_DEFAULT_HZ,
+            dac_state: DacState::idle(),
+            adc_state: AdcState::idle(),
         }
     }
 
     #[inline(always)]
     pub fn set_sysclk_hz(&mut self, hz: u32) {
-        self.sysclk_hz = hz;
+        if hz > 0 {
+            self.sysclk_hz = hz;
+        }
     }
 
     #[inline(always)]
-    pub fn dac_mode(&self) -> DacMode {
-        self.dac_lease.mode
+    pub fn dac_caps(&self) -> u32 {
+        self.dac.hw_caps() as u32
+    }
+
+    #[inline(always)]
+    pub fn adc_caps(&self) -> u32 {
+        self.adc.hw_caps() as u32
     }
 
     #[inline(always)]
     pub fn dac_owner_pid(&self) -> u8 {
-        self.dac_lease.owner_pid
-    }
-
-    #[inline(always)]
-    pub fn dac_is_timed(&self) -> bool {
-        self.dac_deadline_ms != 0
-    }
-
-    #[inline(always)]
-    pub fn adc_is_active(&self) -> bool {
-        self.adc_mode != AdcMode::Idle as u8
+        self.dac_state.owner_pid
     }
 
     #[inline(always)]
     pub fn adc_owner_pid(&self) -> u8 {
-        self.adc_owner_pid
-    }
-
-    #[inline(always)]
-    pub fn adc_mode(&self) -> u8 {
-        self.adc_mode
-    }
-
-    #[inline(always)]
-    pub fn adc_channel(&self) -> u8 {
-        self.adc_channel
-    }
-
-    #[inline(always)]
-    pub fn adc_hw_channel(&self) -> u8 {
-        self.adc_hw_channel
-    }
-
-    #[inline(always)]
-    pub fn adc_enc(&self) -> u8 {
-        self.adc_enc
-    }
-
-    #[inline(always)]
-    pub fn adc_hpf_shift(&self) -> u8 {
-        self.adc_hpf_shift
-    }
-
-    #[inline(always)]
-    pub fn adc_dc_est_mut(&mut self) -> &mut i32 {
-        &mut self.adc_dc_est
-    }
-
-    #[inline(always)]
-    pub fn adc_comp_out(&self) -> bool {
-        self.adc_comp_out
-    }
-
-    #[inline(always)]
-    pub fn adc_sample_time(&self) -> HalSampleTime {
-        self.adc_sample_time
-    }
-
-    /// Legacy `prop::OWNER_AUDIO` single accessor for classic `TONE` / `CAP_*` compatibility.
-    #[inline(always)]
-    pub fn legacy_audio_owner(&self) -> u8 {
-        if self.dac_lease.mode == DacMode::Tone {
-            self.dac_lease.owner_pid
-        } else if self.adc_owner_pid != 0 && self.dac_lease.is_idle() {
-            self.adc_owner_pid
+        if self.adc_state.active {
+            self.adc_state.owner_pid
         } else {
-            0
+            OWNER_NONE
         }
     }
 
     #[inline(always)]
-    fn conflict_with_dac(&self, requester_pid: u8, requested: DacMode) -> DacConflict {
-        DacConflict {
-            active: self.dac_lease.mode,
-            requested,
-            owner_pid: self.dac_lease.owner_pid,
-            requester_pid,
-        }
+    pub fn adc_format(&self) -> u8 {
+        self.adc_state.format as u8
     }
 
-    // ── DAC1 Unified Ownership & Playback ────────────────────────────────────
-
-    /// Claim `PA4`/`DAC1` according to `allow_preempt` (`dac_flag::PREEMPT`) and `requested`.
-    ///
-    /// Same `pid` morphs modes seamlessly; `Tone` yields automatically when `allow_preempt`
-    /// is true (or from `Idle`). If an ADC `Voice` capture was holding `PA4` DC bias, it is
-    /// stopped cleanly first.
-    pub fn claim_dac(
-        &mut self,
-        pid: u8,
-        requested: DacMode,
-        allow_preempt: bool,
-        pa: &mut AudioPa,
-    ) -> Result<(), DacClaimError> {
-        let (next_lease, claim) = match self.dac_lease.try_claim(requested, pid, allow_preempt) {
-            Ok(v) => v,
-            Err(conflict) => {
-                return Err(DacClaimError {
-                    status: Status::Busy,
-                    conflict,
-                });
-            }
-        };
-
-        // Tear down displaced hardware cleanly before reconfiguring.
-        if let DacClaim::Preempted(prev) = claim {
-            if prev == DacMode::Bias
-                && self.adc_is_active()
-                && self.adc_channel == AdcChannel::Voice as u8
-            {
-                self.stop_adc_capture(pa);
-            }
-            self.dac.stop();
-            pa.release(pa_owner::DAC);
-        } else if self.dac_lease.mode != requested {
-            if self.dac_lease.mode == DacMode::Bias
-                && self.adc_is_active()
-                && self.adc_channel == AdcChannel::Voice as u8
-            {
-                self.stop_adc_capture(pa);
-            }
-        }
-
-        self.dac_lease = next_lease;
-        Ok(())
-    }
-
-    /// Play a classic speaker beep/tone (`DAC_TONE` / `AUD_OP::TONE`) via `DacMode::Tone`.
-    pub fn start_legacy_tone(
-        &mut self,
-        pid: u8,
-        freq_hz: u16,
-        pa: &mut AudioPa,
-    ) -> Result<(), DacClaimError> {
-        if freq_hz == 0 {
-            if self.dac_lease.is_idle() || self.dac_lease.owner_pid == pid || pid == 0 {
-                self.stop_dac_unconditional(pa);
-            }
-            return Ok(());
-        }
-        self.claim_dac(pid, DacMode::Tone, true, pa)?;
-        pa.claim(pa_owner::DAC);
-        self.dac.start_tone(freq_hz);
-        self.dac_shape = DacShape::Triangle;
-        self.dac_freq_hz = freq_hz as u32;
-        self.dac_amp = 511;
-        self.dac_dc = 2048;
-        self.dac_buffered = true;
-        self.dac_use_pa = true;
-        self.dac_duration_ms = 0;
-        self.dac_deadline_ms = 0;
-        Ok(())
-    }
-
-    /// Arm an auto-stop deadline (`duration_ms > 0`) for the active DAC session.
+    /// Returns `true` if either `DAC1` or `ADC1` is currently owned by userland `pid`.
     #[inline(always)]
-    pub fn arm_dac_duration_ms(&mut self, duration_ms: u16, now_ms: u32) {
-        if duration_ms == 0 || self.dac_lease.is_idle() {
-            self.dac_duration_ms = 0;
-            self.dac_deadline_ms = 0;
-        } else {
-            self.dac_duration_ms = duration_ms;
-            self.dac_deadline_ms = now_ms.wrapping_add(duration_ms as u32) | 1;
-        }
+    pub fn owns_pid(&self, pid: u8) -> bool {
+        is_proc_owner(pid)
+            && (self.dac_state.owner_pid == pid
+                || (self.adc_state.active && self.adc_state.owner_pid == pid))
     }
 
-    /// Arbitrate `PA4` lease for legacy polled `AudioCaptureDriver::start_capture`.
-    pub fn start_legacy_voice_capture(
-        &mut self,
-        pid: u8,
-        allow_preempt: bool,
-        pa: &mut AudioPa,
-    ) -> Result<(), DacConflict> {
-        if self.adc_is_active() && self.adc_owner_pid != pid && pid != 0 {
-            return Err(DacConflict {
-                active: self.dac_lease.mode,
-                requested: DacMode::Bias,
-                owner_pid: self.adc_owner_pid,
-                requester_pid: pid,
-            });
-        }
-        let (next_lease, claim) = self.dac_lease.try_claim(DacMode::Bias, pid, allow_preempt)?;
-        if let DacClaim::Preempted(prev) = claim {
-            if prev == DacMode::Tone {
-                self.stop_dac_unconditional(pa);
-                let (final_lease, _) = self.dac_lease.try_claim(DacMode::Bias, pid, false)?;
-                self.dac_lease = final_lease;
-            } else {
-                self.dac_lease = next_lease;
-            }
-        } else {
-            self.dac_lease = next_lease;
-        }
-        self.dac.set_dc(2048, false);
-        self.adc_owner_pid = pid;
-        self.adc_mode = AdcMode::Polled as u8;
-        self.adc_channel = AdcChannel::Voice as u8;
-        self.adc_hw_channel = self.adc.voice_channel();
-        self.adc_sample_time = HalSampleTime::Balanced13_5;
-        self.adc_flags = adc_flag::BIAS_INJECT | adc_flag::HPF;
-        self.adc_enc = AdcEncoding::Pcm16 as u8;
-        self.adc_hpf_shift = 6;
-        Ok(())
-    }
+    // ── DAC1 (`Op::Dac`) ─────────────────────────────────────────────────────
 
-    /// Release legacy polled voice capture lease cleanly.
-    pub fn stop_legacy_voice_capture(&mut self, pa: &mut AudioPa) {
-        self.stop_adc_capture(pa);
-    }
-
-    /// Start a full-control `DAC1` waveform / DC / DMA stream from a 32-byte [`DacConfig`].
-    ///
-    /// Optional `custom_samples` supplies 12-bit codes when `cfg.wave == DacWave::Wavetable`.
+    /// Configure and start `DAC1` output for `pid` (`Op::Dac::PLAY`).
+    /// `custom_samples` holds optional validated 12-bit codes copied from guest memory for
+    /// `DacWave::Custom` or `DacWave::Pcm`.
     pub fn dac_play(
         &mut self,
-        pid: u8,
         cfg: &DacConfig,
         custom_samples: &[u16],
-        pa: &mut AudioPa,
-    ) -> Result<(), DacClaimError> {
-        if cfg.size != 0 && cfg.size != DacConfig::SIZE {
-            return Err(DacClaimError {
-                status: Status::InvalidArg,
-                conflict: self.conflict_with_dac(pid, DacMode::Tone),
-            });
+        pid: u8,
+        now_ms: u32,
+        pa: &mut impl AudioPa,
+    ) -> Result<(), Status> {
+        if cfg.hdr.size as usize != core::mem::size_of::<DacConfig>() {
+            return Err(Status::InvalidArg);
         }
-        if cfg.channel != 0 {
-            return Err(DacClaimError {
-                status: Status::InvalidArg,
-                conflict: self.conflict_with_dac(pid, DacMode::Tone),
-            });
-        }
-        let Some(wave) = DacWave::from_u8(cfg.wave) else {
-            return Err(DacClaimError {
-                status: Status::InvalidArg,
-                conflict: self.conflict_with_dac(pid, DacMode::Tone),
-            });
-        };
+        let wave = DacWave::from_u8(cfg.wave).ok_or(Status::InvalidArg)?;
 
-        let buffered = (cfg.flags & dac_flag::BUFFERED) != 0;
-        let use_pa = (cfg.flags & dac_flag::USE_PA) != 0 && buffered;
-        let allow_preempt = (cfg.flags & dac_flag::PREEMPT) != 0;
-        let dc = cfg.dc_offset.min(4095);
-        let amp = cfg.amplitude.min(4095);
-        let duty = if cfg.duty_pct == 0 { 50 } else { cfg.duty_pct.min(99) };
-        let f1 = cfg.freq_hz;
-        let f2 = cfg.freq2_hz;
-
-        // Validate frequency & table parameters before touching hardware.
-        match wave {
-            DacWave::Triangle if !(1..=48_000).contains(&f1) => {
-                return Err(DacClaimError {
-                    status: Status::InvalidArg,
-                    conflict: self.conflict_with_dac(pid, DacMode::Tone),
-                });
-            }
-            DacWave::Noise if f1 > 96_000 => {
-                return Err(DacClaimError {
-                    status: Status::InvalidArg,
-                    conflict: self.conflict_with_dac(pid, DacMode::Tone),
-                });
-            }
-            DacWave::Sine | DacWave::Square | DacWave::Sawtooth if !(1..=48_000).contains(&f1) => {
-                return Err(DacClaimError {
-                    status: Status::InvalidArg,
-                    conflict: self.conflict_with_dac(pid, DacMode::WaveDma),
-                });
-            }
-            DacWave::DualTone if !(1..=24_000).contains(&f1) || !(1..=24_000).contains(&f2) => {
-                return Err(DacClaimError {
-                    status: Status::InvalidArg,
-                    conflict: self.conflict_with_dac(pid, DacMode::WaveDma),
-                });
-            }
-            DacWave::Wavetable
-                if custom_samples.len() < 2 || custom_samples.len() > DAC_MAX_CUSTOM_SAMPLES =>
-            {
-                return Err(DacClaimError {
-                    status: Status::InvalidArg,
-                    conflict: self.conflict_with_dac(pid, DacMode::WaveDma),
-                });
-            }
-            DacWave::PcmStream if !(100..=96_000).contains(&f1) => {
-                return Err(DacClaimError {
-                    status: Status::InvalidArg,
-                    conflict: self.conflict_with_dac(pid, DacMode::TxDma),
-                });
-            }
-            _ => {}
-        }
-
-        let (target_mode, shape) = match wave {
-            DacWave::Dc => (DacMode::Bias, DacShape::Dc),
-            DacWave::Triangle => (DacMode::Tone, DacShape::Triangle),
-            DacWave::Noise => (DacMode::Tone, DacShape::Noise),
-            DacWave::Sine
-            | DacWave::Square
-            | DacWave::Sawtooth
-            | DacWave::DualTone
-            | DacWave::Wavetable => (DacMode::WaveDma, shape_from_wave(wave)),
-            DacWave::PcmStream => (DacMode::TxDma, DacShape::PcmStream),
-        };
-
-        // Try non-preempt first so Tone yields naturally while active DMA/Bias reports conflict
-        // unless caller explicitly set dac_flag::PREEMPT.
-        self.claim_dac(pid, target_mode, allow_preempt, pa)?;
-
-        if use_pa && target_mode != DacMode::Bias {
-            pa.claim(pa_owner::DAC);
+        let owner = if pid == OWNER_NONE {
+            OWNER_KERNEL_TONE
         } else {
-            pa.release(pa_owner::DAC);
+            pid
+        };
+        if self.dac_state.owner_pid != OWNER_NONE && self.dac_state.owner_pid != owner {
+            return Err(Status::Busy);
         }
 
-        self.dac_shape = shape;
-        self.dac_amp = amp;
-        self.dac_dc = dc;
-        self.dac_duty = duty;
-        self.dac_buffered = buffered;
-        self.dac_use_pa = use_pa;
-        self.dac_freq_hz = f1;
-        self.dac_f2_hz = f2;
-        self.dac_duration_ms = cfg.duration_ms;
+        let buffered = cfg.buffered != 0;
+        let repeat = (cfg.hdr.flags & dac_flag::REPEAT) != 0;
+        let dc_offset = (cfg.dc_offset.min(4095)) as u16;
+        let amplitude = if cfg.amplitude == 0 {
+            4095
+        } else {
+            cfg.amplitude.min(4095)
+        };
+        let timed = cfg.duration_ms > 0;
+        let (has_deadline, started_ms, duration_ms) = if timed {
+            (true, now_ms, cfg.duration_ms)
+        } else {
+            (false, 0, 0)
+        };
 
-        match wave {
-            DacWave::Dc => {
-                self.dac_rate_hz = 0;
-                self.dac.set_dc(dc, buffered);
+        let (actual_freq, actual_rate, pa_claimed) = match wave {
+            DacWave::Silence => {
+                if buffered {
+                    pa.claim(pa_owner::DAC);
+                    self.dac.set_dc(dc_offset, true);
+                    (0, 0, true)
+                } else {
+                    self.dac.set_dc(dc_offset, false);
+                    (0, 0, false)
+                }
             }
             DacWave::Triangle => {
-                self.dac_rate_hz = f1;
-                self.dac.start_triangle(f1, amp, dc, buffered);
+                let hz = cfg.freq_hz.clamp(1, 8_000);
+                if buffered {
+                    pa.claim(pa_owner::DAC);
+                }
+                self.dac.start_triangle(hz, amplitude, dc_offset, buffered);
+                (hz, 0, buffered)
             }
             DacWave::Noise => {
-                let noise_rate = if f1 == 0 { 48_000 } else { f1 };
-                self.dac_freq_hz = noise_rate;
-                self.dac_rate_hz = noise_rate;
-                self.dac.start_noise(noise_rate, amp, dc, buffered);
+                let rate = cfg.freq_hz.clamp(1, 96_000);
+                let noise_amp = if cfg.amplitude == 0 { 1023 } else { amplitude };
+                if buffered {
+                    pa.claim(pa_owner::DAC);
+                }
+                self.dac.start_noise(rate, noise_amp, dc_offset, buffered);
+                (rate, 0, buffered)
             }
-            DacWave::Sine | DacWave::Square | DacWave::Sawtooth => {
-                let step_rate = f1.saturating_mul(DAC_WAVE_LEN as u32).clamp(8_000, 96_000);
-                self.dac_rate_hz = step_rate;
-                self.start_wavetable_dma(shape as u8, step_rate);
+            DacWave::Sine | DacWave::Square | DacWave::Saw => {
+                let hz = cfg.freq_hz.clamp(1, 4_000);
+                let srate = (hz.saturating_mul(32)).clamp(4_000, 48_000) as u16;
+                let n = 64usize;
+                let half_amp = amplitude >> 1;
+                unsafe {
+                    let buf = &mut *core::ptr::addr_of_mut!(DAC_TX_BUF);
+                    for i in 0..n {
+                        let phase = ((i as u16 * 256) / (n as u16)) as u8;
+                        buf[i] = match wave {
+                            DacWave::Sine => sine_sample(phase, dc_offset, half_amp),
+                            DacWave::Square => {
+                                if phase < 128 {
+                                    (dc_offset as i32 + half_amp as i32).clamp(0, 4095) as u16
+                                } else {
+                                    (dc_offset as i32 - half_amp as i32).clamp(0, 4095) as u16
+                                }
+                            }
+                            _ => {
+                                let v = ((phase as i32 * amplitude as i32) >> 8)
+                                    - (half_amp as i32)
+                                    + (dc_offset as i32);
+                                v.clamp(0, 4095) as u16
+                            }
+                        };
+                    }
+                    if buffered {
+                        pa.claim(pa_owner::DAC);
+                    }
+                    self.dac
+                        .start_wave_dma(&buf[..n], self.sysclk_hz, srate as u32, buffered);
+                }
+                (hz, srate, buffered)
             }
             DacWave::DualTone => {
-                let step_rate = (f1.max(f2)).saturating_mul(4).clamp(8_000, 96_000);
-                self.dac_rate_hz = step_rate;
-                self.dual_phase1 = 0;
-                self.dual_phase2 = 0;
-                let mut init = [0u16; DAC_WAVE_LEN];
-                fill_dual_tone_block_u12(
-                    &mut init,
-                    f1,
-                    f2,
-                    step_rate,
-                    &mut self.dual_phase1,
-                    &mut self.dual_phase2,
-                    amp,
-                    dc,
-                );
-                self.dac.start_wave_dma_slice(&init, self.sysclk_hz, step_rate, buffered);
+                let f1 = cfg.freq_hz.clamp(1, 4_000);
+                let f2 = cfg.freq2_hz.clamp(1, 4_000);
+                let srate = (f1.max(f2).saturating_mul(16)).clamp(8_000, 48_000) as u16;
+                let n = 64usize;
+                let half_amp = amplitude >> 2;
+                unsafe {
+                    let buf = &mut *core::ptr::addr_of_mut!(DAC_TX_BUF);
+                    for i in 0..n {
+                        let t_num = i as u32;
+                        let p1 = (((t_num * f1) / n as u32) & 0xFF) as u8;
+                        let p2 = (((t_num * f2) / n as u32) & 0xFF) as u8;
+                        let s1 = sine_sample(p1, 2048, half_amp) as i32 - 2048;
+                        let s2 = sine_sample(p2, 2048, half_amp) as i32 - 2048;
+                        buf[i] = (2048 + s1 + s2).clamp(0, 4095) as u16;
+                    }
+                    if buffered {
+                        pa.claim(pa_owner::DAC);
+                    }
+                    self.dac
+                        .start_wave_dma(&buf[..n], self.sysclk_hz, srate as u32, buffered);
+                }
+                (f1, srate, buffered)
             }
-            DacWave::Wavetable => {
-                let rate = if f2 >= 100 { f2.clamp(100, 96_000) } else { f1.max(100).clamp(100, 96_000) };
-                self.dac_rate_hz = rate;
-                self.dac
-                    .start_wave_dma_slice(custom_samples, self.sysclk_hz, rate, buffered);
+            DacWave::Custom => {
+                let n = custom_samples.len();
+                if !(2..=MAX_DAC_SAMPLES).contains(&n) {
+                    return Err(Status::InvalidArg);
+                }
+                let srate = (if cfg.freq_hz == 0 {
+                    8_000
+                } else {
+                    cfg.freq_hz
+                })
+                .clamp(1_000, 96_000) as u16;
+                unsafe {
+                    let buf = &mut *core::ptr::addr_of_mut!(DAC_TX_BUF);
+                    for i in 0..n {
+                        buf[i] = custom_samples[i] & 0x0FFF;
+                    }
+                    if buffered {
+                        pa.claim(pa_owner::DAC);
+                    }
+                    self.dac
+                        .start_wave_dma(&buf[..n], self.sysclk_hz, srate as u32, buffered);
+                }
+                (srate as u32, srate, buffered)
             }
-            DacWave::PcmStream => {
-                let rate = f1.clamp(100, 96_000);
-                self.dac_rate_hz = rate;
-                self.dac
-                    .start_pcm_dma(self.sysclk_hz, rate, buffered);
+            DacWave::Pcm => {
+                let srate = (if cfg.freq_hz == 0 {
+                    8_000
+                } else {
+                    cfg.freq_hz
+                })
+                .clamp(1_000, 96_000) as u16;
+                if !custom_samples.is_empty() {
+                    let n = custom_samples.len().min(MAX_DAC_SAMPLES);
+                    unsafe {
+                        let buf = &mut *core::ptr::addr_of_mut!(DAC_TX_BUF);
+                        for i in 0..n {
+                            buf[i] = custom_samples[i] & 0x0FFF;
+                        }
+                        if buffered {
+                            pa.claim(pa_owner::DAC);
+                        }
+                        self.dac
+                            .start_wave_dma(&buf[..n], self.sysclk_hz, srate as u32, buffered);
+                    }
+                    (srate as u32, srate, buffered)
+                } else {
+                    if buffered {
+                        pa.claim(pa_owner::DAC);
+                    }
+                    unsafe {
+                        let buf = &mut *core::ptr::addr_of_mut!(DAC_TX_BUF);
+                        for slot in buf.iter_mut() {
+                            *slot = dc_offset;
+                        }
+                    }
+                    self.dac
+                        .start_pcm_dma(self.sysclk_hz, srate as u32, buffered);
+                    (srate as u32, srate, buffered)
+                }
             }
-        }
+        };
+
+        let (started_ms, duration_ms, has_deadline) = if !has_deadline
+            && !repeat
+            && matches!(wave, DacWave::Pcm)
+            && !custom_samples.is_empty()
+            && actual_rate > 0
+        {
+            let dur = ((custom_samples.len() as u32 * 1000) / actual_rate as u32)
+                .clamp(1, u16::MAX as u32) as u16;
+            (now_ms, dur, true)
+        } else {
+            (started_ms, duration_ms, has_deadline)
+        };
+
+        let ring_len = if !custom_samples.is_empty()
+            && matches!(wave, DacWave::Custom | DacWave::Pcm)
+        {
+            custom_samples.len().clamp(2, MAX_DAC_SAMPLES)
+        } else {
+            MAX_DAC_SAMPLES
+        };
+
+        self.dac_state = DacState {
+            owner_pid: owner,
+            wave,
+            buffered,
+            pa_claimed,
+            freq_hz: actual_freq,
+            freq2_hz: if matches!(wave, DacWave::DualTone) {
+                cfg.freq2_hz.clamp(1, 4_000)
+            } else {
+                0
+            },
+            amplitude,
+            dc_offset,
+            rate_hz: actual_rate,
+            started_ms,
+            duration_ms,
+            has_deadline,
+            tx_pos: 0,
+            tx_ring_len: ring_len,
+        };
         Ok(())
     }
 
-    #[inline(never)]
-    fn start_wavetable_dma(&mut self, wave: u8, step_rate: u32) {
-        let mut table = [0u16; DAC_WAVE_LEN];
-        fill_wavetable_u12(
-            &mut table,
-            wave,
-            self.dac_amp,
-            self.dac_dc,
-            self.dac_duty,
-            0x1234_5678,
-        );
-        self.dac
-            .start_wave_dma_slice(&table, self.sysclk_hz, step_rate, self.dac_buffered);
-    }
-
-    /// Push 12-bit DAC codes (`Op::Dac::WRITE_CODE`):
-    /// - `codes.len() == 1`: immediate DC / SWTRIG code update.
-    /// - `codes.len() >= 2`: custom wavetable or PCM streaming update.
-    pub fn dac_write_code(
+    /// Stream 12-bit PCM codes (`1..=128` samples) into active owned DAC (`Op::Dac::WRITE`).
+    pub fn dac_write(
         &mut self,
-        pid: u8,
-        codes: &[u16],
+        src: &[u16],
         rate_hz: u32,
-        pa: &mut AudioPa,
-    ) -> Result<usize, DacClaimError> {
-        if codes.is_empty() {
-            return Ok(0);
+        pid: u8,
+        pa: &mut impl AudioPa,
+    ) -> Result<usize, Status> {
+        if src.is_empty() || src.len() > MAX_DAC_SAMPLES {
+            return Err(Status::InvalidArg);
         }
-        if codes.len() == 1 {
-            if self.dac_lease.mode != DacMode::Bias || (self.dac_lease.owner_pid != pid && pid != 0) {
-                self.claim_dac(pid, DacMode::Bias, true, pa)?;
-            }
-            let val = codes[0] & 0x0FFF;
-            self.dac.write_code(val);
-            self.dac_dc = val;
-            self.dac_shape = DacShape::Dc;
-            return Ok(1);
-        }
-
-        let n = codes.len().min(DAC_MAX_CUSTOM_SAMPLES);
-        let rate = if rate_hz == 0 {
-            self.dac_rate_hz.clamp(100, 96_000)
+        let owner = if pid == OWNER_NONE {
+            OWNER_KERNEL_TONE
         } else {
-            rate_hz.clamp(100, 96_000)
+            pid
         };
-        let already_streaming = self.dac_lease.owner_pid == pid
-            && matches!(self.dac_lease.mode, DacMode::TxDma | DacMode::WaveDma)
-            && self.dac_shape == DacShape::PcmStream;
+        if self.dac_state.owner_pid != OWNER_NONE && self.dac_state.owner_pid != owner {
+            return Err(Status::Busy);
+        }
+        let srate = if rate_hz == 0 {
+            if self.dac_state.rate_hz > 0 {
+                self.dac_state.rate_hz
+            } else {
+                24_000
+            }
+        } else {
+            rate_hz.clamp(1_000, 96_000)
+        } as u16;
 
-        if already_streaming && (rate_hz == 0 || rate == self.dac_rate_hz) {
-            return Ok(self.dac.write_tx_dma_samples(0, &codes[..n]));
+        if !matches!(self.dac_state.wave, DacWave::Pcm) || self.dac_state.owner_pid != owner {
+            unsafe {
+                let buf = &mut *core::ptr::addr_of_mut!(DAC_TX_BUF);
+                for (i, slot) in buf.iter_mut().enumerate() {
+                    *slot = src[i % src.len()] & 0x0FFF;
+                }
+            }
+            pa.claim(pa_owner::DAC);
+            self.dac.start_pcm_dma(self.sysclk_hz, srate as u32, true);
+            self.dac_state = DacState {
+                owner_pid: owner,
+                wave: DacWave::Pcm,
+                buffered: true,
+                pa_claimed: true,
+                freq_hz: srate as u32,
+                freq2_hz: 0,
+                amplitude: 4095,
+                dc_offset: DAC_MID_RAIL,
+                rate_hz: srate,
+                started_ms: 0,
+                duration_ms: 0,
+                has_deadline: false,
+                tx_pos: 0,
+                tx_ring_len: MAX_DAC_SAMPLES,
+            };
+            return Ok(src.len());
         }
 
-        self.claim_dac(pid, DacMode::TxDma, true, pa)?;
-        self.dac_shape = DacShape::PcmStream;
-        self.dac_rate_hz = rate;
-        self.dac
-            .start_wave_dma_slice(&codes[..n], self.sysclk_hz, rate, self.dac_buffered);
+        let n = self.dac.write_tx_dma(self.dac_state.tx_pos, src);
+        let ring = self.dac_state.tx_ring_len.max(2);
+        self.dac_state.tx_pos = (self.dac_state.tx_pos + n) % ring;
+        if rate_hz > 0 && srate != self.dac_state.rate_hz {
+            self.dac.tune_live(self.sysclk_hz, srate as u32, 0);
+            self.dac_state.rate_hz = srate;
+        }
         Ok(n)
     }
 
-    /// Retune active DAC waveform frequency, amplitude (`0` = keep), and DC baseline (`0` = keep).
-    pub fn dac_retune(
+    /// Live-retune active owned DAC frequency, DC offset, and amplitude (`Op::Dac::TUNE`).
+    pub fn dac_tune(
         &mut self,
-        pid: u8,
         freq_hz: u32,
-        amplitude: u16,
         dc_offset: u16,
-    ) -> Result<(), DacClaimError> {
-        if self.dac_lease.is_idle()
-            || (self.dac_lease.owner_pid != pid && pid != 0)
-        {
-            return Err(DacClaimError {
-                status: Status::Busy,
-                conflict: self.conflict_with_dac(pid, DacMode::Tone),
-            });
+        amplitude: u16,
+        pid: u8,
+        now_ms: u32,
+        pa: &mut impl AudioPa,
+    ) -> Result<(), Status> {
+        if self.dac_state.owner_pid == OWNER_NONE {
+            return Err(Status::InvalidState);
         }
-        if freq_hz == 0 || freq_hz > 96_000 {
-            return Err(DacClaimError {
-                status: Status::InvalidArg,
-                conflict: self.conflict_with_dac(pid, self.dac_lease.mode),
-            });
+        if pid != OWNER_NONE && self.dac_state.owner_pid != pid {
+            return Err(Status::Busy);
         }
-        let new_amp = if amplitude == 0 {
-            self.dac_amp
-        } else {
-            amplitude.min(4095)
-        };
-        let new_dc = if dc_offset == 0 {
-            self.dac_dc
+        let new_dc = if dc_offset == 0 && amplitude > 0 {
+            self.dac_state.dc_offset
         } else {
             dc_offset.min(4095)
         };
-        self.dac_freq_hz = freq_hz;
-        if self.dac_lease.mode == DacMode::WaveDma || self.dac_lease.mode == DacMode::TxDma {
-            self.dac_rate_hz = freq_hz;
+        let new_amp = if amplitude == 0 {
+            self.dac_state.amplitude
+        } else {
+            amplitude.min(4095)
+        };
+
+        match self.dac_state.wave {
+            DacWave::Silence => {
+                self.dac.write_code(new_dc);
+                self.dac_state.dc_offset = new_dc;
+            }
+            DacWave::Triangle | DacWave::Noise => {
+                let rate = if freq_hz > 0 {
+                    freq_hz.clamp(1, 96_000)
+                } else {
+                    self.dac_state.freq_hz
+                };
+                let mut cfg = DacConfig::tone(self.dac_state.wave, rate, new_amp, 0);
+                cfg.dc_offset = new_dc;
+                cfg.buffered = u8::from(self.dac_state.buffered);
+                let owner = self.dac_state.owner_pid;
+                let (has_dl, st_ms, dur_ms) = (
+                    self.dac_state.has_deadline,
+                    self.dac_state.started_ms,
+                    self.dac_state.duration_ms,
+                );
+                self.dac_play(&cfg, &[], owner, now_ms, pa)?;
+                self.dac_state.has_deadline = has_dl;
+                self.dac_state.started_ms = st_ms;
+                self.dac_state.duration_ms = dur_ms;
+            }
+            DacWave::Sine | DacWave::Square | DacWave::Saw | DacWave::DualTone => {
+                let mut cfg = DacConfig::tone(
+                    self.dac_state.wave,
+                    if freq_hz > 0 {
+                        freq_hz.clamp(1, 4_000)
+                    } else {
+                        self.dac_state.freq_hz
+                    },
+                    new_amp,
+                    0,
+                );
+                cfg.freq2_hz = self.dac_state.freq2_hz;
+                cfg.dc_offset = new_dc;
+                cfg.buffered = u8::from(self.dac_state.buffered);
+                let owner = self.dac_state.owner_pid;
+                let (has_dl, st_ms, dur_ms) = (
+                    self.dac_state.has_deadline,
+                    self.dac_state.started_ms,
+                    self.dac_state.duration_ms,
+                );
+                self.dac_play(&cfg, &[], owner, now_ms, pa)?;
+                self.dac_state.has_deadline = has_dl;
+                self.dac_state.started_ms = st_ms;
+                self.dac_state.duration_ms = dur_ms;
+            }
+            DacWave::Pcm => {
+                let rate = if freq_hz >= 1_000 {
+                    freq_hz.min(96_000) as u16
+                } else {
+                    self.dac_state.rate_hz
+                };
+                self.dac.tune_live(self.sysclk_hz, rate as u32, new_dc);
+                self.dac_state.rate_hz = rate;
+                self.dac_state.dc_offset = new_dc;
+            }
+            DacWave::Custom => {
+                let rate = if freq_hz >= 1_000 {
+                    freq_hz.min(96_000) as u16
+                } else {
+                    self.dac_state.rate_hz
+                };
+                self.dac.tune_live(self.sysclk_hz, rate as u32, new_dc);
+                self.dac_state.rate_hz = rate;
+                self.dac_state.dc_offset = new_dc;
+            }
         }
-        self.dac_amp = new_amp;
-        self.dac_dc = new_dc;
-        self.dac
-            .retune_rate(self.sysclk_hz, freq_hz, new_amp, new_dc);
         Ok(())
     }
 
-    /// Park `PA4` at quiet mid-rail DC (`2048`) while retaining the caller's lease.
-    pub fn dac_park(&mut self, pid: u8) -> Result<(), DacClaimError> {
-        if !self.dac_lease.is_idle() && self.dac_lease.owner_pid != pid && pid != 0 {
-            return Err(DacClaimError {
-                status: Status::Busy,
-                conflict: self.conflict_with_dac(pid, DacMode::Bias),
-            });
+    /// Park active owned DAC at mid-rail DC (`2048`) keeping PA warm (`Op::Dac::PARK`).
+    pub fn dac_park(&mut self, pid: u8, pa: &mut impl AudioPa) -> Result<(), Status> {
+        if self.dac_state.owner_pid == OWNER_NONE {
+            return Err(Status::InvalidState);
+        }
+        if pid != OWNER_NONE && self.dac_state.owner_pid != pid {
+            return Err(Status::Busy);
+        }
+        let keep_pa = self.dac_state.pa_claimed && pa.is_held_by(pa_owner::DAC);
+        pa.claim(pa_owner::DAC);
+        self.dac.set_dc(DAC_MID_RAIL, true);
+        if !keep_pa {
+            pa.release(pa_owner::DAC);
+        }
+        let owner = self.dac_state.owner_pid;
+        let pa_claimed = keep_pa;
+        self.dac_state = DacState {
+            owner_pid: owner,
+            wave: DacWave::Silence,
+            buffered: true,
+            pa_claimed,
+            freq_hz: 0,
+            freq2_hz: 0,
+            amplitude: 0,
+            dc_offset: DAC_MID_RAIL,
+            rate_hz: 0,
+            started_ms: 0,
+            duration_ms: 0,
+            has_deadline: false,
+            tx_pos: 0,
+            tx_ring_len: 0,
+        };
+        Ok(())
+    }
+
+    /// Stop active owned DAC and release speaker PA (`Op::Dac::STOP`).
+    pub fn dac_stop(&mut self, pid: u8, pa: &mut impl AudioPa) -> Result<(), Status> {
+        if self.dac_state.owner_pid == OWNER_NONE {
+            return Ok(());
+        }
+        if pid != OWNER_NONE && self.dac_state.owner_pid != pid {
+            return Err(Status::Busy);
         }
         self.dac.park();
-        self.dac_lease.mode = DacMode::Bias;
-        self.dac_lease.owner_pid = pid;
-        self.dac_shape = DacShape::Dc;
-        self.dac_dc = 2048;
-        Ok(())
-    }
-
-    /// Stop `DAC1` output completely (`PA4` -> high-Z) and release the DAC lease.
-    pub fn dac_stop(&mut self, pid: u8, pa: &mut AudioPa) -> Result<(), DacClaimError> {
-        if !self.dac_lease.is_idle() && self.dac_lease.owner_pid != pid && pid != 0 {
-            return Err(DacClaimError {
-                status: Status::Busy,
-                conflict: self.conflict_with_dac(pid, DacMode::Idle),
-            });
-        }
-        self.stop_dac_unconditional(pa);
-        Ok(())
-    }
-
-    /// Stop `DAC1` unconditionally (used by legacy `TONE 0`, system teardown, or PID reap).
-    pub fn stop_dac_unconditional(&mut self, pa: &mut AudioPa) {
-        self.dac.stop();
-        self.dac_lease = self.dac_lease.release(DacMode::Idle);
-        self.dac_shape = DacShape::Dc;
-        self.dac_freq_hz = 0;
-        self.dac_f2_hz = 0;
-        self.dac_duration_ms = 0;
-        self.dac_deadline_ms = 0;
-        self.dac_use_pa = false;
         pa.release(pa_owner::DAC);
+        self.dac.stop();
+        self.dac_state = DacState::idle();
+        Ok(())
     }
 
-    /// Populate a 32-byte [`DacStatus`] snapshot.
-    pub fn dac_status(&self) -> DacStatus {
-        let mut sflags = 0u8;
-        let mut abi_mode = AbiDacMode::Idle;
-        match self.dac_lease.mode {
-            DacMode::Idle => {}
-            DacMode::Tone => {
-                abi_mode = AbiDacMode::Tone;
-                sflags |= dac_status_flag::HW_NATIVE;
+    /// Populate 16-byte [`DacStatus`] snapshot (`Op::Dac::STATUS`).
+    pub fn dac_status(&self, now_ms: u32) -> DacStatus {
+        let s = &self.dac_state;
+        let active = s.owner_pid != OWNER_NONE;
+        let mut flags = 0u16;
+        let remaining_ms = if active && s.has_deadline {
+            let elapsed = now_ms.wrapping_sub(s.started_ms);
+            if elapsed >= s.duration_ms as u32 {
+                0
+            } else {
+                (s.duration_ms as u32 - elapsed) as u16
             }
-            DacMode::Bias => {
-                abi_mode = AbiDacMode::Bias;
-                sflags |= dac_status_flag::HW_NATIVE;
-            }
-            DacMode::WaveDma => {
-                abi_mode = AbiDacMode::WaveDma;
-                sflags |= dac_status_flag::DMA_ACTIVE;
-            }
-            DacMode::TxDma => {
-                abi_mode = AbiDacMode::TxDma;
-                sflags |= dac_status_flag::DMA_ACTIVE;
-            }
-            DacMode::Synth => {
-                abi_mode = AbiDacMode::Synth;
-                sflags |= dac_status_flag::DMA_ACTIVE;
-            }
-        }
-        if self.dac_buffered && !self.dac_lease.is_idle() {
-            sflags |= dac_status_flag::BUFFERED;
-        }
-        if self.dac_use_pa {
-            sflags |= dac_status_flag::PA_CLAIMED;
-        }
-        if self.dac_duration_ms > 0 {
-            sflags |= dac_status_flag::TIMED;
-        }
-        let wave = if self.dac_lease.is_idle() {
-            0
         } else {
-            self.dac_shape as u8
+            0
         };
+        if active {
+            flags |= dac_status_flag::ACTIVE;
+            if !matches!(s.wave, DacWave::Silence | DacWave::Triangle | DacWave::Noise) {
+                flags |= dac_status_flag::DMA;
+            }
+            if s.buffered {
+                flags |= dac_status_flag::BUFFERED;
+            }
+            if s.has_deadline {
+                flags |= dac_status_flag::TIMED;
+            }
+            if s.pa_claimed {
+                flags |= dac_status_flag::PA_CLAIMED;
+            }
+        }
         DacStatus {
-            size: DacStatus::SIZE,
-            mode: abi_mode as u8,
-            wave,
-            freq_hz: self.dac_freq_hz,
-            rate_hz: self.dac_rate_hz,
-            owner_pid: self.dac_lease.owner_pid,
-            duty_pct: self.dac_duty,
-            flags: sflags,
-            pending_conflict: 0,
-            dc_offset: self.dac_dc,
-            amplitude: self.dac_amp,
-            hw_caps: self.dac.hw_caps(),
-            underruns: 0,
-            last_dor: self.dac.read_code(),
-            reserved: 0,
+            hdr: AbiStructHdr {
+                size: core::mem::size_of::<DacStatus>() as u16,
+                flags,
+            },
+            wave: if active { s.wave as u8 } else { DacWave::Silence as u8 },
+            owner_pid: s.owner_pid,
+            current_code: self.dac.read_code(),
+            freq_hz: if active { s.freq_hz } else { 0 },
+            remaining_ms,
+            hw_caps: self.dac.hw_caps() as u16,
         }
     }
 
-    // ── ADC1 Dynamic Capture, Watchdog, Comparator & Single-Shot ─────────────
+    /// Release `DAC1` if owned by `pid`.
+    pub fn release_dac_pid(&mut self, pid: u8, pa: &mut impl AudioPa) -> bool {
+        if !is_proc_owner(pid) || self.dac_state.owner_pid != pid {
+            return false;
+        }
+        self.dac.park();
+        pa.release(pa_owner::DAC);
+        self.dac.stop();
+        self.dac_state = DacState::idle();
+        true
+    }
 
-    /// Resolve logical [`AdcChannel`] to physical hardware channel, enforcing PCB pin safety
-    /// and capability checks (`Cap::RawPeripheral` required for `AdcChannel::Ext`).
+    /// Legacy `Op::Aud::DAC_TONE`: play a kernel-owned transient triangle tone.
+    pub fn start_legacy_dac_tone(&mut self, freq_hz: u16, pa: &mut impl AudioPa) -> bool {
+        if is_proc_owner(self.dac_state.owner_pid) {
+            return false;
+        }
+        pa.claim(pa_owner::DAC);
+        self.dac.start_tone(freq_hz);
+        self.dac_state = DacState {
+            owner_pid: OWNER_KERNEL_TONE,
+            wave: DacWave::Triangle,
+            buffered: true,
+            pa_claimed: true,
+            freq_hz: freq_hz as u32,
+            freq2_hz: 0,
+            amplitude: 1023,
+            dc_offset: DAC_MID_RAIL,
+            rate_hz: 0,
+            started_ms: 0,
+            duration_ms: 0,
+            has_deadline: false,
+            tx_pos: 0,
+            tx_ring_len: 0,
+        };
+        true
+    }
+
+    /// Stop legacy kernel-owned DAC tone without disturbing userland-owned waveforms.
+    pub fn stop_legacy_dac_tone(&mut self, pa: &mut impl AudioPa) {
+        if self.dac_state.owner_pid != OWNER_KERNEL_TONE {
+            return;
+        }
+        self.dac.park();
+        pa.release(pa_owner::DAC);
+        self.dac.stop();
+        self.dac_state = DacState::idle();
+    }
+
+    // ── ADC1 (`Op::Adc`) ─────────────────────────────────────────────────────
+
+    /// Resolve logical [`AdcChannel`] to hardware `PY32F071` ADC1 channel index (`0..=17`).
     pub fn resolve_adc_channel(
         &self,
-        ch: AdcChannel,
-        ext_raw_channel: u8,
-        caller_caps: u32,
-    ) -> Result<u8, Status> {
-        match ch {
-            AdcChannel::Voice => Ok(self.adc.voice_channel()),
-            AdcChannel::Vbat => Ok(8),
-            AdcChannel::Temp => Ok(16),
-            AdcChannel::VrefInt => Ok(17),
+        ch: u8,
+        raw_ch: u8,
+        is_raw_peripheral: bool,
+    ) -> Result<(AdcChannel, u8), Status> {
+        let logical = AdcChannel::from_u8(ch).ok_or(Status::InvalidArg)?;
+        let hw_ch = match logical {
+            AdcChannel::Voice => self.adc.voice_channel(),
             AdcChannel::Ext => {
-                if (caller_caps & (Cap::RawPeripheral as u32)) == 0 {
+                if !is_raw_peripheral {
                     return Err(Status::PermissionDenied);
                 }
-                if !self.adc.is_ext_channel_allowed(ext_raw_channel) {
-                    return Err(Status::PermissionDenied);
+                let ext = self.adc.ext_channel();
+                if !self.adc.is_ext_channel_allowed(ext) {
+                    return Err(Status::Unsupported);
                 }
-                Ok(ext_raw_channel)
+                ext
             }
-        }
+            AdcChannel::VrefInt => 17,
+            AdcChannel::Temp => 16,
+            AdcChannel::Vbat => self.adc.vbat_channel(),
+            AdcChannel::Raw => {
+                if !is_raw_peripheral {
+                    return Err(Status::PermissionDenied);
+                }
+                if raw_ch > 17 {
+                    return Err(Status::InvalidArg);
+                }
+                if !self.adc.is_ext_channel_allowed(raw_ch) {
+                    return Err(Status::PermissionDenied);
+                }
+                raw_ch
+            }
+        };
+        Ok((logical, hw_ch))
     }
 
-    /// Start an `ADC1` session from a 32-byte [`AdcConfig`] (`DMA`, `Polled`, or `Watchdog`).
+    /// Start dynamic `ADC1` capture (`Op::Adc::START`).
+    /// `legacy_voice_owner`: PID currently holding `AudioCaptureDriver`, or `OWNER_NONE`.
     pub fn adc_start(
         &mut self,
-        pid: u8,
-        caller_caps: u32,
         cfg: &AdcConfig,
-        pa: &mut AudioPa,
-    ) -> Result<u8, AdcStartError> {
-        let invalid = self.conflict_with_dac(pid, DacMode::Bias);
-        if cfg.size != 0 && cfg.size != AdcConfig::SIZE {
-            return Err(AdcStartError {
-                status: Status::InvalidArg,
-                conflict: invalid,
-            });
+        pid: u8,
+        is_raw_peripheral: bool,
+        legacy_voice_owner: u8,
+        pa: &mut impl AudioPa,
+    ) -> Result<(), Status> {
+        if cfg.hdr.size as usize != core::mem::size_of::<AdcConfig>() {
+            return Err(Status::InvalidArg);
         }
-        let Some(ch) = AdcChannel::from_u8(cfg.channel) else {
-            return Err(AdcStartError {
-                status: Status::InvalidArg,
-                conflict: invalid,
-            });
+        let owner = if pid == OWNER_NONE {
+            OWNER_KERNEL_TONE
+        } else {
+            pid
         };
-        let Some(st) = AdcSampleTime::from_u8(cfg.sample_time) else {
-            return Err(AdcStartError {
-                status: Status::InvalidArg,
-                conflict: invalid,
-            });
-        };
-        if AdcEncoding::from_u8(cfg.encoding).is_none() {
-            return Err(AdcStartError {
-                status: Status::InvalidArg,
-                conflict: invalid,
-            });
-        }
-        let Ok(hw_ch) = self.resolve_adc_channel(ch, cfg.raw_channel, caller_caps) else {
-            let denied = ch == AdcChannel::Ext;
-            return Err(AdcStartError {
-                status: if denied { Status::PermissionDenied } else { Status::InvalidArg },
-                conflict: invalid,
-            });
-        };
-
-        if self.adc_is_active() && self.adc_owner_pid != pid && pid != 0 {
-            return Err(AdcStartError {
-                status: Status::Busy,
-                conflict: DacConflict {
-                    active: self.dac_lease.mode,
-                    requested: DacMode::Bias,
-                    owner_pid: self.adc_owner_pid,
-                    requester_pid: pid,
-                },
-            });
+        if self.adc_state.active && self.adc_state.owner_pid != owner {
+            return Err(Status::Busy);
         }
 
-        let flags = cfg.flags;
-        let use_dma = (flags & adc_flag::DMA) != 0;
-        let wants_bias = (flags & adc_flag::BIAS_INJECT) != 0 && ch == AdcChannel::Voice;
-        let wants_hpf = (flags & adc_flag::HPF) != 0;
-        let wants_wd = (flags & adc_flag::WATCHDOG) != 0;
-        let allow_preempt_dac = (flags & adc_flag::DMA) != 0 && ch == AdcChannel::Voice;
+        let (logical, hw_ch) =
+            self.resolve_adc_channel(cfg.channel, cfg.raw_ch, is_raw_peripheral)?;
+        let format = AdcFormat::from_u8(cfg.format).ok_or(Status::InvalidArg)?;
+        let sample_time = AdcSampleTime::from_u8(cfg.sample_time).ok_or(Status::InvalidArg)?;
+        let adc_flags = cfg.hdr.flags & (adc_flag::DMA | adc_flag::HPF | adc_flag::WATCHDOG);
+        let rate_hz = if (adc_flags & adc_flag::DMA) == 0 || cfg.rate_hz == 0 {
+            0
+        } else {
+            cfg.rate_hz.clamp(MIN_ADC_RATE_HZ, MAX_ADC_RATE_HZ)
+        };
 
-        // If Voice + BIAS_INJECT requested, arbitrate PA4 DAC lease cleanly.
-        if wants_bias {
-            match self.dac_lease.try_claim(DacMode::Bias, pid, false) {
-                Ok((next_lease, claim)) => {
-                    if let DacClaim::Preempted(prev) = claim {
-                        if prev == DacMode::Tone {
-                            self.stop_dac_unconditional(pa);
-                        }
-                    }
-                    self.dac_lease = next_lease;
-                }
-                Err(conflict) => {
-                    // Legacy DMA voice capture yields an active short tone automatically.
-                    if allow_preempt_dac && conflict.active == DacMode::Tone {
-                        self.stop_dac_unconditional(pa);
-                        if let Ok((next_lease, _)) = DacLease::new().try_claim(DacMode::Bias, pid, false) {
-                            self.dac_lease = next_lease;
-                        }
-                    } else {
-                        return Err(AdcStartError {
-                            status: Status::Busy,
-                            conflict,
-                        });
-                    }
-                }
+        if matches!(logical, AdcChannel::Voice) && self.dac_state.owner_pid != OWNER_NONE {
+            if self.dac_state.owner_pid != owner && is_proc_owner(self.dac_state.owner_pid) {
+                return Err(Status::Busy);
             }
-            self.dac.set_dc(2048, false);
+            pa.claim(pa_owner::DAC);
         }
 
-        if self.adc_is_active() {
-            self.stop_adc_hw_only(pa);
+        let wd_enabled = (adc_flags & adc_flag::WATCHDOG) != 0;
+        let (wd_low, wd_high) = if wd_enabled {
+            let low = cfg.wd_low.min(4095);
+            let high = cfg.wd_high.min(4095);
+            self.adc.set_watchdog(hw_ch, low, high, true);
+            (low, high)
+        } else {
+            self.adc.set_watchdog(hw_ch, 0, 4095, false);
+            (0, 4095)
+        };
+
+        let use_legacy = matches!(logical, AdcChannel::Voice)
+            && legacy_voice_owner == owner
+            && (adc_flags & adc_flag::DMA) == 0;
+
+        if (adc_flags & adc_flag::DMA) != 0 && !use_legacy {
+            let dma_rate = if rate_hz == 0 { 8_000 } else { rate_hz };
+            self.adc.start_dma(self.sysclk_hz, hw_ch, dma_rate, sample_time);
         }
 
-        let rate = cfg.rate_hz.clamp(100, 96_000);
-        let _ = cfg.oversample;
-        let _ = cfg.target_blocks;
-        let actual_st = if st == AdcSampleTime::Auto {
-            if use_dma {
-                HalSampleTime::Balanced13_5
-            } else if wants_wd {
-                HalSampleTime::Fast1_5
+        let hpf_shift = if (adc_flags & adc_flag::HPF) != 0 {
+            if cfg.hpf_shift == 0 {
+                4
             } else {
-                match ch {
-                    AdcChannel::Voice => HalSampleTime::Balanced13_5,
-                    AdcChannel::Vbat | AdcChannel::Ext => HalSampleTime::Slow239_5,
-                    AdcChannel::Temp | AdcChannel::VrefInt => HalSampleTime::Medium55_5,
-                }
+                cfg.hpf_shift.clamp(1, 15)
             }
-        } else {
-            map_sample_time(st)
-        };
-
-        let mode = if wants_wd && !use_dma {
-            AdcMode::Watchdog
-        } else if use_dma {
-            AdcMode::DmaStream
-        } else {
-            AdcMode::Polled
-        };
-
-        self.adc_owner_pid = pid;
-        self.adc_mode = mode as u8;
-        self.adc_channel = ch as u8;
-        self.adc_hw_channel = hw_ch;
-        self.adc_sample_time = actual_st;
-        self.adc_rate_hz = rate;
-        self.adc_flags = flags;
-        self.adc_enc = cfg.encoding;
-        self.adc_hpf_shift = if wants_hpf {
-            if cfg.hpf_shift == 0 { 6 } else { cfg.hpf_shift.min(10) }
         } else {
             0
         };
-        self.adc_wd_low = cfg.thr_low.min(4095);
-        self.adc_wd_high = cfg.thr_high.min(4095);
-        self.adc_wd_triggered = false;
-        self.adc_dc_est = 2048;
-        self.adc_last_raw = 2048;
-        self.adc_peak = 0;
-        self.adc_blocks_done = 0;
-        self.adc_overruns = 0;
 
-        match mode {
-            AdcMode::DmaStream => {
-                self.adc.start_dma_capture(self.sysclk_hz, hw_ch, rate, actual_st);
-            }
-            AdcMode::Polled | AdcMode::Watchdog => {
-                self.adc_last_raw = self.adc.read_channel_raw(hw_ch, actual_st);
-                if wants_wd {
-                    self.adc
-                        .arm_watchdog(hw_ch, self.adc_wd_low, self.adc_wd_high, true);
-                }
-            }
-            AdcMode::Idle | AdcMode::SingleShot => {}
-        }
-        Ok(hw_ch)
-    }
-
-    /// Start a single-shot conversion (`ADC_READ` when ADC is idle), averaging `oversample`
-    /// (`1, 2, 4, 8, 16`) samples when requested and updating `last_raw`, `vdda_mv`, `temp_deci_c`.
-    pub fn adc_single_shot(
-        &mut self,
-        pid: u8,
-        caller_caps: u32,
-        ch: AdcChannel,
-        raw_ch: u8,
-        sample_time: AdcSampleTime,
-        oversample: u8,
-    ) -> Result<u16, Status> {
-        let hw_ch = self.resolve_adc_channel(ch, raw_ch, caller_caps)?;
-        let st = if sample_time == AdcSampleTime::Auto {
-            match ch {
-                AdcChannel::Voice => HalSampleTime::Balanced13_5,
-                AdcChannel::Vbat | AdcChannel::Ext => HalSampleTime::Slow239_5,
-                AdcChannel::Temp | AdcChannel::VrefInt => HalSampleTime::Medium55_5,
-            }
-        } else {
-            map_sample_time(sample_time)
+        self.adc_state = AdcState {
+            owner_pid: owner,
+            active: true,
+            done: false,
+            channel: logical,
+            raw_channel: hw_ch,
+            format,
+            sample_time,
+            flags: adc_flags,
+            actual_rate_hz: rate_hz.min(u16::MAX as u32) as u16,
+            max_samples: cfg.max_samples,
+            total_samples: 0,
+            oversample_log2: cfg.oversample_log2.min(4),
+            hpf_shift,
+            wd_low,
+            wd_high,
+            wd_enabled,
+            wd_tripped: false,
+            dc_prev_x: 0,
+            dc_prev_y: 0,
+            legacy_voice: use_legacy,
         };
-        let n = match oversample {
-            2 => 2u32,
-            4 => 4u32,
-            8 => 8u32,
-            16 => 16u32,
-            _ => 1u32,
-        };
-        let mut sum = 0u32;
-        for _ in 0..n {
-            sum += (self.adc.read_channel_raw(hw_ch, st) & 0x0FFF) as u32;
-        }
-        let raw = (sum / n) as u16;
-        self.adc_last_raw = raw;
-        self.adc_channel = ch as u8;
-        self.adc_hw_channel = hw_ch;
-        self.adc_sample_time = st;
-        if pid != 0 {
-            self.adc_owner_pid = pid;
-        }
-        if matches!(ch, AdcChannel::VrefInt | AdcChannel::Temp | AdcChannel::Vbat) {
-            let (vdda, temp) = self.adc.read_rail_and_temp();
-            self.adc_vdda_mv = vdda;
-            self.adc_temp_deci_c = temp;
-        }
-        Ok(raw)
-    }
-
-    /// Stop an active `ADC1` session owned by `pid` (or force-stop when `force == true`).
-    pub fn adc_stop(&mut self, pid: u8, force: bool, pa: &mut AudioPa) -> Result<(), DacConflict> {
-        if self.adc_is_active() && !force && self.adc_owner_pid != pid && pid != 0 {
-            return Err(DacConflict {
-                active: self.dac_lease.mode,
-                requested: DacMode::Idle,
-                owner_pid: self.adc_owner_pid,
-                requester_pid: pid,
-            });
-        }
-        self.stop_adc_capture(pa);
         Ok(())
     }
 
-    /// Stop `ADC1` cleanly and release its `Bias` lease if held.
-    pub fn stop_adc_capture(&mut self, pa: &mut AudioPa) {
-        if !self.adc_is_active() {
+    /// Read captured ADC samples into `dst` according to active [`AdcFormat`] (`Op::Adc::READ`).
+    pub fn adc_read(
+        &mut self,
+        dst: &mut [u8],
+        max_samples: usize,
+        pid: u8,
+        legacy: &mut impl AdcControl,
+    ) -> Result<usize, Status> {
+        if !self.adc_state.active {
+            return Err(Status::InvalidState);
+        }
+        if pid != OWNER_NONE && self.adc_state.owner_pid != pid {
+            return Err(Status::Busy);
+        }
+        if dst.is_empty() || max_samples == 0 {
+            return Ok(0);
+        }
+
+        let fmt = self.adc_state.format;
+        let wd_check = self.adc_state.wd_enabled;
+        let want_total = if self.adc_state.max_samples > 0 {
+            let rem =
+                (self.adc_state.max_samples.saturating_sub(self.adc_state.total_samples)) as usize;
+            max_samples.min(rem)
+        } else {
+            max_samples
+        };
+        let cap_by_dst = dst.len() / fmt.bytes_per_sample();
+        let want = want_total.min(cap_by_dst).min(MAX_ADC_CHUNK_SAMPLES);
+        if want == 0 {
+            self.finish_if_limit_reached();
+            return Ok(0);
+        }
+
+        let mut raw_buf = [0u16; MAX_ADC_CHUNK_SAMPLES];
+        let polled_mode = (self.adc_state.flags & adc_flag::DMA) == 0;
+        let got = if self.adc_state.legacy_voice {
+            let mut count = 0usize;
+            while count < want {
+                let s = legacy.read_voice_sample();
+                if s < 0 {
+                    break;
+                }
+                raw_buf[count] = (s as u16) & 0x0FFF;
+                count += 1;
+            }
+            count
+        } else if polled_mode {
+            for slot in &mut raw_buf[..want] {
+                *slot = self.sample_one_active_channel();
+            }
+            want
+        } else {
+            self.adc.dma_read(&mut raw_buf[..want])
+        };
+
+        if wd_check && self.adc.poll_watchdog(true) {
+            self.adc_state.wd_tripped = true;
+        }
+
+        let mut out_pos = 0usize;
+        let hpf_shift = self.adc_state.hpf_shift;
+        for &raw12 in &raw_buf[..got] {
+            let mut sample12 = (raw12 & 0x0FFF) as i32;
+            if wd_check {
+                let low = self.adc_state.wd_low as i32;
+                let high = self.adc_state.wd_high as i32;
+                if sample12 < low || sample12 > high {
+                    self.adc_state.wd_tripped = true;
+                }
+            }
+            if hpf_shift > 0 {
+                let prev_y = self.adc_state.dc_prev_y;
+                let y = sample12
+                    - self.adc_state.dc_prev_x
+                    + ((prev_y * ((1 << hpf_shift) - 1)) >> hpf_shift);
+                self.adc_state.dc_prev_x = sample12;
+                self.adc_state.dc_prev_y = y;
+                sample12 = (2048 + y).clamp(0, 4095);
+            }
+
+            match fmt {
+                AdcFormat::Pcm16 => {
+                    let pcm = ((sample12 - 2048) << 4).clamp(-32768, 32767) as i16;
+                    let le = pcm.to_le_bytes();
+                    dst[out_pos] = le[0];
+                    dst[out_pos + 1] = le[1];
+                    out_pos += 2;
+                }
+                AdcFormat::Raw12 => {
+                    let le = (sample12 as u16).to_le_bytes();
+                    dst[out_pos] = le[0];
+                    dst[out_pos + 1] = le[1];
+                    out_pos += 2;
+                }
+                AdcFormat::U8 => {
+                    dst[out_pos] = (sample12 >> 4) as u8;
+                    out_pos += 1;
+                }
+            }
+        }
+
+        if got > 0 {
+            self.adc_state.total_samples = self.adc_state.total_samples.saturating_add(got as u32);
+        }
+        self.finish_if_limit_reached();
+        Ok(out_pos)
+    }
+
+    #[inline(always)]
+    fn sample_one_active_channel(&mut self) -> u16 {
+        let hw_ch = self.adc_state.raw_channel;
+        let st = self.adc_state.sample_time;
+        let shift = self.adc_state.oversample_log2.min(4);
+        if shift == 0 {
+            return self.adc.read_channel_raw(hw_ch, st) & 0x0FFF;
+        }
+        let count = 1u32 << shift;
+        let mut acc = 0u32;
+        for _ in 0..count {
+            acc += (self.adc.read_channel_raw(hw_ch, st) & 0x0FFF) as u32;
+        }
+        ((acc + (count >> 1)) >> shift).min(4095) as u16
+    }
+
+    #[inline(always)]
+    fn finish_if_limit_reached(&mut self) {
+        if self.adc_state.active
+            && self.adc_state.max_samples > 0
+            && self.adc_state.total_samples >= self.adc_state.max_samples
+        {
+            let dma_was_active =
+                (self.adc_state.flags & adc_flag::DMA) != 0 && !self.adc_state.legacy_voice;
+            if dma_was_active {
+                self.adc.stop_dma();
+            }
+            if self.adc_state.wd_enabled {
+                self.adc.set_watchdog(self.adc_state.raw_channel, 0, 4095, false);
+                self.adc_state.wd_enabled = false;
+            }
+            self.adc_state.active = false;
+            self.adc_state.done = true;
+        }
+    }
+
+    /// Stop active owned `ADC1` capture (`Op::Adc::STOP`).
+    pub fn adc_stop(&mut self, pid: u8, pa: &mut impl AudioPa) -> Result<(), Status> {
+        if !self.adc_state.active {
+            return Ok(());
+        }
+        if pid != OWNER_NONE && self.adc_state.owner_pid != pid {
+            return Err(Status::Busy);
+        }
+        self.stop_adc_forced(pa);
+        Ok(())
+    }
+
+    /// Unconditionally stop `ADC1` capture, disarm watchdog, and release `PA4` bias if unused by DAC.
+    pub fn stop_adc_forced(&mut self, pa: &mut impl AudioPa) {
+        if !self.adc_state.active && !self.adc_state.done {
             return;
         }
-        self.stop_adc_hw_only(pa);
+        if self.adc_state.active {
+            if (self.adc_state.flags & adc_flag::DMA) != 0 && !self.adc_state.legacy_voice {
+                self.adc.stop_dma();
+            }
+            if self.adc_state.wd_enabled {
+                self.adc.set_watchdog(self.adc_state.raw_channel, 0, 4095, false);
+            }
+            if matches!(self.adc_state.channel, AdcChannel::Voice)
+                && self.dac_state.owner_pid == OWNER_NONE
+            {
+                pa.release(pa_owner::DAC);
+            }
+        }
+        self.adc_state = AdcState::idle();
     }
 
-    #[inline(never)]
-    fn stop_adc_hw_only(&mut self, _pa: &mut AudioPa) {
-        let mode = self.adc_mode;
-        if mode == AdcMode::DmaStream as u8 {
-            self.adc.stop_dma_capture();
-        }
-        if (self.adc_flags & adc_flag::WATCHDOG) != 0 || mode == AdcMode::Watchdog as u8 {
-            self.adc.arm_watchdog(self.adc_hw_channel, 0, 4095, false);
-        }
-        if self.dac_lease.mode == DacMode::Bias
-            && self.dac_lease.owner_pid == self.adc_owner_pid
-            && self.adc_channel == AdcChannel::Voice as u8
+    /// Perform synchronous single / oversampled 12-bit ADC conversion (`Op::Adc::SAMPLE`).
+    pub fn adc_sample(
+        &mut self,
+        channel: u8,
+        raw_ch: u8,
+        sample_time: u8,
+        oversample_log2: u8,
+        pid: u8,
+        is_raw_peripheral: bool,
+    ) -> Result<u16, Status> {
+        let (_, hw_ch) = self.resolve_adc_channel(channel, raw_ch, is_raw_peripheral)?;
+        if self.adc_state.active
+            && hw_ch == self.adc_state.raw_channel
+            && (pid == OWNER_NONE || self.adc_state.owner_pid != pid)
         {
-            self.dac.stop();
-            self.dac_lease = self.dac_lease.release(DacMode::Idle);
-            self.dac_shape = DacShape::Dc;
+            return Err(Status::Busy);
         }
-        self.adc_mode = AdcMode::Idle as u8;
-        self.adc_owner_pid = 0;
+        let st = AdcSampleTime::from_u8(sample_time).ok_or(Status::InvalidArg)?;
+        let shift = oversample_log2.min(4);
+        if shift == 0 {
+            return Ok(self.adc.read_channel_raw(hw_ch, st) & 0x0FFF);
+        }
+        let count = 1u32 << shift;
+        let mut acc = 0u32;
+        for _ in 0..count {
+            acc += (self.adc.read_channel_raw(hw_ch, st) & 0x0FFF) as u32;
+        }
+        Ok(((acc + (count >> 1)) >> shift).min(4095) as u16)
     }
 
-    /// Periodic tick for timed DAC expiry, DualTone refill, polled ADC sampling, and analog watchdog.
-    pub fn tick_at(&mut self, now_ms: u32, pa: &mut AudioPa) {
-        if self.dac_deadline_ms != 0 && now_ms.wrapping_sub(self.dac_deadline_ms) < 0x8000_0000 {
-            self.dac_deadline_ms = 0;
-            self.dac_duration_ms = 0;
+    /// Populate 16-byte [`AdcStatus`] snapshot (`Op::Adc::STATUS`).
+    pub fn adc_status(&mut self, clear_wd: bool) -> AdcStatus {
+        let s = &self.adc_state;
+        let active = s.active;
+        let mut flags = 0u16;
+        if active {
+            flags |= adc_status_flag::ACTIVE;
+            if (s.flags & adc_flag::DMA) != 0 && !s.legacy_voice {
+                flags |= adc_status_flag::DMA;
+            }
+            if (s.flags & adc_flag::HPF) != 0 {
+                flags |= adc_status_flag::HPF;
+            }
+        }
+        if s.wd_enabled {
+            flags |= adc_status_flag::WD_ARMED;
+        }
+        if s.wd_tripped {
+            flags |= adc_status_flag::WD_TRIP;
+        }
+        if s.done {
+            flags |= adc_status_flag::DONE;
+        }
+        let ready_samples = if active && (s.flags & adc_flag::DMA) != 0 && !s.legacy_voice {
+            self.adc.dma_ready().min(u16::MAX as usize) as u16
+        } else {
+            0
+        };
+        let status = AdcStatus {
+            hdr: AbiStructHdr {
+                size: core::mem::size_of::<AdcStatus>() as u16,
+                flags,
+            },
+            channel: s.channel as u8,
+            owner_pid: if active || s.done {
+                s.owner_pid
+            } else {
+                OWNER_NONE
+            },
+            hw_channel: s.raw_channel,
+            format: s.format as u8,
+            actual_rate_hz: if active { s.actual_rate_hz } else { 0 },
+            ready_samples,
+            total_samples: s.total_samples,
+        };
+        if clear_wd {
+            self.adc_state.wd_tripped = false;
+            if self.adc_state.wd_enabled && self.adc.poll_watchdog(true) {
+                self.adc_state.wd_tripped = true;
+            }
+        }
+        status
+    }
+
+    /// Control on-chip analog comparator `id` (`1` or `2`, requires `RawPeripheral`) (`Op::Adc::COMP`).
+    pub fn adc_comp(
+        &mut self,
+        id: u8,
+        enable: bool,
+        hyst: u8,
+        vref: u8,
+        is_raw_peripheral: bool,
+    ) -> Result<bool, Status> {
+        if !is_raw_peripheral {
+            return Err(Status::PermissionDenied);
+        }
+        if !(1..=2).contains(&id) {
+            return Err(Status::InvalidArg);
+        }
+        self.adc
+            .comparator_ctl(id, enable, hyst, vref)
+            .ok_or(Status::Unsupported)
+    }
+
+    /// Bind legacy `Op::Aud::CAP_START` voice capture to `pid`.
+    pub fn bind_legacy_voice_pid(&mut self, pid: u8, rate_hz: u16) -> Result<(), Status> {
+        let owner = if pid == OWNER_NONE {
+            OWNER_KERNEL_TONE
+        } else {
+            pid
+        };
+        if self.adc_state.active && self.adc_state.owner_pid != owner {
+            return Err(Status::Busy);
+        }
+        self.adc_state = AdcState {
+            owner_pid: owner,
+            active: true,
+            done: false,
+            channel: AdcChannel::Voice,
+            raw_channel: self.adc.voice_channel(),
+            format: AdcFormat::Pcm16,
+            sample_time: AdcSampleTime::Cyc13_5,
+            flags: adc_flag::HPF,
+            actual_rate_hz: rate_hz,
+            max_samples: 0,
+            total_samples: 0,
+            oversample_log2: 0,
+            hpf_shift: 6,
+            wd_low: 0,
+            wd_high: 4095,
+            wd_enabled: false,
+            wd_tripped: false,
+            dc_prev_x: 0,
+            dc_prev_y: 0,
+            legacy_voice: true,
+        };
+        Ok(())
+    }
+
+    /// Unbind legacy `Op::Aud::CAP_STOP` voice capture owned by `pid`.
+    pub fn unbind_legacy_voice_pid(&mut self, pid: u8) -> bool {
+        if !self.adc_state.active || !self.adc_state.legacy_voice {
+            return true;
+        }
+        if pid == OWNER_NONE || self.adc_state.owner_pid == pid {
+            self.adc_state = AdcState::idle();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Release EVERY analog resource (`DAC1` and `ADC1`) owned by `pid`.
+    pub fn release_pid(&mut self, pid: u8, pa: &mut impl AudioPa) -> bool {
+        if !is_proc_owner(pid) {
+            return false;
+        }
+        let dac_hit = self.release_dac_pid(pid, pa);
+        let adc_hit = if (self.adc_state.active || self.adc_state.done)
+            && self.adc_state.owner_pid == pid
+        {
+            self.stop_adc_forced(pa);
+            true
+        } else {
+            false
+        };
+        dac_hit || adc_hit
+    }
+
+    /// Periodic tick: completes timed DAC waveforms and polls watchdog flags.
+    pub fn tick(&mut self, now_ms: u32, pa: &mut impl AudioPa) {
+        if self.dac_state.has_deadline
+            && now_ms.wrapping_sub(self.dac_state.started_ms) >= self.dac_state.duration_ms as u32
+        {
             self.dac.park();
             pa.release(pa_owner::DAC);
-            self.dac_use_pa = false;
-            self.dac_lease.mode = DacMode::Bias;
-            self.dac_shape = DacShape::Dc;
-        }
-        self.tick();
-    }
-
-    /// Periodic tick for polled ADC sampling, analog watchdog latching, and DualTone refill.
-    pub fn tick(&mut self) {
-        if self.dac_lease.mode == DacMode::WaveDma && self.dac_shape == DacShape::DualTone {
-            let mut block = [0u16; DAC_WAVE_LEN];
-            fill_dual_tone_block_u12(
-                &mut block,
-                self.dac_freq_hz,
-                self.dac_f2_hz,
-                self.dac_rate_hz,
-                &mut self.dual_phase1,
-                &mut self.dual_phase2,
-                self.dac_amp,
-                self.dac_dc,
-            );
-            self.dac.write_tx_dma_samples(0, &block);
-        }
-        if !self.adc_is_active() {
-            return;
-        }
-        let mode = self.adc_mode;
-        if mode == AdcMode::Polled as u8 || mode == AdcMode::Watchdog as u8 {
-            let raw = self.adc.read_channel_raw(self.adc_hw_channel, self.adc_sample_time);
-            self.adc_last_raw = raw;
-            if raw > self.adc_peak {
-                self.adc_peak = raw;
-            }
-            if mode == AdcMode::Watchdog as u8 {
-                if self.adc.poll_watchdog(true) || raw < self.adc_wd_low || raw > self.adc_wd_high {
-                    self.adc_wd_triggered = true;
-                }
-            } else if (self.adc_flags & adc_flag::WATCHDOG) != 0 && self.adc.poll_watchdog(true) {
-                self.adc_wd_triggered = true;
-            }
-        }
-    }
-
-    /// Update live ADC metering statistics when a DMA half-buffer completes.
-    #[inline]
-    pub fn note_rx_block(&mut self, raw_half: &[u16]) {
-        self.adc_blocks_done = self.adc_blocks_done.saturating_add(1);
-        if let Some(&last) = raw_half.last() {
-            self.adc_last_raw = last & 0x0FFF;
-        }
-        let (p2p, _mean) = adc_block_metrics_u12(raw_half);
-        if p2p > self.adc_peak {
-            self.adc_peak = p2p;
-        }
-    }
-
-    /// Record an RX DMA ring overrun.
-    #[inline]
-    pub fn note_rx_overrun(&mut self) {
-        self.adc_overruns = self.adc_overruns.saturating_add(1);
-    }
-
-    /// Live hardware comparator control (`SUB_ADC_COMP`, requires `Cap::RawPeripheral`).
-    pub fn comparator_ctl(&mut self, comp_id: u8, enable: bool, hyst: u8, vref: u8) -> Option<bool> {
-        let out = self.adc.comparator_ctl(comp_id, enable, hyst, vref)?;
-        self.adc_comp_out = out;
-        Some(out)
-    }
-
-    /// Populate a 32-byte [`AdcStatus`] snapshot.
-    pub fn adc_status(&mut self) -> AdcStatus {
-        let mut sflags = 0u8;
-        if self.adc_mode == AdcMode::DmaStream as u8 {
-            sflags |= adc_status_flag::DMA_ACTIVE;
-        }
-        if self.dac_lease.mode == DacMode::Bias && self.adc_channel == AdcChannel::Voice as u8 {
-            sflags |= adc_status_flag::BIAS_ACTIVE;
-        }
-        if (self.adc_flags & adc_flag::WATCHDOG) != 0 || self.adc_mode == AdcMode::Watchdog as u8 {
-            sflags |= adc_status_flag::WD_ARMED;
-        }
-        if self.adc_wd_triggered {
-            sflags |= adc_status_flag::WD_TRIGGERED;
-        }
-        if self.adc_hpf_shift > 0 {
-            sflags |= adc_status_flag::HPF_ACTIVE;
-        }
-        if matches!(
-            self.adc_channel,
-            c if c == AdcChannel::Vbat as u8 || c == AdcChannel::Temp as u8 || c == AdcChannel::VrefInt as u8
-        ) {
-            let (vdda, temp) = self.adc.read_rail_and_temp();
-            self.adc_vdda_mv = vdda;
-            self.adc_temp_deci_c = temp;
-        }
-        let mean_mv = match AdcChannel::from_u8(self.adc_channel) {
-            Some(AdcChannel::Vbat) => ((self.adc_last_raw as u32 * self.adc_vdda_mv as u32 * 2) / 4095) as u16,
-            Some(AdcChannel::VrefInt) => self.adc_vdda_mv,
-            _ => 0,
-        };
-        let last_raw = self.adc_last_raw;
-        let peak = self.adc_peak;
-        let blocks_done = self.adc_blocks_done;
-        let overruns = self.adc_overruns;
-        // Peak resets after status read; clear peak smoothly.
-        self.adc_peak = 0;
-        AdcStatus {
-            size: AdcStatus::SIZE,
-            active: self.adc_mode,
-            channel: self.adc_channel,
-            rate_hz: self.adc_rate_hz,
-            blocks_done,
-            overruns,
-            last_raw,
-            peak,
-            mean_mv,
-            owner_pid: self.adc_owner_pid,
-            owner_mode: self.dac_lease.mode as u8,
-            flags: sflags,
-            last_err: 0,
-            vdda_mv: self.adc_vdda_mv,
-            temp_deci_c: self.adc_temp_deci_c,
-            reserved: 0,
-        }
-    }
-
-    /// Clear latched hardware analog watchdog status (`adc_flag::CLEAR_WD`).
-    #[inline]
-    pub fn clear_watchdog_flag(&mut self) {
-        self.adc_wd_triggered = false;
-    }
-
-    /// Release ALL DAC and ADC resources owned by `pid` when the process exits or faults.
-    pub fn release_pid(&mut self, pid: u8, pa: &mut AudioPa) {
-        if pid == 0 {
-            return;
-        }
-        if self.adc_is_active() && self.adc_owner_pid == pid {
-            self.stop_adc_capture(pa);
-        }
-        let (next, released) = self.dac_lease.release_pid(pid);
-        if released {
-            self.dac_lease = next;
             self.dac.stop();
-            self.dac_shape = DacShape::Dc;
-            self.dac_freq_hz = 0;
-            self.dac_f2_hz = 0;
-            self.dac_duration_ms = 0;
-            self.dac_deadline_ms = 0;
-            self.dac_use_pa = false;
-            pa.release(pa_owner::DAC);
+            self.dac_state = DacState::idle();
+        }
+        if self.adc_state.active && self.adc_state.wd_enabled && self.adc.poll_watchdog(true) {
+            self.adc_state.wd_tripped = true;
         }
     }
-}
-
-#[inline(always)]
-const fn shape_from_wave(w: DacWave) -> DacShape {
-    match w {
-        DacWave::Dc => DacShape::Dc,
-        DacWave::Triangle => DacShape::Triangle,
-        DacWave::Noise => DacShape::Noise,
-        DacWave::Sine => DacShape::Sine,
-        DacWave::Square => DacShape::Square,
-        DacWave::Sawtooth => DacShape::Sawtooth,
-        DacWave::DualTone => DacShape::DualTone,
-        DacWave::Wavetable => DacShape::Wavetable,
-        DacWave::PcmStream => DacShape::PcmStream,
-    }
-}
-
-#[inline(always)]
-const fn map_sample_time(st: AdcSampleTime) -> HalSampleTime {
-    match st {
-        AdcSampleTime::Auto => HalSampleTime::Auto,
-        AdcSampleTime::Fast1_5 => HalSampleTime::Fast1_5,
-        AdcSampleTime::Fast7_5 => HalSampleTime::Fast7_5,
-        AdcSampleTime::Balanced13_5 => HalSampleTime::Balanced13_5,
-        AdcSampleTime::Medium28_5 => HalSampleTime::Medium28_5,
-        AdcSampleTime::Medium55_5 => HalSampleTime::Medium55_5,
-        AdcSampleTime::Slow239_5 => HalSampleTime::Slow239_5,
-    }
-}
-
-/// Encode a raw 12-bit ADC sample according to `AdcEncoding` into `dst` (`1..=2` bytes).
-#[inline(always)]
-pub fn encode_adc_sample(
-    raw: u16,
-    encoding: u8,
-    dc_est: &mut i32,
-    hpf_shift: u8,
-    dst: &mut [u8],
-) -> usize {
-    match encoding {
-        x if x == AdcEncoding::Pcm8 as u8 => {
-            if !dst.is_empty() {
-                dst[0] = adc_raw12_to_u8(raw);
-                1
-            } else {
-                0
-            }
-        }
-        x if x == AdcEncoding::Raw12 as u8 => {
-            if dst.len() >= 2 {
-                let v = raw & 0x0FFF;
-                dst[0] = (v & 0xFF) as u8;
-                dst[1] = ((v >> 8) & 0x0F) as u8;
-                2
-            } else {
-                0
-            }
-        }
-        _ => {
-            if dst.len() >= 2 {
-                let s = adc_raw12_to_pcm16(raw, dc_est, hpf_shift).to_le_bytes();
-                dst[0] = s[0];
-                dst[1] = s[1];
-                2
-            } else {
-                0
-            }
-        }
-    }
-}
-
-/// Encode a raw 12-bit ADC sample as `i16` (used for legacy `CAP_READ` PCM16 streaming).
-#[inline(always)]
-pub fn adc_sample_to_i16(raw: u16, dc_est: &mut i32, hpf_shift: u8) -> i16 {
-    adc_raw12_to_pcm16(raw, dc_est, hpf_shift)
-}
-
-/// Exact PCM16 block length (in samples) for a given duration in ms at `rate_hz`.
-#[inline(always)]
-pub fn samples_for_duration_ms(rate_hz: u32, duration_ms: u32) -> usize {
-    if duration_ms == 0 || rate_hz == 0 {
-        return 0;
-    }
-    ((rate_hz as u64 * duration_ms as u64) / 1000).min(ADC_RING_LEN as u64) as usize
-}
-
-/// Safe integer average helper using hardware divider.
-#[inline(always)]
-pub fn udiv_u32(num: u32, den: u32) -> u32 {
-    udiv(num, den)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kern_platform_traits::audio::DacToneOut;
-    use kern_platform_traits::time::Delay;
+    use ::abi::{adc_cap, dac_cap};
+
+    #[derive(Default)]
+    struct MockPa {
+        on: bool,
+        mask: u8,
+    }
+
+    impl AudioPa for MockPa {
+        fn set_power(&mut self, on: bool) {
+            self.on = on;
+        }
+        fn is_enabled(&self) -> bool {
+            self.on
+        }
+        fn claims(&self) -> u8 {
+            self.mask
+        }
+        fn set_claims(&mut self, mask: u8) {
+            self.mask = mask;
+        }
+    }
 
     #[derive(Default)]
     struct MockDac {
-        dc_calls: usize,
-        tri_calls: usize,
-        noise_calls: usize,
-        slice_calls: usize,
-        tx_writes: usize,
-        stopped: usize,
-        last_code: u16,
+        code: u16,
+        active: bool,
+        tri_hz: u32,
+        noise_hz: u32,
+        wave_len: usize,
     }
 
-    impl Delay for MockDac {
-        fn delay_us(&mut self, _us: u32) {}
-        fn delay_ms(&mut self, _ms: u32) {}
-    }
-    impl DacToneOut for MockDac {
-        fn start_tone(&mut self, _freq_hz: u16) {
-            self.tri_calls += 1;
+    impl kern_platform_traits::audio::DacToneOut for MockDac {
+        fn start_tone(&mut self, freq_hz: u16) {
+            self.tri_hz = freq_hz as u32;
+            self.active = true;
         }
-        fn park(&mut self) {}
+        fn park(&mut self) {
+            self.code = 2048;
+        }
         fn stop(&mut self) {
-            self.stopped += 1;
+            self.active = false;
         }
     }
+
     impl DacOutput for MockDac {
+        fn hw_caps(&self) -> u32 {
+            dac_cap::PY32F071_DEFAULT as u32
+        }
         fn set_dc(&mut self, code12: u16, _buffered: bool) {
-            self.dc_calls += 1;
-            self.last_code = code12;
+            self.code = code12;
+            self.active = true;
         }
         fn write_code(&mut self, code12: u16) {
-            self.last_code = code12;
+            self.code = code12;
         }
-        fn start_triangle(&mut self, _freq_hz: u32, _amp: u16, _dc: u16, _buffered: bool) {
-            self.tri_calls += 1;
+        fn start_triangle(&mut self, freq_hz: u32, _amp: u16, dc: u16, _buf: bool) {
+            self.tri_hz = freq_hz;
+            self.code = dc;
+            self.active = true;
         }
-        fn start_noise(&mut self, _rate_hz: u32, _amp: u16, _dc: u16, _buffered: bool) {
-            self.noise_calls += 1;
+        fn start_noise(&mut self, rate_hz: u32, _amp: u16, dc: u16, _buf: bool) {
+            self.noise_hz = rate_hz;
+            self.code = dc;
+            self.active = true;
         }
-        fn start_wave_dma_slice(&mut self, samples: &[u16], _sysclk_hz: u32, _rate_hz: u32, _buffered: bool) {
-            self.slice_calls += 1;
-            self.last_code = samples.first().copied().unwrap_or(2048);
+        fn start_wave_dma(&mut self, samples: &[u16], _sys: u32, _rate: u32, _buf: bool) {
+            self.wave_len = samples.len();
+            self.active = true;
         }
-        fn write_tx_dma_samples(&mut self, offset: usize, src: &[u16]) -> usize {
-            self.tx_writes += 1;
-            if offset >= 64 {
-                0
-            } else {
-                src.len().min(64 - offset)
+        fn write_tx_dma(&mut self, _offset: usize, src: &[u16]) -> usize {
+            src.len()
+        }
+        fn start_pcm_dma(&mut self, _sys: u32, _rate: u32, _buf: bool) {
+            self.active = true;
+        }
+        fn tune_live(&mut self, _sys: u32, _rate: u32, dc: u16) {
+            if dc > 0 {
+                self.code = dc;
             }
         }
-        fn start_pcm_dma(&mut self, _sysclk_hz: u32, _rate_hz: u32, _buffered: bool) {}
-        fn retune_rate(&mut self, _sysclk_hz: u32, _freq_hz: u32, _amp: u16, _dc: u16) {}
         fn read_code(&self) -> u16 {
-            self.last_code
-        }
-        fn hw_caps(&self) -> u32 {
-            abi::dac_hw_cap::PY32F071_DEFAULT
+            self.code
         }
     }
 
     #[derive(Default)]
     struct MockAdc {
-        dma_started: usize,
-        dma_stopped: usize,
-        wd_armed: bool,
-        wd_hit: bool,
-        last_ch: u8,
-        ext_allowed_ch: u8,
+        dma_active: bool,
+        wd_on: bool,
+        dma_val: u16,
+        dma_rem: usize,
     }
 
-    impl Delay for MockAdc {
-        fn delay_us(&mut self, _us: u32) {}
-        fn delay_ms(&mut self, _ms: u32) {}
-    }
     impl kern_platform_traits::audio::VoiceAdcBackend for MockAdc {
         fn begin_voice_bias(&mut self) {}
         fn select_voice_channel(&mut self) {}
@@ -1341,29 +1355,47 @@ mod tests {
             false
         }
     }
+
     impl AdcControl for MockAdc {
-        fn read_channel_raw(&mut self, ch: u8, _st: HalSampleTime) -> u16 {
-            self.last_ch = ch;
-            2048 + (ch as u16)
+        fn hw_caps(&self) -> u32 {
+            adc_cap::PY32F071_DEFAULT as u32
         }
-        fn read_rail_and_temp(&mut self) -> (u16, i16) {
-            (3290, 245)
+        fn read_channel_raw(&mut self, _ch: u8, _st: AdcSampleTime) -> u16 {
+            1234
         }
-        fn start_dma_capture(&mut self, _sysclk_hz: u32, ch: u8, _rate_hz: u32, _st: HalSampleTime) {
-            self.dma_started += 1;
-            self.last_ch = ch;
+        fn start_dma(&mut self, _sys: u32, _ch: u8, _rate: u32, _st: AdcSampleTime) {
+            self.dma_active = true;
+            self.dma_rem = 8;
         }
-        fn stop_dma_capture(&mut self) {
-            self.dma_stopped += 1;
+        fn stop_dma(&mut self) {
+            self.dma_active = false;
         }
-        fn arm_watchdog(&mut self, _ch: u8, _low: u16, _high: u16, enable: bool) {
-            self.wd_armed = enable;
+        fn dma_ready(&self) -> usize {
+            self.dma_rem
+        }
+        fn dma_read(&mut self, dst: &mut [u16]) -> usize {
+            let n = dst.len().min(self.dma_rem);
+            for slot in &mut dst[..n] {
+                *slot = self.dma_val;
+            }
+            self.dma_rem -= n;
+            n
+        }
+        fn set_watchdog(&mut self, _ch: u8, _low: u16, _high: u16, enable: bool) {
+            self.wd_on = enable;
         }
         fn poll_watchdog(&mut self, _clear: bool) -> bool {
-            self.wd_hit
+            false
         }
-        fn is_ext_channel_allowed(&self, channel: u8) -> bool {
-            channel == self.ext_allowed_ch
+        fn comparator_ctl(&mut self, id: u8, enable: bool, _hyst: u8, _vref: u8) -> Option<bool> {
+            if id == 1 || id == 2 {
+                Some(enable)
+            } else {
+                None
+            }
+        }
+        fn is_ext_channel_allowed(&self, ch: u8) -> bool {
+            ch == 9
         }
         fn voice_channel(&self) -> u8 {
             4
@@ -1371,93 +1403,73 @@ mod tests {
     }
 
     #[test]
-    fn dac_waveforms_lease_arbitration_and_pid_reap() {
-        let mut ctrl = AnalogController::new(
-            MockDac::default(),
-            MockAdc {
-                ext_allowed_ch: 9,
-                ..Default::default()
-            },
-            48_000_000,
-        );
-        let mut pa = AudioPa::new(false);
+    fn dac_pid_ownership_arbitration_timed_stop_and_pa_isolation() {
+        let mut pa = MockPa::default();
+        pa.claim(pa_owner::RX);
+        let mut ctl = AnalogController::new(MockDac::default(), MockAdc::default());
 
-        // PID 2 starts Sine wave -> WaveDma mode, PA claimed
-        let cfg = DacConfig::tone(DacWave::Sine, 1000, 1200, 0);
-        ctrl.dac_play(2, &cfg, &[], &mut pa).expect("sine ok");
-        assert_eq!(ctrl.dac_mode(), DacMode::WaveDma);
-        assert_eq!(ctrl.dac_owner_pid(), 2);
+        let cfg = DacConfig::triangle_timed(500, 1200, 20);
+        assert!(ctl.dac_play(&cfg, &[], 4, 100, &mut pa).is_ok());
+        assert_eq!(ctl.dac_owner_pid(), 4);
         assert!(pa.is_held_by(pa_owner::DAC));
-        assert_eq!(ctrl.dac.slice_calls, 1);
+        assert!(pa.is_held_by(pa_owner::RX));
+        assert_eq!(ctl.dac_status(110).remaining_ms, 10);
 
-        // PID 3 without PREEMPT fails with exact conflict info
-        let cfg_dc = DacConfig::dc(3000, true);
-        let err = ctrl.dac_play(3, &cfg_dc, &[], &mut pa).unwrap_err();
-        assert_eq!(err.status, Status::Busy);
-        assert_eq!(err.conflict.active, DacMode::WaveDma);
-        assert_eq!(err.conflict.owner_pid, 2);
-        assert_eq!(err.conflict.requester_pid, 3);
+        // Competing PID 7 is refused with Status::Busy.
+        assert_eq!(ctl.dac_play(&cfg, &[], 7, 105, &mut pa), Err(Status::Busy));
 
-        // PID 3 with explicit PREEMPT succeeds and switches to DC 3000
-        let mut cfg_preempt = DacConfig::dc(3000, true);
-        cfg_preempt.flags |= dac_flag::PREEMPT;
-        ctrl.dac_play(3, &cfg_preempt, &[], &mut pa).expect("preempt to dc");
-        assert_eq!(ctrl.dac_mode(), DacMode::Bias);
-        assert_eq!(ctrl.dac_owner_pid(), 3);
-        assert_eq!(ctrl.dac.last_code, 3000);
+        // Owner PID 4 retunes live to 1000 Hz.
+        assert!(ctl.dac_tune(1000, 2048, 1500, 4, 105, &mut pa).is_ok());
+        assert_eq!(ctl.dac_status(105).freq_hz, 1000);
+
+        // Timed tick completes at t=120ms without cutting RX audio!
+        ctl.tick(120, &mut pa);
+        assert_eq!(ctl.dac_owner_pid(), OWNER_NONE);
         assert!(!pa.is_held_by(pa_owner::DAC));
-
-        // PID 3 exits -> lease released & DAC stopped
-        ctrl.release_pid(3, &mut pa);
-        assert!(ctrl.dac_mode().is_idle());
-        assert_eq!(ctrl.dac_owner_pid(), 0);
+        assert!(pa.is_held_by(pa_owner::RX));
+        assert!(pa.on);
+        assert_eq!(ctl.dac.code, 2048);
     }
 
     #[test]
-    fn adc_ext_pin_safety_capability_and_watchdog_reap() {
-        let mut ctrl = AnalogController::new(
-            MockDac::default(),
-            MockAdc {
-                ext_allowed_ch: 9,
-                ..Default::default()
-            },
-            48_000_000,
-        );
-        let mut pa = AudioPa::new(false);
+    fn adc_safety_gate_hpf_encoding_and_pid_reap() {
+        let mut pa = MockPa::default();
+        let mut ctl = AnalogController::new(MockDac::default(), MockAdc::default());
 
-        // Voice DMA capture sets DAC bias and starts DMA
-        let cfg = AdcConfig::dma_voice(12_000, AdcEncoding::Pcm16);
-        let hw_ch = ctrl.adc_start(5, Cap::AudioCapture as u32, &cfg, &mut pa).unwrap();
-        assert_eq!(hw_ch, 4);
-        assert_eq!(ctrl.dac_mode(), DacMode::Bias);
-        assert_eq!(ctrl.adc.dma_started, 1);
-
-        // Exiting PID 5 cleans up BOTH ADC DMA and DAC bias
-        ctrl.release_pid(5, &mut pa);
-        assert!(!ctrl.adc_is_active());
-        assert!(ctrl.dac_mode().is_idle());
-        assert_eq!(ctrl.adc.dma_stopped, 1);
-
-        // Ext channel without RawPeripheral -> PermissionDenied
-        let mut ext_cfg = AdcConfig::new(AdcChannel::Ext);
-        ext_cfg.raw_channel = 9;
-        let err = ctrl
-            .adc_start(5, Cap::AudioCapture as u32, &ext_cfg, &mut pa)
-            .unwrap_err();
-        assert_eq!(err.status, Status::PermissionDenied);
-
-        // Ext channel on SPI flash CH2 even WITH RawPeripheral -> PermissionDenied by board pin safety!
-        ext_cfg.raw_channel = 2;
-        let err = ctrl
-            .adc_start(5, (Cap::AudioCapture as u32) | (Cap::RawPeripheral as u32), &ext_cfg, &mut pa)
-            .unwrap_err();
-        assert_eq!(err.status, Status::PermissionDenied);
-
-        // Ext channel on safe PB1 (CH9) with RawPeripheral -> Allowed!
-        ext_cfg.raw_channel = 9;
+        // Ext requires RawPeripheral cap.
+        let ext_cfg = AdcConfig::ext(8_000, AdcFormat::U8);
         assert_eq!(
-            ctrl.adc_start(5, (Cap::AudioCapture as u32) | (Cap::RawPeripheral as u32), &ext_cfg, &mut pa),
-            Ok(9)
+            ctl.adc_start(&ext_cfg, 3, false, OWNER_NONE, &mut pa),
+            Err(Status::PermissionDenied)
         );
+
+        // Raw ch 0 (PA0 SPI2 Flash) is denied even with RawPeripheral.
+        let mut raw_cfg = AdcConfig::polled(AdcChannel::Raw, 0, AdcSampleTime::Cyc239_5);
+        raw_cfg.hdr.flags |= adc_flag::DMA;
+        raw_cfg.rate_hz = 8_000;
+        assert_eq!(
+            ctl.adc_start(&raw_cfg, 3, true, OWNER_NONE, &mut pa),
+            Err(Status::PermissionDenied)
+        );
+
+        // Safe Ext (PB1 / ch 9) with RawPeripheral starts and enforces PID ownership.
+        let mut ext_ok = AdcConfig::ext(8_000, AdcFormat::U8);
+        ext_ok.hdr.flags |= adc_flag::HPF;
+        assert!(ctl.adc_start(&ext_ok, 3, true, OWNER_NONE, &mut pa).is_ok());
+        assert_eq!(ctl.adc_owner_pid(), 3);
+        assert_eq!(ctl.adc_start(&ext_ok, 5, true, OWNER_NONE, &mut pa), Err(Status::Busy));
+
+        ctl.adc.dma_val = 3072;
+        let mut out = [0u8; 16];
+        let n = ctl
+            .adc_read(&mut out, 8, 3, &mut MockAdc::default())
+            .unwrap();
+        assert_eq!(n, 8);
+        assert!(out[0] > 128);
+
+        // Reaping PID 3 releases ADC cleanly.
+        assert!(ctl.release_pid(3, &mut pa));
+        assert_eq!(ctl.adc_owner_pid(), OWNER_NONE);
+        assert!(!ctl.adc.dma_active);
     }
 }
