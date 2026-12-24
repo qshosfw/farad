@@ -118,6 +118,56 @@ pub enum SampleError {
     DmaFault = 3,
 }
 
+/// Exclusive owner of the shared `PA4` / `TIM7` / `DAC1` analog baseband resource.
+///
+/// Replaces ad-hoc `abort_dac_tone()` calls with a single explicit state machine covering:
+/// - [`DacOwner::Tone`]: zero-DMA hardware triangle-wave tone voice (`TIM7` `TRGO`).
+/// - [`DacOwner::CaptureBias`]: DC bias output on `PA4` for `ADC1` audio capture.
+/// - [`DacOwner::TxDma`]: `DMA1_Ch7` circular baseband TX streaming (`TIM7` `TRGO` -> `DAC1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DacOwner {
+    Idle = 0,
+    Tone = 1,
+    CaptureBias = 2,
+    TxDma = 3,
+}
+
+/// Descriptive conflict returned when a caller tries to claim `PA4` / `TIM7` / `DAC1`
+/// while another role holds it (`2 B`, zero heap, zero formatting overhead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DacConflict {
+    pub active: DacOwner,
+    pub requested: DacOwner,
+}
+
+impl DacOwner {
+    /// Attempt to transition ownership from `self` to `requested`.
+    /// Succeeds when `Idle` or already owned by `requested`; otherwise returns a
+    /// descriptive [`DacConflict`] identifying both the holder and the requester.
+    #[inline(always)]
+    pub const fn try_acquire(self, requested: DacOwner) -> Result<DacOwner, DacConflict> {
+        if matches!(self, DacOwner::Idle) || self as u8 == requested as u8 {
+            Ok(requested)
+        } else {
+            Err(DacConflict {
+                active: self,
+                requested,
+            })
+        }
+    }
+
+    /// Release ownership if currently held by `holder`.
+    #[inline(always)]
+    pub const fn release(self, holder: DacOwner) -> DacOwner {
+        if self as u8 == holder as u8 {
+            DacOwner::Idle
+        } else {
+            self
+        }
+    }
+}
+
 /// Timestamped, DMA-friendly baseband/audio stream contract.
 pub trait SampleStream {
     fn format(&self) -> SampleFormat;
