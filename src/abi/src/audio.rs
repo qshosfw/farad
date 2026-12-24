@@ -158,7 +158,7 @@ impl DacConfig {
     pub const fn dc(code12: u16, buffered: bool) -> Self {
         let mut c = Self::tone(DacWave::Silence, 0, 0, 0);
         c.dc_offset = code12;
-        c.buffered = u8::from(buffered);
+        c.buffered = if buffered { 1 } else { 0 };
         c
     }
 

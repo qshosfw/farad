@@ -318,12 +318,7 @@ pub fn write_tx_dma_samples(offset: usize, src: &[u16]) -> usize {
 }
 
 /// Copy a caller-provided slice of 12-bit DAC codes into `AUDIO_TX_PINGPONG` and loop via DMA.
-pub fn start_wave_dma_slice(
-    samples: &[u16],
-    sysclk_hz: u32,
-    rate_hz: u32,
-    buffered: bool,
-) {
+pub fn start_wave_dma_slice(samples: &[u16], sysclk_hz: u32, rate_hz: u32, buffered: bool) {
     let n = samples.len().clamp(2, AUDIO_TX_BUF_SAMPLES);
     unsafe {
         let dst = &mut *core::ptr::addr_of_mut!(AUDIO_TX_PINGPONG);

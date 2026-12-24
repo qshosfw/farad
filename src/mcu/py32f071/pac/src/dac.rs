@@ -45,11 +45,7 @@ pub const fn mamp_for_amplitude(amp: u16) -> (u32, u32, u32) {
         8
     } else if amp <= 1535 {
         9
-    } else if amp <= 3071 {
-        10
-    } else {
-        11
-    };
+    } else if amp <= 3071 { 10 } else { 11 };
     let peak = (1u32 << (bits + 1)) - 1;
     let period_ticks = 1u32 << (bits + 2);
     (bits << 8, peak, period_ticks)

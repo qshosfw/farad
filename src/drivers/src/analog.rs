@@ -386,8 +386,7 @@ impl<D: DacOutput, A: AdcControl> AnalogController<D, A> {
                             *slot = dc_offset;
                         }
                     }
-                    self.dac
-                        .start_pcm_dma(self.sysclk_hz, srate as u32, buffered);
+                    self.dac.start_pcm_dma(self.sysclk_hz, srate as u32, buffered);
                     (srate as u32, srate, buffered)
                 }
             }

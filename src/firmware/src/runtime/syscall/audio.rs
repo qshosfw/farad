@@ -287,8 +287,7 @@ pub unsafe fn op_dac(a0: usize, a1: usize, a2: usize) -> usize {
         }
         dac::PARK => {
             if a1 != 0 {
-                let _ =
-                    crate::analog_mut().dac_tune(0, (a1 & 0xFFFF) as u16, 0, pid, now, &mut pa);
+                let _ = crate::analog_mut().dac_tune(0, (a1 & 0xFFFF) as u16, 0, pid, now, &mut pa);
             }
             match crate::analog_mut().dac_park(pid, &mut pa) {
                 Ok(()) => 0,
