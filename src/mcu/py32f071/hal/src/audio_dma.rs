@@ -79,15 +79,22 @@ fn arm_circular_dma(ch: u8, periph: u32, mem: u32, len: usize, extra: u32) {
     }
 }
 
+/// Compute a 16-bit timer reload (`ARR`) for `rate_hz` (`1..=96 kHz`) using the
+/// `PY32F071` hardware 32÷32 divider (`div::udiv`).
+#[inline(always)]
+fn timer_arr_for_rate(sysclk_hz: u32, rate_hz: u32) -> u32 {
+    let hz = rate_hz.clamp(1_000, 96_000);
+    crate::div::udiv(sysclk_hz, hz)
+        .saturating_sub(1)
+        .clamp(1, 0xFFFF)
+}
+
 /// Configure `TIM6` @ dynamic `rate_hz` TRGO + `ADC1` (`CH4` = `PA4`) + `DMA1_Ch1` circular ping-pong RX.
 ///
 /// Uses the `PY32F071` hardware 32÷32 divider (`div::udiv`) so arbitrary baseband rates
-/// (e.g. `8 kHz`, `12 kHz`, `24 kHz`, `48 kHz`) are paced accurately with zero soft-div bloat.
+/// (e.g. `8 kHz`, `12 kHz`, `24 kHz`, `38.4 kHz`, `48 kHz`) are paced accurately with zero soft-div bloat.
 pub fn start_rx_dma(sysclk_hz: u32, rate_hz: u32) {
-    let hz = rate_hz.clamp(1_000, 96_000);
-    let arr = crate::div::udiv(sysclk_hz, hz)
-        .saturating_sub(1)
-        .clamp(1, 0xFFFF);
+    let arr = timer_arr_for_rate(sysclk_hz, rate_hz);
     apb1_set(rcc::APB1ENR_TIM6);
     unsafe {
         rcc::RCC_AHBENR.write_volatile(rcc::RCC_AHBENR.read_volatile() | rcc::AHBENR_DMA1);
@@ -136,10 +143,7 @@ pub fn poll_rx_half() -> Option<&'static [u16; AUDIO_RX_HALF_SAMPLES]> {
 ///
 /// Uses the `PY32F071` hardware 32÷32 divider (`div::udiv`) and clamps `ARR` to 16 bits.
 pub fn start_tx_dma(sysclk_hz: u32, rate_hz: u32) {
-    let hz = rate_hz.clamp(1_000, 96_000);
-    let arr = crate::div::udiv(sysclk_hz, hz)
-        .saturating_sub(1)
-        .clamp(1, 0xFFFF);
+    let arr = timer_arr_for_rate(sysclk_hz, rate_hz);
     apb1_set(rcc::APB1ENR_TIM7 | rcc::APB1ENR_DAC);
     unsafe {
         rcc::RCC_AHBENR.write_volatile(rcc::RCC_AHBENR.read_volatile() | rcc::AHBENR_DMA1);
@@ -149,7 +153,7 @@ pub fn start_tx_dma(sysclk_hz: u32, rate_hz: u32) {
         dac::DAC_DHR12R1 as u32,
         core::ptr::addr_of!(AUDIO_TX_PINGPONG) as u32,
         AUDIO_TX_BUF_SAMPLES,
-        dma::CCR_DIR,
+        dma::CCR_DIR | dma::CCR_HTIE | dma::CCR_TCIE,
     );
     start_trgo_pacer(TIM7, arr);
 }
@@ -157,6 +161,25 @@ pub fn start_tx_dma(sysclk_hz: u32, rate_hz: u32) {
 pub fn stop_tx_dma() {
     stop_pacer(TIM7);
     unsafe { dma::ccr(7).write_volatile(0) }
+}
+
+/// Poll `DMA1_Ch7` half/full transfer flags and return the writable `64`-sample TX slice
+/// that the DMA engine has just finished sending.
+pub fn poll_tx_half() -> Option<&'static mut [u16; AUDIO_TX_HALF_SAMPLES]> {
+    unsafe {
+        let isr = dma::DMA_ISR.read_volatile();
+        let base = core::ptr::addr_of_mut!(AUDIO_TX_PINGPONG) as *mut u16;
+        let half = if (isr & dma::htif(7)) != 0 {
+            dma::DMA_IFCR.write_volatile(dma::htif(7));
+            base
+        } else if (isr & dma::tcif(7)) != 0 {
+            dma::DMA_IFCR.write_volatile(dma::tcif(7));
+            base.add(AUDIO_TX_HALF_SAMPLES)
+        } else {
+            return None;
+        };
+        Some(&mut *(half as *mut [u16; AUDIO_TX_HALF_SAMPLES]))
+    }
 }
 
 /// Start (or retune) the hardware `DAC1` (`PA4`) triangle-wave tone paced by `TIM7` `TRGO`.
