@@ -118,45 +118,46 @@ pub enum SampleError {
     DmaFault = 3,
 }
 
-/// Exclusive owner of the shared `PA4` / `TIM7` / `DAC1` analog baseband resource.
+/// Active mode of the shared `PA4` / `TIM7` / `DAC1` analog baseband resource.
 ///
-/// Replaces ad-hoc `abort_dac_tone()` calls with a single explicit state machine covering:
-/// - [`DacOwner::Tone`]: zero-DMA hardware triangle-wave tone voice (`TIM7` `TRGO`).
-/// - [`DacOwner::CaptureBias`]: DC bias output on `PA4` for `ADC1` audio capture.
-/// - [`DacOwner::TxDma`]: `DMA1_Ch7` circular baseband TX streaming (`TIM7` `TRGO` -> `DAC1`).
+/// Ordered by ascending preemption priority (`Idle < Tone < Bias < TxDma`) so
+/// dynamic firmware arbitration is a single `u8` compare with zero Flash tables:
+/// - [`DacMode::Tone`]: zero-DMA hardware triangle-wave tone voice (`TIM7` `TRGO`).
+/// - [`DacMode::Bias`]: DC bias output on `PA4` for `ADC1` audio capture.
+/// - [`DacMode::TxDma`]: `DMA1_Ch7` circular baseband TX streaming (`TIM7` `TRGO` -> `DAC1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
-pub enum DacOwner {
+pub enum DacMode {
     Idle = 0,
     Tone = 1,
-    CaptureBias = 2,
+    Bias = 2,
     TxDma = 3,
 }
 
 /// Descriptive conflict returned when a caller tries to claim `PA4` / `TIM7` / `DAC1`
-/// while another role holds it (`2 B`, zero heap, zero formatting overhead).
+/// while a higher-priority mode holds it (`2 B`, zero heap, zero formatting overhead).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DacConflict {
-    pub active: DacOwner,
-    pub requested: DacOwner,
+    pub active: DacMode,
+    pub requested: DacMode,
 }
 
-/// Outcome of a dynamic priority-based ownership resolution on `PA4` / `TIM7` / `DAC1`.
+/// Result of a dynamic priority-based mode transition on `PA4` / `TIM7` / `DAC1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AcquireOutcome {
-    /// Resource was `Idle` or already held by the requester (no teardown needed).
-    Acquired,
-    /// Requester outranked `previous`; firmware should cleanly stop `previous` before starting.
-    Preempted { previous: DacOwner },
+pub enum DacClaim {
+    /// Resource was `Idle` or already in the requested mode (no teardown needed).
+    Ok,
+    /// Requester outranked `previous`; firmware cleanly tears down `previous` before starting.
+    Preempted(DacMode),
 }
 
-impl DacOwner {
-    /// Attempt to transition ownership from `self` to `requested` without preemption.
-    /// Succeeds when `Idle` or already owned by `requested`; otherwise returns a
+impl DacMode {
+    /// Attempt to transition from `self` to `requested` without preemption.
+    /// Succeeds when `Idle` or already in `requested`; otherwise returns a
     /// descriptive [`DacConflict`] identifying both the holder and the requester.
     #[inline(always)]
-    pub const fn try_acquire(self, requested: DacOwner) -> Result<DacOwner, DacConflict> {
-        if matches!(self, DacOwner::Idle) || self as u8 == requested as u8 {
+    pub const fn try_acquire(self, requested: DacMode) -> Result<DacMode, DacConflict> {
+        if matches!(self, DacMode::Idle) || self as u8 == requested as u8 {
             Ok(requested)
         } else {
             Err(DacConflict {
@@ -166,18 +167,13 @@ impl DacOwner {
         }
     }
 
-    /// Resolve ownership dynamically using the `#[repr(u8)]` priority order
-    /// (`Idle < Tone < CaptureBias < TxDma`).
-    ///
-    /// - Returns `Ok(AcquireOutcome::Acquired)` when `Idle` or already owned by `requested`.
-    /// - Returns `Ok(AcquireOutcome::Preempted { previous })` when `requested` outranks `self`.
-    /// - Returns `Err(DacConflict { active, requested })` when `self` outranks `requested`.
+    /// Resolve mode ownership dynamically using ascending priority (`Idle < Tone < Bias < TxDma`).
     #[inline(always)]
-    pub const fn resolve(self, requested: DacOwner) -> Result<AcquireOutcome, DacConflict> {
-        if matches!(self, DacOwner::Idle) || self as u8 == requested as u8 {
-            Ok(AcquireOutcome::Acquired)
+    pub const fn resolve(self, requested: DacMode) -> Result<DacClaim, DacConflict> {
+        if matches!(self, DacMode::Idle) || self as u8 == requested as u8 {
+            Ok(DacClaim::Ok)
         } else if (requested as u8) > (self as u8) {
-            Ok(AcquireOutcome::Preempted { previous: self })
+            Ok(DacClaim::Preempted(self))
         } else {
             Err(DacConflict {
                 active: self,
@@ -188,9 +184,9 @@ impl DacOwner {
 
     /// Release ownership if currently held by `holder`.
     #[inline(always)]
-    pub const fn release(self, holder: DacOwner) -> DacOwner {
+    pub const fn release(self, holder: DacMode) -> DacMode {
         if self as u8 == holder as u8 {
-            DacOwner::Idle
+            DacMode::Idle
         } else {
             self
         }
