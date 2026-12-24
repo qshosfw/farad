@@ -79,8 +79,15 @@ fn arm_circular_dma(ch: u8, periph: u32, mem: u32, len: usize, extra: u32) {
     }
 }
 
-/// Configure `TIM6` @ `24 kHz` TRGO + `ADC1` (`CH4` = `PA4`) + `DMA1_Ch1` circular ping-pong RX.
-pub fn start_rx_dma_24khz(sysclk_hz: u32) {
+/// Configure `TIM6` @ dynamic `rate_hz` TRGO + `ADC1` (`CH4` = `PA4`) + `DMA1_Ch1` circular ping-pong RX.
+///
+/// Uses the `PY32F071` hardware 32÷32 divider (`div::udiv`) so arbitrary baseband rates
+/// (e.g. `8 kHz`, `12 kHz`, `24 kHz`, `48 kHz`) are paced accurately with zero soft-div bloat.
+pub fn start_rx_dma(sysclk_hz: u32, rate_hz: u32) {
+    let hz = rate_hz.clamp(1_000, 96_000);
+    let arr = crate::div::udiv(sysclk_hz, hz)
+        .saturating_sub(1)
+        .clamp(1, 0xFFFF);
     apb1_set(rcc::APB1ENR_TIM6);
     unsafe {
         rcc::RCC_AHBENR.write_volatile(rcc::RCC_AHBENR.read_volatile() | rcc::AHBENR_DMA1);
@@ -98,7 +105,7 @@ pub fn start_rx_dma_24khz(sysclk_hz: u32) {
         let cr2 = adc::ADC_CR2.read_volatile();
         adc::ADC_CR2.write_volatile(cr2 | adc::CR2_DMA | adc::CR2_EXTTRIG);
     }
-    start_trgo_pacer(TIM6, (sysclk_hz / 24_000).saturating_sub(1).max(1));
+    start_trgo_pacer(TIM6, arr);
 }
 
 /// Stop `TIM6` + `DMA1_Ch1` RX audio capture cleanly.
@@ -125,8 +132,14 @@ pub fn poll_rx_half() -> Option<&'static [u16; AUDIO_RX_HALF_SAMPLES]> {
     }
 }
 
-/// Configure `TIM7` @ `12 kHz` TRGO + `DMA1_Ch7` -> `DAC1_DHR12R1` circular ping-pong TX.
-pub fn start_tx_dma_12khz(sysclk_hz: u32) {
+/// Configure `TIM7` @ dynamic `rate_hz` TRGO + `DMA1_Ch7` -> `DAC1_DHR12R1` circular ping-pong TX.
+///
+/// Uses the `PY32F071` hardware 32÷32 divider (`div::udiv`) and clamps `ARR` to 16 bits.
+pub fn start_tx_dma(sysclk_hz: u32, rate_hz: u32) {
+    let hz = rate_hz.clamp(1_000, 96_000);
+    let arr = crate::div::udiv(sysclk_hz, hz)
+        .saturating_sub(1)
+        .clamp(1, 0xFFFF);
     apb1_set(rcc::APB1ENR_TIM7 | rcc::APB1ENR_DAC);
     unsafe {
         rcc::RCC_AHBENR.write_volatile(rcc::RCC_AHBENR.read_volatile() | rcc::AHBENR_DMA1);
@@ -138,7 +151,7 @@ pub fn start_tx_dma_12khz(sysclk_hz: u32) {
         AUDIO_TX_BUF_SAMPLES,
         dma::CCR_DIR,
     );
-    start_trgo_pacer(TIM7, (sysclk_hz / 12_000).saturating_sub(1).max(1));
+    start_trgo_pacer(TIM7, arr);
 }
 
 pub fn stop_tx_dma() {
