@@ -95,6 +95,26 @@ impl LauncherTarget {
     }
 }
 
+/// Resolves a flat launcher slot index to its corresponding built-in app, user package, or shortcut.
+#[inline(never)]
+fn launcher_target_at(idx: usize) -> Option<LauncherTarget> {
+    if idx == 0 {
+        return Some(LauncherTarget::App(APP_ID_VFO as u8));
+    }
+    if idx == 1 {
+        return Some(LauncherTarget::App(APP_ID_SETTINGS as u8));
+    }
+    let user_apps = catalog::get_catalog().total_apps as usize;
+    let user_rel = idx - 2;
+    if user_rel < user_apps {
+        return Some(LauncherTarget::Package(user_rel as u16));
+    }
+    if crate::hardware::HAS_FLASHLIGHT && user_rel == user_apps {
+        return Some(LauncherTarget::Shortcut(Shortcut::Flashlight));
+    }
+    None
+}
+
 /// Mark package catalog dirty and refresh the active Home Launcher view.
 pub fn reload_launcher<D: kernfs::BlockDevice>(storage: &mut kernfs::KernFS<'_, D>) {
     let cat = catalog::get_catalog();
@@ -166,22 +186,9 @@ impl LauncherApp {
             + usize::from(crate::hardware::HAS_FLASHLIGHT)
     }
 
+    #[inline(always)]
     fn target_at(&self, idx: usize) -> Option<LauncherTarget> {
-        if idx == 0 {
-            return Some(LauncherTarget::App(APP_ID_VFO as u8));
-        }
-        if idx == 1 {
-            return Some(LauncherTarget::App(APP_ID_SETTINGS as u8));
-        }
-        let user_apps = catalog::get_catalog().total_apps as usize;
-        let user_rel = idx - 2;
-        if user_rel < user_apps {
-            return Some(LauncherTarget::Package(user_rel as u16));
-        }
-        if crate::hardware::HAS_FLASHLIGHT && user_rel == user_apps {
-            return Some(LauncherTarget::Shortcut(Shortcut::Flashlight));
-        }
-        None
+        launcher_target_at(idx)
     }
 
     fn sync_window(&mut self) {
@@ -367,23 +374,9 @@ impl LauncherApp {
         0xFF
     }
 
-    #[inline(never)]
+    #[inline(always)]
     fn target_at(&self, idx: usize) -> Option<LauncherTarget> {
-        if idx == 0 {
-            return Some(LauncherTarget::App(APP_ID_VFO as u8));
-        }
-        if idx == 1 {
-            return Some(LauncherTarget::App(APP_ID_SETTINGS as u8));
-        }
-        let user_apps = catalog::get_catalog().total_apps as usize;
-        let user_rel = idx - 2;
-        if user_rel < user_apps {
-            return Some(LauncherTarget::Package(user_rel as u16));
-        }
-        if crate::hardware::HAS_FLASHLIGHT && user_rel == user_apps {
-            return Some(LauncherTarget::Shortcut(Shortcut::Flashlight));
-        }
-        None
+        launcher_target_at(idx)
     }
 
     #[inline(never)]
