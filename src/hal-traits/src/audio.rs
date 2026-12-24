@@ -141,14 +141,43 @@ pub struct DacConflict {
     pub requested: DacOwner,
 }
 
+/// Outcome of a dynamic priority-based ownership resolution on `PA4` / `TIM7` / `DAC1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcquireOutcome {
+    /// Resource was `Idle` or already held by the requester (no teardown needed).
+    Acquired,
+    /// Requester outranked `previous`; firmware should cleanly stop `previous` before starting.
+    Preempted { previous: DacOwner },
+}
+
 impl DacOwner {
-    /// Attempt to transition ownership from `self` to `requested`.
+    /// Attempt to transition ownership from `self` to `requested` without preemption.
     /// Succeeds when `Idle` or already owned by `requested`; otherwise returns a
     /// descriptive [`DacConflict`] identifying both the holder and the requester.
     #[inline(always)]
     pub const fn try_acquire(self, requested: DacOwner) -> Result<DacOwner, DacConflict> {
         if matches!(self, DacOwner::Idle) || self as u8 == requested as u8 {
             Ok(requested)
+        } else {
+            Err(DacConflict {
+                active: self,
+                requested,
+            })
+        }
+    }
+
+    /// Resolve ownership dynamically using the `#[repr(u8)]` priority order
+    /// (`Idle < Tone < CaptureBias < TxDma`).
+    ///
+    /// - Returns `Ok(AcquireOutcome::Acquired)` when `Idle` or already owned by `requested`.
+    /// - Returns `Ok(AcquireOutcome::Preempted { previous })` when `requested` outranks `self`.
+    /// - Returns `Err(DacConflict { active, requested })` when `self` outranks `requested`.
+    #[inline(always)]
+    pub const fn resolve(self, requested: DacOwner) -> Result<AcquireOutcome, DacConflict> {
+        if matches!(self, DacOwner::Idle) || self as u8 == requested as u8 {
+            Ok(AcquireOutcome::Acquired)
+        } else if (requested as u8) > (self as u8) {
+            Ok(AcquireOutcome::Preempted { previous: self })
         } else {
             Err(DacConflict {
                 active: self,
