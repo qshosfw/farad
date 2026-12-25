@@ -196,7 +196,7 @@ impl BspKeyMatrix {
 
     pub fn reset_gpio_pins() {
         for col in &board_pins::KB_COLS {
-            col.configure_output(py32_pac::gpio::SPEED_HIGH);
+            col.configure_output_od(py32_pac::gpio::SPEED_HIGH);
             col.set_high();
         }
         for row in &board_pins::KB_ROWS {

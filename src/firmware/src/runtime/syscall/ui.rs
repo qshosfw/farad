@@ -93,7 +93,7 @@ unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     spec.flags = d.a;
     spec.value = s1;
     spec.icon = if d.b != 0 {
-        gfx::icons::resolve_icon_8(d.b, &mut ext)
+        gfx::icons::resolve_icon_8(d.b, &mut ext).or(Some(&gfx::icons::ICON_NONE))
     } else {
         None
     };

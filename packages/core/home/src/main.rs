@@ -42,6 +42,15 @@ fn sync_window(api: &KrxApiTable, st: &mut State) {
     } else if st.sel >= st.top + 4 {
         st.top = st.sel - 3;
     }
+    let max_top = total.saturating_sub(4);
+    if st.top > max_top {
+        st.top = max_top;
+    }
+    st.list_target_y = (st.top as i16) * 13;
+    if effective_anim(st) == 0 {
+        st.list_scroll_y = st.list_target_y;
+    }
+    let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
     let per_page = grid_per_page(st.cfg.grid_density);
     let vis_lo = match st.active_view {
         VIEW_LIST => st.top,
@@ -74,6 +83,8 @@ fn snap_anim(st: &mut State) {
     st.sel_x_q4 = tx;
     st.sel_y_q4 = ty;
     st.sel_w_q4 = tw;
+    st.list_target_y = (st.top as i16) * 13;
+    st.list_scroll_y = st.list_target_y;
     st.page_slide_q4 = 0;
     st.drawer_y_q4 = if st.drawer_open != 0 {
         DRAWER_OPEN_Y
@@ -83,10 +94,29 @@ fn snap_anim(st: &mut State) {
     st.drawer_pill_q4 = ((st.drawer_sel.saturating_sub(st.drawer_top) as i16) * 10) << 4;
 }
 
-fn tick_animations(api: &KrxApiTable, st: &mut State) -> u32 {
+fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
     st.tick = st.tick.wrapping_add(1);
     let mut animating = false;
     let anim = effective_anim(st);
+
+    if st.held_key != 0 {
+        let dt = dt_ms.max(16);
+        if st.repeat_ms > dt {
+            st.repeat_ms -= dt;
+        } else {
+            let k = st.held_key - 1;
+            let cmd = CMD_OPS_KEY
+                | ((k as u32) << 8)
+                | ((kern_sdk::key::STATE_PRESSED as u32) << 16)
+                | (1 << 24);
+            let _ = call_block(api, BLK_OPS, cmd, st as *const State);
+            sync_window(api, st);
+            update_status_bar(api, st);
+            let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
+            st.repeat_ms = unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16;
+        }
+        animating = true;
+    }
 
     if (st.tick & 7) == 0 {
         let rf = u8::from(api.prop_get(prop::RF_CARRIER) != 0);
@@ -96,8 +126,7 @@ fn tick_animations(api: &KrxApiTable, st: &mut State) -> u32 {
         }
     }
     if st.intro_prog < 16 {
-        let inc = if anim <= 1 { 4 } else { 2 };
-        st.intro_prog = st.intro_prog.saturating_add(inc).min(16);
+        st.intro_prog = st.intro_prog.saturating_add(4).min(16);
         animating = true;
     }
 
@@ -106,6 +135,16 @@ fn tick_animations(api: &KrxApiTable, st: &mut State) -> u32 {
         if d != 0 {
             st.set_scroll_y += if d > 0 { (d + 1) >> 1 } else { (d - 1) >> 1 };
             animating = true;
+        }
+    } else if st.active_view == VIEW_LIST {
+        let ld = st.list_target_y - st.list_scroll_y;
+        if ld != 0 {
+            if anim == 0 {
+                st.list_scroll_y = st.list_target_y;
+            } else {
+                st.list_scroll_y += if ld > 0 { (ld + 1) >> 1 } else { (ld - 1) >> 1 };
+                animating = true;
+            }
         }
     } else {
         let (tx, ty, tw) = target_sel_rect(st);
@@ -233,6 +272,9 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 st.prev_view = st.active_view;
             }
             st.intro_prog = if effective_anim(st) != 0 { 0 } else { 16 };
+            let saved_nav = api.prop_get32(prop::HOME_NAV);
+            st.sel = (saved_nav & 0xFFFF) as u16;
+            st.top = (saved_nav >> 16) as u16;
             sync_window(api, st);
             snap_anim(st);
             st.last_page = grid_page_of(st.sel, st.cfg.grid_density);
@@ -311,7 +353,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     // Always consume modal dismissal so EXIT never cascades out of Home
                     1
                 }
-                KRX_EV_TICK => tick_animations(api, st),
+                KRX_EV_TICK => tick_animations(api, st, ev.payload as u16),
                 _ => 0,
             }
         }
@@ -339,7 +381,10 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
             0
         }
-        KRX_OP_EXIT => 0,
+        KRX_OP_EXIT => {
+            let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
+            0
+        }
         _ => 0,
     }
 }

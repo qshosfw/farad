@@ -2,27 +2,335 @@
 //! Automatically composites application graphics workspace, status bar overlays, and system modal dialogs.
 
 use gfx::Canvas;
-use gfx::views::{
-    DialogState, DialogView, KeyRepeater, OptionSheet, SheetResult, SheetView, TransitionProgress,
-    View,
-};
 #[cfg(any(test, not(feature = "krx_native")))]
-use gfx::views::{ToastBanner, ToastState};
+use gfx::views::{
+    DialogState, DialogView, KeyRepeater, OptionSheet, SheetResult, SheetView, ToastBanner,
+    ToastState, TransitionProgress, View,
+};
 use kernel::app::ModalResult;
 use kernel::event::{Event, KeyCode, KeyState};
 
 use super::keypad_lock::KeypadLockManager;
 
+/// Kernel hook ID for the optional rich animated modal/sheet daemon (`modald.dmn`, same pattern
+/// as `SVC_NOTIFY` in `notifyd.dmn`). When absent or unbound, `ModalCompositor` falls back
+/// seamlessly to its lean built-in kernel UI with zero state loss.
+pub const SVC_MODAL: u16 = ::abi::hook_id(b"sys.modal.ui");
+/// Render active modal/sheet via `modald.dmn`:
+/// `op = 1 | (kind << 8) | (seq << 16) | (anim_en << 24)`, `param = &LeanDialog | &LeanSheet`.
+/// Returns `0` (fallback), `1` (settled), `2` (animating).
+pub const MODAL_HOOK_OP_RENDER: u32 = 1;
+
+#[cfg(all(feature = "krx_native", not(test)))]
+#[inline(never)]
+pub(super) fn try_render_modal_hook_raw(kind: u8, arg0: u8, arg1: u8, ptr: *const ()) -> u32 {
+    let op = MODAL_HOOK_OP_RENDER
+        | ((kind as u32) << 8)
+        | ((arg0 as u32) << 16)
+        | ((arg1 as u32) << 24);
+    crate::runtime::syscall::service::dispatch_kernel_hook(SVC_MODAL, op, ptr).unwrap_or(0)
+}
+
+#[cfg(all(feature = "krx_native", not(test)))]
+#[inline(always)]
+fn try_render_modal_hook(kind: u8, seq: u8, ptr: *const ()) -> u32 {
+    let anim = u8::from(crate::master_config_ref().display.animations_enabled());
+    try_render_modal_hook_raw(kind, seq, anim, ptr)
+}
+
+#[cfg(any(test, feature = "krx_native"))]
+#[inline(never)]
+pub(crate) fn draw_modal_frame(canvas: &mut Canvas, y: u8, h: u8, title: &str, sub: &str) {
+    use gfx::Color;
+    let font = &gfx::fonts::tomthumb::FONT;
+    // 1px outer halo separates the card cleanly from dimmed or busy backdrops.
+    canvas.fill_rect(5, y.saturating_sub(1), 118, h.saturating_add(2), Color::Clear);
+    canvas.draw_rect(6, y, 116, h, Color::Fill);
+    canvas.clear_corners(6, y, 116, h);
+    // Inverted 9px header bar with ellipsis-safe padded title.
+    canvas.fill_rect(7, y + 1, 114, 9, Color::Fill);
+    gfx::text::draw_str_ellipsis(canvas, 10, (y + 8) as i16, title, font, Color::Clear, 118);
+    if !sub.is_empty() {
+        let mut line_y = (y + 18) as i16;
+        for line in gfx::text::lines(sub).take(2) {
+            gfx::text::draw_str_ellipsis(canvas, 10, line_y, line, font, Color::Fill, 118);
+            line_y += 8;
+        }
+    }
+}
+
+/// Lean, zero-alloc built-in option-sheet fallback (`168 B`) used on `krx_native` hardware
+/// when no rich `modal.dmn` daemon is installed. Drops `SheetView`/`OptionSheet`/`KeyRepeater`
+/// from resident ROM while remaining 100% reliable for all `.pkg` apps calling `api.show_sheet`.
+#[cfg(any(test, feature = "krx_native"))]
+#[repr(C)]
+pub struct LeanSheet {
+    title_len: u8,
+    opts_len: u8,
+    count: u8,
+    selected: u8,
+    scroll: u8,
+    radio: bool,
+    checked: u8,
+    buf: [u8; 161],
+}
+
+#[cfg(any(test, feature = "krx_native"))]
+impl LeanSheet {
+    pub fn init(&mut self, title: &str, opts: &str, selected: usize, radio: bool) {
+        let tb = title.as_bytes();
+        let tlen = tb.len().min(24);
+        let ob = opts.as_bytes();
+        let olen = ob.len().min(self.buf.len() - tlen);
+        unsafe {
+            let p = self.buf.as_mut_ptr();
+            core::ptr::copy_nonoverlapping(tb.as_ptr(), p, tlen);
+            core::ptr::copy_nonoverlapping(ob.as_ptr(), p.add(tlen), olen);
+        }
+        self.title_len = tlen as u8;
+        self.opts_len = olen as u8;
+        let mut count = 0u8;
+        let mut non_empty = false;
+        for &b in &ob[..olen] {
+            if b == 0 {
+                if non_empty {
+                    count = count.saturating_add(1);
+                    non_empty = false;
+                }
+            } else {
+                non_empty = true;
+            }
+        }
+        if non_empty {
+            count = count.saturating_add(1);
+        }
+        self.count = count;
+        self.selected = if count == 0 {
+            0
+        } else {
+            (selected.min(count as usize - 1)) as u8
+        };
+        self.checked = self.selected;
+        self.scroll = self.selected.saturating_sub(3);
+        self.radio = radio;
+    }
+
+    #[inline(always)]
+    fn title_str(&self) -> &str {
+        let n = self.title_len as usize;
+        unsafe { core::str::from_utf8_unchecked(&self.buf[..n]) }
+    }
+
+    #[inline(always)]
+    fn opt_at(&self, idx: u8) -> &str {
+        let off = self.title_len as usize;
+        let end = off + (self.opts_len as usize);
+        utils::format::nth_cstr(&self.buf[off..end], idx)
+    }
+
+    pub fn step(&mut self, delta: i32) {
+        let total = self.count as i32;
+        if total <= 1 {
+            return;
+        }
+        let mut next = self.selected as i32 + delta;
+        while next < 0 {
+            next += total;
+        }
+        while next >= total {
+            next -= total;
+        }
+        self.selected = next as u8;
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + 4 {
+            self.scroll = self.selected - 3;
+        }
+    }
+
+    pub fn handle_event(&mut self, tag: u8, event: &Event) -> Option<ModalResult<'static>> {
+        match *event {
+            Event::Encoder(d) if d != 0 => {
+                self.step(d as i32);
+                None
+            }
+            Event::Key {
+                code,
+                state: KeyState::Pressed,
+            } => match code {
+                KeyCode::Up | KeyCode::Key2 => {
+                    self.step(-1);
+                    None
+                }
+                KeyCode::Down | KeyCode::Key8 => {
+                    self.step(1);
+                    None
+                }
+                KeyCode::Menu | KeyCode::Key5 => Some(ModalResult::SheetSelected {
+                    tag,
+                    index: self.selected as usize,
+                }),
+                KeyCode::Exit => Some(ModalResult::Canceled(tag)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub fn render(&self, canvas: &mut Canvas) {
+        use gfx::Color;
+        use gfx::elements::{CAPSULE_FILL_ROUND, draw_scrollbar, draw_selection_capsule};
+        let font = &gfx::fonts::tomthumb::FONT;
+        draw_modal_frame(canvas, 6, 54, self.title_str(), "");
+        let has_sb = self.count > 4;
+        let row_w = if has_sb { 107u8 } else { 110u8 };
+        let max_x = 9 + row_w as i16 - 2;
+        let vis = (self.count.saturating_sub(self.scroll)).min(4);
+        for row in 0..vis {
+            let idx = self.scroll + row;
+            let y = 18 + (row as i16) * 10;
+            let sel = idx == self.selected;
+            let fg = if sel {
+                draw_selection_capsule(canvas, [9, y as u8, row_w, 9], CAPSULE_FILL_ROUND)
+            } else {
+                Color::Fill
+            };
+            let mark = if self.radio && idx == self.checked {
+                "*"
+            } else if sel {
+                ">"
+            } else {
+                ""
+            };
+            if !mark.is_empty() {
+                gfx::text::draw_str(canvas, 11, y + 7, mark, font, fg);
+            }
+            gfx::text::draw_str_ellipsis(canvas, 17, y + 7, self.opt_at(idx), font, fg, max_x);
+        }
+        if has_sb {
+            draw_scrollbar(canvas, 118, 18, 39, self.scroll as usize, self.count as usize, 4);
+        }
+    }
+}
+
+/// Lean, zero-alloc built-in dialog fallback (`116 B`) used on `krx_native` hardware
+/// when no rich `modal.dmn` daemon is installed. Supports popups, confirms, and hold-to-confirm
+/// while dropping `DialogView` + `TransitionProgress` + `HoldProgress` from resident ROM.
+#[cfg(any(test, feature = "krx_native"))]
+#[repr(C)]
+pub struct LeanDialog {
+    pub hold_ms: u16,
+    pub held_ms: u16,
+    pub holding: bool,
+    pub title: utils::format::InlineStr<20>,
+    pub msg: utils::format::InlineStr<64>,
+    pub ok: utils::format::InlineStr<10>,
+    pub cancel: utils::format::InlineStr<10>,
+}
+
+#[cfg(any(test, feature = "krx_native"))]
+impl LeanDialog {
+    pub fn init(&mut self, title: &str, msg: &str, ok: &str, cancel: &str) {
+        self.hold_ms = 0;
+        self.held_ms = 0;
+        self.holding = false;
+        self.title.set(title);
+        self.msg.set(msg);
+        self.ok.set(ok);
+        self.cancel.set(cancel);
+    }
+
+    pub fn handle_event(
+        &mut self,
+        tag: u8,
+        last_hold_ms: &mut u32,
+        event: &Event,
+    ) -> Option<ModalResult<'static>> {
+        match *event {
+            Event::Tick if self.holding && self.hold_ms > 0 => {
+                let dt = super::tick_dt_ms(last_hold_ms, 250);
+                self.held_ms = self.held_ms.saturating_add(dt);
+                if self.held_ms >= self.hold_ms {
+                    self.holding = false;
+                    return Some(ModalResult::Confirmed(tag));
+                }
+                None
+            }
+            Event::Key {
+                code: KeyCode::Menu | KeyCode::Key5,
+                state: KeyState::Pressed,
+            } => {
+                if self.hold_ms > 0 {
+                    self.holding = true;
+                    self.held_ms = 0;
+                    *last_hold_ms = 0;
+                    None
+                } else {
+                    Some(ModalResult::Confirmed(tag))
+                }
+            }
+            Event::Key {
+                code: KeyCode::Menu | KeyCode::Key5,
+                state: KeyState::Released,
+            } if self.hold_ms > 0 => {
+                self.holding = false;
+                self.held_ms = 0;
+                *last_hold_ms = 0;
+                None
+            }
+            Event::Key {
+                code: KeyCode::Exit,
+                state: KeyState::Pressed,
+            } => Some(ModalResult::Dismissed(tag)),
+            _ => None,
+        }
+    }
+
+    pub fn render(&self, canvas: &mut Canvas) {
+        use gfx::Color;
+        use gfx::elements::draw_key_badge_box;
+        let font = &gfx::fonts::tomthumb::FONT;
+        draw_modal_frame(canvas, 8, 50, self.title.as_str(), self.msg.as_str());
+        canvas.draw_horizontal_line(9, 44, 110, Color::Fill);
+        if self.holding && self.hold_ms > 0 {
+            canvas.draw_rect(10, 47, 108, 7, Color::Fill);
+            let w = ((self.held_ms >> 4) as u8).min(104);
+            if w > 0 {
+                canvas.fill_rect(12, 49, w, 3, Color::Fill);
+            }
+        } else {
+            let cancel = self.cancel.as_str();
+            if !cancel.is_empty() {
+                let bw = draw_key_badge_box(canvas, 10, 47, "EX", false) as i16;
+                gfx::text::draw_str_ellipsis(canvas, 12 + bw, 53, cancel, font, Color::Fill, 65);
+            }
+            let ok = self.ok.as_str();
+            if !ok.is_empty() {
+                let bw = draw_key_badge_box(canvas, 68, 47, "M", false) as i16;
+                gfx::text::draw_str_ellipsis(canvas, 70 + bw, 53, ok, font, Color::Fill, 119);
+            }
+        }
+    }
+}
+
 #[repr(u8)]
 pub enum ActiveModal {
     None = 0,
+    #[cfg(any(test, not(feature = "krx_native")))]
     Dialog(DialogState, [u8; 20]) = 1,
+    #[cfg(all(feature = "krx_native", not(test)))]
+    Dialog(LeanDialog) = 1,
+    #[cfg(any(test, not(feature = "krx_native")))]
     Sheet(TransitionProgress, KeyRepeater, OptionSheet, [u8; 168]) = 3,
+    #[cfg(all(feature = "krx_native", not(test)))]
+    Sheet(LeanSheet) = 3,
 }
 
 #[repr(C)]
 pub struct ModalCompositor {
     pub tag: u8,
+    hook_seq: u8,
+    hook_animating: core::cell::Cell<bool>,
     pub last_hold_ms: u32,
     pub modal: ActiveModal,
     #[cfg(any(test, not(feature = "krx_native")))]
@@ -33,6 +341,8 @@ impl ModalCompositor {
     pub const fn new() -> Self {
         Self {
             tag: 0,
+            hook_seq: 0,
+            hook_animating: core::cell::Cell::new(false),
             last_hold_ms: 0,
             modal: ActiveModal::None,
             #[cfg(any(test, not(feature = "krx_native")))]
@@ -53,6 +363,13 @@ impl ModalCompositor {
     }
 
     pub fn is_animating(&self) -> bool {
+        #[cfg(all(feature = "krx_native", not(test)))]
+        {
+            !matches!(self.modal, ActiveModal::None)
+                && (self.hook_animating.get()
+                    || matches!(&self.modal, ActiveModal::Dialog(dlg) if dlg.holding))
+        }
+        #[cfg(any(test, not(feature = "krx_native")))]
         match &self.modal {
             ActiveModal::Sheet(anim, _, _, _) => !anim.is_complete(),
             ActiveModal::Dialog(model, _) => !model.anim.is_complete() || model.is_hold_animating(),
@@ -87,6 +404,8 @@ impl ModalCompositor {
     unsafe fn reset_slot(&mut self, tag: u8, disc: u8) -> *mut u8 {
         crate::orchestrator::sink_enter_keys();
         self.tag = tag;
+        self.hook_seq = self.hook_seq.wrapping_add(1).max(1);
+        self.hook_animating.set(false);
         self.last_hold_ms = 0;
         let ptr = (&mut self.modal as *mut ActiveModal).cast::<u8>();
         unsafe {
@@ -96,6 +415,7 @@ impl ModalCompositor {
         ptr
     }
 
+    #[cfg(any(test, not(feature = "krx_native")))]
     #[inline(never)]
     fn intern_in(
         pool: &mut [u8],
@@ -139,24 +459,39 @@ impl ModalCompositor {
         confirm: &str,
         cancel: &str,
     ) {
-        unsafe { self.reset_slot(tag, 1) };
-        if let ActiveModal::Dialog(model, btn_pool) = &mut self.modal {
-            model.anim = TransitionProgress::new(4);
-            let mut cur = 0usize;
-            model.confirm_label = Self::intern_in(btn_pool, &mut cur, confirm, 10);
-            model.cancel_label = Self::intern_in(btn_pool, &mut cur, cancel, 10);
-            model.custom_title.set(title);
-            #[cfg(test)]
-            wrap_alert_inline(message, &mut model.custom_msg);
-            #[cfg(not(test))]
-            model.custom_msg.set(message);
+        #[cfg(all(feature = "krx_native", not(test)))]
+        {
+            unsafe { self.reset_slot(tag, 1) };
+            if let ActiveModal::Dialog(dlg) = &mut self.modal {
+                dlg.init(title, message, confirm, cancel);
+            }
+        }
+        #[cfg(any(test, not(feature = "krx_native")))]
+        {
+            unsafe { self.reset_slot(tag, 1) };
+            if let ActiveModal::Dialog(model, btn_pool) = &mut self.modal {
+                model.anim = TransitionProgress::new(4);
+                let mut cur = 0usize;
+                model.confirm_label = Self::intern_in(btn_pool, &mut cur, confirm, 10);
+                model.cancel_label = Self::intern_in(btn_pool, &mut cur, cancel, 10);
+                model.custom_title.set(title);
+                #[cfg(test)]
+                wrap_alert_inline(message, &mut model.custom_msg);
+                #[cfg(not(test))]
+                model.custom_msg.set(message);
+            }
         }
     }
 
     pub fn set_hold_ms(&mut self, hold_ms: u16) {
         crate::orchestrator::clear_sunk_keys();
+        #[cfg(any(test, not(feature = "krx_native")))]
         if let ActiveModal::Dialog(model, _) = &mut self.modal {
             model.hold.required_ms = hold_ms;
+        }
+        #[cfg(all(feature = "krx_native", not(test)))]
+        if let ActiveModal::Dialog(dlg) = &mut self.modal {
+            dlg.hold_ms = hold_ms;
         }
     }
 
@@ -180,26 +515,36 @@ impl ModalCompositor {
 
     #[inline(never)]
     pub fn show_sheet(&mut self, tag: u8, title: &str, opts: &str, selected: usize, radio: bool) {
-        unsafe { self.reset_slot(tag, 3) };
-        if let ActiveModal::Sheet(anim, rep, slot_sheet, pool) = &mut self.modal {
-            let cfg = crate::master_config_ref();
-            *anim = if cfg.display.animations_enabled() {
-                TransitionProgress::new(4)
-            } else {
-                TransitionProgress::completed(4)
-            };
-            *rep = KeyRepeater::new(8, 2);
-            rep.configure(
-                cfg.keys.hold_delay_ms(),
-                cfg.keys.repeat_rate_ms(),
-                cfg.keys.fast_scroll != 0,
-            );
-            let mut cur = 0usize;
-            let t_str = Self::intern_in(pool, &mut cur, title, 24).unwrap_or("");
-            let o_str = Self::intern_in(pool, &mut cur, opts, 168).unwrap_or("");
-            *slot_sheet =
-                OptionSheet::new(t_str, gfx::views::SheetOptions::Packed(o_str), selected)
-                    .with_radio(radio);
+        #[cfg(all(feature = "krx_native", not(test)))]
+        {
+            unsafe { self.reset_slot(tag, 3) };
+            if let ActiveModal::Sheet(sheet) = &mut self.modal {
+                sheet.init(title, opts, selected, radio);
+            }
+        }
+        #[cfg(any(test, not(feature = "krx_native")))]
+        {
+            unsafe { self.reset_slot(tag, 3) };
+            if let ActiveModal::Sheet(anim, rep, slot_sheet, pool) = &mut self.modal {
+                let cfg = crate::master_config_ref();
+                *anim = if cfg.display.animations_enabled() {
+                    TransitionProgress::new(4)
+                } else {
+                    TransitionProgress::completed(4)
+                };
+                *rep = KeyRepeater::new(8, 2);
+                rep.configure(
+                    cfg.keys.hold_delay_ms(),
+                    cfg.keys.repeat_rate_ms(),
+                    cfg.keys.fast_scroll != 0,
+                );
+                let mut cur = 0usize;
+                let t_str = Self::intern_in(pool, &mut cur, title, 24).unwrap_or("");
+                let o_str = Self::intern_in(pool, &mut cur, opts, 168).unwrap_or("");
+                *slot_sheet =
+                    OptionSheet::new(t_str, gfx::views::SheetOptions::Packed(o_str), selected)
+                        .with_radio(radio);
+            }
         }
     }
 
@@ -207,6 +552,7 @@ impl ModalCompositor {
         let tag = self.tag;
         match &mut self.modal {
             ActiveModal::None => None,
+            #[cfg(any(test, not(feature = "krx_native")))]
             ActiveModal::Dialog(model, _) => {
                 if DialogView.on_event(model, event) {
                     if matches!(event, Event::Tick) && model.is_hold_animating() {
@@ -233,6 +579,9 @@ impl ModalCompositor {
                     None
                 }
             }
+            #[cfg(all(feature = "krx_native", not(test)))]
+            ActiveModal::Dialog(dlg) => dlg.handle_event(tag, &mut self.last_hold_ms, event),
+            #[cfg(any(test, not(feature = "krx_native")))]
             ActiveModal::Sheet(anim, repeater, sheet, _) => {
                 if let Event::Tick = event {
                     anim.tick();
@@ -245,6 +594,8 @@ impl ModalCompositor {
                     _ => None,
                 }
             }
+            #[cfg(all(feature = "krx_native", not(test)))]
+            ActiveModal::Sheet(sheet) => sheet.handle_event(tag, event),
         }
     }
 
@@ -255,18 +606,37 @@ impl ModalCompositor {
 
     #[inline(never)]
     pub fn render_overlay(&self, canvas: &mut Canvas) {
-        match &self.modal {
-            ActiveModal::None => {}
-            ActiveModal::Dialog(model, _) => {
-                DialogView.render(canvas, model);
-            }
-            ActiveModal::Sheet(anim, _, sheet, _) => {
-                SheetView::render_slide_up(canvas, sheet, anim.slide_offset(48));
+        #[cfg(all(feature = "krx_native", not(test)))]
+        {
+            let (kind, ptr) = match &self.modal {
+                ActiveModal::None => return,
+                ActiveModal::Dialog(dlg) => (1u8, dlg as *const LeanDialog as *const ()),
+                ActiveModal::Sheet(sheet) => (3u8, sheet as *const LeanSheet as *const ()),
+            };
+            let rc = try_render_modal_hook(kind, self.hook_seq, ptr);
+            self.hook_animating.set(rc == 2);
+            if rc == 0 {
+                match &self.modal {
+                    ActiveModal::Dialog(dlg) => dlg.render(canvas),
+                    ActiveModal::Sheet(sheet) => sheet.render(canvas),
+                    ActiveModal::None => {}
+                }
             }
         }
         #[cfg(any(test, not(feature = "krx_native")))]
-        if self.toast.is_active {
-            ToastBanner.render(canvas, &self.toast);
+        {
+            match &self.modal {
+                ActiveModal::None => {}
+                ActiveModal::Dialog(model, _) => {
+                    DialogView.render(canvas, model);
+                }
+                ActiveModal::Sheet(anim, _, sheet, _) => {
+                    SheetView::render_slide_up(canvas, sheet, anim.slide_offset(48));
+                }
+            }
+            if self.toast.is_active {
+                ToastBanner.render(canvas, &self.toast);
+            }
         }
     }
 }
@@ -420,8 +790,10 @@ impl OsCompositor {
         let native_center_icons = unsafe { native_center_uninit.assume_init_mut() };
         let merged = unsafe { merged_uninit.assume_init_mut() };
         let mut n = sb_cfg.left_icons.len().min(merged.len());
-        unsafe {
-            core::ptr::copy_nonoverlapping(sb_cfg.left_icons.as_ptr(), merged.as_mut_ptr(), n);
+        if n > 0 {
+            unsafe {
+                core::ptr::copy_nonoverlapping(sb_cfg.left_icons.as_ptr(), merged.as_mut_ptr(), n);
+            }
         }
         #[cfg(feature = "krx_native")]
         if active_app_id >= crate::apps::AppRegistry::count() {
@@ -512,9 +884,9 @@ impl OsCompositor {
                 canvas.dim_backdrop(if sb_visible { 9 } else { 0 });
             }
             modal_ref.render_overlay(canvas);
-        } else {
+        } else if lock_mgr.should_show_f_drawer() {
             let cfg = crate::services::config();
-            if lock_mgr.should_show_f_drawer() && cfg.keys.f_drawer != 0 {
+            if cfg.keys.f_drawer != 0 {
                 let y_offset = if cfg.display.animations_enabled() {
                     lock_mgr.f_drawer_y_offset(40)
                 } else {
@@ -532,42 +904,42 @@ impl OsCompositor {
             0,
         );
 
-        // Render Keypad Lock Toast Modal overlay on top of screen if active
-        lock_mgr.render_overlay(canvas);
+        // Render Keypad Lock Toast Modal overlay only when active
+        if lock_mgr.is_overlay_active() {
+            lock_mgr.render_overlay(canvas);
+        }
+
+        // Render timed physical headless-exit confirmation overlay above everything else
+        crate::system::render_exit_confirm_overlay(canvas);
     }
 }
 
-/// Slide-up `[F]` key active pill HUD (offloads heavy 2x3 icon grid rendering out of ROM).
+/// Slide-up `[F]` key shortcut drawer (passes `&KeyConfig` zero-copy to `SVC_MODAL` `kind == 5`).
 #[inline(never)]
 fn render_f_shortcut_drawer(
     canvas: &mut Canvas,
-    _keys: &crate::config::keys::KeyConfig,
+    keys: &crate::config::keys::KeyConfig,
     active_app_id: usize,
     y_offset: i8,
 ) {
-    let cur_ctx = crate::apps::shortcut::active_context(active_app_id);
-    let top = 51i16 + y_offset as i16;
-    if top >= 64 {
-        return;
+    #[cfg(all(feature = "krx_native", not(test)))]
+    {
+        let cur_ctx = crate::apps::shortcut::active_context(active_app_id);
+        if try_render_modal_hook_raw(
+            5,
+            y_offset as u8,
+            cur_ctx,
+            keys as *const crate::config::keys::KeyConfig as *const (),
+        ) != 0
+        {
+            return;
+        }
     }
-    let h = (64 - top) as u8;
-    canvas.fill_rect(8, top as u8, 112, h, gfx::Color::Clear);
-    canvas.draw_rect(8, top as u8, 112, h, gfx::Color::Fill);
-    let ctx_s = gfx::text::localize_scratch(crate::apps::shortcut::context_label(cur_ctx), true);
-    let mut buf = [0u8; 32];
-    buf[..3].copy_from_slice(b"F: ");
-    let n = ctx_s.len().min(29);
-    buf[3..3 + n].copy_from_slice(&ctx_s.as_bytes()[..n]);
-    let label = unsafe { core::str::from_utf8_unchecked(&buf[..3 + n]) };
-    gfx::text::draw_str_align(
-        canvas,
-        64,
-        top + 9,
-        label,
-        &gfx::fonts::tomthumb::FONT,
-        gfx::Color::Fill,
-        gfx::text::Align::Center,
-    );
+    let _ = (keys, active_app_id);
+    let top = 51i16 + y_offset as i16;
+    if top < 64 {
+        draw_modal_frame(canvas, top as u8, (64 - top) as u8, "F-Key", "");
+    }
 }
 
 #[cfg(test)]
@@ -842,5 +1214,168 @@ mod tests {
         clear_system_alerts();
         assert!(!comp.is_active());
         assert!(pop_system_alert().is_none());
+    }
+
+    #[test]
+    fn lean_sheet_navigation_scroll_select_and_cancel() {
+        let mut sheet = LeanSheet {
+            title_len: 0,
+            opts_len: 0,
+            count: 0,
+            selected: 0,
+            scroll: 0,
+            radio: false,
+            checked: 0,
+            buf: [0; 161],
+        };
+        sheet.init("Mode", "One\0Two\0Three\0Four\0Five\0Six\0", 4, true);
+        assert_eq!(sheet.count, 6);
+        assert_eq!(sheet.selected, 4);
+        assert_eq!(sheet.scroll, 1);
+        assert_eq!(sheet.opt_at(4), "Five");
+
+        // Wrap down from 5 -> 0
+        assert!(sheet
+            .handle_event(
+                7,
+                &Event::Key {
+                    code: KeyCode::Down,
+                    state: KeyState::Pressed
+                }
+            )
+            .is_none());
+        assert_eq!(sheet.selected, 5);
+        assert!(sheet
+            .handle_event(
+                7,
+                &Event::Key {
+                    code: KeyCode::Down,
+                    state: KeyState::Pressed
+                }
+            )
+            .is_none());
+        assert_eq!(sheet.selected, 0);
+        assert_eq!(sheet.scroll, 0);
+
+        // Confirm returns SheetSelected with current index
+        assert_eq!(
+            sheet.handle_event(
+                7,
+                &Event::Key {
+                    code: KeyCode::Menu,
+                    state: KeyState::Pressed
+                }
+            ),
+            Some(ModalResult::SheetSelected { tag: 7, index: 0 })
+        );
+        // Exit returns Canceled
+        assert_eq!(
+            sheet.handle_event(
+                7,
+                &Event::Key {
+                    code: KeyCode::Exit,
+                    state: KeyState::Pressed
+                }
+            ),
+            Some(ModalResult::Canceled(7))
+        );
+
+        let mut canvas = Canvas::new();
+        sheet.render(&mut canvas);
+    }
+
+    #[test]
+    fn lean_dialog_confirm_hold_and_dismiss() {
+        let mut dlg = LeanDialog {
+            hold_ms: 0,
+            held_ms: 0,
+            holding: false,
+            title: utils::format::InlineStr::new(),
+            msg: utils::format::InlineStr::new(),
+            ok: utils::format::InlineStr::new(),
+            cancel: utils::format::InlineStr::new(),
+        };
+        let mut last_ms = 0u32;
+        dlg.init("Confirm", "Erase flash?\nLine 2", "OK", "Cancel");
+        assert_eq!(
+            dlg.handle_event(
+                3,
+                &mut last_ms,
+                &Event::Key {
+                    code: KeyCode::Menu,
+                    state: KeyState::Pressed
+                }
+            ),
+            Some(ModalResult::Confirmed(3))
+        );
+        assert_eq!(
+            dlg.handle_event(
+                3,
+                &mut last_ms,
+                &Event::Key {
+                    code: KeyCode::Exit,
+                    state: KeyState::Pressed
+                }
+            ),
+            Some(ModalResult::Dismissed(3))
+        );
+
+        // Hold-to-confirm requires holding until hold_ms elapses; early release cancels hold
+        dlg.hold_ms = 200;
+        assert!(dlg
+            .handle_event(
+                4,
+                &mut last_ms,
+                &Event::Key {
+                    code: KeyCode::Menu,
+                    state: KeyState::Pressed
+                }
+            )
+            .is_none());
+        assert!(dlg.holding);
+        assert!(dlg
+            .handle_event(
+                4,
+                &mut last_ms,
+                &Event::Key {
+                    code: KeyCode::Menu,
+                    state: KeyState::Released
+                }
+            )
+            .is_none());
+        assert!(!dlg.holding);
+
+        let mut canvas = Canvas::new();
+        dlg.render(&mut canvas);
+    }
+
+    #[test]
+    fn lean_modal_repr_c_layout_matches_modald() {
+        assert_eq!(core::mem::offset_of!(LeanDialog, hold_ms), 0);
+        assert_eq!(core::mem::offset_of!(LeanDialog, held_ms), 2);
+        assert_eq!(core::mem::offset_of!(LeanDialog, holding), 4);
+        assert_eq!(core::mem::offset_of!(LeanDialog, title), 5);
+        assert_eq!(core::mem::offset_of!(LeanDialog, msg), 26);
+        assert_eq!(core::mem::offset_of!(LeanDialog, ok), 91);
+        assert_eq!(core::mem::offset_of!(LeanDialog, cancel), 102);
+
+        assert_eq!(core::mem::offset_of!(LeanSheet, title_len), 0);
+        assert_eq!(core::mem::offset_of!(LeanSheet, opts_len), 1);
+        assert_eq!(core::mem::offset_of!(LeanSheet, count), 2);
+        assert_eq!(core::mem::offset_of!(LeanSheet, selected), 3);
+        assert_eq!(core::mem::offset_of!(LeanSheet, scroll), 4);
+        assert_eq!(core::mem::offset_of!(LeanSheet, radio), 5);
+        assert_eq!(core::mem::offset_of!(LeanSheet, checked), 6);
+        assert_eq!(core::mem::offset_of!(LeanSheet, buf), 7);
+
+        assert_eq!(core::mem::size_of::<crate::config::keys::KeyConfig>(), 64);
+        assert_eq!(
+            core::mem::offset_of!(crate::config::keys::KeyConfig, actions),
+            10
+        );
+        assert_eq!(
+            core::mem::offset_of!(crate::config::keys::KeyConfig, ctx_rules),
+            48
+        );
     }
 }

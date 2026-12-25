@@ -206,14 +206,20 @@ fn load_krx_into_slot(
     // writing the new header into the arena's scratch tail (protecting >5 KiB apps during
     // KRX_EV_EXIT) and BEFORE sampling `zone_a_off`.
     let is_bg_header = peek_krx_is_bg(storage, path)?;
-    if spawn && !is_bg_header && super::native_runner::slot_ref().is_loaded {
-        let old_pid = super::native_runner::slot_ref().pid;
-        unsafe { super::native_runner::native_on_exit_inner(false) };
-        if old_pid.0 != 0 {
-            crate::orchestrator::reap_pid_only(old_pid);
+    if spawn && !is_bg_header {
+        crate::hardware::busy_begin();
+        if super::native_runner::slot_ref().is_loaded {
+            let old_pid = super::native_runner::slot_ref().pid;
+            unsafe { super::native_runner::native_on_exit_inner(false) };
+            if old_pid.0 != 0 {
+                crate::orchestrator::reap_pid_only(old_pid);
+            }
         }
     }
     let (hdr_buf, summary) = super::read_krx_summary_in_scratch(storage, path)?;
+    if spawn && !is_bg_header {
+        crate::hardware::busy_step(30);
+    }
     // Capture inode + file size right after summary read (0 extra path walks on flash).
     let (cached_ino, cached_fsz) = storage
         .cur_inode_extents(&mut [])
@@ -369,6 +375,9 @@ fn load_krx_into_slot(
         if dst_off + payload_read < zero_end {
             arena_buf[dst_off + payload_read..zero_end].fill(0);
         }
+        if !is_bg {
+            crate::hardware::busy_step(68);
+        }
 
         let hdr_base = hdr_buf.as_ptr() as usize;
         let svc_exports: Option<&[u8]> = if has_svc_exports {
@@ -449,6 +458,7 @@ fn load_krx_into_slot(
         super::native_runner::set_live_api_caps(required_caps.raw());
         slot.is_loaded = true;
         super::fault::note_loaded_pkg(pid, path);
+        crate::hardware::busy_step(104);
 
         Ok(LoadedSlot::Foreground(
             required_caps,
@@ -574,6 +584,14 @@ pub fn autostart_daemons() {
     spawn_apps_matching(None);
 }
 
+/// Demand-wake a single parked Zone A service/driver inode into SRAM (restoring its hibernated
+/// mutable state via `SVC_SWAP` inside `activate_bg_slot`).
+#[cfg(feature = "filesystem")]
+pub fn wake_parked_ino(ino: u16) {
+    let list = [ino, 0, 0, 0, 0, 0];
+    spawn_apps_matching(Some(&list));
+}
+
 /// Automatically respawn Zone A daemons that were temporarily suspended to satisfy a heavy
 /// foreground app's RAM demand once Zone B returns to idle.
 #[cfg(feature = "filesystem")]
@@ -587,11 +605,20 @@ pub fn resume_suspended_daemons() {
 }
 
 /// Display a concise, actionable error popup for KRX package launch failures.
+/// On `krx_native`, passes compact raw code `L<hex>` (barebones fallback) which `modald.dmn`
+/// expands into human-language Farad error copy without keeping error prose in resident ROM.
 pub fn show_launch_error_dialog(path: &str, err: KrxLaunchError) {
+    #[cfg(all(feature = "krx_native", not(test)))]
+    let code_buf = [b'L', utils::format::HEX_CHARS[(err.index() & 0xF) as usize]];
+    #[cfg(all(feature = "krx_native", not(test)))]
+    let msg = unsafe { core::str::from_utf8_unchecked(&code_buf) };
+    #[cfg(any(test, not(feature = "krx_native")))]
+    let msg = err.describe();
+
     crate::services::show_confirm(
         crate::orchestrator::compositor::TAG_SYSTEM_ALERT,
         crate::apps::launcher::catalog::extract_filename(path),
-        err.describe(),
+        msg,
         "OK",
         "",
     );

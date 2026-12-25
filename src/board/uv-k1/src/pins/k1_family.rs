@@ -81,6 +81,7 @@ pub fn init() {
     const CFG_OUT_L_HI: u8 = CFG_OUT_L | (1 << 4);
     const CFG_OUT_M_HI: u8 = (pac::gpio::SPEED_MEDIUM as u8) | (1 << 4);
     const CFG_OUT_H_HI: u8 = (pac::gpio::SPEED_HIGH as u8) | (1 << 4);
+    const CFG_OD_H_HI: u8 = CFG_OUT_H_HI | (1 << 3);
     const CFG_OD_L_HI: u8 = CFG_OUT_L | (1 << 3) | (1 << 4);
 
     static INIT_PINS: [(Pin, u8); 20] = [
@@ -89,10 +90,12 @@ pub fn init() {
         (KB_ROWS[2], CFG_IN_PU),
         (KB_ROWS[3], CFG_IN_PU),
         (PTT, CFG_IN_PU),
-        (KB_COLS[0], CFG_OUT_H_HI),
-        (KB_COLS[1], CFG_OUT_H_HI),
-        (KB_COLS[2], CFG_OUT_H_HI),
-        (KB_COLS[3], CFG_OUT_H_HI),
+        // Open-drain columns prevent push-pull shorting across Row 0..3 when two keys
+        // on the same row (e.g. MENU + EXIT) are held simultaneously on a diode-less matrix.
+        (KB_COLS[0], CFG_OD_H_HI),
+        (KB_COLS[1], CFG_OD_H_HI),
+        (KB_COLS[2], CFG_OD_H_HI),
+        (KB_COLS[3], CFG_OD_H_HI),
         (AUDIO_PA, CFG_OUT_L),
         (FLASHLIGHT, CFG_OUT_L),
         (BACKLIGHT, CFG_OUT_L),

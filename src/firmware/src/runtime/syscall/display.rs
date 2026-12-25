@@ -158,7 +158,7 @@ pub unsafe fn op_gfx_draw(a0: usize, a1: usize, a2: usize) -> usize {
                 canvas.dirty |= col_u8;
             }
             #[cfg(not(test))]
-            if !crate::system::is_headless() {
+            if !crate::system::is_headless() || crate::system::is_headless_exit_confirm() {
                 crate::kern_hw().lcd.blit(canvas);
             }
         }

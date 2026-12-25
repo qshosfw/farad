@@ -104,13 +104,44 @@ fn launch_selected(api: &KrxApiTable, st: &State, idx: u16) {
     }
 }
 
-fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32) -> u32 {
+fn is_nav_key(k: u8) -> bool {
+    matches!(
+        k,
+        key::UP | key::DOWN | key::KEY2 | key::KEY8 | key::KEY4 | key::KEY6 | key::KEY7 | key::KEY9
+    )
+}
+
+fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool) -> u32 {
+    if state == key::STATE_RELEASED {
+        if st.held_key == k + 1 {
+            st.held_key = 0;
+        }
+        if st.active_view == VIEW_SETTINGS || st.drawer_open != 0 {
+            return u32::from(k == key::EXIT);
+        }
+        if st.pressed != 0 && (k == key::MENU || k == key::KEY5) {
+            st.pressed = 0;
+            launch_selected(api, st, st.sel);
+            return 1;
+        }
+        return u32::from(k == key::EXIT);
+    }
+    if state == key::STATE_PRESSED && !is_repeat {
+        if is_nav_key(k) {
+            st.held_key = k + 1;
+            st.repeat_ms = 260;
+        } else {
+            st.held_key = 0;
+        }
+    }
+
     if st.active_view == VIEW_SETTINGS {
         if state != key::STATE_PRESSED {
             return u32::from(k == key::EXIT);
         }
         return match k {
             key::EXIT => {
+                st.held_key = 0;
                 if st.launched_from_hook != 0 {
                     0
                 } else {
@@ -118,15 +149,15 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32) -> u32 {
                     1 | 8
                 }
             }
-            key::UP | key::KEY2 => {
+            key::UP | key::KEY2 | key::KEY4 => {
                 step_settings(st, -1);
                 1
             }
-            key::DOWN | key::KEY8 => {
+            key::DOWN | key::KEY8 | key::KEY6 => {
                 step_settings(st, 1);
                 1
             }
-            key::MENU | key::KEY5 | key::KEY6 | key::KEY4 => 1 | 2,
+            key::MENU | key::KEY5 => 1 | 2,
             _ => 0,
         };
     }
@@ -137,6 +168,7 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32) -> u32 {
         }
         return match k {
             key::EXIT | key::HASH | key::F => {
+                st.held_key = 0;
                 st.drawer_open = 0;
                 1
             }
@@ -156,14 +188,6 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32) -> u32 {
         };
     }
 
-    if state == key::STATE_RELEASED {
-        if st.pressed != 0 && (k == key::MENU || k == key::KEY5) {
-            st.pressed = 0;
-            launch_selected(api, st, st.sel);
-            return 1;
-        }
-        return u32::from(k == key::EXIT);
-    }
     if state == key::STATE_HELD && (k == key::MENU || k == key::KEY5) {
         st.pressed = 0;
         let total = total_len(st);
@@ -276,27 +300,21 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(param as *mut State) };
     match cmd & 0xFF {
-        CMD_OPS_KEY => on_key(api, st, ((cmd >> 8) & 0xFF) as u8, (cmd >> 16) & 0xFF),
+        CMD_OPS_KEY => on_key(
+            api,
+            st,
+            ((cmd >> 8) & 0xFF) as u8,
+            (cmd >> 16) & 0xFF,
+            (cmd & (1 << 24)) != 0,
+        ),
         CMD_OPS_ENC => {
             let raw = ((cmd >> 8) & 0xFF) as u8 as i8 as i16;
             if st.active_view == VIEW_SETTINGS {
-                step_settings(st, if raw > 0 { 1 } else { -1 });
+                step_settings(st, raw.clamp(-4, 4) as i8);
             } else if st.drawer_open != 0 {
-                step_drawer(st, if raw > 0 { 1 } else { -1 });
+                step_drawer(st, raw.clamp(-4, 4) as i8);
             } else {
-                let dt = st.tick.wrapping_sub(st.enc_last_tick);
-                st.enc_last_tick = st.tick;
-                st.enc_streak = if dt <= 4 {
-                    st.enc_streak.saturating_add(1).min(6)
-                } else {
-                    0
-                };
-                let mul = if st.enc_streak >= 4 && st.active_view != VIEW_CARDS {
-                    2
-                } else {
-                    1
-                };
-                let _ = step(st, (raw * mul).clamp(-6, 6));
+                let _ = step(st, raw.clamp(-6, 6));
             }
             1
         }

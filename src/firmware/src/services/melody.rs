@@ -9,9 +9,6 @@ pub mod types;
 pub use presets::*;
 pub use types::*;
 
-#[cfg(all(feature = "filesystem", feature = "boot_jingle"))]
-const TAG_NAME: u8 = 0x01;
-
 use kern_platform_traits::audio::{AudioPa, DacToneOut, pa_owner};
 use kernel::service::AudioPriority;
 
@@ -228,15 +225,8 @@ impl ToneSequencer {
         notes: &[ToneNote],
         now_ms: u32,
     ) {
-        if notes.is_empty() {
-            return;
-        }
-        if crate::system::is_headless() {
-            crate::system::push_headless_notes(notes);
-            return;
-        }
         let prio = priority as u8;
-        if !self.can_preempt(hw, prio) {
+        if notes.is_empty() || !self.can_preempt(hw, prio) {
             return;
         }
         let count = fill_notes(notes, &mut self.notes);
@@ -256,7 +246,7 @@ impl ToneSequencer {
         path: &str,
     ) {
         let prio = AudioPriority::TxRoger as u8;
-        if crate::system::is_headless() || self.can_preempt(hw, prio) {
+        if self.can_preempt(hw, prio) {
             let n = load_roger_notes_slice(storage, path, &mut self.notes);
             self.arm_loaded(hw, prio, n, py32_hal::delay::millis());
         }
@@ -405,77 +395,6 @@ pub fn load_roger_notes_slice(
     fill_notes(pool_slice(RANGE_ROGER_CLASSIC), out)
 }
 
-#[cfg(all(feature = "filesystem", feature = "boot_jingle"))]
-fn write_provision_ton(
-    storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
-    path: &str,
-    name: &str,
-    notes: &[ToneNote],
-) {
-    if !storage.exists(path) {
-        let mut buf = [0u8; 160];
-        let max_notes = ((buf.len() - 4) / 4).min(MAX_MELODY_NOTES);
-        let note_count = notes.len().min(max_notes);
-        buf[0] = b'K';
-        buf[1] = b'T';
-        buf[2] = 1;
-        buf[3] = note_count as u8;
-        let mut pos = 4;
-        for note in &notes[..note_count] {
-            buf[pos..pos + 2].copy_from_slice(&note.freq_hz.to_be_bytes());
-            buf[pos + 2..pos + 4].copy_from_slice(&note.duration_ms.to_be_bytes());
-            pos += 4;
-        }
-        let max_name = buf.len().saturating_sub(pos + 2);
-        let name_len = name.len().min(max_name).min(u8::MAX as usize);
-        if name_len > 0 {
-            buf[pos] = TAG_NAME;
-            buf[pos + 1] = name_len as u8;
-            pos += 2;
-            buf[pos..pos + name_len].copy_from_slice(&name.as_bytes()[..name_len]);
-            pos += name_len;
-        }
-        let _ = storage.write_file(path, &buf[..pos]);
-    }
-}
-
-#[cfg(all(feature = "filesystem", feature = "boot_jingle"))]
-fn build_tone_path<'a>(
-    buf: &'a mut [u8; 32],
-    dir_prefix: &[u8],
-    file_name: &str,
-) -> Option<&'a str> {
-    let fname = file_name.as_bytes();
-    let total = dir_prefix.len().checked_add(fname.len())?;
-    if total > buf.len() {
-        return None;
-    }
-    buf[..dir_prefix.len()].copy_from_slice(dir_prefix);
-    buf[dir_prefix.len()..total].copy_from_slice(fname);
-    utils::format::ascii_str(&buf[..total])
-}
-
-#[cfg(not(all(feature = "filesystem", feature = "boot_jingle")))]
-pub fn provision_jingles(
-    _storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
-) {
-}
-
-/// Provision default boot jingle tone files into KernFS (`/user/jingles`).
-#[cfg(all(feature = "filesystem", feature = "boot_jingle"))]
-pub fn provision_jingles(
-    storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
-) {
-    let _ = storage.create_dir("/user/jingles");
-    let mut path_buf = [0u8; 32];
-
-    for def in JINGLE_DEFS {
-        if let Some(path) = build_tone_path(&mut path_buf, b"/user/jingles/", def.file_name) {
-            write_provision_ton(storage, path, def.name, def.notes);
-        }
-    }
-}
-
 pub struct MelodyEngine;
 
 impl MelodyEngine {
@@ -494,29 +413,14 @@ impl MelodyEngine {
         match roger {
             RogerType::Off => &[],
             RogerType::Tiny => pool_slice(RANGE_ROGER_TINY),
-            #[cfg(feature = "extra_rogers")]
-            other => {
-                let idx = (other as usize).saturating_sub(3);
-                EXTRA_ROGER_NOTES
-                    .get(idx)
-                    .copied()
-                    .unwrap_or_else(|| pool_slice(RANGE_ROGER_CLASSIC))
-            }
-            #[cfg(not(feature = "extra_rogers"))]
             _ => pool_slice(RANGE_ROGER_CLASSIC),
         }
     }
 
-    /// Return the const note slice for a boot jingle.
+    /// Return the const note slice for a boot jingle fallback (custom jingles play via `/apps/splash.mod`).
     pub fn boot_jingle_notes(jingle: BootJingleType) -> &'static [ToneNote] {
         match jingle {
             BootJingleType::Off => &[],
-            #[cfg(feature = "boot_jingle")]
-            BootJingleType::Nokia => JINGLE_NOKIA,
-            #[cfg(feature = "boot_jingle")]
-            BootJingleType::Chirp => JINGLE_CHIRP,
-            #[cfg(feature = "boot_jingle")]
-            BootJingleType::GameBoy => JINGLE_GAMEBOY,
             _ => pool_slice(RANGE_JINGLE_CHIME),
         }
     }

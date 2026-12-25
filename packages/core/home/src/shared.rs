@@ -134,6 +134,10 @@ pub struct State {
     pub set_sel: u8,
     pub set_scroll_y: i16,
     pub set_target_y: i16,
+    pub list_scroll_y: i16,
+    pub list_target_y: i16,
+    pub held_key: u8,
+    pub repeat_ms: u16,
     pub rf_active: u8,
     pub enc_streak: u8,
     pub enc_last_tick: u8,
@@ -222,10 +226,10 @@ pub fn ease_q4(cur: i16, tgt: i16, anim: u8) -> i16 {
         return tgt;
     }
     let diff = tgt - cur;
-    let shift = if anim == 1 { 1 } else { 2 };
+    let (shift, min_step) = if anim == 1 { (1, 14) } else { (1, 10) };
     let mut step = diff >> shift;
-    if step == 0 {
-        step = if diff > 0 { 2 } else { -2 };
+    if step.abs() < min_step {
+        step = if diff > 0 { min_step } else { -min_step };
     }
     if diff.abs() <= step.abs() {
         tgt

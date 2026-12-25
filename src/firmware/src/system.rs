@@ -12,8 +12,10 @@ mod remote;
 
 pub use events::{dequeue_event, enqueue_event};
 pub use headless::{
-    admits_physical_input, drain_headless_notes, is_headless, push_headless_notes,
-    restore_from_backup, restore_from_config, set_headless,
+    admits_physical_input, cancel_exit_confirm, drain_headless_notes,
+    is_exit_confirm_pending as is_headless_exit_confirm, is_headless, push_headless_notes,
+    render_exit_confirm_overlay, restore_from_backup, restore_from_config, set_headless,
+    wire_state_code as headless_wire_state,
 };
 pub use power::WAKE_EXTI_FLAGS;
 #[cfg(feature = "target_k10pro")]
@@ -42,8 +44,6 @@ struct FwNotifySpec {
     flags: u8,
     icon_id: u8,
     timeout_ms: u16,
-    title_idx: u8,
-    body_idx: u8,
 }
 
 #[cfg(feature = "krx_native")]
@@ -63,8 +63,6 @@ const FW_NOTIFYS: [FwNotifySpec; 4] = [
         flags: ::abi::NOTIFY_FLAG_BIG_ICON,
         icon_id: kernel::ui::Icon::Plug as u8,
         timeout_ms: 1800,
-        title_idx: 0,
-        body_idx: 1,
     },
     // 1: USB plugged (stage 1)
     FwNotifySpec {
@@ -72,8 +70,6 @@ const FW_NOTIFYS: [FwNotifySpec; 4] = [
         flags: ::abi::NOTIFY_FLAG_WAKE | ::abi::NOTIFY_FLAG_BIG_ICON,
         icon_id: kernel::ui::Icon::Plug as u8,
         timeout_ms: 2500,
-        title_idx: 2,
-        body_idx: 3,
     },
     // 2: USB ready / linked (stage 2)
     FwNotifySpec {
@@ -81,8 +77,6 @@ const FW_NOTIFYS: [FwNotifySpec; 4] = [
         flags: ::abi::NOTIFY_FLAG_WAKE | ::abi::NOTIFY_FLAG_CHIME | ::abi::NOTIFY_FLAG_BIG_ICON,
         icon_id: kernel::ui::Icon::Plug as u8,
         timeout_ms: 2500,
-        title_idx: 4,
-        body_idx: 5,
     },
     // 3: Charging connected
     FwNotifySpec {
@@ -90,8 +84,6 @@ const FW_NOTIFYS: [FwNotifySpec; 4] = [
         flags: ::abi::NOTIFY_FLAG_WAKE,
         icon_id: kernel::ui::Icon::Bolt as u8,
         timeout_ms: 2200,
-        title_idx: 6,
-        body_idx: 7,
     },
 ];
 
@@ -144,7 +136,7 @@ fn post_krx_notify(
 pub(crate) fn post_fw_toast(msg: &str, duration_ms: u16) {
     post_krx_notify(
         0x5453,
-        0,
+        2, // NOTIFY_STYLE_PILL: compact rounded floating pill in notifyd.dmn
         kernel::proc::abi::KRX_ICON_NONE,
         if duration_ms == 0 { 1500 } else { duration_ms },
         &[],
@@ -156,13 +148,14 @@ pub(crate) fn post_fw_toast(msg: &str, duration_ms: u16) {
 #[inline(never)]
 fn post_fw_notify_id(spec_idx: u8) {
     let s = &FW_NOTIFYS[spec_idx as usize];
+    let base = spec_idx * 2;
     post_krx_notify(
         s.tag_id,
         s.flags,
         s.icon_id,
         s.timeout_ms,
-        utils::format::nth_cstr(&FW_NOTIFY_STRS, s.title_idx).as_bytes(),
-        utils::format::nth_cstr(&FW_NOTIFY_STRS, s.body_idx).as_bytes(),
+        utils::format::nth_cstr(&FW_NOTIFY_STRS, base).as_bytes(),
+        utils::format::nth_cstr(&FW_NOTIFY_STRS, base + 1).as_bytes(),
     );
 }
 
@@ -318,8 +311,8 @@ fn poll_keypad_tick(hw: &mut SystemHardware, dt: u16) {
     hw.key_scanner.scan_with_dt(dt);
     let admit = admits_physical_input();
     let raw_mask = hw.key_scanner.poll_raw_mask();
-    let release_guard = admit
-        && headless::waiting_escape_release(raw_mask != 0 || hw.key_scanner.is_any_key_down());
+    let release_guard =
+        headless::waiting_escape_release(raw_mask != 0 || hw.key_scanner.is_any_key_down());
     let mut had_event = false;
     let mut woke_from_sleep = false;
     let display_asleep = hw.backlight.is_asleep() && !hw.orchestrator.is_keypad_locked();
@@ -346,23 +339,7 @@ fn poll_keypad_tick(hw: &mut SystemHardware, dt: u16) {
         enqueue_event(Event::Key { code, state });
     }
     if !admit {
-        let combo = drivers::keyboard::key_to_bit(kernel::event::KeyCode::Menu)
-            | drivers::keyboard::key_to_bit(kernel::event::KeyCode::Exit);
-        let escape_held = (raw_mask & combo) == combo
-            || (hw.key_scanner.is_key_down(kernel::event::KeyCode::Menu)
-                && hw.key_scanner.is_key_down(kernel::event::KeyCode::Exit));
-        if headless::poll_physical_escape(dt, escape_held) {
-            set_headless(hw, false);
-            crate::services::enqueue_tones_on(
-                &mut hw.radio,
-                crate::services::melody::MelodyEngine::dialog_notes(
-                    crate::services::melody::DialogSoundType::Unlock,
-                ),
-            );
-            crate::orchestrator::compositor::active_modal_mut()
-                .show_toast("Headless mode off", 1800);
-            wake_and_notify_activity(hw);
-        }
+        headless::poll_headless_keypad(hw, dt, raw_mask, release_guard);
         return;
     }
     if release_guard {
@@ -453,6 +430,7 @@ struct LoopState {
     dirty_render: bool,
     dimmed_dirty: bool,
     krx_animating: bool,
+    was_display_awake: bool,
     crash_loop_cleared: bool,
     low_batt_warning_timer: u8,
     #[cfg(not(feature = "usb"))]
@@ -488,6 +466,23 @@ fn poll_periodic_services(
     poll_usb_and_wire(hw, now, &mut ls.dirty_render);
     headless::service_deferred(hw, &mut ls.dirty_render);
 
+    #[cfg(all(feature = "krx_native", feature = "audio_dma"))]
+    crate::runtime::syscall::audio::poll_dma_wakes();
+    #[cfg(all(feature = "krx_native", feature = "usb"))]
+    if hw.usb.has_pending_transfer() {
+        crate::runtime::background::BgManager::notify_pid(
+            crate::runtime::syscall::io::usb_ext_owner_pid(),
+            ::abi::sub::wake::USB_EP,
+        );
+    }
+    #[cfg(all(feature = "krx_native", feature = "uart"))]
+    if py32_hal::uart::is_readable()
+        && crate::hardware::serial_router_mut().ports[kernel::service::PortId::Uart0 as usize].mode
+            != kernel::service::PortMode::RigWire
+    {
+        crate::runtime::background::BgManager::notify_mask(::abi::sub::wake::SERIAL_PROTO);
+    }
+
     #[cfg(feature = "radio")]
     {
         let pprof = crate::master_config_ref().battery.power_profile;
@@ -504,7 +499,16 @@ fn poll_periodic_services(
         };
         if timer_due(&mut ls.last_radio_tick, now, radio_period).is_some() {
             hw.tick_radio_services();
+            #[cfg(feature = "krx_native")]
+            if hw.radio.is_carrier_open() {
+                crate::runtime::background::BgManager::notify_mask(::abi::sub::wake::RF_RX);
+            }
         }
+    }
+
+    #[cfg(feature = "krx_native")]
+    if crate::runtime::background::BgManager::dispatch_pending_wakes(now) {
+        ls.dirty_render = true;
     }
 
     if !ls.crash_loop_cleared && now.wrapping_sub(boot_start_ms) >= 10_000 {
@@ -525,12 +529,20 @@ fn poll_periodic_services(
     }
 
     let is_display_awake = !is_headless() && hw.backlight.is_active();
+    if is_display_awake && !ls.was_display_awake {
+        ls.dirty_render = true;
+    }
+    ls.was_display_awake = is_display_awake;
+
     let (is_ui_live, is_anim) = ui_cadence(
         is_headless(),
         is_display_awake,
         hw.orchestrator.is_animating() || ls.krx_animating,
         hw.orchestrator.is_lock_overlay_animating(),
     );
+    if !is_ui_live {
+        ls.krx_animating = false;
+    }
 
     {
         let pwr = crate::power_service();
@@ -541,24 +553,21 @@ fn poll_periodic_services(
         }
     }
 
-    let fast_tick = is_anim || ls.krx_animating;
     #[cfg(feature = "animations")]
-    let ui_tick_interval = if fast_tick {
-        if is_display_awake {
-            crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate)
-        } else {
-            25u32
-        }
+    let ui_tick_interval = if is_anim {
+        crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate)
     } else if is_ui_live {
-        50u32
-    } else {
         100u32
+    } else {
+        250u32
     };
     #[cfg(not(feature = "animations"))]
-    let ui_tick_interval = if is_ui_live || fast_tick {
+    let ui_tick_interval = if is_anim {
         25u32
-    } else {
+    } else if is_ui_live {
         100u32
+    } else {
+        250u32
     };
 
     let bl_period = if hw.backlight.is_fading() {
@@ -592,14 +601,16 @@ fn poll_periodic_services(
     };
     if timer_due(&mut ls.last_battery_tick, now, batt_interval).is_some() {
         poll_battery_tick(hw, adc, &mut ls.dirty_render);
-        if !is_display_awake && !hw.audio.is_active() {
+        if !is_display_awake && !hw.audio.is_active() && !py32_hal::audio_dma::is_rx_active() {
             Adc::power_down();
         }
     }
 
     if timer_due(&mut ls.last_tick, now, 1000).is_some() {
         power::handle_one_second_tick(hw, &mut ls.low_batt_warning_timer);
-        ls.dirty_render = true;
+        if is_ui_live {
+            ls.dirty_render = true;
+        }
     }
 
     (is_ui_live, is_anim)
@@ -628,11 +639,18 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
             dirty_render: false,
             dimmed_dirty: false,
             krx_animating: false,
+            was_display_awake: true,
             crash_loop_cleared: false,
             low_batt_warning_timer: 0,
         });
         &mut *p
     };
+
+    // Dispatch queued startup launch (e.g. /apps/home.pkg or /apps/vfo.pkg) before the
+    // first frame so the failsafe built-in launcher never flashes on screen at boot.
+    while let Some(ev) = dequeue_event() {
+        hw.dispatch_event_and_actions(&ev);
+    }
 
     // Complete initial OS frame before entering the event loop so LCD never stays blank.
     hw.render_frame();
@@ -669,6 +687,10 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
         if py32_hal::uart::is_readable() {
             continue;
         }
+        #[cfg(feature = "krx_native")]
+        if crate::runtime::background::BgManager::has_pending_wakes() {
+            continue;
+        }
 
         #[cfg(feature = "grayscale")]
         if !is_headless()
@@ -691,7 +713,7 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
             if is_display_awake || is_anim || cfg.battery.power_profile >= 2 {
                 locks.acquire(WakeLocks::UI_ANIM);
             }
-            if hw.audio.is_active() {
+            if hw.audio.is_active() || py32_hal::audio_dma::is_any_active() {
                 locks.acquire(WakeLocks::RX_AUDIO);
             }
             if !hw.key_scanner.is_quiescent() {

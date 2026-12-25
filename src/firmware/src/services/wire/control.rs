@@ -200,7 +200,7 @@ fn on_handle_get(
                         status_led,
                         bk[0],
                         bk[1],
-                        crate::system::is_headless() as u8,
+                        crate::system::headless_wire_state(),
                         drivers::backlight::current_level_10(),
                         disp.contrast,
                         disp.inverted,
@@ -497,10 +497,18 @@ fn handle_resource_invoke(
             hw.radio.toggle_vfo();
         }
         (DOMAIN_UI, ACTION_MODAL_DISMISS) => {
-            crate::orchestrator::compositor::active_modal_mut().dismiss();
+            if !crate::system::cancel_exit_confirm(hw) {
+                crate::orchestrator::compositor::active_modal_mut().dismiss();
+            }
         }
         (DOMAIN_UI, ACTION_MODAL_CONFIRM | ACTION_MODAL_CANCEL | ACTION_VIEW_LAUNCHER)
         | (DOMAIN_APP, ACTION_APP_KILL) => {
+            if handle.domain == DOMAIN_UI
+                && action_id == ACTION_MODAL_CANCEL
+                && crate::system::cancel_exit_confirm(hw)
+            {
+                return Ok(());
+            }
             let (code, state) = match (handle.domain, action_id) {
                 (DOMAIN_UI, ACTION_MODAL_CONFIRM) => (KeyCode::Menu, KeyState::Pressed),
                 (DOMAIN_UI, ACTION_MODAL_CANCEL) => (KeyCode::Exit, KeyState::Pressed),

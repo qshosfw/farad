@@ -267,29 +267,50 @@ unsafe fn drain_rx_ovr(spi: pac::spi::SpiInstance) {
     }
 }
 
+/// Zero-gap TX-only FIFO burst for write-only slaves (e.g. ST7565 LCD with no MISO):
+/// pipelines bytes back-to-back on `SR_TXE` without stalling on `RXNE` per byte.
+#[inline(always)]
+fn tx_fifo_burst(spi: pac::spi::SpiInstance, data: &[u8]) -> Result<(), SpiError> {
+    unsafe {
+        for &b in data {
+            let mut t = 65_535u32;
+            while spi.sr().read_volatile() & spi::SR_TXE == 0 {
+                t -= 1;
+                if t == 0 {
+                    return Err(SpiError::Timeout);
+                }
+            }
+            spi.dr_8().write_volatile(b);
+        }
+    }
+    Ok(())
+}
+
 /// DMA-accelerated TX burst helper shared by `SPI1` (`CH_SPI1_TX`) and `SPI2` (`CH_SPI2_TX`).
 #[cfg(not(feature = "target_k10pro"))]
 fn dma_write_instance(spi: pac::spi::SpiInstance, dma_ch: u8, data: &[u8]) -> Result<(), SpiError> {
-    if data.len() < 8 || data.len() > u16::MAX as usize {
-        for &b in data {
-            transfer_byte_instance(spi, b)?;
-        }
+    if data.is_empty() {
         return Ok(());
     }
-    wait_idle_instance(spi)?;
-    unsafe { drain_rx_ovr(spi) };
-    let mut ch = DmaChannel::new(dma_ch);
-    let ok = {
-        let xfer = ch.start_scoped(
-            &DMA_SPI_TX_CFG,
-            spi.dr_8() as u32,
-            data.as_ptr() as u32,
-            data.len() as u16,
-        );
-        unsafe { spi.cr2().write_volatile(spi::CR2_TXDMAEN) };
-        xfer.wait(500_000)
+    let ok = if data.len() < 8 || data.len() > u16::MAX as usize {
+        tx_fifo_burst(spi, data).is_ok()
+    } else {
+        wait_idle_instance(spi)?;
+        unsafe { drain_rx_ovr(spi) };
+        let mut ch = DmaChannel::new(dma_ch);
+        let done = {
+            let xfer = ch.start_scoped(
+                &DMA_SPI_TX_CFG,
+                spi.dr_8() as u32,
+                data.as_ptr() as u32,
+                data.len() as u16,
+            );
+            unsafe { spi.cr2().write_volatile(spi::CR2_TXDMAEN) };
+            xfer.wait(500_000)
+        };
+        unsafe { spi.cr2().write_volatile(0) };
+        done
     };
-    unsafe { spi.cr2().write_volatile(0) };
     let idle = wait_idle_instance(spi);
     unsafe { drain_rx_ovr(spi) };
     if !ok {
@@ -299,15 +320,18 @@ fn dma_write_instance(spi: pac::spi::SpiInstance, dma_ch: u8, data: &[u8]) -> Re
 }
 
 /// Transmit a slice of bytes over SPI1 (uses `DMA1_Ch2` for slices `>= 8 B` on K1/K5;
-/// stock-parity polling on `target_k10pro` matching verified `CR2 = 0x0000` display path).
+/// zero-gap TX-only FIFO streaming on `target_k10pro` keeping stock `CR2 = 0x0000`).
 #[inline]
 pub fn write_bytes(data: &[u8]) -> Result<(), SpiError> {
     #[cfg(feature = "target_k10pro")]
     {
-        for &b in data {
-            transfer_byte_instance(SPI1, b)?;
+        if data.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        tx_fifo_burst(SPI1, data)?;
+        let idle = wait_idle_instance(SPI1);
+        unsafe { drain_rx_ovr(SPI1) };
+        idle
     }
     #[cfg(not(feature = "target_k10pro"))]
     {

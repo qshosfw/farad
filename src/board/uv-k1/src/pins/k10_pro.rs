@@ -109,6 +109,7 @@ pub fn init() {
     const CFG_OUT_M_HI: u8 = (pac::gpio::SPEED_MEDIUM as u8) | (1 << 4);
     const CFG_OUT_H_HI: u8 = (pac::gpio::SPEED_HIGH as u8) | (1 << 4);
     const CFG_OUT_H_PU_HI: u8 = CFG_OUT_H_HI | (1 << 6);
+    const CFG_OD_H_PU_HI: u8 = CFG_OUT_H_PU_HI | (1 << 3);
     const CFG_OD_L_PU_HI: u8 = CFG_OUT_L | (1 << 3) | (1 << 4) | (1 << 6);
 
     static INIT_PINS: [(Pin, u8); 24] = [
@@ -119,9 +120,10 @@ pub fn init() {
         (PTT, CFG_IN_PU),
         (Pin::new(gpio::GPIOA_BASE, 8), CFG_IN_PU), // KB_ROW5
         (POWER_SENSE, CFG_IN_PD),
-        (KB_COLS[0], CFG_OUT_H_HI),
-        (KB_COLS[1], CFG_OUT_H_HI),
-        (KB_COLS[2], CFG_OUT_H_HI),
+        // Open-drain columns prevent push-pull shorting across same-row chords (e.g. MENU + EXIT).
+        (KB_COLS[0], CFG_OD_H_PU_HI),
+        (KB_COLS[1], CFG_OD_H_PU_HI),
+        (KB_COLS[2], CFG_OD_H_PU_HI),
         (AUDIO_PA, CFG_OUT_L),
         (LCD_RLED, CFG_OUT_L),
         (LCD_GLED, CFG_OUT_L),
@@ -136,7 +138,7 @@ pub fn init() {
         (BK_SDA, CFG_OUT_L_HI),
         (BK_CSN, CFG_OUT_L_HI),
         (BK_SCL, CFG_OUT_M_HI),
-        (KB_COLS[3], CFG_OUT_H_HI),
+        (KB_COLS[3], CFG_OD_H_PU_HI),
         (KEY_LED, CFG_OUT_L),
     ];
 
@@ -222,7 +224,8 @@ pub fn disable_swd() {
     #[cfg(not(feature = "swd_debug"))]
     {
         use py32_pac as pac;
-        KB_COLS[3].configure_output(pac::gpio::SPEED_HIGH);
+        KB_COLS[3].configure_output_od(pac::gpio::SPEED_HIGH);
+        KB_COLS[3].set_pull(pac::gpio::PULL_UP);
         KB_COLS[3].set_high();
         KEY_LED.configure_output(pac::gpio::SPEED_LOW);
         KEY_LED.set_low();

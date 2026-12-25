@@ -4,6 +4,8 @@ use super::{active_caller_pid, active_slot_scan};
 use kernel::proc::abi::KRX_ABI_VERSION;
 use kernel::service::PowerService;
 
+static mut HOME_NAV_STATE: u32 = 0;
+
 fn required_live_cap(id: u8) -> Option<::abi::Cap> {
     use ::abi::{Cap, prop};
     match id {
@@ -20,22 +22,16 @@ fn required_live_cap(id: u8) -> Option<::abi::Cap> {
 pub fn live_prop_get(id: u8) -> usize {
     use ::abi::prop;
     let p = crate::services::power();
-    let power_id = id.wrapping_sub(prop::BATT_MV);
-    if power_id <= (prop::BATT_CRIT - prop::BATT_MV) {
-        return match id {
-            prop::BATT_MV => p.battery_voltage_mv() as usize,
-            prop::BATT_PCT => p.battery_percentage() as usize,
-            prop::BATT_MA => p.battery_current_ma() as usize,
-            prop::BATT_TYPE => p.battery_type() as usize,
-            prop::BATT_ADC => p.raw_battery_adc() as usize,
-            prop::MCU_TEMP => p.mcu_temperature_deci_c() as u16 as usize,
-            prop::CHARGING => usize::from(p.is_charging),
-            prop::BATT_LOW => usize::from(p.is_low()),
-            prop::BATT_CRIT => usize::from(p.is_critical()),
-            _ => 0,
-        };
-    }
     match id {
+        prop::BATT_MV => p.battery_voltage_mv() as usize,
+        prop::BATT_PCT => p.battery_percentage() as usize,
+        prop::BATT_MA => p.battery_current_ma() as usize,
+        prop::BATT_TYPE => p.battery_type() as usize,
+        prop::BATT_ADC => p.raw_battery_adc() as usize,
+        prop::MCU_TEMP => p.mcu_temperature_deci_c() as u16 as usize,
+        prop::CHARGING => usize::from(p.is_charging),
+        prop::BATT_LOW => usize::from(p.is_low()),
+        prop::BATT_CRIT => usize::from(p.is_critical()),
         prop::OS_VERSION => KRX_ABI_VERSION as usize,
         prop::TICKS_MS => py32_hal::delay::millis() as usize,
         prop::CPU_HZ => py32_hal::rcc::sysclk_hz() as usize,
@@ -60,7 +56,16 @@ pub fn live_prop_get(id: u8) -> usize {
         }
         prop::AUD_PLAYING => crate::kern_hw().audio.is_active() as usize,
         prop::AUD_MIC_LEVEL | prop::RF_FREQ..=0xFE => super::super::radio::radio_prop_get(id),
-        prop::AUD_CAPTURING => crate::audio_capture_mut().is_capturing() as usize,
+        prop::AUD_CAPTURING => {
+            #[cfg(feature = "audio_dma")]
+            {
+                py32_hal::audio_dma::is_rx_active() as usize
+            }
+            #[cfg(not(feature = "audio_dma"))]
+            {
+                crate::audio_capture_mut().is_capturing() as usize
+            }
+        }
         prop::MODAL_STATE => {
             let m = crate::orchestrator::compositor::active_modal_mut();
             (m.is_active() as usize) | ((m.is_animating() as usize) << 1)
@@ -68,6 +73,7 @@ pub fn live_prop_get(id: u8) -> usize {
         prop::SELF_PID => active_caller_pid() as usize,
         prop::PROC_COUNT => active_slot_scan(u8::MAX).0 as usize,
         prop::FLASH_JEDEC => crate::services::storage_mut().dev.read_jedec_id() as usize,
+        prop::HOME_NAV => unsafe { core::ptr::addr_of!(HOME_NAV_STATE).read() as usize },
         _ => 0,
     }
 }
@@ -79,6 +85,10 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
     match id {
         prop::BL_WAKE => {
             crate::services::wake_display();
+            0
+        }
+        prop::HOME_NAV => {
+            unsafe { core::ptr::addr_of_mut!(HOME_NAV_STATE).write(val as u32) };
             0
         }
         prop::FLASHLIGHT => {

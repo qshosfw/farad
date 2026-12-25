@@ -603,6 +603,13 @@ impl Orchestrator {
     }
 
     fn filter_hotkeys_and_system(&mut self, event: &Event) -> FilterFlow {
+        if matches!(*event, Event::Tick) {
+            return if self.tick_background_services() {
+                FilterFlow::DirtyContinue
+            } else {
+                FilterFlow::Continue
+            };
+        }
         #[cfg(all(feature = "krx_native", not(test)))]
         if let Event::Key { code, state } = *event
             && code != KeyCode::Ptt
@@ -636,10 +643,6 @@ impl Orchestrator {
 
         self.handle_system_audio_events(event);
 
-        if matches!(event, Event::Tick) && self.tick_background_services() {
-            return FilterFlow::DirtyContinue;
-        }
-
         if let Event::Sys(sys_evt) = *event {
             if self.handle_kernel_sys_event(sys_evt) {
                 return FilterFlow::Stop(true);
@@ -650,7 +653,7 @@ impl Orchestrator {
     }
 
     pub fn dispatch_event(&mut self, event: Event) -> bool {
-        if filter_sunk_keys(&event) {
+        if !matches!(event, Event::Tick) && filter_sunk_keys(&event) {
             self.lock_mgr.reset_input_tracking();
             return false;
         }
@@ -720,6 +723,12 @@ impl Orchestrator {
         // Forward event to active foreground app
         let status = crate::AppRegistry::on_event(self.active_app_id, event);
         record_proc_event_and_stack(self.active_app_id);
+
+        if matches!(*event, Event::Tick) {
+            return FilterFlow::Stop(
+                status == EventResult::Consumed || self.active_app_id != prev_app,
+            );
+        }
 
         // Track key ownership or release
         self.update_key_ownership(event, status);
