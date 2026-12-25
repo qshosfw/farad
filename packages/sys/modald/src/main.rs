@@ -29,12 +29,12 @@ const ANIM_MAX: i16 = 32;
 
 /// Compact in-RAM UI literals (0 flash reads for `[F]` drawer, sheets, badges & lock view):
 /// `0..5` F-key contexts, `5..13` built-in shortcut labels (`1..=7` + `App`),
-/// `13` F-key cap chars (`1..9,0,*,M,S1,S2`), `14..18` badge/lock literals, `18` MSTR path.
-/// Rich 3-line crash & launch-error diagnostics live in `/sys/modald.str` (`16 B` + `24×128 B` O(1)).
+/// `13` F-key cap chars (`1..9,0,*,M,S1,S2`), `14..18` badge/lock literals, `18` self KRX path.
+/// Rich 3-line crash & launch-error diagnostics are embedded inside `/apps/modald.dmn` (`SEC_BLOCK_MAP` 0xFF, `0 B` SRAM).
 static SYS_STRS: &[u8] = b"\
 F:Global\0F:VFO\0F:Home\0F:Prefs\0F:App\0\
 Torch\0Prefs\0Lock\0Home\0Sleep\0TX Lck\0Color\0App\0\
-1234567890*MS1S2\0M\0EXIT\0#\0Hold unlock\0/sys/modald.str\0";
+1234567890*MS1S2\0M\0EXIT\0#\0Hold unlock\0/apps/modald.dmn\0";
 
 #[repr(C)]
 struct InlineBytes<const N: usize> {
@@ -248,15 +248,6 @@ fn draw_sys_badge(api: &KrxApiTable, pos: u32, idx: u8) {
 }
 
 #[inline(never)]
-fn draw_counter(api: &KrxApiTable, y: i16, a: u8, b: u8) {
-    let p = st().buf.as_mut_ptr();
-    let n = push_u8_dec(p, 0, a);
-    unsafe { *p.add(n) = b'/' };
-    let clen = push_u8_dec(p, n + 1, b);
-    draw_raw_text(api, xy(125, y), p as u32, lfca(clen, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT));
-}
-
-#[inline(never)]
 fn push_u8_dec(dst: *mut u8, mut n: usize, v: u8) -> usize {
     let (q, r) = div_rem_10(v);
     if q > 0 {
@@ -265,6 +256,15 @@ fn push_u8_dec(dst: *mut u8, mut n: usize, v: u8) -> usize {
     }
     unsafe { *dst.add(n) = b'0' + r };
     n + 1
+}
+
+#[inline(never)]
+fn draw_counter(api: &KrxApiTable, y: i16, a: u8, b: u8) {
+    let p = st().buf.as_mut_ptr();
+    let n = push_u8_dec(p, 0, a);
+    unsafe { *p.add(n) = b'/' };
+    let clen = push_u8_dec(p, n + 1, b);
+    draw_raw_text(api, xy(125, y), p as u32, lfca(clen, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT));
 }
 
 #[inline(never)]
@@ -296,24 +296,24 @@ fn ease(cur: i16, tgt: i16) -> i16 {
 
 #[inline(never)]
 fn draw_lines(api: &KrxApiTable, mut ptr: *const u8, len: usize, mut y: i16, max_lines: u8) {
-    let end_p = unsafe { ptr.add(len) };
+    let end = unsafe { ptr.add(len) };
     let mut ln = 0u8;
-    while ptr < end_p && ln < max_lines {
+    while ptr < end && ln < max_lines {
         let start = ptr;
         let mut n = 0usize;
-        while ptr < end_p && n < 30 && unsafe { *ptr } != b'\n' && unsafe { *ptr } != 0 {
+        while ptr < end && n < 30 {
+            let ch = unsafe { *ptr };
+            if ch == b'\n' || ch == 0 {
+                break;
+            }
             ptr = unsafe { ptr.add(1) };
             n += 1;
         }
-        if n > 0 {
-            draw_tt(api, xy(4, y), start as u32, n);
-        }
-        if ptr < end_p && unsafe { *ptr } == 0 {
+        draw_tt(api, xy(4, y), start as u32, n);
+        if ptr >= end || unsafe { *ptr } == 0 {
             break;
         }
-        if ptr < end_p && unsafe { *ptr } == b'\n' {
-            ptr = unsafe { ptr.add(1) };
-        }
+        ptr = unsafe { ptr.add(1) };
         y += 7;
         ln += 1;
     }
@@ -327,19 +327,19 @@ fn draw_control(api: &KrxApiTable, x: i16, y: i16, spec: u32) {
     let on = (spec & 4) != 0;
     let fg = (spec >> 8) as u8;
     let bg = fg ^ 1;
-    let w: u8 = if mode == 2 { 14 } else { 7 };
+    let is_tog = mode == 2;
+    let w: u8 = if is_tog { 14 } else { 7 };
     capsule(api, x, y, whc(w, 7, fg));
-    if mode != 2 || !on {
+    if !is_tog || !on {
         rect(api, x + 1, y + 1, whc(w - 2, 5, bg));
     }
-    if mode == 2 {
+    if is_tog {
         rect(api, x + if on { 9 } else { 2 }, y + 2, whc(3, 3, if on { bg } else { fg }));
     } else if on {
-        if mode == 1 {
-            rect(api, x + 2, y + 3, whc(2, 2, fg));
+        let is_cb = mode == 1;
+        rect(api, x + 2, y + 2 + is_cb as i16, whc(3 - is_cb as u8, 3 - is_cb as u8, fg));
+        if is_cb {
             rect(api, x + 4, y + 2, whc(1, 2, fg));
-        } else {
-            rect(api, x + 2, y + 2, whc(3, 3, fg));
         }
     }
 }
@@ -365,6 +365,12 @@ fn draw_pct_bar(api: &KrxApiTable, x: i16, y: i16, w_p_fl: u32) {
 }
 
 #[inline(never)]
+fn read_self(api: &KrxApiTable, off: u32, dst: &mut [u8]) -> usize {
+    let (pp, pl) = sys_str(18);
+    api.read_file_at(unsafe { core::slice::from_raw_parts(pp as *const u8, pl) }, off, dst)
+}
+
+#[inline(never)]
 fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State, seq: u8) {
     let is_hold = d.hold_ms > 0;
     let mlen = d.msg.len as usize;
@@ -373,23 +379,25 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State, seq: u8) {
     if mlen >= 2 {
         let (b0, b1) = unsafe { (*mp, *mp.add(1)) };
         if mlen >= 3 && b0 == b'F' && unsafe { *mp.add(2) } == b' ' {
-            rec = b1.wrapping_sub(b'1');
-            if rec >= 8 {
-                rec = 0xFF;
-            }
+            let f = b1.wrapping_sub(b'1');
+            if f < 8 { rec = f; }
         } else if mlen == 2 && b0 == b'L' {
-            let l = if b1 <= b'9' { b1.wrapping_sub(b'0') } else { b1.wrapping_sub(b'A').wrapping_add(10) };
-            if l < 16 {
-                rec = 8 + l;
-            }
+            let l = b1.wrapping_sub(if b1 <= b'9' { b'0' } else { b'A' - 10 });
+            if l < 16 { rec = 8 + l; }
         }
     }
     let is_flt = rec < 8;
     if rec < 24 && s.exp_seq != seq {
         s.exp_seq = seq;
-        let (pp, pl) = sys_str(18);
-        let path = unsafe { core::slice::from_raw_parts(pp as *const u8, pl) };
-        let got = api.read_file_at(path, 16 + ((rec as u32) << 7), &mut s.exp);
+        let got = if read_self(api, 8, &mut s.exp) == 96 {
+            let p = s.exp.as_ptr();
+            let hdr_len = unsafe { *(p as *const u16) } as u32;
+            let psz = unsafe { *(p.add(92) as *const u32) };
+            let res_off = (hdr_len + psz + 3) & !3;
+            read_self(api, res_off + 16 + ((rec as u32) << 7), &mut s.exp)
+        } else {
+            0
+        };
         s.exp_ok = u8::from(got > 0 && s.exp[0] != 0);
     }
     let has_exp = rec < 24 && s.exp_ok != 0;
@@ -533,19 +541,11 @@ fn render_sheet(api: &KrxApiTable, sh_in: &KernelSheet, s: &mut State) -> bool {
 
 #[inline(never)]
 fn render_widget(api: &KrxApiTable, wkind: u8, req: &ModalWidgetReq) -> u32 {
-    let fg = if req.flags & 1 != 0 { COLOR_CLEAR } else { COLOR_FILL };
+    let fg = (req.flags & 1) ^ 1;
     match wkind {
         0 => capsule(api, req.x, req.y, whc(req.w, req.h, fg)),
-        1 | 2 => draw_pct_bar(
-            api,
-            req.x,
-            req.y,
-            whc(req.w, req.val, if wkind == 2 { 0x80 | (req.flags & 1) } else { 0 }),
-        ),
-        3 | 4 => {
-            let mode = if wkind == 3 { 2 } else { u32::from((req.flags & 2) != 0) };
-            draw_control(api, req.x, req.y, mode | (u32::from(req.val != 0) << 2) | ((fg as u32) << 8));
-        }
+        1 | 2 => draw_pct_bar(api, req.x, req.y, whc(req.w, req.val, if wkind == 2 { 0x80 | (req.flags & 1) } else { 0 })),
+        3 | 4 => draw_control(api, req.x, req.y, (if wkind == 3 { 2 } else { ((req.flags >> 1) & 1) as u32 }) | (u32::from(req.val != 0) << 2) | ((fg as u32) << 8)),
         5 => draw_key_badge(api, xy(req.x, req.y), req.ptr, (req.len as u32) | ((fg as u32) << 8)),
         _ => return 0,
     }

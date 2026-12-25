@@ -314,19 +314,8 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
                 af.read(),
             )
 
-    image = builder.build()
-    try:
-        pack_krx.verify_package(image)
-    except ValueError as exc:
-        fail(f"{rel_name}: {exc}")
-    output = os.path.join(pkg_dir, m["output"])
-    with open(output, "wb") as f:
-        f.write(image)
-    print(f"  -> {m['output']} ({len(image)} B)")
-
     if "string_table" in m:
         st_in = os.path.join(pkg_dir, m["string_table"])
-        st_out = os.path.join(pkg_dir, m.get("string_table_output", "strings.str"))
         records = bytearray()
         count = 0
         with open(st_in, "r", encoding="utf-8") as sf:
@@ -338,7 +327,6 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
                 for p in parts:
                     if len(p) > 30:
                         fail(f"{rel_name}: {m['string_table']}:{line_no} line > 30 chars: {p!r}")
-                # Records 0..7 are Title\0Line2\nLine3\0; records 8.. are Line1\nLine2\nLine3\0
                 if count < 8 and len(parts) >= 2:
                     blob = (parts[0] + "\x00" + "\n".join(parts[1:]) + "\x00").encode("ascii")
                 else:
@@ -348,9 +336,17 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
                 records.extend(blob.ljust(128, b"\x00"))
                 count += 1
         hdr = struct.pack("<4sHHHHI", b"MSTR", 1, count, 128, 0, 0)
-        with open(st_out, "wb") as of:
-            of.write(hdr + records)
-        print(f"  -> {os.path.basename(st_out)} ({len(hdr) + len(records)} B, {count} records)")
+        builder.block_files.append((0xFF, 0, hdr + records))
+
+    image = builder.build()
+    try:
+        pack_krx.verify_package(image)
+    except ValueError as exc:
+        fail(f"{rel_name}: {exc}")
+    output = os.path.join(pkg_dir, m["output"])
+    with open(output, "wb") as f:
+        f.write(image)
+    print(f"  -> {m['output']} ({len(image)} B)")
 
 
 def main(argv: list[str] | None = None) -> int:
