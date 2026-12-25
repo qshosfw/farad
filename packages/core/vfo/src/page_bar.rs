@@ -53,7 +53,7 @@ fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
             fmt3(q, &mut tb[6..9], true);
             tb[9] = b'.';
             tb[10] = b'0' + r;
-            let _ = copy_bytes(&mut tb, 11, b"Hz [OK]");
+            let _ = copy_bytes(&mut tb, 11, b"Hz [M] ");
             txt(api, 4, 38, &tb, COLOR_CLEAR, ALIGN_LEFT);
         } else {
             txt(api, 4, 37, b"SNIFFING...", COLOR_CLEAR, ALIGN_LEFT);

@@ -6,8 +6,9 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, VFO_SLOT_ATTR_LINE, VFO_SLOT_OP_QUERY,
-    VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx, krx_entry, nth_packed_slice, prop,
+    ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, VFO_SLOT_ATTR_LINE,
+    VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx, krx_entry,
+    nth_packed_slice, prop,
 };
 use shared::*;
 
@@ -103,7 +104,7 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
     };
     let avail_w = (126 - right_w - 6) - 26;
     let mut tier = 0u8;
-    let mut sum_w = 0i16;
+    let mut sum_w: i16;
     loop {
         sum_w = 0;
         let mut i = 0usize;
@@ -219,6 +220,12 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         st.radio.listening_vfo == 0
     };
     apply_half_fx(api, st, on_top);
+    if st.f_mod != 0 && st.radio.ptt_active == 0 && st.sniffing_tone == 0 {
+        api.fill_rect(0, 32, 128, 7, COLOR_CLEAR);
+        api.fill_rect(2, 32, 7, 7, COLOR_FILL);
+        api.draw_text(4, 37, b"F", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+        api.draw_text(11, 37, b"1:BND 2:AB 3:VM 6:PWR #:TON", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    }
     1
 }
 

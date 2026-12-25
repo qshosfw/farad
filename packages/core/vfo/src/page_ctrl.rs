@@ -147,7 +147,12 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     }
     if state != key::STATE_PRESSED { return 0; }
     if st.f_mod != 0 { return handle_f_chord(st, k); }
-    if k == key::F { st.f_mod = 1; st.dirty_mask = DIRTY_HUD; return 1; }
+    if k == key::F {
+        st.f_mod = 1;
+        st.dirty_mask = DIRTY_ALL;
+        q(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
+        return 1;
+    }
 
     if st.cursor_pos > 0 {
         match k {

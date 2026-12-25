@@ -13,7 +13,7 @@ use kern_sdk::{
 use shared::*;
 
 const SB_TITLES: &[u8] = b"Radio\0DW\0PRI\0ADW\0TW\0";
-const SB_BADGES: &[u8] = b"\0MON\0SCN\0FSK\0THM\0LCK\0PT\0P2\0P3\0";
+const SB_BADGES: &[u8] = b"\0MON\0SCN\0FSK\0THM\0LCK\0PT\0P2\0P3\0F\0";
 
 #[inline(never)]
 fn sync_status_bar(api: &KrxApiTable, st: &VfoState) {
@@ -33,7 +33,8 @@ fn sync_status_bar(api: &KrxApiTable, st: &VfoState) {
     sb.signal_level = bars;
     let t = nth_packed_slice(SB_TITLES, st.cfg.watch_mode.min(4));
     let _ = copy_bytes(&mut sb.title, 0, t);
-    let bi = if thm { 4 }
+    let bi = if st.f_mod != 0 { 9 }
+        else if thm { 4 }
         else if fsk { 3 }
         else if api.prop_get(prop::TX_LOCK) != 0 { 5 }
         else if mon { 1 }

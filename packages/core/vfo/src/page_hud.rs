@@ -164,10 +164,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         rect(api, 3, y0 + 4, 9, 7, COLOR_CLEAR);
         txt(api, 6, y0 + 9, &vtag, ALIGN_LEFT);
     }
-    if is_sel && st.f_mod != 0 {
-        pill_fill(api, 2, y0 + 15, 11, 7);
-        api.draw_text(7, y0 + 20, b"F+", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
-    } else if ent {
+    if ent {
         txt(api, 2, ay, b"ENT", ALIGN_LEFT);
     } else if st.op_modes[slot as usize] != 0 {
         let mut mb = [b'M', 0, 0, 0];

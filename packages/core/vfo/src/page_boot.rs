@@ -20,6 +20,7 @@ fn inc_wrap(v: u8, lim: u8) -> u8 {
 fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
     st.f_mod = 0;
     st.dirty_mask = DIRTY_ALL;
+    queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
     match k {
         key::KEY1 => queue_blk(st, PAGE_TUNING, CMD_TUN_BAND, 0),
         key::KEY2 => {
