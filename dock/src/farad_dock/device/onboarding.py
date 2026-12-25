@@ -139,7 +139,9 @@ SETUP_FLAVORS: tuple[SetupFlavor, ...] = (
         recommended=True,
         packages=(
             "vfo.pkg",
+            "channels.pkg",
             "settings.pkg",
+            "liveseek.mod",
             "explorer.pkg",
             "clock.pkg",
             "power.mod",
@@ -156,11 +158,15 @@ SETUP_FLAVORS: tuple[SetupFlavor, ...] = (
     SetupFlavor(
         id="field_ops",
         title="Field Ops & Digital",
-        subtitle="Portable ham toolkit with VFO startup, beacon, scripts, clock, gallery & recovery tools",
+        subtitle="Portable ham toolkit with VFO startup, LiveSeek, CW suite, PTT-ID, beacon, scripts & recovery",
         icon_name="network-wireless-symbolic",
         packages=(
             "vfo.pkg",
+            "channels.pkg",
             "settings.pkg",
+            "liveseek.mod",
+            "cw_suite.mod",
+            "pttid.mod",
             "beacon.pkg",
             "explorer.pkg",
             "scripts.pkg",
@@ -181,11 +187,15 @@ SETUP_FLAVORS: tuple[SetupFlavor, ...] = (
     SetupFlavor(
         id="full",
         title="Full Experience",
-        subtitle="Everything included: all essentials, digital tools, USB rig modes, and recovery suite",
+        subtitle="Everything included: all essentials, VFO plugins, digital tools, USB rig modes & recovery suite",
         icon_name="applications-other-symbolic",
         packages=(
             "vfo.pkg",
+            "channels.pkg",
             "settings.pkg",
+            "liveseek.mod",
+            "cw_suite.mod",
+            "pttid.mod",
             "explorer.pkg",
             "clock.pkg",
             "beacon.pkg",
@@ -215,6 +225,7 @@ SETUP_FLAVORS: tuple[SetupFlavor, ...] = (
         icon_name="radio-symbolic",
         packages=(
             "vfo.pkg",
+            "channels.pkg",
             "settings.pkg",
             "power.mod",
             "rtc.mod",

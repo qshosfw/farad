@@ -1,308 +1,136 @@
-//! Farad Radio (Dual-VFO Transceiver) — External Native `.pkg` Application.
+//! Farad Flagship Dual-VFO Transceiver Cockpit (`/apps/vfo.pkg`, `P1 v2` Paged).
 //!
-//! Decoupled from resident ROM firmware: mediates all RF tuning, modulation,
-//! squelch, monitor, RSSI telemetry, and PTT through microkernel `Op::Rf*` syscalls.
+//! Ultra-lean Resident Root (`<= 2,048 B` incl. `.bss` `VfoState`):
+//! - 3-way dirty-band compositing (`DIRTY_HUD` / `DIRTY_BAR` / `DIRTY_STANDBY`): 1 block fault per live tune/RSSI tick.
+//! - Zero-lag Farad Quick-Sheet: when `UI_FLOAT_MENU` is open, ONLY `PAGE_FLOAT_MENU` faults (1 block per key/repeat!).
 #![no_std]
 #![no_main]
 
-mod rf;
-mod ui;
+mod shared;
 
 use kern_sdk::{
     KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT, KRX_OP_RENDER,
-    KRX_OP_START, KrxApiTable, KrxEvent, KrxRadioState, key, krx_entry,
+    KRX_OP_START, KrxApiTable, KrxEvent, key, krx_entry, prop, util::call_paged,
 };
+use shared::*;
 
-const MIN_FREQ_HZ: u32 = 18_000_000;
-const MAX_FREQ_HZ: u32 = 1_300_000_000;
+static mut STATE: core::mem::MaybeUninit<VfoState> = core::mem::MaybeUninit::uninit();
 
-const STEPS_HZ: [u32; 7] = [2_500, 5_000, 6_250, 10_000, 12_500, 25_000, 50_000];
-const BAND_PRESETS_HZ: [u32; 5] = [
-    50_100_000,
-    118_500_000,
-    145_500_000,
-    223_500_000,
-    433_500_000,
-];
-
-struct VfoState {
-    active_slot: u8,
-    freqs: [u32; 2],
-    mod_modes: [u8; 2],
-    step_idxs: [u8; 2],
-    squelches: [u8; 2],
-    entry_digits: [u8; 6],
-    entry_len: u8,
-    radio: KrxRadioState,
+#[inline(always)]
+fn st_mut() -> &'static mut VfoState {
+    unsafe { &mut *(*core::ptr::addr_of_mut!(STATE)).as_mut_ptr() }
 }
 
-impl VfoState {
-    const fn new() -> Self {
-        Self {
-            active_slot: 0,
-            freqs: [145_500_000, 433_500_000],
-            mod_modes: [0, 0],
-            step_idxs: [4, 4], // 12.5 kHz
-            squelches: [3, 3],
-            entry_digits: [0; 6],
-            entry_len: 0,
-            radio: KrxRadioState {
-                active_vfo: 0,
-                listening_vfo: 0,
-                dual_watch: 0,
-                cross_band: 0,
-                bclo_policy: 0,
-                ptt_active: 0,
-                squelch_open: 0,
-                subaudible_matched: 0,
-                tot_locked_out: 0,
-                lock_active: 0,
-                tx_perm: 0,
-                _reserved: 0,
-                tot_remaining_s: 0,
-                rssi_dbm: -120,
-            },
+#[inline(never)]
+fn run_root(api: &KrxApiTable, st: &mut VfoState, mut blk: u8, mut cmd: u8, mut arg: u8) -> u32 {
+    let mut rc = 0u32;
+    loop {
+        st.op_arg = arg;
+        rc = call_paged(api, blk, st, cmd);
+        if (rc & 0x8000_0000) != 0 {
+            blk = ((rc >> 16) & 0xFF) as u8;
+            cmd = ((rc >> 8) & 0xFF) as u8;
+            arg = (rc & 0xFF) as u8;
+            continue;
         }
+        break;
     }
-
-    #[inline(always)]
-    fn slot_idx(&self) -> usize {
-        (self.active_slot & 1) as usize
-    }
-
-    #[inline(always)]
-    fn active_step_hz(&self) -> u32 {
-        let idx = unsafe { *self.step_idxs.get_unchecked(self.slot_idx()) };
-        unsafe { *STEPS_HZ.get_unchecked((idx as usize).min(6)) }
-    }
-
-    #[inline(never)]
-    fn on_start(&mut self, api: &KrxApiTable) {
-        self.entry_len = 0;
-        rf::get_state(api, &mut self.radio);
-        self.active_slot = self.radio.active_vfo & 1;
-
-        let mut ch_words = [0u32; 16];
-        for slot in 0..2u8 {
-            let s = slot as usize;
-            if rf::get_vfo_channel(api, slot, &mut ch_words) {
-                let f = ch_words[0];
-                if (MIN_FREQ_HZ..=MAX_FREQ_HZ).contains(&f) {
-                    self.freqs[s] = f;
-                }
-                let step_hz = (ch_words[2] as u16 as u32) * 10;
-                for (idx, &cand) in STEPS_HZ.iter().enumerate() {
-                    if cand == step_hz {
-                        self.step_idxs[s] = idx as u8;
-                        break;
-                    }
-                }
-                self.mod_modes[s] = ((ch_words[3] & 0xFF) as u8).min(2);
-                self.squelches[s] = (((ch_words[3] >> 8) & 0xFF) as u8).min(9);
-            }
+    let mut guard = 0u8;
+    while st.q_head != st.q_tail && guard < 16 {
+        let item = st.q[(st.q_head & 7) as usize];
+        st.q_head = (st.q_head + 1) & 7;
+        st.op_arg = item[2];
+        let sub_rc = call_paged(api, item[0], st, item[1]);
+        if sub_rc != 0 {
+            rc |= 1;
         }
-        ui::sync_status_bar(api, &self.radio);
+        guard += 1;
     }
-
-    #[inline(never)]
-    fn step_freq(&mut self, api: &KrxApiTable, up: bool) {
-        self.entry_len = 0;
-        let step = self.active_step_hz();
-        let slot = self.slot_idx();
-        let cur = unsafe { *self.freqs.get_unchecked(slot) };
-        let next = if up {
-            cur.saturating_add(step).min(MAX_FREQ_HZ)
-        } else {
-            cur.saturating_sub(step).max(MIN_FREQ_HZ)
-        };
-        unsafe { *self.freqs.get_unchecked_mut(slot) = next };
-        rf::tune(api, next, 0, step);
-    }
-
-    #[inline(never)]
-    fn push_digit(&mut self, api: &KrxApiTable, digit: u8) {
-        let len = self.entry_len as usize;
-        if len < 6 {
-            unsafe { *self.entry_digits.get_unchecked_mut(len) = digit };
-            self.entry_len += 1;
-        }
-        if self.entry_len == 6 {
-            let mut mhz_khz = 0u32;
-            let mut i = 0usize;
-            while i < 6 {
-                mhz_khz = mhz_khz * 10 + (unsafe { *self.entry_digits.get_unchecked(i) } as u32);
-                i += 1;
-            }
-            self.entry_len = 0;
-            let hz = mhz_khz.saturating_mul(1_000);
-            if (MIN_FREQ_HZ..=MAX_FREQ_HZ).contains(&hz) {
-                let slot = self.slot_idx();
-                unsafe { *self.freqs.get_unchecked_mut(slot) = hz };
-                rf::tune(api, hz, 0, self.active_step_hz());
-            } else {
-                api.show_toast(b"Out of Range", 1000);
-            }
-        }
-    }
-
-    #[inline(never)]
-    fn on_event(&mut self, api: &KrxApiTable, ev: &KrxEvent) -> u32 {
-        match ev.kind {
-            KRX_EV_TICK => {
-                let mut next = self.radio;
-                rf::get_state(api, &mut next);
-                let changed = next.rssi_dbm.abs_diff(self.radio.rssi_dbm) >= 2
-                    || next.squelch_open != self.radio.squelch_open
-                    || next.ptt_active != self.radio.ptt_active
-                    || next.listening_vfo != self.radio.listening_vfo
-                    || next.active_vfo != self.radio.active_vfo
-                    || next.dual_watch != self.radio.dual_watch
-                    || next.cross_band != self.radio.cross_band
-                    || next.subaudible_matched != self.radio.subaudible_matched
-                    || next.tot_remaining_s != self.radio.tot_remaining_s
-                    || next.lock_active != self.radio.lock_active;
-                self.radio = next;
-                if changed {
-                    self.active_slot = self.radio.active_vfo & 1;
-                    ui::sync_status_bar(api, &self.radio);
-                    1
-                } else {
-                    0
-                }
-            }
-            KRX_EV_ENCODER => {
-                let delta = ev.payload as i32;
-                if delta != 0 {
-                    self.step_freq(api, delta > 0);
-                    return 1;
-                }
-                0
-            }
-            KRX_EV_KEY => {
-                // Delegate PTT to the kernel's unified system PTT handler (supports
-                // Momentary/Toggle/DoublePressLatch, roger beep, and BCLO/TOT feedback).
-                if ev.key == key::PTT {
-                    return 0;
-                }
-                if ev.payload != key::STATE_PRESSED {
-                    return 0;
-                }
-                if ev.key >= key::KEY0 && ev.key <= key::KEY9 {
-                    self.push_digit(api, ev.key - key::KEY0);
-                    return 1;
-                }
-                let s = self.slot_idx();
-                match ev.key {
-                    key::UP => {
-                        self.step_freq(api, true);
-                        1
-                    }
-                    key::DOWN => {
-                        self.step_freq(api, false);
-                        1
-                    }
-                    key::HASH | key::AB => {
-                        self.entry_len = 0;
-                        self.active_slot ^= 1;
-                        rf::select_vfo(api, self.active_slot);
-                        rf::get_state(api, &mut self.radio);
-                        ui::sync_status_bar(api, &self.radio);
-                        1
-                    }
-                    key::STAR | key::VM => {
-                        let cur = unsafe { *self.step_idxs.get_unchecked(s) };
-                        let next_idx = if cur + 1 < 7 { cur + 1 } else { 0 };
-                        unsafe { *self.step_idxs.get_unchecked_mut(s) = next_idx };
-                        let f = unsafe { *self.freqs.get_unchecked(s) };
-                        rf::tune(api, f, 0, self.active_step_hz());
-                        1
-                    }
-                    key::BAND => {
-                        self.entry_len = 0;
-                        let cur = unsafe { *self.freqs.get_unchecked(s) };
-                        let mut next = BAND_PRESETS_HZ[0];
-                        for &preset in &BAND_PRESETS_HZ {
-                            if preset > cur {
-                                next = preset;
-                                break;
-                            }
-                        }
-                        unsafe { *self.freqs.get_unchecked_mut(s) = next };
-                        rf::tune(api, next, 0, self.active_step_hz());
-                        1
-                    }
-                    key::MENU => {
-                        let cur = unsafe { *self.mod_modes.get_unchecked(s) };
-                        let next_mod = if cur + 1 < 3 { cur + 1 } else { 0 };
-                        unsafe { *self.mod_modes.get_unchecked_mut(s) = next_mod };
-                        rf::set_modulation(api, next_mod);
-                        1
-                    }
-                    key::SIDE1 => {
-                        rf::toggle_monitor(api);
-                        1
-                    }
-                    key::SIDE2 => {
-                        let cur = unsafe { *self.squelches.get_unchecked(s) };
-                        let next_sql = if cur < 9 { cur + 1 } else { 0 };
-                        unsafe { *self.squelches.get_unchecked_mut(s) = next_sql };
-                        rf::set_squelch(api, next_sql);
-                        1
-                    }
-                    key::EXIT => {
-                        if self.entry_len > 0 {
-                            self.entry_len = 0;
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    _ => 0,
-                }
-            }
-            _ => 0,
-        }
-    }
-
-    #[inline(never)]
-    fn render(&self, api: &KrxApiTable) {
-        let s = self.slot_idx();
-        ui::render_hud(
-            api,
-            self.active_slot,
-            &self.freqs,
-            unsafe { *self.mod_modes.get_unchecked(s) },
-            unsafe { *self.step_idxs.get_unchecked(s) },
-            unsafe { *self.squelches.get_unchecked(s) },
-            &self.entry_digits,
-            self.entry_len,
-            &self.radio,
-        );
-    }
+    rc
 }
-
-static mut STATE: VfoState = VfoState::new();
 
 fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    let state = unsafe { &mut *core::ptr::addr_of_mut!(STATE) };
+    let st = st_mut();
     match op {
         KRX_OP_START => {
-            state.on_start(api);
-            1
+            st.q_head = 0;
+            st.q_tail = 0;
+            st.dirty_mask = DIRTY_ALL;
+            st.nav_prev = UI_VFO;
+            st.menu_expanded = 0;
+            st.start_arg = arg as usize;
+            run_root(api, st, PAGE_STANDBY, CMD_STO_START, 0)
         }
-        KRX_OP_EVENT => {
-            if arg.is_null() {
-                return 0;
-            }
+        KRX_OP_EVENT if !arg.is_null() => {
             let ev = unsafe { &*(arg as *const KrxEvent) };
-            state.on_event(api, ev)
+            match ev.kind {
+                KRX_EV_TICK => run_root(api, st, PAGE_TICK, CMD_CTRL_TICK, 0),
+                KRX_EV_ENCODER => {
+                    let d = ev.payload as i32;
+                    if d == 0 {
+                        0
+                    } else {
+                        st.dirty_mask |= if st.ui_mode == UI_VFO { DIRTY_HUD } else { DIRTY_ALL };
+                        let k = if d > 0 { key::UP } else { key::DOWN };
+                        run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k & 0x3F)
+                    }
+                }
+                KRX_EV_KEY => {
+                    if ev.key == key::PTT {
+                        0
+                    } else {
+                        let k = ev.key;
+                        let fast_hud = st.ui_mode == UI_VFO
+                            && st.f_mod == 0
+                            && (k == key::UP || k == key::DOWN || (k >= key::KEY0 && k <= key::KEY9));
+                        st.dirty_mask |= if fast_hud { DIRTY_HUD } else { DIRTY_ALL };
+                        let packed = (k & 0x3F) | ((ev.payload as u8) << 6);
+                        run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, packed)
+                    }
+                }
+                _ => 0,
+            }
         }
         KRX_OP_RENDER => {
-            state.render(api);
-            1
+            if st.ui_mode == UI_SETTINGS {
+                run_root(api, st, PAGE_SETTINGS, CMD_SET_RENDER, 0)
+            } else if st.ui_mode == UI_DSP {
+                run_root(api, st, PAGE_DSP, CMD_SET_RENDER, 0)
+            } else {
+                // Compositor clears canvas before KRX_OP_RENDER, so always render the full
+                // visible VFO frame (zero blank-band ghosting!) then overlay any active sheet.
+                st.dirty_mask = 0;
+                let full_menu = st.ui_mode == UI_FLOAT_MENU && (st.menu_x_q4 >> 4) <= 4;
+                if !full_menu {
+                    if st.cfg.layout_id == LAYOUT_PRO_DUAL {
+                        run_root(api, st, PAGE_HUD, 0, 0);
+                        run_root(api, st, PAGE_HUD, 1, 0);
+                        run_root(api, st, PAGE_BAR, 0, 0);
+                        run_root(api, st, PAGE_STANDBY, 0, 0);
+                    } else {
+                        run_root(api, st, PAGE_ALT_HUD, 0, 0);
+                    }
+                }
+                if st.ui_mode == UI_FLOAT_MENU {
+                    run_root(api, st, PAGE_FLOAT_MENU, CMD_MENU_RENDER, 0);
+                } else if st.ui_mode == UI_TONE_DCS {
+                    run_root(api, st, PAGE_TONE_DCS, CMD_MENU_RENDER, 0);
+                } else if st.ui_mode == UI_POPOVER {
+                    run_root(api, st, PAGE_POPOVER, CMD_MENU_RENDER, 0);
+                }
+                api.commit();
+                1
+            }
         }
         KRX_OP_EXIT => {
-            rf::set_tx(api, false);
+            st.scanning = 0;
+            st.sniffing_tone = 0;
+            let _ = api.prop_set(prop::RF_TX, 0);
+            let _ = api.prop_set(prop::RF_UNLOCK_VFO, 0);
+            if st.dirty_vfo_ticks > 0 {
+                st.dirty_vfo_ticks = 0;
+                run_root(api, st, PAGE_STORAGE, CMD_STO_FLUSH_VFO, 0);
+            }
             0
         }
         _ => 0,

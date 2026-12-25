@@ -1,6 +1,11 @@
 name = "Radio"
 output = "vfo.pkg"
-runtime = "resident"
+author = "FARAD-OS"
+type = "app"
+runtime = "paged"
+page_size = 2048
+cache_blocks = 1
+root_max = 2048
 icon = "APP_RADIO"
 caps = [
     "DISPLAY_DIRECT",
@@ -8,8 +13,95 @@ caps = [
     "RADIO_RX",
     "RADIO_TX",
     "AUDIO_OUTPUT",
+    "STORAGE_READ",
+    "STORAGE_WRITE",
+    "PREFERENCES",
+    "SERVICE_REGISTRY",
+    "TASK_CONTROL",
 ]
 root = "main.rs"
+blocks = [
+    "page_hud.rs",
+    "page_alt_hud.rs",
+    "page_float_menu.rs",
+    "page_settings.rs",
+    "page_tuning.rs",
+    "page_storage.rs",
+    "page_ops.rs",
+    "page_ctrl.rs",
+    "page_bar.rs",
+    "page_popover.rs",
+    "page_menu_ops.rs",
+    "page_fonts.rs",
+    "page_memory.rs",
+    "page_tick.rs",
+    "page_standby.rs",
+    "page_olafi_fonts.rs",
+    "page_tone_dcs.rs",
+    "page_dsp.rs",
+]
+
+[[action]]
+scope = ["HOOK"]
+hook = "settings.radio"
+flags = 1
+label = "VFO & Radio"
+
+[[action]]
+scope = ["HOOK"]
+hook = "settings.display"
+flags = 2
+label = "VFO Fonts"
+
+[[action]]
+id = 1
+scope = ["SHORTCUT", "DRAWER"]
+label = "Tone Sniff"
+
+[[action]]
+id = 2
+scope = ["SHORTCUT", "DRAWER"]
+label = "Bandscope"
+
+[[action]]
+id = 3
+scope = ["SHORTCUT", "DRAWER"]
+label = "Swap A/B"
+
+[[action]]
+id = 4
+scope = ["SHORTCUT", "DRAWER"]
+label = "VFO / Mem"
+
+[[action]]
+id = 5
+scope = ["SHORTCUT", "DRAWER"]
+label = "Cycle Band"
+
+[[action]]
+id = 6
+scope = ["SHORTCUT", "DRAWER"]
+label = "TX Power"
+
+[[action]]
+id = 7
+scope = ["SHORTCUT", "DRAWER"]
+label = "Reverse"
+
+[[action]]
+id = 8
+scope = ["SHORTCUT", "DRAWER"]
+label = "Scan"
+
+[[action]]
+id = 9
+scope = ["SHORTCUT", "DRAWER"]
+label = "Weather"
+
+[[action]]
+id = 10
+scope = ["SHORTCUT", "DRAWER"]
+label = "Audio DSP"
 
 icon_8 = """
 .#......

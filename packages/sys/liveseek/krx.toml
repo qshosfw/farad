@@ -1,0 +1,53 @@
+name = "LiveSeek"
+output = "liveseek.mod"
+author = "FARAD-OS"
+type = "daemon"
+runtime = "resident"
+icon = "SIGNAL"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "RADIO_RX",
+    "STORAGE_READ",
+    "STORAGE_WRITE",
+    "SERVICE_REGISTRY",
+    "TASK_CONTROL",
+]
+root = "main.rs"
+root_max = 2688
+
+[[action]]
+scope = ["HOOK"]
+hook = "settings.radio"
+flags = 1
+label = "LiveSeek Scope"
+
+icon_8 = """
+....#...
+....#...
+..#.#...
+..#.#.#.
+#.#.#.#.
+#.#.#.##
+########
+........
+"""
+
+icon_16 = """
+................
+........#.......
+........#.......
+.....#..#.......
+.....#..#..#....
+.....#..#..#....
+..#..#..#..#....
+..#..#..#..#..#.
+..#..#..#..#..#.
+..#..#..#..#..#.
+..#..#..#..#..#.
+.##############.
+................
+.##############.
+................
+................
+"""

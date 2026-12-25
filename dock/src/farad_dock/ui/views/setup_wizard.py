@@ -696,7 +696,7 @@ class RadioSetupWizard:
         for p in pkgs:
             grp = str(p.get("group") or "apps")
             fname = str(p.get("filename") or "")
-            if grp == "core" or fname in ("vfo.pkg", "settings.pkg", "notifyd.dmn", "textinput.mod", "power.mod", "rtc.mod"):
+            if grp == "core" or fname in ("vfo.pkg", "channels.pkg", "settings.pkg", "notifyd.dmn", "textinput.mod", "power.mod", "rtc.mod"):
                 buckets[0][2].append(p)
             elif grp in ("sys", "usb"):
                 buckets[2][2].append(p)

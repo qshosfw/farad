@@ -25,10 +25,12 @@ RIGWIRE_TOOL = os.path.join(ROOT, "tools", "rigwire.py")
 BUNDLES = {
     "core": [
         "core/vfo",
+        "core/channels",
         "core/settings",
     ],
     "sys": [
         "core/vfo",
+        "core/channels",
         "core/settings",
         "sys/calib",
         "sys/sysinfo",
@@ -36,9 +38,21 @@ BUNDLES = {
         "sys/panic",
         "sys/dfu",
     ],
+    "radio": [
+        "core/vfo",
+        "core/channels",
+        "core/settings",
+        "sys/liveseek",
+        "sys/cw_suite",
+        "sys/pttid",
+    ],
     "all": [
         "core/vfo",
+        "core/channels",
         "core/settings",
+        "sys/liveseek",
+        "sys/cw_suite",
+        "sys/pttid",
         "sys/calib",
         "sys/sysinfo",
         "sys/recovery",
@@ -56,7 +70,11 @@ BUNDLES = {
 
 ALIASES = {
     "vfo": "core/vfo",
+    "channels": "core/channels",
     "settings": "core/settings",
+    "liveseek": "sys/liveseek",
+    "cw_suite": "sys/cw_suite",
+    "pttid": "sys/pttid",
     "calib": "sys/calib",
     "sysinfo": "sys/sysinfo",
     "recovery": "sys/recovery",

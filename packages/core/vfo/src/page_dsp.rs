@@ -1,0 +1,171 @@
+//! P1 v2 Block 17 (`PAGE_DSP`): Native Farad Channel Audio & RF DSP Configurator
+//! (Scrambler 2600..3500 Hz, Compander, 4-Way Bandwidth, STE, Roger Beep, Mic Gain, BCLO, TX Lock).
+#![no_std]
+#![no_main]
+
+mod shared;
+
+use kern_sdk::{KrxApiTable, div_rem_10, icon, key, krx_entry, nth_packed_slice};
+use shared::*;
+
+const ROW_SELECTED: u8 = 1 << 0;
+const ROW_TOGGLE: u8 = 1 << 3;
+const ROW_TOGGLE_ON: u8 = 1 << 4;
+
+const ITEM_COUNT: u8 = 8;
+const LABELS: &[u8] =
+    b"Scrambler\0Compander\0Bandwidth\0Tail Elim\0Roger Beep\0Mic Gain\0Busy Lock\0TX Inhibit\0";
+const SCRAM_NAMES: &[u8] =
+    b"Off\02600Hz\02700Hz\02800Hz\02900Hz\03000Hz\03100Hz\03200Hz\03300Hz\03400Hz\03500Hz\0";
+const COMP_NAMES: &[u8] = b"Off\0TX Only\0RX Only\0RX+TX\0";
+const STE_NAMES: &[u8] = b"Off\055 Hz\0120 deg\0180 deg\0240 deg\0";
+const ROGER_NAMES: &[u8] = b"Off\0Classic\0Chirp\0Dual\0";
+
+#[inline(never)]
+fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
+    nth_packed_slice(tbl, i)
+}
+
+#[inline(always)]
+fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
+    if dir < 0 {
+        if cur == 0 { max - 1 } else { cur - 1 }
+    } else if cur + 1 >= max {
+        0
+    } else {
+        cur + 1
+    }
+}
+
+#[inline(never)]
+fn bw_idx(ch: &ChannelRec) -> u8 {
+    if ch.bandwidth_50hz >= 700 { 3 }
+    else if ch.bandwidth_50hz >= 400 || (ch.flags & CH_FLAG_WIDE) != 0 { 0 }
+    else if ch.bandwidth_50hz > 0 && ch.bandwidth_50hz <= 150 { 2 }
+    else { 1 }
+}
+
+#[inline(never)]
+fn render_dsp(api: &KrxApiTable, st: &VfoState) {
+    api.clear();
+    let ch = active_ch(st);
+    let mut mg_buf = [b' ', b'0', b'd', b'B'];
+    let mut row = 0u8;
+    while row < 4 {
+        let idx = st.dsp_top + row;
+        if idx >= ITEM_COUNT { break; }
+        let y = 10 + (row as i16) * 13;
+        let mut flags = if idx == st.dsp_sel { ROW_SELECTED } else { 0 };
+        let (val, ic): (&[u8], u8) = match idx {
+            0 => {
+                let sc = if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) };
+                (nth(SCRAM_NAMES, sc), icon::LOCK)
+            }
+            1 => (nth(COMP_NAMES, ch.compand & 3), icon::AUDIO),
+            2 => (nth(BW_NAMES, bw_idx(ch)), icon::SIGNAL),
+            3 => (nth(STE_NAMES, ch.ste.min(4)), icon::LEVELS),
+            4 => (nth(ROGER_NAMES, ch.roger & 3), icon::BELL),
+            5 => {
+                let (d1, d0) = div_rem_10(ch.mic_gain.min(31));
+                mg_buf[0] = if d1 > 0 { b'0' + d1 } else { b' ' };
+                mg_buf[1] = b'0' + d0;
+                (&mg_buf, icon::MIC)
+            }
+            6 => {
+                flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_BCLO) != 0 { ROW_TOGGLE_ON } else { 0 };
+                (b"", icon::SIGNAL)
+            }
+            _ => {
+                flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { ROW_TOGGLE_ON } else { 0 };
+                (b"", icon::LOCK)
+            }
+        };
+        api.draw_menu_item(y, nth(LABELS, idx), val, ic, flags);
+        row += 1;
+    }
+    api.draw_scrollbar(125, 10, 52, st.dsp_top as u16, ITEM_COUNT as u16, 4);
+    api.commit();
+}
+
+#[inline(never)]
+fn adjust_dsp(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
+    let sel = st.dsp_sel;
+    let ch = active_ch_mut(st);
+    match sel {
+        0 => {
+            let cur = if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) };
+            let next = wrap(cur, dir, 11);
+            ch.scram_mode = u8::from(next != 0);
+            ch.scram_param = next;
+        }
+        1 => ch.compand = wrap(ch.compand & 3, dir, 4),
+        2 => {
+            const BW_50: [u16; 4] = [500, 250, 125, 800];
+            let next = wrap(bw_idx(ch), dir, 4);
+            ch.bandwidth_50hz = BW_50[next as usize];
+            if next == 0 || next == 3 { ch.flags |= CH_FLAG_WIDE; } else { ch.flags &= !CH_FLAG_WIDE; }
+        }
+        3 => ch.ste = wrap(ch.ste.min(4), dir, 5),
+        4 => ch.roger = wrap(ch.roger & 3, dir, 4),
+        5 => ch.mic_gain = (ch.mic_gain as i8 + dir).clamp(0, 31) as u8,
+        6 => ch.flags ^= CH_FLAG_BCLO,
+        7 => ch.flags ^= CH_FLAG_TX_INHIBIT,
+        _ => {}
+    }
+    push_channel_to_radio(api, st, st.active_slot);
+    st.dirty_vfo_ticks = 60;
+}
+
+#[inline(never)]
+fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
+    let k = packed & 0x3F;
+    let state = (packed >> 6) as u32;
+    if state == key::STATE_RELEASED { return 1; }
+    if state == key::STATE_HELD {
+        if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
+            st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
+            st.hold_key = k;
+        }
+        return 1;
+    }
+    if state != key::STATE_PRESSED { return 1; }
+    match k {
+        key::UP | key::KEY2 => {
+            st.dsp_sel = wrap(st.dsp_sel, -1, ITEM_COUNT);
+            if st.dsp_sel < st.dsp_top { st.dsp_top = st.dsp_sel; }
+            else if st.dsp_sel >= st.dsp_top + 4 { st.dsp_top = st.dsp_sel - 3; }
+        }
+        key::DOWN | key::KEY8 => {
+            st.dsp_sel = wrap(st.dsp_sel, 1, ITEM_COUNT);
+            if st.dsp_sel < st.dsp_top { st.dsp_top = st.dsp_sel; }
+            else if st.dsp_sel >= st.dsp_top + 4 { st.dsp_top = st.dsp_sel - 3; }
+        }
+        key::KEY4 => adjust_dsp(api, st, -1),
+        key::KEY6 | key::MENU | key::STAR => adjust_dsp(api, st, 1),
+        key::EXIT => {
+            st.ui_mode = st.nav_prev;
+            st.exit_swallow = 1;
+            queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
+        }
+        _ => {}
+    }
+    1
+}
+
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+    if arg.is_null() { return 0; }
+    let st = unsafe { &mut *(arg as *mut VfoState) };
+    match cmd as u8 {
+        CMD_SET_OPEN => {
+            st.dsp_sel = 0;
+            st.dsp_top = 0;
+            api.set_status_title(b"Audio & DSP");
+        }
+        CMD_SET_RENDER => render_dsp(api, st),
+        CMD_SET_KEY => return on_key(api, st, st.op_arg),
+        _ => {}
+    }
+    1
+}
+
+krx_entry!(entry);

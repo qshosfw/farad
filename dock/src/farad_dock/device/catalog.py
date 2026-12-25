@@ -66,12 +66,16 @@ _CATEGORY_ALIASES: dict[str, str] = {
 
 _STEM_CATEGORY_HINTS: dict[str, str] = {
     "vfo": "core",
+    "channels": "core",
     "settings": "core",
     "beacon": "digital",
     "aprs": "digital",
     "cw": "digital",
+    "cw_suite": "digital",
+    "pttid": "digital",
     "sstv": "digital",
     "spectrum": "rf",
+    "liveseek": "rf",
     "scanner": "rf",
     "scripts": "scripting",
     "gallery": "media",
@@ -144,10 +148,18 @@ BUILTIN_BUNDLES: tuple[BundleSpec, ...] = (
     BundleSpec(
         id="starter-essentials",
         name="Starter Essentials",
-        description="Daily-driver transceiver, settings, file explorer, clock & power management",
+        description="Daily-driver transceiver, settings, LiveSeek spectrum, file explorer, clock & power management",
         category="core",
         icon_name="starred-symbolic",
-        packages=["vfo.pkg", "settings.pkg", "explorer.pkg", "clock.pkg", "power.mod", "rtc.mod"],
+        packages=["vfo.pkg", "channels.pkg", "settings.pkg", "liveseek.mod", "explorer.pkg", "clock.pkg", "power.mod", "rtc.mod"],
+    ),
+    BundleSpec(
+        id="vfo-radio-plugins",
+        name="VFO Radio Plugin Suite",
+        description="Deep live VFO plugins: LiveSeek scrolling spectrum, CW keyer & decoder suite, and DTMF/MDC1200 PTT-ID",
+        category="rf",
+        icon_name="network-wireless-symbolic",
+        packages=["vfo.pkg", "liveseek.mod", "cw_suite.mod", "pttid.mod"],
     ),
     BundleSpec(
         id="system-recovery",

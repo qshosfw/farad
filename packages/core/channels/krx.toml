@@ -1,0 +1,70 @@
+name = "Channels"
+output = "channels.pkg"
+author = "FARAD-OS"
+type = "app"
+runtime = "paged"
+page_size = 2048
+cache_blocks = 1
+root_max = 2048
+icon = "CH"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "RADIO_RX",
+    "STORAGE_READ",
+    "STORAGE_WRITE",
+    "TASK_CONTROL",
+]
+root = "main.rs"
+blocks = [
+    "page_io.rs",
+    "page_list.rs",
+    "page_edit.rs",
+    "page_zones.rs",
+]
+
+[[action]]
+scope = ["HOOK"]
+hook = "vfo.menu"
+flags = 0
+label = "Channels"
+
+[[action]]
+id = 1
+scope = ["SHORTCUT", "DRAWER"]
+label = "Channels"
+
+[[action]]
+id = 2
+scope = ["SHORTCUT", "DRAWER"]
+label = "Save VFO Ch"
+
+icon_8 = """
+########
+#......#
+#.####.#
+#......#
+#.####.#
+#......#
+#.####.#
+########
+"""
+
+icon_16 = """
+..############..
+.#............#.
+.#.##.#######.#.
+.#............#.
+.#.##.#######.#.
+.#............#.
+.#.##.#######.#.
+.#............#.
+.#.##.#######.#.
+.#............#.
+.#.##.#######.#.
+.#............#.
+.#.##.#######.#.
+.#............#.
+..############..
+................
+"""

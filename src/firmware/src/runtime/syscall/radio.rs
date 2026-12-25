@@ -9,18 +9,6 @@ use kernel::service::radio::{
     TxPayload, VfoSlot, claim_flags, tier,
 };
 
-#[cfg(feature = "fm_radio")]
-#[inline(always)]
-fn fm_tuner() -> drivers::bk1080::Bk1080<
-    py32_hal::i2c::BitbangI2c<py32_hal::gpio::Pin, py32_hal::gpio::Pin>,
-    bsp::BspDelay,
-> {
-    drivers::bk1080::Bk1080::new(
-        py32_hal::i2c::BitbangI2c::new(bsp::pins::FM_SCL, bsp::pins::FM_SDA),
-        bsp::BspDelay,
-    )
-}
-
 #[inline(always)]
 fn caller_actor() -> Actor {
     let pid = super::service::active_caller_pid();
@@ -87,6 +75,14 @@ pub fn radio_prop_get(id: u8) -> usize {
         prop::RF_FREQ => r.active().rx_frequency_hz as usize,
         prop::RF_BANDWIDTH => r.active().bandwidth().in_hz() as usize,
         prop::RF_MODULATION => r.active().modulation as usize,
+        prop::RF_SQUELCH => r.active().squelch_level as usize,
+        prop::RF_TX_POWER => r.active().power_level() as usize,
+        prop::RF_WATCH_MODE => {
+            (r.active_vfo as usize)
+                | ((r.watch_mode.code() as usize) << 8)
+                | ((r.cross_band as usize) << 16)
+                | ((r.bclo as usize) << 24)
+        }
         prop::RF_TX => r.is_tx() as usize,
         prop::RF_RSSI => r.rssi_dbm() as i32 as u32 as usize,
         prop::RF_CARRIER => usize::from(r.is_carrier_open()),
@@ -112,12 +108,17 @@ pub fn radio_prop_get(id: u8) -> usize {
                 raw as usize
             }
         }
-        prop::FM_RSSI => {
-            #[cfg(feature = "fm_radio")]
+        prop::FM_RSSI..=prop::FM_MUTE => {
+            #[cfg(feature = "krx_native")]
             {
-                fm_tuner().get_rssi() as usize
+                super::service::dispatch_kernel_hook(
+                    ::abi::hook::RF_EXT_TUNER,
+                    id as u32,
+                    core::ptr::null(),
+                )
+                .unwrap_or(0) as usize
             }
-            #[cfg(not(feature = "fm_radio"))]
+            #[cfg(not(feature = "krx_native"))]
             0
         }
         _ => 0,
@@ -182,21 +183,13 @@ pub fn radio_prop_set(id: u8, val: usize) -> usize {
             r.revoke_actor(caller_actor());
             0
         }
-        #[cfg(feature = "fm_radio")]
-        prop::FM_RSSI => {
-            let _ = fm_tuner().set_frequency_10khz((val as u16).saturating_mul(10));
-            0
-        }
-        #[cfg(feature = "fm_radio")]
-        prop::FM_VOLUME => {
-            let _ = fm_tuner().set_volume(val as u8);
-            0
-        }
-        #[cfg(feature = "fm_radio")]
-        prop::FM_MUTE => {
-            let _ = fm_tuner().set_mute(val != 0);
-            0
-        }
+        #[cfg(feature = "krx_native")]
+        prop::FM_RSSI..=prop::FM_MUTE => super::service::dispatch_kernel_hook(
+            ::abi::hook::RF_EXT_TUNER,
+            0x100 | (id as u32),
+            val as *const (),
+        )
+        .map_or(::abi::Status::Unsupported.to_raw(), |r| r as usize),
         _ => 0,
     }
 }
@@ -273,6 +266,13 @@ pub unsafe fn op_rf_tune(a0: usize, a1: usize, a2: usize) -> usize {
             r.set_rf_profile(caller_actor(), prof);
             0
         }
+        rf_tune::VERNIER => {
+            let Some(vfo) = decode_vfo_slot(a1 as u8) else {
+                return 1;
+            };
+            r.set_fine_offset(vfo, a2 as i16);
+            0
+        }
         _ => 1,
     }
 }
@@ -339,6 +339,15 @@ pub unsafe fn op_rf_bulk(a0: usize, a1: usize, a2: usize) -> usize {
     let r = crate::services::radio_mut();
     match sub {
         rf_bulk::SWEEP => {
+            // Never hijack the BK4829 PLL during TX or while another actor holds PRIMARY.
+            let actor = caller_actor();
+            if r.is_tx()
+                || r.claims
+                    .winner(RfRes::PRIMARY)
+                    .is_some_and(|c| c.actor != actor)
+            {
+                return 0;
+            }
             let Some(req) = (unsafe { ptr_ref(a1 as *const KrxSweepReq) }) else {
                 return 0;
             };
@@ -437,6 +446,36 @@ mod tests {
         assert_eq!(decode_subaudible(1, 0), SubaudibleTone::None);
         // BK4829 silicon-verified 20.380/Hz CTCSS scan scale: 1804 -> 885 (88.5 Hz)
         assert_eq!(drivers::bk4829::subaudible::reg_to_ctcss_deci_hz(1804), 885);
+
+        // Verify read symmetry for RF_SQUELCH / RF_TX_POWER / RF_WATCH_MODE and Vernier bounds check
+        let _bg_guard = crate::runtime::background::tests::BgTestGuard::lock();
+        let slot = crate::runtime::native_runner::slot_mut();
+        slot.is_loaded = true;
+        slot.caps = CapabilitySet::empty().with(Cap::RadioRx);
+        // Invalid VFO slot (> 2) must be rejected cleanly by VERNIER without touching hardware
+        let bad_rc = unsafe {
+            crate::runtime::syscall::kern_call(
+                Op::RfTune.u32_id(),
+                sub::rf_tune::VERNIER as usize,
+                9,
+                62usize,
+            )
+        };
+        assert_eq!(bad_rc, 1);
+        let r = crate::services::radio_mut();
+        r.channels[0].squelch_level = 6;
+        r.channels[0].set_power_level(RfPowerLevel::Medium);
+        let sql_get = (prop::RF_SQUELCH as usize) | ((sub::sys_prop::GET as usize) << 8);
+        let pwr_get = (prop::RF_TX_POWER as usize) | ((sub::sys_prop::GET as usize) << 8);
+        assert_eq!(
+            unsafe { crate::runtime::syscall::kern_call(Op::SysProp.u32_id(), sql_get, 0, 0) },
+            6
+        );
+        assert_eq!(
+            unsafe { crate::runtime::syscall::kern_call(Op::SysProp.u32_id(), pwr_get, 0, 0) },
+            RfPowerLevel::Medium as usize
+        );
+        crate::runtime::native_runner::init_native_slot();
     }
 
     #[test]
@@ -474,5 +513,35 @@ mod tests {
             RF_TX_DENIED
         );
         crate::runtime::native_runner::init_native_slot();
+    }
+
+    #[test]
+    fn sweep_refuses_to_hijack_primary_claim_owned_by_another_actor() {
+        let _bg_guard = crate::runtime::background::tests::BgTestGuard::lock();
+        let r = crate::services::radio_mut();
+        let bg_mod = Actor::Proc(77);
+        assert!(r.claims.acquire(
+            bg_mod,
+            tier::FG,
+            RfRes::PRIMARY,
+            VfoSlot::VfoA,
+            ClaimIntent::HoldSlot,
+            1500,
+            claim_flags::NONE,
+        ));
+        let mut rssi = [-127i16; 4];
+        let req = KrxSweepReq {
+            out_rssi: rssi.as_mut_ptr(),
+            start_hz: 145_500_000,
+            step_hz: 12_500,
+            count: 4,
+            _pad: 0,
+        };
+        // Foreground caller (Actor::INPUT) must not hijack BK4829 while Proc(77) holds PRIMARY.
+        assert_eq!(
+            unsafe { op_rf_bulk(sub::rf_bulk::SWEEP as usize, &req as *const _ as usize, 0) },
+            0
+        );
+        r.claims.revoke(bg_mod);
     }
 }

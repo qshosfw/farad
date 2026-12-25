@@ -41,10 +41,10 @@ RELEASE_TARGETS: list[tuple[str, str, str]] = [
 RELEASE_MODULES: list[tuple[str, str, str]] = [
     ("packages/core/home/home.pkg", "/apps/home.pkg", "always"),
     ("packages/core/vfo/vfo.pkg", "/apps/vfo.pkg", "always"),
+    ("packages/core/channels/channels.pkg", "/apps/channels.pkg", "always"),
     ("packages/core/settings/settings.pkg", "/apps/settings.pkg", "always"),
     ("packages/sys/notifyd/notifyd.dmn", "/apps/notifyd.dmn", "always"),
     ("packages/sys/modald/modald.dmn", "/apps/modald.dmn", "always"),
-    ("packages/sys/modald/modald.str", "/sys/modald.str", "always"),
     ("packages/sys/swap/swap.dmn", "/apps/swap.dmn", "always"),
     ("packages/sys/pkgman/pkgman.mod", "/apps/pkgman.mod", "always"),
     ("packages/sys/power/power.mod", "/apps/power.mod", "always"),

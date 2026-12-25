@@ -1,0 +1,206 @@
+//! P1 v2 Block 4 (`PAGE_TUNING`): Precision Tuning Engine, Exact 3-Phase 8.33 kHz Airband,
+//! 0.1 Hz BK4829 Vernier Sub-PLL, BandPlan Cycle, Keypad Auto-Complete & `SVC_VFO_TUNE`.
+#![no_std]
+#![no_main]
+
+mod shared;
+
+use kern_sdk::{
+    KrxApiTable, KrxSweepReq, Op, TUNER_OP_TUNE, VFO_PIPE_TUNE_SET, VFO_PIPE_TUNE_STEP, VfoPipeCtx,
+    krx_entry, sub,
+};
+use shared::*;
+
+const BAND_DEFAULTS: [u32; 8] = [
+    27_185_000, 50_100_000, 118_500_000, 145_500_000, 162_400_000, 223_500_000, 433_500_000, 446_006_250,
+];
+
+#[inline(never)]
+fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
+    let s = (st.active_slot & 3).min(2) as usize;
+    let cur = st.channels[s].rx_frequency_hz;
+    if cur != next_hz { st.last_freq_hz = cur; }
+    st.channels[s].rx_frequency_hz = next_hz;
+    st.dirty_vfo_ticks = 60;
+
+    if next_hz < MIN_FREQ_HZ && SVC_TUNER.available(api) {
+        let f10k = api.udivmod(next_hz, 10_000) as usize;
+        let _ = SVC_TUNER.call(api, TUNER_OP_TUNE, f10k as *const ());
+    } else {
+        let old_hz = st.channels[s].rx_frequency_hz;
+        let hz = next_hz.clamp(MIN_FREQ_HZ, MAX_FREQ_HZ);
+        if old_hz != hz && st.anim_speed != 0 && st.cfg.anim_style == ANIM_ROLL {
+            const DIVS: [u32; 6] = [100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000];
+            st.digit_roll_dir = if hz > old_hz { 1 } else { -1 };
+            let mut k = 0usize;
+            while k < 6 {
+                if api.udivmod(old_hz, DIVS[k]) != api.udivmod(hz, DIVS[k]) {
+                    st.digit_roll[k] = 6;
+                }
+                k += 1;
+            }
+        }
+        st.channels[s].rx_frequency_hz = hz;
+        if (st.cfg.flags & CFG_FLAG_AUTO_DX) != 0 && dir == 0 {
+            if hz >= 108_000_000 && hz <= 137_000_000 {
+                st.channels[s].modulation = 1; // AM Airband
+                st.step_idx[s] = 9; // 8.33 kHz
+            } else if hz >= 144_000_000 && st.channels[s].modulation == 1 {
+                st.channels[s].modulation = 0; // FM
+                st.step_idx[s] = 12; // 12.5 kHz
+            }
+        }
+        let step = step_hz_for(st.step_idx[s]);
+        let bw = usize::from((st.channels[s].flags & CH_FLAG_WIDE) != 0);
+        let _ = api.call_op(Op::RfTune, hz as usize, bw, step as usize);
+    }
+
+    if SVC_TUNE.available(api) {
+        let ch = &st.channels[s];
+        let ctx = VfoPipeCtx {
+            rx_freq_hz: ch.rx_frequency_hz, tx_freq_hz: ch.tx_frequency_hz, duration_ms: 0,
+            rx_subaudible: ch.rx_subaudible, tx_subaudible: ch.tx_subaudible, ch_uid: ch.uid,
+            rssi_dbm: st.radio.rssi_dbm, vfo_slot: st.active_slot, mod_mode: ch.modulation,
+            power_lvl: 0, event_kind: if dir != 0 { VFO_PIPE_TUNE_STEP } else { VFO_PIPE_TUNE_SET },
+            step_dir: dir, flags: st.radio.squelch_open, aux: [0; 6],
+        };
+        let _ = SVC_TUNE.call_with(api, ctx.event_kind as u32, &ctx);
+    }
+}
+
+#[inline(never)]
+fn step_freq(api: &KrxApiTable, st: &mut VfoState, up: bool) {
+    st.entry_len = 0;
+    let s = (st.active_slot & 3).min(2) as usize;
+    let cur = st.channels[s].rx_frequency_hz;
+    let step_x10 = unsafe { *STEPS_10HZ.get_unchecked((st.step_idx[s] as usize).min(15)) };
+    let delta: u32 = if step_x10 == 833 {
+        if up {
+            let d = if st.air_phase == 2 { 8_334 } else { 8_333 };
+            st.air_phase = if st.air_phase >= 2 { 0 } else { st.air_phase + 1 };
+            d
+        } else {
+            st.air_phase = if st.air_phase == 0 { 2 } else { st.air_phase - 1 };
+            if st.air_phase == 2 { 8_334 } else { 8_333 }
+        }
+    } else {
+        (step_x10 as u32) * 10
+    };
+    let min_f = if SVC_TUNER.available(api) { 150_000 } else { MIN_FREQ_HZ };
+    let next = if up { cur.saturating_add(delta).min(MAX_FREQ_HZ) } else { cur.saturating_sub(delta).max(min_f) };
+    apply_freq(api, st, next, if up { 1 } else { -1 });
+}
+
+#[inline(never)]
+fn step_vernier(api: &KrxApiTable, st: &mut VfoState, up: bool) {
+    let s = (st.active_slot & 3).min(2) as usize;
+    if st.cursor_pos >= 9 {
+        let d_dhz: i16 = if st.cursor_pos == 9 { 10 } else { 1 };
+        let next = if up { st.fine_dhz[s].saturating_add(d_dhz).min(999) }
+            else { st.fine_dhz[s].saturating_sub(d_dhz).max(-999) };
+        st.fine_dhz[s] = next;
+        let _ = api.call_op(Op::RfTune, sub::rf_tune::VERNIER as usize, s, next as u16 as usize);
+        st.dirty_vfo_ticks = 60;
+        return;
+    }
+    const DECADES: [u32; 8] = [
+        100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000, 100, 10,
+    ];
+    let delta = DECADES[(st.cursor_pos.saturating_sub(1) as usize).min(7)];
+    let cur = st.channels[s].rx_frequency_hz;
+    let next = if up { cur.saturating_add(delta).min(MAX_FREQ_HZ) } else { cur.saturating_sub(delta).max(MIN_FREQ_HZ) };
+    apply_freq(api, st, next, if up { 1 } else { -1 });
+}
+
+#[inline(never)]
+fn commit_digits(api: &KrxApiTable, st: &mut VfoState) {
+    if st.entry_len == 0 { return; }
+    let mut mhz_khz = 0u32;
+    let mut i = 0usize;
+    while i < 6 {
+        let d = if i < st.entry_len as usize { st.entry_digits[i] } else { 0 };
+        mhz_khz = mhz_khz * 10 + (d as u32);
+        i += 1;
+    }
+    st.entry_len = 0;
+    let hz = mhz_khz.saturating_mul(1_000);
+    let min_f = if SVC_TUNER.available(api) { 150_000 } else { MIN_FREQ_HZ };
+    if hz >= min_f && hz <= MAX_FREQ_HZ {
+        apply_freq(api, st, hz, 0);
+    } else {
+        api.show_toast(b"Out of Range", 1000);
+    }
+}
+
+#[inline(never)]
+fn fast_scan_step(api: &KrxApiTable, st: &mut VfoState) {
+    if st.radio.squelch_open != 0 { return; }
+    let s = (st.active_slot & 3).min(2) as usize;
+    if st.op_modes[s] != 0 {
+        queue_blk(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1);
+        return;
+    }
+    // Blazing-fast hardware burst scanner: sweep 8 frequencies per tick via Op::RfBulk (~240 ch/s!)
+    let step = step_hz_for(st.step_idx[s]);
+    let start = st.channels[s].rx_frequency_hz.saturating_add(step);
+    let mut rssi = [-127i16; 8];
+    let req = KrxSweepReq {
+        out_rssi: rssi.as_mut_ptr(),
+        start_hz: start,
+        step_hz: step,
+        count: 8,
+        _pad: 0,
+    };
+    let got = api.call_op(Op::RfBulk, sub::rf_bulk::SWEEP as usize, &req as *const KrxSweepReq as usize, 0).min(8);
+    let thresh = -124i16 + ((st.channels[s].squelch_level.min(9) as i16) * 6);
+    let mut i = 0usize;
+    while i < got && rssi[i] < thresh { i += 1; }
+    let adv = if i < got { i } else { 7 };
+    let mut next_f = start.saturating_add((adv as u32) * step);
+    if next_f > MAX_FREQ_HZ { next_f = MIN_FREQ_HZ; }
+    st.channels[s].rx_frequency_hz = next_f;
+    st.channels[s].tx_frequency_hz = next_f;
+    if i < got {
+        let _ = api.call_op(Op::RfTune, next_f as usize, 0, step as usize);
+    }
+}
+
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+    if arg.is_null() { return 0; }
+    let st = unsafe { &mut *(arg as *mut VfoState) };
+    match cmd as u8 {
+        CMD_TUN_STEP => step_freq(api, st, st.op_arg != 0),
+        CMD_TUN_DIGIT => {
+            if st.entry_len < 6 {
+                st.entry_digits[st.entry_len as usize] = st.op_arg;
+                st.entry_len += 1;
+            }
+            if st.entry_len >= 6 { commit_digits(api, st); }
+        }
+        CMD_TUN_COMMIT_DIG => commit_digits(api, st),
+        CMD_TUN_BAND => {
+            st.entry_len = 0;
+            let cur = active_ch(st).rx_frequency_hz;
+            let mut next = BAND_DEFAULTS[0];
+            let mut i = 0usize;
+            while i < BAND_DEFAULTS.len() {
+                if BAND_DEFAULTS[i] > cur { next = BAND_DEFAULTS[i]; break; }
+                i += 1;
+            }
+            st.vfo_slide_q4 = 10 << 4;
+            apply_freq(api, st, next, 0);
+        }
+        CMD_TUN_VERNIER => step_vernier(api, st, st.op_arg != 0),
+        CMD_TUN_SWAP_LAST => {
+            if st.last_freq_hz >= MIN_FREQ_HZ {
+                let prev = st.last_freq_hz;
+                apply_freq(api, st, prev, 0);
+            }
+        }
+        CMD_TUN_SCAN => fast_scan_step(api, st),
+        _ => {}
+    }
+    1
+}
+
+krx_entry!(entry);

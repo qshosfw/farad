@@ -154,12 +154,12 @@ def resolve_pixel_bitmap(
         return by_id[icon_asset]
     low = name.lower()
     for key, aliases in (
-        ("spectrum", ("spectrum", "waterfall")),
+        ("spectrum", ("spectrum", "waterfall", "liveseek")),
         ("fm_radio", ("fm_radio", "fm radio", "broadcast")),
         ("scanner", ("scanner",)),
-        ("contacts", ("contacts", "callsign")),
+        ("contacts", ("contacts", "callsign", "pttid", "ptt-id")),
         ("packet_aprs", ("aprs", "packet", "kiss", "ax25")),
-        ("morse_cw", ("morse", "cw")),
+        ("morse_cw", ("morse", "cw", "cw_suite")),
         ("gps_nav", ("gps", "gnss")),
         ("terminal", ("terminal", "console")),
         ("audio_rec", ("audio_rec", "recorder")),
