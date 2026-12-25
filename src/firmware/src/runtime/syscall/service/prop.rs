@@ -12,6 +12,7 @@ fn required_live_cap(id: u8) -> Option<::abi::Cap> {
         prop::KEY_F_ACTIVE | prop::KEY_LOCKED => Some(Cap::Keypad),
         prop::AUD_PATH..=prop::AUD_CAPTURING => Some(Cap::AudioOutput),
         prop::MODAL_STATE..=prop::TRAY_ICON => Some(Cap::DisplayDirect),
+        prop::EXT_PORT_MODE => Some(Cap::SerialComm),
         prop::RF_FREQ..=0xFE => Some(Cap::RadioRx),
         _ => None,
     }
@@ -74,8 +75,45 @@ pub fn live_prop_get(id: u8) -> usize {
         prop::PROC_COUNT => active_slot_scan(u8::MAX).0 as usize,
         prop::FLASH_JEDEC => crate::services::storage_mut().dev.read_jedec_id() as usize,
         prop::HOME_NAV => unsafe { core::ptr::addr_of!(HOME_NAV_STATE).read() as usize },
+        prop::EXT_PORT_STATE => sample_ext_port_state(),
         _ => 0,
     }
+}
+
+#[inline(never)]
+fn sample_ext_port_state() -> usize {
+    use ::abi::ext_port;
+    let router = crate::hardware::serial_router_mut();
+    let uart_mode = router.ports[kernel::service::PortId::Uart0 as usize].mode as u32;
+    let usb_mode = router.ports[kernel::service::PortId::UsbCdc as usize].mode as u32;
+    #[cfg(feature = "usb")]
+    let usb_conn = crate::kern_hw().usb.is_connected();
+    #[cfg(not(feature = "usb"))]
+    let usb_conn = false;
+
+    let paddle = if !usb_conn { bsp::Board::sample_usb_paddle_pins() } else { 0 };
+    let usb_state = if usb_conn {
+        ext_port::USB_HOST_CDC
+    } else if crate::services::power().is_charging {
+        ext_port::USB_CHARGER
+    } else if paddle != 0 {
+        ext_port::USB_PADDLE
+    } else {
+        ext_port::USB_NONE
+    };
+    let k1_state = match router.ports[kernel::service::PortId::Uart0 as usize].mode {
+        kernel::service::PortMode::RawLease => ext_port::K1_RAW_LEASE,
+        kernel::service::PortMode::Bridge => ext_port::K1_BRIDGE,
+        kernel::service::PortMode::RigWire => ext_port::K1_RIGWIRE,
+        kernel::service::PortMode::GnssFeed => ext_port::K1_RAW_LEASE,
+    };
+    let mut bits = (usb_state & ext_port::USB_MASK)
+        | ((k1_state & 0x0F) << ext_port::K1_SHIFT)
+        | ((uart_mode & 3) << ext_port::UART_MODE_SHIFT)
+        | ((usb_mode & 3) << ext_port::USB_MODE_SHIFT);
+    if (paddle & 1) != 0 { bits |= ext_port::PADDLE_DIT; }
+    if (paddle & 2) != 0 { bits |= ext_port::PADDLE_DAH; }
+    bits as usize
 }
 
 /// Write any live control (`0xC0..=0xFE`); returns `0` on success (or status value where specified).
@@ -130,6 +168,45 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
             0
         }
         prop::TRAY_ICON => super::super::ui::set_tray_icon(val as u8) as usize,
+        prop::EXT_PORT_MODE => {
+            use kernel::service::PortMode;
+            let port = (val >> 4) & 3;
+            let mode = val & 3;
+            let pid = active_caller_pid();
+            let router = crate::hardware::serial_router_mut();
+            let Some(slot) = router.ports.get_mut(port) else {
+                return ::abi::Status::InvalidArg.to_raw();
+            };
+            match mode {
+                0 => {
+                    if slot.owner_pid == pid || pid == 0 {
+                        *slot = kernel::service::PortLeaseState::rigwire();
+                        0
+                    } else {
+                        ::abi::Status::Busy.to_raw()
+                    }
+                }
+                1 => router.acquire_raw(port, pid).to_raw(),
+                2 => {
+                    if slot.mode == PortMode::RawLease && slot.owner_pid != pid {
+                        return ::abi::Status::Busy.to_raw();
+                    }
+                    slot.mode = PortMode::GnssFeed;
+                    slot.owner_pid = pid;
+                    0
+                }
+                3 => {
+                    if slot.mode == PortMode::RawLease && slot.owner_pid != pid {
+                        return ::abi::Status::Busy.to_raw();
+                    }
+                    slot.mode = PortMode::Bridge;
+                    slot.owner_pid = pid;
+                    slot.peer_port = (port ^ 1) as u8;
+                    0
+                }
+                _ => ::abi::Status::InvalidArg.to_raw(),
+            }
+        }
         prop::RF_FREQ..=0xFE => super::super::radio::radio_prop_set(id, val),
         _ => ::abi::Status::Unsupported.to_raw(),
     }
@@ -177,5 +254,38 @@ pub unsafe fn op_sys_prop(a0: usize, a1: usize, _a2: usize) -> usize {
             usize::from(!cfg.prop_set(id, val))
         }
         _ => ::abi::Status::InvalidArg.to_raw(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ::abi::{Cap, ext_port, prop};
+
+    #[test]
+    fn ext_port_mode_requires_serial_cap_and_arbitrates_raw_and_bridge_leases() {
+        assert_eq!(required_live_cap(prop::EXT_PORT_MODE), Some(Cap::SerialComm));
+        assert_eq!(required_live_cap(prop::EXT_PORT_STATE), None);
+
+        // Acquire K1 UART0 for exclusive raw radio-to-radio protocol
+        let raw_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_RAW_LEASE;
+        assert_eq!(live_prop_set(prop::EXT_PORT_MODE, raw_k1), 0);
+        let st = crate::hardware::serial_router_mut().ports[ext_port::PORT_K1];
+        assert_eq!(st.mode, kernel::service::PortMode::RawLease);
+
+        // Switch K1 UART0 into USB<->K1 Bridge mode
+        let bridge_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_BRIDGE;
+        assert_eq!(live_prop_set(prop::EXT_PORT_MODE, bridge_k1), 0);
+        let st = crate::hardware::serial_router_mut().ports[ext_port::PORT_K1];
+        assert_eq!(st.mode, kernel::service::PortMode::Bridge);
+        assert_eq!(st.peer_port, ext_port::PORT_USB as u8);
+
+        // Release back to RigWire
+        let rel_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_RIGWIRE;
+        assert_eq!(live_prop_set(prop::EXT_PORT_MODE, rel_k1), 0);
+        assert_eq!(
+            crate::hardware::serial_router_mut().ports[ext_port::PORT_K1].mode,
+            kernel::service::PortMode::RigWire
+        );
     }
 }

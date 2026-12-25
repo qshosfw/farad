@@ -52,8 +52,8 @@ pub use abi::{
     VFO_SLOT_ATTR_LINE, VFO_SLOT_CENTER_BAR, VFO_SLOT_HEADER_BADGE, VFO_SLOT_OP_KEY,
     VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF, VFO_SLOT_POPOVER, VfoHandoff,
     VfoMenuRow,
-    VfoPipeCtx, VfoSlotCtx, domain, hash_app_action, hook, hook_id, icon, idx, ipc_flags,
-    ipc_msg_type, ipc_target, pack_xy, prop, scope, sub, types,
+    VfoPipeCtx, VfoSlotCtx, domain, ext_port, hash_app_action, hook, hook_id, icon, idx,
+    ipc_flags, ipc_msg_type, ipc_target, pack_xy, prop, scope, sub, types,
 };
 pub use hooks::{
     KrxHookEntry, scan_hook_first, scan_hooks, scan_hooks_buf, scan_hooks_step, scan_hooks_window,

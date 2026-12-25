@@ -2136,6 +2136,36 @@ pub const VFO_SLOT_HEADER_BADGE: u8 = 3;
 pub const VFO_SLOT_POPOVER: u8 = 4;
 pub const VFO_SLOT_ATTR_LINE: u8 = 5;
 
+/// External port & accessory detection bitfield constants (`prop::EXT_PORT_STATE` / `EXT_PORT_MODE`).
+pub mod ext_port {
+    pub const USB_MASK: u32 = 0x0F;
+    pub const USB_NONE: u32 = 0;
+    pub const USB_HOST_CDC: u32 = 1;
+    pub const USB_CHARGER: u32 = 2;
+    pub const USB_PADDLE: u32 = 3;
+    pub const USB_CUSTOM_CLASS: u32 = 4;
+
+    pub const K1_SHIFT: u32 = 4;
+    pub const K1_MASK: u32 = 0x0F << K1_SHIFT;
+    pub const K1_NONE: u32 = 0;
+    pub const K1_RIGWIRE: u32 = 1;
+    pub const K1_RAW_LEASE: u32 = 2;
+    pub const K1_BRIDGE: u32 = 3;
+    pub const K1_EXT_PTT: u32 = 4;
+
+    pub const PADDLE_DIT: u32 = 1 << 8;
+    pub const PADDLE_DAH: u32 = 1 << 9;
+    pub const UART_MODE_SHIFT: u32 = 10;
+    pub const USB_MODE_SHIFT: u32 = 12;
+
+    pub const PORT_K1: usize = 0;
+    pub const PORT_USB: usize = 1;
+    pub const MODE_RIGWIRE: usize = 0;
+    pub const MODE_RAW_LEASE: usize = 1;
+    pub const MODE_GNSS_FEED: usize = 2;
+    pub const MODE_BRIDGE: usize = 3;
+}
+
 pub const VFO_SLOT_OP_QUERY: u32 = 1;
 pub const VFO_SLOT_OP_RENDER: u32 = 2;
 pub const VFO_SLOT_OP_KEY: u32 = 3;

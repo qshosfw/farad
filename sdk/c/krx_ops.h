@@ -476,6 +476,8 @@
 #define KRX_PROP_PROC_COUNT        219u
 #define KRX_PROP_FLASH_JEDEC       220u
 #define KRX_PROP_HOME_NAV          221u
+#define KRX_PROP_EXT_PORT_STATE    222u
+#define KRX_PROP_EXT_PORT_MODE     223u
 #define KRX_PROP_RF_FREQ           224u
 #define KRX_PROP_RF_RSSI           225u
 #define KRX_PROP_RF_CARRIER        226u

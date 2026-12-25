@@ -175,6 +175,8 @@ props! {
         PROC_COUNT           = 0xDB,
         FLASH_JEDEC          = 0xDC,
         HOME_NAV             = 0xDD,
+        EXT_PORT_STATE       = 0xDE,
+        EXT_PORT_MODE        = 0xDF,
         // Live Radio & Broadcast FM Scalars (0xE0..=0xF9; 0xFF reserved for UI local sentinels)
         RF_FREQ              = 0xE0,
         RF_RSSI              = 0xE1,

@@ -327,6 +327,15 @@ impl Board {
         hal::uart::set_baud(baud);
     }
 
+    /// Sample passive USB-C `D+`/`D-` (`PA11`/`PA12`) active-low CW paddle contacts without
+    /// disturbing an active 12 Mbps USB session. Returns bit 0 = DIT (`PA11`), bit 1 = DAH (`PA12`).
+    #[inline]
+    pub fn sample_usb_paddle_pins() -> u8 {
+        let dit = u8::from(!hal::gpio::Pin::new(py32_pac::gpio::GPIOA_BASE, 11).is_high());
+        let dah = u8::from(!hal::gpio::Pin::new(py32_pac::gpio::GPIOA_BASE, 12).is_high());
+        dit | (dah << 1)
+    }
+
     pub fn init() -> Self {
         // Disable unused timers & DAC to prevent dynamic clock power leakage
         unsafe {
