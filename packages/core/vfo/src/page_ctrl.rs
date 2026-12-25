@@ -30,7 +30,9 @@ fn open_sq(st: &mut VfoState) {
     st.nav_prev = UI_VFO;
     st.ui_mode = UI_POPOVER;
     st.pop_kind = POP_SLIDER;
-    st.pop_val = active_ch(st).squelch_level as i32;
+    let v = active_ch(st).squelch_level as i32;
+    st.pop_val = v;
+    st.sel_y_q4 = if st.anim_speed == 0 { ((v as i16) * 13 + ((v as i16) >> 3)) << 4 } else { 0 };
 }
 
 #[inline(never)]
@@ -213,6 +215,8 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 let _ = api.prop_set(prop::RF_TX, 1);
             } else {
                 let _ = api.prop_set32(prop::RF_MONITOR, 2);
+                st.dirty_mask = DIRTY_ALL;
+                q(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
             }
         }
         key::PTT => return chain_page(PAGE_BOOT, 2, 0),

@@ -84,6 +84,14 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
         st.menu_x_q4 = sp_step(st.menu_x_q4, st.menu_target_x_q4, s1);
         dirty = true;
     }
+    if st.ui_mode == UI_POPOVER && st.pop_kind == POP_SLIDER {
+        let v = st.pop_val.clamp(0, 9) as i16;
+        let tgt = (v * 13 + (v >> 3)) << 4;
+        if st.sel_y_q4 != tgt {
+            st.sel_y_q4 = sp_step(st.sel_y_q4, tgt, s1);
+            dirty = true;
+        }
+    }
     if st.ui_mode != UI_VFO {
         return dirty;
     }
@@ -176,7 +184,8 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         || next.active_vfo != st.radio.active_vfo
         || next.listening_vfo != st.radio.listening_vfo
         || next.lock_active != st.radio.lock_active
-        || next.subaudible_matched != st.radio.subaudible_matched;
+        || next.subaudible_matched != st.radio.subaudible_matched
+        || next._reserved != st.radio._reserved;
     let rx_live = next.squelch_open != 0 || api.prop_get(prop::RF_MONITOR) != 0;
     let chg_rssi = st.ui_mode == UI_VFO && rx_live && next.rssi_dbm.abs_diff(st.radio.rssi_dbm) >= 3;
     st.radio = next;

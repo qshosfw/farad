@@ -7,14 +7,13 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    div_rem_10, div_rem_10_u16, key, krx_entry, nth_packed_slice, prop,
+    div_rem_10, div_rem_10_u16, icon, key, krx_entry, nth_packed_slice, prop,
 };
 use shared::*;
 
 const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0DIGIT FONT\0SAVE CH\0";
 const SHIFT_LBLS: &[u8] =
-    b"< SIMPLEX >\0< -600 kHz >\0< +600 kHz >\0< -5.0 MHz >\0< +5.0 MHz >\0< -7.6 MHz >\0< +7.6 MHz >\0< REVERSE >\0< TALKAROUND >\0";
-const KEY_L: &[u8] = b"*\0UP/DN\0UP/DN\0*\0UP/DN\0";
+    b"SIMPLEX\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0REVERSE\0TALKAROUND\0";
 const KEY_TXT: &[u8] = b"Type\0Adjust\0Shift\0Halo\0Slot\0";
 
 #[inline(never)]
@@ -40,10 +39,17 @@ fn pill(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8) {
 
 #[inline(never)]
 fn key_badge(api: &KrxApiTable, x: i16, y: i16, k: &[u8], lbl: &[u8]) {
-    let kw = (k.len() as u8) * 4 + 3;
-    rect(api, x, y, kw, 7, COLOR_FILL);
-    txt(api, x + 2, y + 5, k, COLOR_CLEAR, ALIGN_LEFT);
-    txt(api, x + kw as i16 + 2, y + 5, lbl, COLOR_FILL, ALIGN_LEFT);
+    let kw = if k.is_empty() { 9u8 } else { (k.len() as u8) * 4 + 4 };
+    pill(api, x, y, kw, 7);
+    if k.is_empty() {
+        for &b in &[0x41u8, 0x32, 0x34, 0x45] {
+            let dx = (b >> 4) as i16;
+            rect(api, x + dx, y + (b & 7) as i16, if dx == 4 { 1 } else { 3 }, 1, COLOR_CLEAR);
+        }
+    } else {
+        txt(api, x + 2, y + 5, k, COLOR_CLEAR, ALIGN_LEFT);
+    }
+    txt(api, x + kw as i16 + 3, y + 5, lbl, COLOR_FILL, ALIGN_LEFT);
 }
 
 #[inline(never)]
@@ -61,23 +67,33 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
         let v = st.pop_val.clamp(0, 9) as u8;
         let nb = [b'S', b'Q', b' ', b'0' + v];
         txt(api, 124, 42, &nb, COLOR_FILL, ALIGN_RIGHT);
-        api.draw_rect(6, 47, 116, 6, COLOR_FILL);
-        if v > 0 { rect(api, 8, 49, v * 12, 2, COLOR_FILL); }
-    } else if pk == POP_FONT {
-        let halo: &[u8] = if (st.cfg.flags & CFG_FLAG_HALO) != 0 { b"Halo:ON" } else { b"Halo:OFF" };
-        txt(api, 124, 42, halo, COLOR_FILL, ALIGN_RIGHT);
-        txt(api, 64, 52, nth(FONT_NAMES, st.cfg.digit_font_id), COLOR_FILL, ALIGN_CENTER);
-    } else if pk == POP_SAVE_CH {
-        let (q, r) = div_rem_10_u16(st.save_slot + 1);
-        let (d2, d1) = div_rem_10(q as u8);
-        let sb = [b'<', b' ', b'C', b'H', b' ', b'0' + d2, b'0' + d1, b'0' + r, b' ', b'>'];
-        txt(api, 64, 52, &sb, COLOR_FILL, ALIGN_CENTER);
+        // Farad-native sleek rounded progress bar: zero interior padding gap, spring-animated fill!
+        api.draw_rect(4, 46, 120, 7, COLOR_FILL);
+        api.clear_corners(4, 46, 120, 7);
+        let fill_w = ((st.sel_y_q4 >> 4) as i16).clamp(0, 118) as u8;
+        if fill_w > 0 {
+            rect(api, 5, 47, fill_w, 5, COLOR_FILL);
+        }
     } else {
-        let si = st.pop_val.clamp(0, 8) as u8;
-        txt(api, 64, 52, nth(SHIFT_LBLS, si), COLOR_FILL, ALIGN_CENTER);
+        api.draw_icon(8, 46, icon::ARROW_LEFT, COLOR_FILL);
+        api.draw_icon(112, 46, icon::ARROW_RIGHT, COLOR_FILL);
+        if pk == POP_FONT {
+            let halo: &[u8] = if (st.cfg.flags & CFG_FLAG_HALO) != 0 { b"Halo:ON" } else { b"Halo:OFF" };
+            txt(api, 124, 42, halo, COLOR_FILL, ALIGN_RIGHT);
+            txt(api, 64, 52, nth(FONT_NAMES, st.cfg.digit_font_id), COLOR_FILL, ALIGN_CENTER);
+        } else if pk == POP_SAVE_CH {
+            let (q, r) = div_rem_10_u16(st.save_slot + 1);
+            let (d2, d1) = div_rem_10(q as u8);
+            let sb = [b'C', b'H', b' ', b'0' + d2, b'0' + d1, b'0' + r];
+            txt(api, 64, 52, &sb, COLOR_FILL, ALIGN_CENTER);
+        } else {
+            let si = st.pop_val.clamp(0, 8) as u8;
+            txt(api, 64, 52, nth(SHIFT_LBLS, si), COLOR_FILL, ALIGN_CENTER);
+        }
     }
-    key_badge(api, 3, 56, nth(KEY_L, pk), nth(KEY_TXT, pk));
-    key_badge(api, 94, 56, b"OK", if pk == POP_SAVE_CH { b"Save" } else { b"Done" });
+    let lk: &[u8] = if pk == POP_FONT || pk == POP_TONE { b"*" } else { b"" };
+    key_badge(api, 3, 56, lk, nth(KEY_TXT, pk));
+    key_badge(api, 92, 56, b"OK", if pk == POP_SAVE_CH { b"Save" } else { b"Done" });
 }
 
 #[inline(never)]
@@ -102,30 +118,31 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 st.pop_val = st.pop_val.clamp(0, 9);
                 st.channels[s].squelch_level = st.pop_val as u8;
                 let _ = api.prop_set(prop::RF_SQUELCH, st.pop_val as u8);
-            } else if st.pop_kind == POP_FONT {
-                if st.pop_val < 0 { st.pop_val = (FONT_COUNT - 1) as i32; }
-                else if st.pop_val >= FONT_COUNT as i32 { st.pop_val = 0; }
-                st.cfg.digit_font_id = st.pop_val as u8;
-                queue_blk(st, PAGE_FONTS, 0, 0);
-                queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
             } else if st.pop_kind == POP_SAVE_CH {
-                st.save_slot = if d > 0 { (st.save_slot + 1).min(254) } else { st.save_slot.saturating_sub(1) };
+                st.save_slot = (st.save_slot as i32 + d).clamp(0, 254) as u16;
             } else {
-                if st.pop_val < 0 { st.pop_val = 8; } else if st.pop_val > 8 { st.pop_val = 0; }
-                let f = st.channels[s].rx_frequency_hz;
-                st.channels[s].flags &= !(CH_FLAG_REVERSE | CH_FLAG_TALKAROUND);
-                st.channels[s].tx_frequency_hz = match st.pop_val {
-                    1 => f.saturating_sub(600_000),
-                    2 => f.saturating_add(600_000),
-                    3 => f.saturating_sub(5_000_000),
-                    4 => f.saturating_add(5_000_000),
-                    5 => f.saturating_sub(7_600_000),
-                    6 => f.saturating_add(7_600_000),
-                    7 => { st.channels[s].flags |= CH_FLAG_REVERSE; st.channels[s].tx_frequency_hz }
-                    8 => { st.channels[s].flags |= CH_FLAG_TALKAROUND; f }
-                    _ => f,
-                };
-                push_channel_to_radio(api, st, st.active_slot);
+                let lim = if st.pop_kind == POP_FONT { FONT_COUNT as i32 - 1 } else { 8 };
+                if st.pop_val < 0 { st.pop_val = lim; } else if st.pop_val > lim { st.pop_val = 0; }
+                if st.pop_kind == POP_FONT {
+                    st.cfg.digit_font_id = st.pop_val as u8;
+                    queue_blk(st, PAGE_FONTS, 0, 0);
+                    queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+                } else {
+                    let f = st.channels[s].rx_frequency_hz;
+                    st.channels[s].flags &= !(CH_FLAG_REVERSE | CH_FLAG_TALKAROUND);
+                    const OFF_KHZ: [i16; 7] = [0, -600, 600, -5000, 5000, -7600, 7600];
+                    let pv = st.pop_val as usize;
+                    st.channels[s].tx_frequency_hz = if pv < 7 {
+                        f.saturating_add_signed(OFF_KHZ[pv] as i32 * 1000)
+                    } else if pv == 7 {
+                        st.channels[s].flags |= CH_FLAG_REVERSE;
+                        st.channels[s].tx_frequency_hz
+                    } else {
+                        st.channels[s].flags |= CH_FLAG_TALKAROUND;
+                        f
+                    };
+                    push_channel_to_radio(api, st, st.active_slot);
+                }
             }
         }
         key::STAR if st.pop_kind == POP_FONT => {

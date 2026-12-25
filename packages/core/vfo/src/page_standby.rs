@@ -142,7 +142,7 @@ fn apply_half_fx(api: &KrxApiTable, st: &VfoState, top: bool) {
         if st.cfg.tx_style == TX_STYLE_INVERT { 2 }
         else if st.cfg.tx_style == TX_STYLE_BORDER { 1 }
         else { 0 }
-    } else if st.radio.squelch_open != 0 {
+    } else if st.radio.squelch_open != 0 || (st.radio._reserved & 1) != 0 {
         match st.cfg.rx_style {
             RX_STYLE_BORDER => 1,
             RX_STYLE_INVERT => 2,
