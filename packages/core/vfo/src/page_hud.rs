@@ -12,7 +12,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const TAGS: &[u8] = b"CT\0DN\0DI\0R\0T\0+\0-\0SCR\0CMP\0TX!\0BL\0F+\0TX\0RX\0ENT\0LOW\0MID\0HI\0";
+const TAGS: &[u8] = b"CT\0DN\0DI\0R\0T\0+\0-\0SCR\0CMP\0TX!\0BL\0F+\0ENT\0LOW\0MID\0HI\0";
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
@@ -96,14 +96,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = unsafe { &*(arg as *const VfoState) };
     let slot = (cmd as u8) & 1;
     let y0 = if slot == 0 { 8i16 } else { 40i16 };
-    let ay = if slot == 0 { 29i16 } else { 62i16 };
+    let ay = y0 + 21;
     rect(api, 0, y0, 128, 24, COLOR_CLEAR);
     let fb = api.framebuffer_ptr();
     let is_sel = st.active_slot == slot;
     let ch = &st.channels[slot as usize];
     let is_tx = st.radio.ptt_active != 0 && st.radio.active_vfo == slot;
-    let is_rx = st.radio.squelch_open != 0
-        && (if st.cfg.watch_mode == 0 { is_sel } else { st.radio.listening_vfo == slot });
     let hz = if is_tx && ch.tx_frequency_hz >= MIN_FREQ_HZ {
         ch.tx_frequency_hz
     } else {
@@ -121,11 +119,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
 
     let ent = is_sel && st.entry_len > 0 && st.op_modes[slot as usize] == 0;
-    if (is_sel && st.f_mod != 0) || is_tx {
-        pill_fill(api, 2, y0 + 16, 11, 7);
-        api.draw_text(7, y0 + 21, nth(TAGS, if is_tx { 12 } else { 11 }), FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
-    } else if ent || is_rx {
-        txt(api, 2, ay, nth(TAGS, if ent { 14 } else { 13 }), ALIGN_LEFT);
+    if is_sel && st.f_mod != 0 {
+        pill_fill(api, 2, y0 + 15, 11, 7);
+        api.draw_text(7, y0 + 20, nth(TAGS, 11), FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
+    } else if ent {
+        txt(api, 2, ay, nth(TAGS, 12), ALIGN_LEFT);
     } else if st.op_modes[slot as usize] != 0 {
         let mut mb = [b'M', 0, 0, 0];
         split3(st.mem_idx[slot as usize] + 1, &mut mb[1..4]);
@@ -159,7 +157,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
 
     let mut tx = 26i16;
     let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
-    tag_i(api, &mut tx, ay, 15 + pi);
+    tag_i(api, &mut tx, ay, 13 + pi);
     tag(api, &mut tx, ay, nth(BW_NAMES, u8::from((ch.flags & CH_FLAG_WIDE) == 0)));
     let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
     if sub != 0 {

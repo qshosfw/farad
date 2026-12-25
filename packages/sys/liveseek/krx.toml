@@ -1,7 +1,7 @@
 name = "LiveSeek"
 output = "liveseek.mod"
 author = "FARAD-OS"
-type = "daemon"
+type = "module"
 runtime = "resident"
 icon = "SIGNAL"
 caps = [
@@ -14,7 +14,7 @@ caps = [
     "TASK_CONTROL",
 ]
 root = "main.rs"
-root_max = 2688
+root_max = 2048
 
 [[action]]
 scope = ["HOOK"]

@@ -1,7 +1,7 @@
 name = "CW Suite"
 output = "cw_suite.mod"
 author = "FARAD-OS"
-type = "daemon"
+type = "module"
 runtime = "resident"
 icon = "APP_RADIO"
 caps = [
@@ -16,7 +16,7 @@ caps = [
     "TASK_CONTROL",
 ]
 root = "main.rs"
-root_max = 2688
+root_max = 2048
 
 [[action]]
 scope = ["HOOK"]

@@ -1,7 +1,7 @@
 name = "PTT-ID"
 output = "pttid.mod"
 author = "FARAD-OS"
-type = "daemon"
+type = "module"
 runtime = "resident"
 icon = "BELL"
 caps = [
@@ -16,7 +16,7 @@ caps = [
     "TASK_CONTROL",
 ]
 root = "main.rs"
-root_max = 2560
+root_max = 2048
 
 [[action]]
 scope = ["HOOK"]
