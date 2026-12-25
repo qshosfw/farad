@@ -7,8 +7,27 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, krx_entry, nth_packed_slice, prop};
+use kern_sdk::{KrxApiTable, icon, krx_entry, nth_packed_slice, prop};
 use shared::*;
+
+const CAT_ICONS: [u8; 16] = [
+    icon::DISPLAY,
+    icon::AUDIO,
+    icon::BUTTONS,
+    icon::BATTERY,
+    icon::DATABASE,
+    icon::DEVICE,
+    icon::APPS,
+    icon::GLOBE,
+    icon::SYSTEM,
+    icon::GEAR,
+    icon::SECURITY,
+    icon::APP_ABOUT,
+    icon::USB,
+    icon::CLOCK,
+    icon::BLUETOOTH,
+    icon::APP_RADIO,
+];
 
 const UNIT_RAW: u8 = 0;
 const UNIT_DB: u8 = 1;
@@ -109,6 +128,54 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut SharedState) };
+    if cmd as u8 == 3 {
+        finish_list_frame(api, st.cur_y, st.arg0);
+        return 0;
+    }
+    if cmd as u8 == 2 {
+        let count = st.visible_cats();
+        let mut i = 0u8;
+        while i < count {
+            let cid = st.home_cat_id(i);
+            let y = ROW_START_Y + (i as i16) * ROW_STEP_Y - st.cur_y;
+            let mut flags = u8::from(i == st.sel);
+            let val: &[u8] = if cid == CAT_LANGUAGE {
+                cstr_slice(&st.str_fields[3])
+            } else if cid == CAT_BATTERY {
+                let p = api.prop_get(prop::BATT_PCT);
+                if p >= 100 {
+                    b"100%"
+                } else {
+                    let (q, r) = kern_sdk::div_rem_10(p);
+                    let dst = st.fmt_buf.as_mut_ptr();
+                    let mut n = 0usize;
+                    unsafe {
+                        if q > 0 {
+                            *dst = b'0' + q;
+                            n = 1;
+                        }
+                        *dst.add(n) = b'0' + r;
+                        *dst.add(n + 1) = b'%';
+                        core::slice::from_raw_parts(dst, n + 2)
+                    }
+                }
+            } else {
+                flags |= FLAG_CHEVRON;
+                b""
+            };
+            let ic = unsafe { *CAT_ICONS.get_unchecked((cid & 15) as usize) };
+            draw_row(
+                api,
+                y,
+                nth_packed_slice(CAT_NAMES, cid),
+                val,
+                (ic as u16) | ((flags as u16) << 8),
+                st.anim_tick,
+            );
+            i += 1;
+        }
+        return 0;
+    }
     if cmd as u8 == CMD_CAT_LOAD_SEL {
         let gidx = ((st.slice_start as usize) + (st.arg0 as usize)).min(SUB_ITEMS.len() - 1);
         let [p_or_a, km] = unsafe { *SUB_ITEMS.get_unchecked(gidx) };

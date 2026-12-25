@@ -912,8 +912,67 @@ fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
         "vfo.pkg must coexist with notifyd without evicting it"
     );
 
+    // 5. P1-tail borrow: while a blocking modal/sheet is active over a P1 v2 foreground app
+    //    (e.g. settings.pkg with code_size=2,496 B at arena_off=0 -> 4,160 B free P1 tail),
+    //    modald.dmn (4,048 B) borrows [2,496..6,544) without corrupting zone_a_used_bytes(),
+    //    and dismiss() cleanly releases and parks it back into PARKED_HOOKS.
+    BgManager::reset();
+    {
+        let fg = crate::runtime::native_runner::slot_mut();
+        fg.is_loaded = true;
+        fg.is_paged = true;
+        fg.arena_off = 0;
+        fg.code_size = 2496;
+    }
+    crate::orchestrator::compositor::active_modal_mut().show_confirm(
+        9,
+        "Restart Radio?",
+        "Save changes?",
+        "Hold",
+        "Cancel",
+    );
+    let (s_b, off_b) = BgManager::alloc_slot(
+        Pid(35),
+        KrxExecType::Daemon,
+        Priority::Idle,
+        CapabilitySet::NONE,
+        4048,
+        0,
+    )
+    .expect("modald must borrow P1 v2 ephemeral page-cache tail over settings.pkg");
+    assert_eq!(off_b, 2496);
+    assert!(BgManager::has_borrowed_p1());
+    assert_eq!(
+        BgManager::zone_a_used_bytes(),
+        0,
+        "borrowed P1-tail slot must not inflate zone_a_used_bytes()"
+    );
+    BgManager::set_slot_ino(s_b, 102);
+    assert!(reg.register(
+        crate::orchestrator::compositor::SVC_MODAL,
+        1,
+        Pid(35),
+        0x2001,
+        false,
+    ));
+
+    // Dismissing the modal releases the borrowed P1 tail and parks SVC_MODAL cleanly.
+    crate::orchestrator::compositor::active_modal_mut().dismiss();
+    assert!(!BgManager::has_borrowed_p1());
+    assert_eq!(
+        BgManager::take_parked_hook(crate::orchestrator::compositor::SVC_MODAL),
+        102
+    );
+
+    {
+        let fg = crate::runtime::native_runner::slot_mut();
+        fg.is_loaded = false;
+        fg.is_paged = false;
+        fg.code_size = 0;
+    }
     BgManager::reset();
     reg.unbind_provider(Pid(31));
     reg.unbind_provider(Pid(32));
     reg.unbind_provider(Pid(33));
+    reg.unbind_provider(Pid(35));
 }

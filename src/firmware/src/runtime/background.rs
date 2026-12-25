@@ -101,6 +101,9 @@ impl BgSlot {
 
 static mut BG_SLOTS: [BgSlot; MAX_BG_SLOTS] = [const { BgSlot::empty() }; MAX_BG_SLOTS];
 static mut ACTIVE_BG_IDX: u8 = 0xFF;
+/// Slot index currently borrowing the foreground P1 v2 ephemeral page-cache tail while a
+/// blocking modal/sheet is active (`0xFF` = none).
+static mut BORROWED_P1_SLOT: u8 = 0xFF;
 /// Fast 1-byte latch set whenever any Zone A slot receives a hardware/IPC wake bit
 /// (`AUD_DMA`, `RF_RX`, `USB_EP`, `SERIAL_PROTO`, `IPC`), enabling O(1) sub-1ms dispatch.
 static mut ANY_WAKE_PENDING: bool = false;
@@ -136,6 +139,7 @@ impl BgManager {
     pub fn reset() {
         unsafe {
             *core::ptr::addr_of_mut!(ACTIVE_BG_IDX) = 0xFF;
+            *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = 0xFF;
             *core::ptr::addr_of_mut!(ANY_WAKE_PENDING) = false;
         }
         for s in slots_mut().iter_mut() {
@@ -278,23 +282,47 @@ impl BgManager {
         n
     }
 
+    /// Fast check: true if a Zone A overlay daemon (e.g. `modald.dmn`) is currently borrowing
+    /// the foreground P1 v2 app's ephemeral page-cache tail during a blocking modal.
+    #[inline(always)]
+    pub fn has_borrowed_p1() -> bool {
+        unsafe { *core::ptr::addr_of!(BORROWED_P1_SLOT) != 0xFF }
+    }
+
+    /// Release any daemon borrowing the foreground P1 v2 page-cache tail, cleanly parking its
+    /// hooks back into `PARKED_HOOKS` so the foreground app regains its full page cache.
+    #[inline(never)]
+    pub fn release_borrowed_p1() {
+        let idx = unsafe {
+            let cur = *core::ptr::addr_of!(BORROWED_P1_SLOT);
+            *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = 0xFF;
+            cur
+        };
+        if (idx as usize) < MAX_BG_SLOTS {
+            Self::evict_slot(idx as usize, 1);
+        }
+    }
+
     /// Byte watermark of Zone A currently reserved by active background tasks (`0` when idle,
-    /// always 8-byte aligned and `<= ZONE_A_MAX_BYTES`).
+    /// always 8-byte aligned and `<= ZONE_A_MAX_BYTES`). Excludes any P1-tail borrowed slot.
     pub fn zone_a_used_bytes() -> usize {
+        let borrowed = unsafe { *core::ptr::addr_of!(BORROWED_P1_SLOT) } as usize;
         let mut max_end = 0usize;
-        for s in slots_ref() {
-            if s.active {
+        for (i, s) in slots_ref().iter().enumerate() {
+            if s.active && i != borrowed {
                 max_end = max_end.max(s.end_off());
             }
         }
         (max_end + 7) & !7
     }
 
-    /// Total live bytes actually occupied by active Zone A slots (excluding fragmented holes).
+    /// Total live bytes actually occupied by active Zone A slots (excluding fragmented holes
+    /// and any P1-tail borrowed slot).
     pub fn live_bytes() -> usize {
+        let borrowed = unsafe { *core::ptr::addr_of!(BORROWED_P1_SLOT) } as usize;
         let mut sum = 0usize;
-        for s in slots_ref() {
-            if s.active {
+        for (i, s) in slots_ref().iter().enumerate() {
+            if s.active && i != borrowed {
                 sum += s.arena_len as usize;
             }
         }
@@ -630,6 +658,39 @@ impl BgManager {
                 Self::evict_slot(v, 1);
                 continue;
             }
+            // Step 4: while a blocking modal/sheet is active over a P1 v2 paged foreground app,
+            // allow borrowing the foreground app's ephemeral read-only P1 page-cache tail
+            // `[fg_root_end .. TRANSIENT_ARENA_BYTES)` so `modald.dmn` runs natively over apps!
+            #[cfg(feature = "krx_paged")]
+            if let Some(idx) = free_idx
+                && !Self::has_borrowed_p1()
+                && crate::orchestrator::compositor::active_modal_mut().is_blocking_active()
+            {
+                let fg = super::native_runner::slot_ref();
+                if fg.is_loaded && fg.is_paged {
+                    let tail_off = ((fg.arena_off as usize) + (fg.code_size as usize) + 7) & !7;
+                    if tail_off + aligned_len <= crate::data::arena::TRANSIENT_ARENA_BYTES {
+                        super::native_runner::invalidate_paged_cache();
+                        let slot = &mut slots_mut()[idx];
+                        slot.pid = pid;
+                        slot.exec_type = exec_type as u8;
+                        slot.priority = priority;
+                        slot.active = true;
+                        slot.arena_off = tail_off as u16;
+                        slot.arena_len = aligned_len as u16;
+                        slot.period_ms = period_ms;
+                        slot.pkg_ino = 0;
+                        slot.wake_mask = 0;
+                        slot.wake_pending = 0;
+                        slot.entry_point = 0;
+                        slot.got_base = 0;
+                        slot.caps = caps;
+                        slot.last_tick_ms = 0;
+                        unsafe { *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = idx as u8 };
+                        return Ok((idx, tail_off));
+                    }
+                }
+            }
             return Err(if free_idx.is_none() {
                 BgError::SlotsFull
             } else {
@@ -722,13 +783,22 @@ impl BgManager {
 
     /// Stop and release the Zone A slot owned by `pid`.
     pub fn stop_pid(pid: Pid) -> bool {
-        let Some(slot) = Self::slot_by_pid_mut(pid.0) else {
+        if pid.0 == 0 {
+            return false;
+        }
+        let Some(idx) = slots_ref().iter().position(|s| s.active && s.pid.0 == pid.0) else {
             return false;
         };
+        let slot = &mut slots_mut()[idx];
         slot.active = false;
         slot.pid = Pid(0);
         slot.pkg_ino = 0;
         slot.entry_point = 0;
+        unsafe {
+            if *core::ptr::addr_of!(BORROWED_P1_SLOT) as usize == idx {
+                *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = 0xFF;
+            }
+        }
         true
     }
 

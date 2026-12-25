@@ -9,29 +9,9 @@ mod shared;
 
 use kern_sdk::{
     KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
-    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, Op, icon, key, krx_entry, nth_packed_slice,
-    prop, sub,
+    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, Op, key, krx_entry, prop, sub,
 };
 use shared::*;
-
-const CAT_ICONS: [u8; 16] = [
-    icon::DISPLAY,
-    icon::AUDIO,
-    icon::BUTTONS,
-    icon::BATTERY,
-    icon::DATABASE,
-    icon::DEVICE,
-    icon::APPS,
-    icon::GLOBE,
-    icon::SYSTEM,    // Calibration (wrench)
-    icon::GEAR,      // System (dual interlocking cogs)
-    icon::SECURITY,
-    icon::APP_ABOUT, // Information (info, always last)
-    icon::USB,
-    icon::CLOCK,
-    icon::BLUETOOTH,
-    icon::APP_RADIO, // Radio (hook "settings.radio")
-];
 
 static mut STATE: core::mem::MaybeUninit<SharedState> = core::mem::MaybeUninit::uninit();
 
@@ -204,72 +184,34 @@ fn render(api: &KrxApiTable, st: &mut SharedState) {
         0
     };
     let v = st.view;
-    if v == VIEW_HOME {
-        let count = st.visible_cats();
-        let mut i = 0u8;
-        while i < count {
-            let cid = st.home_cat_id(i);
-            let y = ROW_START_Y + (i as i16) * ROW_STEP_Y - st.cur_y;
-            let is_sel = i == st.sel;
-            let mut flags = u8::from(is_sel);
-            let val: &[u8] = if cid == CAT_LANGUAGE {
-                cstr_slice(&st.str_fields[3])
-            } else if cid == CAT_BATTERY {
-                let p = api.prop_get(prop::BATT_PCT);
-                if p >= 100 {
-                    b"100%"
-                } else {
-                    let (q, r) = kern_sdk::div_rem_10(p);
-                    let dst = st.fmt_buf.as_mut_ptr();
-                    let mut n = 0usize;
-                    unsafe {
-                        if q > 0 {
-                            *dst = b'0' + q;
-                            n = 1;
-                        }
-                        *dst.add(n) = b'0' + r;
-                        *dst.add(n + 1) = b'%';
-                        core::slice::from_raw_parts(dst, n + 2)
-                    }
-                }
-            } else {
-                flags |= FLAG_CHEVRON;
-                b""
-            };
-            let ic = unsafe { *CAT_ICONS.get_unchecked((cid & 15) as usize) };
-            draw_row(api, y, nth_packed_slice(CAT_NAMES, cid), val, (ic as u16) | ((flags as u16) << 8), st.anim_tick);
-            i += 1;
+    // Table-driven view render dispatch `(page_id, cmd)` for all 10 views (`0 = VIEW_HOME`).
+    const VIEW_PAGES: [(u8, u8); 10] = [
+        (PAGE_SUB_RENDER, 2),
+        (PAGE_CAT_RENDER, CMD_CAT_RENDER),
+        (PAGE_SUB_RENDER, CMD_CAT_RENDER),
+        (PAGE_SC_RENDER, CMD_SC_RENDER),
+        (PAGE_BANDPLANS, CMD_BP_RENDER),
+        (PAGE_SC_OPS, CMD_SC_PICK_RENDER),
+        (PAGE_RGB, CMD_RGB_RENDER),
+        (PAGE_RGB, CMD_RGB_RENDER_CUSTOM),
+        (PAGE_EQ, CMD_EQ_RENDER),
+        (PAGE_EQ, CMD_EQ_RENDER_CUSTOM),
+    ];
+    let (pg, cmd) = unsafe { *VIEW_PAGES.get_unchecked((v as usize).min(9)) };
+    if v == VIEW_CATEGORY && st.hook_win_cat == st.cat_idx && st.hook_count > HOOK_WIN as u8 {
+        let h_slot = if st.cat_idx == 6 {
+            st.top_row
+        } else {
+            st.top_row.saturating_sub(st.slice_count)
+        };
+        let new_base = h_slot.min(st.hook_count - HOOK_WIN as u8);
+        if new_base != st.hook_win_base {
+            run_page(api, PAGE_HOOKS, st, 0, new_base);
         }
-        finish_list_frame(api, st.cur_y, count);
-    } else {
-        // Table-driven subview render dispatch `(page_id, cmd)`
-        const VIEW_PAGES: [(u8, u8); 9] = [
-            (PAGE_CAT_RENDER, CMD_CAT_RENDER),
-            (PAGE_SUB_RENDER, CMD_CAT_RENDER),
-            (PAGE_SC_RENDER, CMD_SC_RENDER),
-            (PAGE_BANDPLANS, CMD_BP_RENDER),
-            (PAGE_SC_OPS, CMD_SC_PICK_RENDER),
-            (PAGE_RGB, CMD_RGB_RENDER),
-            (PAGE_RGB, CMD_RGB_RENDER_CUSTOM),
-            (PAGE_EQ, CMD_EQ_RENDER),
-            (PAGE_EQ, CMD_EQ_RENDER_CUSTOM),
-        ];
-        let (pg, cmd) = unsafe { *VIEW_PAGES.get_unchecked(((v - 1) as usize).min(8)) };
-        if v == VIEW_CATEGORY && st.hook_win_cat == st.cat_idx && st.hook_count > HOOK_WIN as u8 {
-            let h_slot = if st.cat_idx == 6 {
-                st.top_row
-            } else {
-                st.top_row.saturating_sub(st.slice_count)
-            };
-            let new_base = h_slot.min(st.hook_count - HOOK_WIN as u8);
-            if new_base != st.hook_win_base {
-                run_page(api, PAGE_HOOKS, st, 0, new_base);
-            }
-        }
-        run_page(api, pg, st, cmd, 0);
-        if v != VIEW_EQ_CUSTOM {
-            finish_list_frame(api, st.cur_y, cur_count(st));
-        }
+    }
+    run_page(api, pg, st, cmd, 0);
+    if v != VIEW_EQ_CUSTOM {
+        run_page(api, PAGE_SUB_RENDER, st, 3, cur_count(st));
     }
     if st.slide_x != 0 {
         api.scroll_x(st.slide_x as i8, 0);

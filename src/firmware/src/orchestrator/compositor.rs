@@ -600,8 +600,15 @@ impl ModalCompositor {
     }
 
     #[inline(always)]
+    pub fn is_blocking_active(&self) -> bool {
+        !matches!(self.modal, ActiveModal::None)
+    }
+
+    #[inline(always)]
     pub fn dismiss(&mut self) {
         self.modal = ActiveModal::None;
+        #[cfg(feature = "krx_native")]
+        crate::runtime::background::BgManager::release_borrowed_p1();
     }
 
     #[inline(never)]
@@ -866,23 +873,36 @@ impl OsCompositor {
     pub fn render(active_app_id: usize, canvas: &mut Canvas, lock_mgr: &KeypadLockManager) {
         let modal_ref = active_modal_mut();
         let has_modal = modal_ref.is_active();
-        let has_blocking_modal = !matches!(modal_ref.modal, ActiveModal::None);
+        let has_blocking_modal = modal_ref.is_blocking_active();
 
-        canvas.clear();
+        #[cfg(feature = "krx_native")]
+        let reuse_dimmed_bg = if has_blocking_modal {
+            crate::runtime::background::BgManager::has_borrowed_p1()
+        } else {
+            crate::runtime::background::BgManager::release_borrowed_p1();
+            false
+        };
+        #[cfg(not(feature = "krx_native"))]
+        let reuse_dimmed_bg = false;
 
-        let mut sb_cfg = kernel::app::StatusBarConfig::default();
-        crate::AppRegistry::render(active_app_id, canvas, &mut sb_cfg);
-        let sb_visible = sb_cfg.visible;
+        if !reuse_dimmed_bg {
+            canvas.clear();
 
-        if sb_visible {
-            Self::render_status_bar(active_app_id, canvas, &mut sb_cfg);
+            let mut sb_cfg = kernel::app::StatusBarConfig::default();
+            crate::AppRegistry::render(active_app_id, canvas, &mut sb_cfg);
+            let sb_visible = sb_cfg.visible;
+
+            if sb_visible {
+                Self::render_status_bar(active_app_id, canvas, &mut sb_cfg);
+            }
+
+            if has_modal && has_blocking_modal {
+                canvas.dim_backdrop(if sb_visible { 9 } else { 0 });
+            }
         }
 
         // Render OS modal overlay on top of screen if active
         if has_modal {
-            if has_blocking_modal {
-                canvas.dim_backdrop(if sb_visible { 9 } else { 0 });
-            }
             modal_ref.render_overlay(canvas);
         } else if lock_mgr.should_show_f_drawer() {
             let cfg = crate::services::config();
