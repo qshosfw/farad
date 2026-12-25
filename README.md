@@ -11,6 +11,7 @@
 [![Rust](https://img.shields.io/badge/Rust-no__std%20%C2%B7%20zero%20heap-dea584?logo=rust&logoColor=black)](src/README.md)
 [![License](https://img.shields.io/badge/License-GPL--3.0--or--later-22c55e)](COPYING)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support-ff5e5b?logo=ko-fi&logoColor=white)](https://ko-fi.com/qshosfw)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/qshosfw/kern)
 
 <sub>
   <a href="#overview">Overview</a> ·
