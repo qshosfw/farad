@@ -260,11 +260,16 @@ pub const fn parse_nmea_rmc_utc(hhmmss: &[u8], ddmmyy: &[u8]) -> Option<u32> {
     civil_to_unix(&dt, 0)
 }
 
-/// Compact 20-byte microkernel wall-clock state anchored to monotonic `uptime_ms`.
+/// Maximum accepted oscillator drift compensation (`±52_428 / 2^20` ≈ `±5.0%`).
+const MAX_DRIFT_P20: i32 = 52_428;
+
+/// Compact 16-byte microkernel wall-clock state anchored to monotonic `uptime_ms`,
+/// with power-of-two (`1 / 2^20`) signed oscillator drift compensation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KernelClock {
     base_unix: u32,
     base_uptime_ms: u32,
+    drift_p20: i32,
     tz_offset_min: i16,
     source: TimeSource,
     vbat_backed: bool,
@@ -276,6 +281,7 @@ impl KernelClock {
         Self {
             base_unix: DEFAULT_FALLBACK_UNIX,
             base_uptime_ms: 0,
+            drift_p20: 0,
             tz_offset_min: 0,
             source: TimeSource::Unsynced,
             vbat_backed,
@@ -294,7 +300,25 @@ impl KernelClock {
         true
     }
 
+    /// Re-anchors `(base_unix, base_uptime_ms)` against the VBAT hardware RTC after `PWR Stop`
+    /// without downgrading a higher-authority sync source (`Gnss`, `RigWire`, `Manual`).
+    pub fn reanchor_from_hw(&mut self, hw_unix_secs: u32, uptime_ms: u32) -> bool {
+        if !self.vbat_backed || hw_unix_secs < MIN_VALID_UNIX {
+            return false;
+        }
+        self.base_unix = hw_unix_secs;
+        self.base_uptime_ms = uptime_ms;
+        if self.source == TimeSource::Unsynced {
+            self.source = TimeSource::HardwareRtc;
+        }
+        true
+    }
+
     /// Synchronizes the clock from `source`.
+    ///
+    /// When two authoritative syncs (`RigWire` or `Gnss`) arrive at least 5 minutes apart
+    /// with a plausible residual drift (`<= ±5%`), automatically learns and compensates the
+    /// oscillator's `drift_p20` using pure 32-bit integer arithmetic.
     ///
     /// Returns `true` when accepted AND the board has a VBAT-backed hardware RTC that
     /// should be updated with `unix_secs`.
@@ -306,10 +330,47 @@ impl KernelClock {
         if source != TimeSource::Manual && source < self.source {
             return false;
         }
+        if matches!(self.source, TimeSource::RigWire | TimeSource::Gnss)
+            && matches!(source, TimeSource::RigWire | TimeSource::Gnss)
+        {
+            let elapsed_ms = uptime_ms.wrapping_sub(self.base_uptime_ms);
+            if (300_000..=2_000_000_000).contains(&elapsed_ms) && unix_secs > self.base_unix {
+                let raw_s = (elapsed_ms / 1000) as i32;
+                let actual_s = unix_secs.wrapping_sub(self.base_unix) as i32;
+                let err_s = actual_s.saturating_sub(raw_s);
+                if raw_s >= 300 && err_s.unsigned_abs() * 20 <= raw_s as u32 {
+                    let measured = if err_s.unsigned_abs() <= 2_000 {
+                        (err_s << 20) / raw_s
+                    } else {
+                        ((err_s << 14) / raw_s) << 6
+                    }
+                    .clamp(-MAX_DRIFT_P20, MAX_DRIFT_P20);
+                    self.drift_p20 = if self.drift_p20 == 0 {
+                        measured
+                    } else {
+                        (self.drift_p20 + measured) >> 1
+                    };
+                }
+            }
+        }
         self.base_unix = unix_secs;
         self.base_uptime_ms = uptime_ms;
         self.source = source;
         self.vbat_backed
+    }
+
+    /// Sets signed oscillator drift compensation in parts-per-million (`±50_000` ppm).
+    #[inline]
+    pub fn set_drift_ppm(&mut self, ppm: i32) {
+        let clamped = ppm.clamp(-50_000, 50_000);
+        // Convert ppm (1e-6) to parts-per-2^20 (`1_048_576 / 1_000_000 ≈ 1074 / 1024`).
+        self.drift_p20 = ((clamped * 1_074) >> 10).clamp(-MAX_DRIFT_P20, MAX_DRIFT_P20);
+    }
+
+    /// Active signed oscillator drift compensation in parts-per-$2^{20}$ (`1 unit ≈ 0.954 ppm`).
+    #[inline]
+    pub const fn drift_p20(&self) -> i32 {
+        self.drift_p20
     }
 
     /// Sets local timezone offset in minutes (clamped to UTC-12:00 .. UTC+14:00).
@@ -333,17 +394,29 @@ impl KernelClock {
         self.vbat_backed
     }
 
-    /// Current Unix UTC seconds derived from monotonic `uptime_ms`.
+    /// Current elapsed milliseconds since `base_uptime_ms` adjusted by `drift_p20`.
+    #[inline]
+    const fn adjusted_elapsed_ms(&self, uptime_ms: u32) -> u32 {
+        let elapsed_ms = uptime_ms.wrapping_sub(self.base_uptime_ms);
+        if self.drift_p20 == 0 {
+            return elapsed_ms;
+        }
+        let delta = ((elapsed_ms as i64) * (self.drift_p20 as i64)) >> 20;
+        let sum = (elapsed_ms as i64) + delta;
+        if sum > 0 { sum as u32 } else { 0 }
+    }
+
+    /// Current Unix UTC seconds derived from drift-compensated monotonic `uptime_ms`.
     #[inline]
     pub const fn now_unix(&self, uptime_ms: u32) -> u32 {
-        let elapsed_s = uptime_ms.wrapping_sub(self.base_uptime_ms) / 1000;
-        self.base_unix.wrapping_add(elapsed_s)
+        self.base_unix
+            .wrapping_add(self.adjusted_elapsed_ms(uptime_ms) / 1000)
     }
 
     /// Current sub-second milliseconds (`0..=999`).
     #[inline]
     pub const fn subsec_ms(&self, uptime_ms: u32) -> u16 {
-        (uptime_ms.wrapping_sub(self.base_uptime_ms) % 1000) as u16
+        (self.adjusted_elapsed_ms(uptime_ms) % 1000) as u16
     }
 
     /// Current local Gregorian civil date/time.
@@ -462,5 +535,44 @@ mod tests {
         // Manual user override is always honored
         assert!(k10.sync(1_796_601_800, 4_000, TimeSource::Manual));
         assert_eq!(k10.source(), TimeSource::Manual);
+    }
+
+    #[test]
+    fn reanchor_from_hw_preserves_sync_source_across_stop_wake() {
+        let mut k10 = KernelClock::new(true);
+        assert!(k10.sync(1_796_601_600, 1_000, TimeSource::Gnss));
+        assert_eq!(k10.source(), TimeSource::Gnss);
+        // Waking from PWR Stop 3600s later while uptime_ms froze at 1_000:
+        assert!(k10.reanchor_from_hw(1_796_605_200, 1_000));
+        assert_eq!(k10.source(), TimeSource::Gnss);
+        assert_eq!(k10.now_unix(1_000), 1_796_605_200);
+        assert_eq!(k10.now_unix(6_000), 1_796_605_205);
+    }
+
+    #[test]
+    fn auto_drift_learning_eliminates_18s_per_hour_oscillator_error() {
+        let mut clk = KernelClock::new(false);
+        let t0 = 1_796_601_600u32;
+        // Initial RigWire sync at uptime = 10_000 ms
+        clk.sync(t0, 10_000, TimeSource::RigWire);
+        assert_eq!(clk.drift_p20(), 0);
+
+        // Simulate an HSI oscillator running 0.5% slow (18s/hour behind):
+        // after 3600 real seconds, uptime_ms only advanced 3_582_000 ms.
+        clk.sync(t0 + 3_600, 10_000 + 3_582_000, TimeSource::RigWire);
+        assert!(clk.drift_p20() > 4_800 && clk.drift_p20() < 5_600);
+
+        // Over the next hour (3_582_000 slow uptime_ms), clock must read within <= 1s of 3600s
+        let after_1h = clk.now_unix(10_000 + 3_582_000 + 3_582_000);
+        assert!((after_1h as i64 - (t0 + 7_200) as i64).abs() <= 1);
+
+        // Over 24 hours (85_968_000 slow uptime_ms), clock must stay within <= 2s of 86_400s
+        let after_24h = clk.now_unix(10_000 + 3_582_000 + 85_968_000);
+        assert!((after_24h as i64 - (t0 + 3_600 + 86_400) as i64).abs() <= 2);
+
+        // Large jump (e.g. +1 day in 10 minutes) must NOT corrupt learned drift_p20
+        let prev_drift = clk.drift_p20();
+        clk.sync(t0 + 90_000, 10_000 + 3_582_000 + 600_000, TimeSource::RigWire);
+        assert_eq!(clk.drift_p20(), prev_drift);
     }
 }

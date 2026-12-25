@@ -25,9 +25,25 @@ pub enum RtcClockSource {
     Lse = 1,
 }
 
+/// Exact 1 Hz prescaler reload (`32768 / (32767 + 1) = 1 Hz`) for a `32.768 kHz` oscillator.
+pub const PRL_32768HZ: u32 = 32_767;
+
 pub struct RealTimeClock;
 
 impl RealTimeClock {
+    fn ensure_write_ready() {
+        if !crate::rcc::is_rtc_enabled() {
+            crate::rcc::enable_rtc_lsi();
+        } else {
+            crate::rcc::enable_pwr();
+            crate::pwr::set_backup_write_enabled(true);
+            unsafe {
+                let apb1 = pac::rcc::RCC_APB1ENR.read_volatile();
+                pac::rcc::RCC_APB1ENR.write_volatile(apb1 | pac::rcc::APB1ENR_RTCAPB);
+            }
+        }
+    }
+
     fn wait_rtoff() {
         unsafe {
             let mut t = 50_000u32;
@@ -47,17 +63,18 @@ impl RealTimeClock {
         }
     }
 
-    fn write_pair(reg_hi: *mut u32, reg_lo: *mut u32, val: u32) {
-        if !crate::rcc::is_rtc_enabled() {
-            crate::rcc::enable_rtc_lsi();
-        } else {
-            crate::rcc::enable_pwr();
-            crate::pwr::set_backup_write_enabled(true);
-            unsafe {
-                let apb1 = pac::rcc::RCC_APB1ENR.read_volatile();
-                pac::rcc::RCC_APB1ENR.write_volatile(apb1 | pac::rcc::APB1ENR_RTCAPB);
-            }
+    /// Re-synchronizes APB1 RTC shadow registers (`CNTH/CNTL`) after reset or `PWR Stop` wake.
+    pub fn sync_after_wake() {
+        crate::rcc::enable_pwr();
+        unsafe {
+            let apb1 = pac::rcc::RCC_APB1ENR.read_volatile();
+            pac::rcc::RCC_APB1ENR.write_volatile(apb1 | pac::rcc::APB1ENR_RTCAPB);
         }
+        Self::wait_rsf();
+    }
+
+    fn write_pair(reg_hi: *mut u32, reg_lo: *mut u32, val: u32) {
+        Self::ensure_write_ready();
         Self::wait_rtoff();
         unsafe {
             RTC_CRL.write_volatile(RTC_CRL.read_volatile() | CRL_CNF);
@@ -70,9 +87,11 @@ impl RealTimeClock {
 
     /// Initializes the RTC preferring LSE (`32.768 kHz` crystal) when `prefer_lse` is true,
     /// falling back to LSI cleanly on boards without an external crystal. Preserves an
-    /// already-running VBAT-backed `CNTH/CNTL` counter across warm/battery-backed resets.
+    /// already-running VBAT-backed `CNTH/CNTL` counter across warm/battery-backed resets,
+    /// while guaranteeing `PRL = 32767` after cold start or backup-domain reset (`BDCR_BDRST`).
     pub fn init_with_source(prefer_lse: bool) -> RtcClockSource {
-        let already_running = crate::rcc::is_rtc_enabled();
+        let already_lse = prefer_lse && crate::rcc::is_rtc_lse_running();
+        let already_lsi = !prefer_lse && crate::rcc::is_rtc_enabled();
         let src = if prefer_lse && crate::rcc::enable_rtc_lse() {
             RtcClockSource::Lse
         } else {
@@ -80,8 +99,10 @@ impl RealTimeClock {
             RtcClockSource::Lsi
         };
         Self::wait_rsf();
-        if !already_running {
-            Self::write_pair(RTC_PRLH, RTC_PRLL, 32_767);
+        let preserve = (src == RtcClockSource::Lse && already_lse)
+            || (src == RtcClockSource::Lsi && already_lsi);
+        if !preserve {
+            Self::write_pair(RTC_PRLH, RTC_PRLL, PRL_32768HZ);
         }
         src
     }
@@ -91,13 +112,18 @@ impl RealTimeClock {
         let _ = Self::init_with_source(false);
     }
 
-    /// Reads the raw 32-bit seconds counter after `CRL.RSF` synchronization.
+    /// Reads the raw 32-bit seconds counter.
+    ///
+    /// Fast path (~100 ns, zero busy-wait) when `CRL.RSF` is already synchronized;
+    /// automatically runs `wait_rsf()` if shadow registers need re-sync after reset/STOP.
     pub fn get_seconds() -> u32 {
         if !crate::rcc::is_rtc_enabled() {
             crate::rcc::enable_rtc_lsi();
         }
-        Self::wait_rsf();
         unsafe {
+            if (RTC_CRL.read_volatile() & CRL_RSF) == 0 {
+                Self::wait_rsf();
+            }
             let hi1 = RTC_CNTH.read_volatile() & 0xFFFF;
             let lo = RTC_CNTL.read_volatile() & 0xFFFF;
             let hi2 = RTC_CNTH.read_volatile() & 0xFFFF;
@@ -109,9 +135,20 @@ impl RealTimeClock {
         }
     }
 
-    /// Sets the 32-bit RTC seconds counter.
+    /// Sets the 32-bit RTC seconds counter and reloads `PRL = 32767` in the same `CNF` write
+    /// so the sub-second prescaler (`RTC_DIV`) resets cleanly to 1.000 s phase alignment.
     pub fn set_seconds(secs: u32) {
-        Self::write_pair(RTC_CNTH, RTC_CNTL, secs);
+        Self::ensure_write_ready();
+        Self::wait_rtoff();
+        unsafe {
+            RTC_CRL.write_volatile(RTC_CRL.read_volatile() | CRL_CNF);
+            RTC_PRLH.write_volatile(PRL_32768HZ >> 16);
+            RTC_PRLL.write_volatile(PRL_32768HZ & 0xFFFF);
+            RTC_CNTH.write_volatile(secs >> 16);
+            RTC_CNTL.write_volatile(secs & 0xFFFF);
+            RTC_CRL.write_volatile(RTC_CRL.read_volatile() & !CRL_CNF);
+        }
+        Self::wait_rtoff();
     }
 
     /// Reads the 32-bit RTC alarm register (`ALRH/ALRL`) retained in the backup domain.

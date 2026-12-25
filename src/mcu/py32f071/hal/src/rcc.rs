@@ -218,13 +218,17 @@ pub fn enable_rtc_lse() -> bool {
         if sel != 0 && sel != rcc::BDCR_RTCSEL_LSE {
             rcc::RCC_BDCR.write_volatile(bdcr | rcc::BDCR_BDRST);
             rcc::RCC_BDCR.write_volatile(0);
+            let _ = rcc::RCC_BDCR.read_volatile();
         }
         let cur0 = rcc::RCC_BDCR.read_volatile();
         rcc::RCC_BDCR.write_volatile(cur0 | rcc::BDCR_LSEON);
-        let mut timeout = 2_000_000u32;
+        // Allow up to 2,000 ms for a cold 32.768 kHz watch crystal to stabilize
+        // (with a spin cap fallback if SysTick is not running).
+        let start_ms = crate::delay::millis();
+        let mut spins = 0u32;
         while (rcc::RCC_BDCR.read_volatile() & rcc::BDCR_LSERDY) == 0 {
-            timeout -= 1;
-            if timeout == 0 {
+            spins = spins.wrapping_add(1);
+            if crate::delay::millis().wrapping_sub(start_ms) >= 2_000 || spins >= 16_000_000 {
                 // No external 32.768 kHz crystal populated; disable LSE to save current.
                 let cur = rcc::RCC_BDCR.read_volatile();
                 rcc::RCC_BDCR.write_volatile(cur & !rcc::BDCR_LSEON);
@@ -236,6 +240,17 @@ pub fn enable_rtc_lse() -> bool {
             (cur & !rcc::BDCR_RTCSEL_MASK) | rcc::BDCR_RTCSEL_LSE | rcc::BDCR_RTCEN,
         );
         true
+    }
+}
+
+/// Returns `true` if the backup-domain RTC is already enabled, clocked by LSE, and LSE is ready.
+#[inline]
+pub fn is_rtc_lse_running() -> bool {
+    unsafe {
+        let bdcr = rcc::RCC_BDCR.read_volatile();
+        (bdcr & rcc::BDCR_RTCEN) != 0
+            && (bdcr & rcc::BDCR_RTCSEL_MASK) == rcc::BDCR_RTCSEL_LSE
+            && (bdcr & rcc::BDCR_LSERDY) != 0
     }
 }
 
@@ -282,6 +297,11 @@ pub fn set_ctc_usb_sof(enable: bool) {
             ctc.byte_add(0x04).write_volatile(rcc::CTC_CTL1_USB_SOF_48M);
             ctc.write_volatile(ctc.read_volatile() | ctl0_mask);
         } else if (apb1.read_volatile() & rcc::APB1ENR_CTC) != 0 {
+            // Preserve the USB-SOF-calibrated 16 MHz HSI trim (`fs == 2`) across future clock switches.
+            let icscr = rcc::RCC_ICSCR.read_volatile();
+            if ((icscr >> 13) & 0x07) == 2 {
+                BOOT_ICSCR = icscr;
+            }
             ctc.write_volatile(
                 ctc.read_volatile() & !(rcc::CTC_CTL0_AUTOTRIM | rcc::CTC_CTL0_CNTEN),
             );

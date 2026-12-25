@@ -20,17 +20,21 @@ pub fn init() {
 
 /// Update SysTick reload register and tick scaling for a new system clock frequency.
 pub fn update_systick_freq(sysclk_hz: u32) {
-    // Rounded 32-bit reciprocal division for sysclk_hz / 1_000_000:
-    // exact for 16, 24, 32, 48, and 72 MHz without hardware divider.
-    let ticks_us = (((sysclk_hz >> 12) * 17_180 + (1 << 21)) >> 22).max(1);
-    let reload = (ticks_us * 1_000).saturating_sub(1);
+    // Exact hardware 32/32 division for 1 kHz SysTick across all clock speeds
+    // (including 44.24 MHz Beat-Shift: 44_239 instead of 43_999, eliminating +19.6 s/hr drift).
+    let ticks_us = crate::div::udiv(sysclk_hz.saturating_add(500_000), 1_000_000).max(1);
+    let reload = crate::div::udiv(sysclk_hz, SYSTICK_HZ).saturating_sub(1).max(1);
     TICKS_PER_US.store(ticks_us, Ordering::Relaxed);
 
     unsafe {
+        let csr = pac::SYST_CSR.read_volatile();
         // Set reload value
         pac::SYST_RVR.write_volatile(reload);
-        // Clear current value
-        pac::SYST_CVR.write_volatile(0);
+        // Only clear current value on cold init or if CVR exceeds the new reload,
+        // avoiding fractional-ms loss on every dynamic power-governor clock transition.
+        if (csr & 1) == 0 || (pac::SYST_CVR.read_volatile() & 0x00FF_FFFF) > reload {
+            pac::SYST_CVR.write_volatile(0);
+        }
         // Enable SysTick with processor clock + interrupt
         // Bit 0: ENABLE, Bit 1: TICKINT, Bit 2: CLKSOURCE (processor clock)
         pac::SYST_CSR.write_volatile(0b111);
@@ -59,7 +63,7 @@ pub fn micros() -> u32 {
     #[cfg(target_arch = "arm")]
     {
         let ticks_us = TICKS_PER_US.load(Ordering::Relaxed).max(1);
-        let rvr = ticks_us.wrapping_mul(1_000).saturating_sub(1);
+        let rvr = unsafe { pac::SYST_RVR.read_volatile() & 0x00FF_FFFF };
         loop {
             let m1 = MILLIS.load(Ordering::Relaxed);
             let cvr = unsafe { pac::SYST_CVR.read_volatile() & 0x00FF_FFFF };

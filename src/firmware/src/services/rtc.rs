@@ -2,9 +2,12 @@
 //! and `py32_hal::rtc::RealTimeClock` (`32.768 kHz` LSE on UV-K10 Pro VBAT domain,
 //! LSI fallback on power-cut boards).
 
-use kernel::service::rtc::{CivilDateTime, KernelClock, TimeSource, civil_to_unix};
+use kernel::service::rtc::{CivilDateTime, KernelClock, TimeSource, civil_to_unix, unix_to_civil};
 
 static mut CLOCK: KernelClock = KernelClock::new(cfg!(feature = "target_k10pro"));
+
+#[cfg(all(not(test), feature = "target_k10pro"))]
+static RTC_IS_LSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[inline(always)]
 fn clock() -> &'static KernelClock {
@@ -21,7 +24,11 @@ fn clock_mut() -> &'static mut KernelClock {
 /// Zero Flash cost on power-cut targets (`UV-K1` / `UV-K5v3`) without VBAT retention.
 #[cfg(all(not(test), feature = "target_k10pro"))]
 pub fn init_clock(uptime_ms: u32) {
-    let _src = py32_hal::rtc::RealTimeClock::init_with_source(true);
+    let src = py32_hal::rtc::RealTimeClock::init_with_source(true);
+    RTC_IS_LSE.store(
+        src == py32_hal::rtc::RtcClockSource::Lse,
+        core::sync::atomic::Ordering::Relaxed,
+    );
     let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
     clock_mut().seed_from_vbat_rtc(hw_secs, uptime_ms);
 }
@@ -34,8 +41,9 @@ pub fn init_clock(_uptime_ms: u32) {}
 /// waking from `PWR Stop` (where `SysTick` `uptime_ms` was halted).
 #[cfg(all(not(test), feature = "target_k10pro"))]
 pub fn resync_from_hw(uptime_ms: u32) {
+    py32_hal::rtc::RealTimeClock::sync_after_wake();
     let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
-    clock_mut().seed_from_vbat_rtc(hw_secs, uptime_ms);
+    clock_mut().reanchor_from_hw(hw_secs, uptime_ms);
 }
 
 #[cfg(any(test, not(feature = "target_k10pro")))]
@@ -75,7 +83,7 @@ pub fn set_civil_time(dt: &CivilDateTime, uptime_ms: u32) -> bool {
 /// Current local Gregorian civil date/time.
 #[inline(never)]
 pub fn now_civil(uptime_ms: u32) -> CivilDateTime {
-    clock().now_civil(uptime_ms)
+    unix_to_civil(now_unix(uptime_ms), clock().tz_offset_min())
 }
 
 /// Current local civil date/time sampled at the live uptime clock (apps never read HAL ticks).
@@ -89,8 +97,19 @@ pub fn now_civil_live() -> CivilDateTime {
 }
 
 /// Current Unix UTC timestamp in seconds.
-#[inline]
+///
+/// On VBAT/LSE targets (`UV-K10 Pro`), reads the live `32.768 kHz` LSE hardware RTC counter
+/// directly once synced (~100 ns shadow-register read), eliminating HSI `SysTick` drift while awake.
 pub fn now_unix(uptime_ms: u32) -> u32 {
+    #[cfg(all(not(test), feature = "target_k10pro"))]
+    if RTC_IS_LSE.load(core::sync::atomic::Ordering::Relaxed)
+        && clock().source() != TimeSource::Unsynced
+    {
+        let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
+        if hw_secs >= kernel::service::rtc::MIN_VALID_UNIX {
+            return hw_secs;
+        }
+    }
     clock().now_unix(uptime_ms)
 }
 
