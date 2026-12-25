@@ -12,7 +12,32 @@ use kern_sdk::{
 };
 use shared::*;
 
-const TAGS: &[u8] = b"CT\0DN\0DI\0R\0T\0+\0-\0SCR\0CMP\0TX!\0BL\0F+\0ENT\0LOW\0MID\0HIGH\0";
+const TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0F+\0ENT\0";
+// Crisp 5x5 micro-icons (ST7565 native column-major, bit 0 = top row, bit 4 = bottom row):
+// 0..2: Power (LOW/MID/HIGH 3-bar), 3: Padlock (TX Inhibit), 4: Key (SCR), 5: Wave (CMP), 6: Shield (BCLO), 7: Reverse
+const MICRO_ICONS: [[u8; 5]; 8] = [
+    [0x18, 0x00, 0x10, 0x00, 0x10], // 0: LOW  (1 bar)
+    [0x18, 0x00, 0x1C, 0x00, 0x10], // 1: MID  (2 bars)
+    [0x18, 0x00, 0x1C, 0x00, 0x1F], // 2: HIGH (3 bars)
+    [0x1C, 0x1F, 0x15, 0x1F, 0x1C], // 3: Padlock (TX Inhibit)
+    [0x06, 0x09, 0x06, 0x04, 0x1C], // 4: Key (Scrambler)
+    [0x04, 0x0A, 0x15, 0x0A, 0x15], // 5: Wave (Compander)
+    [0x07, 0x0D, 0x15, 0x0D, 0x07], // 6: Shield (Busy Lock)
+    [0x0A, 0x0A, 0x1F, 0x0A, 0x0A], // 7: Swap Arrows (Reverse)
+];
+
+#[inline(never)]
+fn blit_ico5(fb: *mut u8, tx: &mut i16, y: i16, id: u8) {
+    if fb.is_null() || *tx > 94 { return; }
+    let cols = &MICRO_ICONS[(id & 7) as usize];
+    let base = (((y as usize) >> 3) << 7) + (*tx as usize);
+    let mut c = 0usize;
+    while c < 5 {
+        unsafe { *fb.add(base + c) |= cols[c] << 1; }
+        c += 1;
+    }
+    *tx += 8;
+}
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
@@ -121,9 +146,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let ent = is_sel && st.entry_len > 0 && st.op_modes[slot as usize] == 0;
     if is_sel && st.f_mod != 0 {
         pill_fill(api, 2, y0 + 15, 11, 7);
-        api.draw_text(7, y0 + 20, nth(TAGS, 11), FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
+        api.draw_text(7, y0 + 20, nth(TAGS, 6), FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
     } else if ent {
-        txt(api, 2, ay, nth(TAGS, 12), ALIGN_LEFT);
+        txt(api, 2, ay, nth(TAGS, 7), ALIGN_LEFT);
     } else if st.op_modes[slot as usize] != 0 {
         let mut mb = [b'M', 0, 0, 0];
         split3(st.mem_idx[slot as usize] + 1, &mut mb[1..4]);
@@ -157,23 +182,24 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     api.draw_text(126, y + hh - 1, &tail, FONT_MUMATRIX, COLOR_FILL, ALIGN_RIGHT);
 
     let mut tx = 26i16;
+    let iy = ay - 4;
     let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
-    tag_i(api, &mut tx, ay, 13 + pi);
+    blit_ico5(fb, &mut tx, iy, pi);
     tag(api, &mut tx, ay, nth(BW_NAMES, u8::from((ch.flags & CH_FLAG_WIDE) == 0)));
     let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
     if sub != 0 {
         let ti = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 2 } else { 1 };
         tag_i(api, &mut tx, ay, ti);
     }
-    if (ch.flags & CH_FLAG_REVERSE) != 0 { tag_i(api, &mut tx, ay, 3); }
-    else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { tag_i(api, &mut tx, ay, 4); }
+    if (ch.flags & CH_FLAG_REVERSE) != 0 { blit_ico5(fb, &mut tx, iy, 7); }
+    else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { tag_i(api, &mut tx, ay, 3); }
     else if ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz {
-        tag_i(api, &mut tx, ay, if ch.tx_frequency_hz > ch.rx_frequency_hz { 5 } else { 6 });
+        tag_i(api, &mut tx, ay, if ch.tx_frequency_hz > ch.rx_frequency_hz { 4 } else { 5 });
     }
-    if ch.scram_mode != 0 { tag_i(api, &mut tx, ay, 7); }
-    if ch.compand != 0 { tag_i(api, &mut tx, ay, 8); }
-    if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { tag_i(api, &mut tx, ay, 9); }
-    else if (ch.flags & CH_FLAG_BCLO) != 0 { tag_i(api, &mut tx, ay, 10); }
+    if ch.scram_mode != 0 { blit_ico5(fb, &mut tx, iy, 4); }
+    if ch.compand != 0 { blit_ico5(fb, &mut tx, iy, 5); }
+    if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { blit_ico5(fb, &mut tx, iy, 3); }
+    else if (ch.flags & CH_FLAG_BCLO) != 0 { blit_ico5(fb, &mut tx, iy, 6); }
 
     let sq = [b'S', b'Q', b'0' + ch.squelch_level.min(9)];
     let right_lbl = if is_sel { nth(STEP_NAMES, st.step_idx[slot as usize]) } else { &sq };

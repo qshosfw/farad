@@ -6,8 +6,8 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_FILL, KrxApiTable, VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF,
-    VfoSlotCtx, krx_entry, prop,
+    COLOR_FILL, KrxApiTable, VFO_SLOT_ATTR_LINE, VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER,
+    VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx, krx_entry, prop,
 };
 use shared::*;
 
@@ -107,7 +107,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if st.has_slot_plugin != 0 {
         let ch = active_ch(st);
         let opp_y = if st.active_slot == 0 { 40i16 } else { 8i16 };
-        let ctx = VfoSlotCtx {
+        let mut ctx = VfoSlotCtx {
             fb_ptr: api.framebuffer_ptr() as u32,
             active_freq_hz: ch.rx_frequency_hz,
             rssi_dbm: st.radio.rssi_dbm,
@@ -126,6 +126,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             priority: 0,
             aux: [0; 4],
         };
+        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, &ctx) == Some(1) {
+            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, &ctx);
+        }
+        ctx.region_id = VFO_SLOT_ATTR_LINE;
+        ctx.x = 24; ctx.y = if st.active_slot == 0 { 24 } else { 56 }; ctx.w = 76; ctx.h = 7;
         if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, &ctx) == Some(1) {
             let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, &ctx);
         }

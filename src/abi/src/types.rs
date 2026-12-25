@@ -2112,6 +2112,154 @@ pub const NOTIFY_OP_POST: u32 = 1;
 pub const NOTIFY_OP_DISMISS: u32 = 2;
 /// Dedicated `IPC_HANDOFF` kind used when a notification launches an app with an action payload.
 pub const HANDOFF_NOTIFY: u8 = 0x4F; // 'O'
+/// Dedicated `IPC_HANDOFF` kind used for zero-wear SRAM handoff between `vfo.pkg` and Radio Suite apps/plugins.
+pub const HANDOFF_VFO: u8 = 0x56; // 'V'
+
+// ── Deep VFO Plugin ServiceRegistry Contracts (`0 B` Resident Kernel ROM) ───
+
+/// Multi-region live VFO UI slot compositor (`SLOT_CENTER_BAR`, `SLOT_OPPOSITE_HALF`, `SLOT_HEADER_BADGE`, `SLOT_POPOVER`).
+pub const SVC_VFO_SLOT: u16 = 0x5653; // "VS"
+/// Inline Hawk5-style compact VFO menu & popover row injector.
+pub const SVC_VFO_MENU: u16 = 0x564D; // "VM"
+/// Deep VFO tune/seek/Doppler steering pipeline (`liveseek.mod`, `sat_doppler.dmn`).
+pub const SVC_VFO_TUNE: u16 = 0x5654; // "VT"
+/// Deep VFO 3-phase TX/PTT pipeline (`pttid.mod`, `cw_suite.mod`, `idtimer.dmn`, `recorder.mod`).
+pub const SVC_VFO_PTT: u16 = 0x5650; // "VP"
+/// Deep VFO RX carrier/decoder pipeline (`cw_suite.mod`, `pttid.mod`, `classifier.mod`, `recorder.mod`).
+pub const SVC_VFO_RX: u16 = 0x5652; // "VR"
+/// Pluggable digital/modem mode provider (Hellschreiber, MDC1200, FSK, RTTY, SSTV, etc.).
+pub const SVC_VFO_MODE: u16 = 0x5644; // "VD"
+
+pub const VFO_SLOT_CENTER_BAR: u8 = 1;
+pub const VFO_SLOT_OPPOSITE_HALF: u8 = 2;
+pub const VFO_SLOT_HEADER_BADGE: u8 = 3;
+pub const VFO_SLOT_POPOVER: u8 = 4;
+pub const VFO_SLOT_ATTR_LINE: u8 = 5;
+
+pub const VFO_SLOT_OP_QUERY: u32 = 1;
+pub const VFO_SLOT_OP_RENDER: u32 = 2;
+pub const VFO_SLOT_OP_KEY: u32 = 3;
+
+pub const VFO_MENU_OP_COUNT: u32 = 1;
+pub const VFO_MENU_OP_GET_ROW: u32 = 2;
+pub const VFO_MENU_OP_ADJUST: u32 = 3;
+pub const VFO_MENU_OP_OPEN: u32 = 4;
+
+pub const VFO_PIPE_TUNE_STEP: u8 = 1;
+pub const VFO_PIPE_TUNE_SET: u8 = 2;
+pub const VFO_PIPE_PRE_TX: u8 = 3;
+pub const VFO_PIPE_ACTIVE_TX: u8 = 4;
+pub const VFO_PIPE_POST_TX: u8 = 5;
+pub const VFO_PIPE_RX_OPEN: u8 = 6;
+pub const VFO_PIPE_RX_TICK: u8 = 7;
+pub const VFO_PIPE_RX_CLOSE: u8 = 8;
+
+/// External binary digit font pack header (`/user/fonts/*.dgt`, 16 B = 2^4, FourCC `"DGT1"`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DigitFontHeader {
+    pub ident: u32,
+    pub version: u16,
+    pub glyph_w: u8,
+    pub glyph_h: u8,
+    pub stride_bytes: u8,
+    pub format: u8,
+    pub glyph_count: u8,
+    pub small_w: u8,
+    pub kerning: u8,
+    pub flags: u8,
+    pub crc16: u16,
+}
+
+const _: () = assert!(core::mem::size_of::<DigitFontHeader>() == 16);
+
+/// Unified multi-region deep VFO plugin render context (`SVC_VFO_SLOT`, 32 B = 2^5).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VfoSlotCtx {
+    pub fb_ptr: u32,
+    pub active_freq_hz: u32,
+    pub rssi_dbm: i16,
+    pub afc_raw: i16,
+    pub x: u8,
+    pub y: u8,
+    pub w: u8,
+    pub h: u8,
+    pub region_id: u8,
+    pub active_slot: u8,
+    pub mod_mode: u8,
+    pub mic_af_db: u8,
+    pub flags: u8,
+    pub tick_div: u8,
+    pub anim_progress: u8,
+    pub squelch_lvl: u8,
+    pub key_event: u16,
+    pub step_dir: i8,
+    pub priority: u8,
+    pub aux: [u8; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<VfoSlotCtx>() == 32);
+
+/// Compact floating VFO menu plugin row (`SVC_VFO_MENU`, 32 B = 2^5).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VfoMenuRow {
+    pub label: [u8; 12],
+    pub value: [u8; 12],
+    pub item_id: u16,
+    pub flags: u8,
+    pub icon_id: u8,
+    pub reserved: [u8; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<VfoMenuRow>() == 32);
+
+/// Deep VFO tune / PTT / RX pipeline context (`SVC_VFO_TUNE`, `SVC_VFO_PTT`, `SVC_VFO_RX`, 32 B = 2^5).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VfoPipeCtx {
+    pub rx_freq_hz: u32,
+    pub tx_freq_hz: u32,
+    pub duration_ms: u32,
+    pub rx_subaudible: u16,
+    pub tx_subaudible: u16,
+    pub ch_uid: u16,
+    pub rssi_dbm: i16,
+    pub vfo_slot: u8,
+    pub mod_mode: u8,
+    pub power_lvl: u8,
+    pub event_kind: u8,
+    pub step_dir: i8,
+    pub flags: u8,
+    pub aux: [u8; 6],
+}
+
+const _: () = assert!(core::mem::size_of::<VfoPipeCtx>() == 32);
+
+/// Zero-wear SRAM inter-app handoff envelope (`HANDOFF_VFO`, 64 B = 2^6, FourCC `"VFOH"`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VfoHandoff {
+    pub ident: u32,
+    pub action: u8,
+    pub vfo_slot: u8,
+    pub mod_mode: u8,
+    pub bandwidth: u8,
+    pub freq_hz: u32,
+    pub tx_freq_hz: u32,
+    pub step_hz: u32,
+    pub rx_subaudible: u16,
+    pub tx_subaudible: u16,
+    pub ch_index: u16,
+    pub zone_index: u8,
+    pub flags: u8,
+    pub return_pkg: [u8; 24],
+    pub aux_tag: [u8; 8],
+    pub crc32: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<VfoHandoff>() == 64);
 
 pub const NOTIFY_FLAG_SILENT: u8 = 0;
 pub const NOTIFY_FLAG_WAKE: u8 = 1 << 2;
