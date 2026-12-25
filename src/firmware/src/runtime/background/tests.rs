@@ -913,16 +913,17 @@ fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
     );
 
     // 5. P1-tail borrow: while a blocking modal/sheet is active over a P1 v2 foreground app
-    //    (e.g. settings.pkg with code_size=2,496 B at arena_off=0 -> 4,160 B free P1 tail),
-    //    modald.dmn (4,048 B) borrows [2,496..6,544) without corrupting zone_a_used_bytes(),
-    //    and dismiss() cleanly releases and parks it back into PARKED_HOOKS.
+    //    (e.g. settings.pkg with cache_base_off=2,496 B at arena_off=0 -> 4,160 B free P1 tail),
+    //    modald.dmn borrows [2,496..6,544) without touching persistent root/BSS or inflating
+    //    zone_a_used_bytes(), and dismiss() cleanly releases and parks it back into PARKED_HOOKS.
     BgManager::reset();
     {
         let fg = crate::runtime::native_runner::slot_mut();
         fg.is_loaded = true;
         fg.is_paged = true;
         fg.arena_off = 0;
-        fg.code_size = 2496;
+        fg.window.cache.cache_base_off = 2496;
+        fg.code_size = 6592; // cache_base_off + 2 * 2048 cache ways
     }
     crate::orchestrator::compositor::active_modal_mut().show_confirm(
         9,
@@ -968,6 +969,7 @@ fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
         let fg = crate::runtime::native_runner::slot_mut();
         fg.is_loaded = false;
         fg.is_paged = false;
+        fg.window.cache.cache_base_off = 0;
         fg.code_size = 0;
     }
     BgManager::reset();

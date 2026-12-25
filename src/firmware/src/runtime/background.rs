@@ -659,16 +659,20 @@ impl BgManager {
                 continue;
             }
             // Step 4: while a blocking modal/sheet is active over a P1 v2 paged foreground app,
-            // allow borrowing the foreground app's ephemeral read-only P1 page-cache tail
-            // `[fg_root_end .. TRANSIENT_ARENA_BYTES)` so `modald.dmn` runs natively over apps!
+            // borrow the foreground app's ephemeral read-only P1 page-cache tail
+            // `[fg.arena_off + cache_base_off .. TRANSIENT_ARENA_BYTES)` so `modald.dmn` runs
+            // natively over apps without touching a single byte of persistent app root/BSS.
             #[cfg(feature = "krx_paged")]
             if let Some(idx) = free_idx
                 && !Self::has_borrowed_p1()
                 && crate::orchestrator::compositor::active_modal_mut().is_blocking_active()
             {
                 let fg = super::native_runner::slot_ref();
-                if fg.is_loaded && fg.is_paged {
-                    let tail_off = ((fg.arena_off as usize) + (fg.code_size as usize) + 7) & !7;
+                if fg.is_loaded && fg.is_paged && fg.window.cache.cache_base_off > 0 {
+                    let tail_off = ((fg.arena_off as usize)
+                        + (fg.window.cache.cache_base_off as usize)
+                        + 7)
+                        & !7;
                     if tail_off + aligned_len <= crate::data::arena::TRANSIENT_ARENA_BYTES {
                         super::native_runner::invalidate_paged_cache();
                         let slot = &mut slots_mut()[idx];
