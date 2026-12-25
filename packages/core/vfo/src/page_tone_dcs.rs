@@ -7,7 +7,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    div_rem_10, div_rem_10_u16, key, krx_entry, nth_packed_slice,
+    div_rem_10, div_rem_10_u16, icon, key, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -40,19 +40,13 @@ fn rect(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, c: u8) {
 }
 
 #[inline(never)]
-fn pill(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8) {
-    rect(api, x, y, w, h, COLOR_FILL);
-    api.clear_corners(x, y, w, h);
-}
-
-#[inline(never)]
 fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], col: u8, align: i16) {
     api.draw_text(x, y, s, FONT_TOMTHUMB, col, align);
 }
 
 #[inline(never)]
 fn badge(api: &KrxApiTable, x: i16, y: i16, k: &[u8], lbl: &[u8]) {
-    let kw = (k.len() as u8) * 4 + 3;
+    let kw = (k.len() as u8) * 4 + 4;
     rect(api, x, y, kw, 7, COLOR_FILL);
     txt(api, x + 2, y + 5, k, COLOR_CLEAR, ALIGN_LEFT);
     txt(api, x + kw as i16 + 2, y + 5, lbl, COLOR_FILL, ALIGN_LEFT);
@@ -98,35 +92,45 @@ fn encode_current(st: &VfoState) -> u16 {
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     rect(api, 0, 34, 128, 1, COLOR_FILL);
     rect(api, 0, 35, 128, 29, COLOR_CLEAR);
-    pill(api, 3, 36, 46, 8);
-    txt(api, 6, 42, b"TONE / DCS", COLOR_CLEAR, ALIGN_LEFT);
-    txt(api, 124, 42, nth_packed_slice(TARGET_NAMES, st.tone_target.min(2)), COLOR_FILL, ALIGN_RIGHT);
+    // Upside-down hanging tab anchored to y = 34 divider.
+    rect(api, 4, 35, 44, 8, COLOR_FILL);
+    rect(api, 4, 42, 1, 1, COLOR_CLEAR);
+    rect(api, 47, 42, 1, 1, COLOR_CLEAR);
+    txt(api, 26, 40, b"TONE / DCS", COLOR_CLEAR, ALIGN_CENTER);
+    txt(api, 124, 41, nth_packed_slice(TARGET_NAMES, st.tone_target.min(2)), COLOR_FILL, ALIGN_RIGHT);
+    api.draw_icon(8, 45, icon::ARROW_LEFT, COLOR_FILL);
+    api.draw_icon(112, 45, icon::ARROW_RIGHT, COLOR_FILL);
 
     if st.tone_kind == 0 {
-        txt(api, 64, 52, b"< OFF (Carrier) >", COLOR_FILL, ALIGN_CENTER);
+        txt(api, 64, 51, b"OFF (Carrier)", COLOR_FILL, ALIGN_CENTER);
     } else if st.tone_kind == 1 {
         let hz = CTCSS_50[(st.tone_idx as usize).min(49)];
         let (q, r) = div_rem_10_u16(hz);
         let (q2, d1) = div_rem_10_u16(q);
         let (d3, d2) = div_rem_10(q2 as u8);
         let tb = [
-            b'<', b' ', b'C', b'T', b' ',
+            b'C', b'T', b' ',
             if d3 > 0 { b'0' + d3 } else { b' ' },
-            b'0' + d2, b'0' + d1, b'.', b'0' + r, b'H', b'z', b' ', b'>',
+            b'0' + d2, b'0' + d1, b'.', b'0' + r, b'H', b'z',
         ];
-        txt(api, 64, 52, &tb, COLOR_FILL, ALIGN_CENTER);
+        txt(api, 64, 51, &tb, COLOR_FILL, ALIGN_CENTER);
     } else {
         let code = DCS_104[(st.tone_idx as usize).min(103)];
         let o2 = ((code >> 6) & 7) as u8;
         let o1 = ((code >> 3) & 7) as u8;
         let o0 = (code & 7) as u8;
         let pol = if st.tone_kind == 3 { b'I' } else { b'N' };
-        let tb = [b'<', b' ', b'D', b'C', b'S', b' ', b'0' + o2, b'0' + o1, b'0' + o0, pol, b' ', b'>'];
-        txt(api, 64, 52, &tb, COLOR_FILL, ALIGN_CENTER);
+        let tb = [b'D', b'C', b'S', b' ', b'0' + o2, b'0' + o1, b'0' + o0, pol];
+        txt(api, 64, 51, &tb, COLOR_FILL, ALIGN_CENTER);
+    }
+    let mut dx = 0i16;
+    while dx < 128 {
+        rect(api, dx, 54, 1, 1, COLOR_FILL);
+        dx += 2;
     }
     badge(api, 3, 56, b"*", b"Type");
     badge(api, 40, 56, b"#", b"RX/TX");
-    badge(api, 94, 56, b"OK", b"Set");
+    badge(api, 97, 56, b"M", b"Set");
 }
 
 #[inline(never)]

@@ -71,9 +71,13 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
     st.dirty_vfo_ticks = 60;
 }
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
+    if cmd == 1 {
+        push_channel_to_radio(api, st, st.active_slot);
+        return 1;
+    }
     let packed = st.op_arg;
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;

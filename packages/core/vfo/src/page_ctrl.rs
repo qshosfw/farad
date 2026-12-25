@@ -100,7 +100,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     if st.ui_mode == UI_SETTINGS { return chain_page(PAGE_SETTINGS, CMD_SET_KEY, packed); }
     if st.ui_mode == UI_DSP { return chain_page(PAGE_DSP, CMD_SET_KEY, packed); }
     if st.ui_mode == UI_TONE_DCS { return chain_page(PAGE_TONE_DCS, CMD_MENU_KEY, packed); }
-    if st.ui_mode == UI_POPOVER { return chain_page(PAGE_POPOVER, CMD_MENU_KEY, packed); }
+    if st.ui_mode == UI_POPOVER { return chain_page(PAGE_STORAGE, 10, packed); }
     if st.ui_mode == UI_FLOAT_MENU { return chain_page(PAGE_MENU_OPS, CMD_MENU_KEY, packed); }
 
     if st.radio.ptt_active != 0 && state == key::STATE_PRESSED {

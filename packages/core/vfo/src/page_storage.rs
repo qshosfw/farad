@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, krx_entry, prop, util::copy_bytes};
+use kern_sdk::{KrxApiTable, key, krx_entry, prop, util::copy_bytes};
 use shared::*;
 
 #[inline(never)]
@@ -105,6 +105,70 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     queue_blk(st, PAGE_FONTS, 0, 0);
 }
 
+#[inline(never)]
+fn on_popover_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
+    let k = packed & 0x3F;
+    let state = (packed >> 6) as u32;
+    let d: i32 = match k {
+        key::UP | key::KEY6 => 1,
+        key::DOWN | key::KEY4 => -1,
+        _ => 0,
+    };
+    if state == key::STATE_HELD && d != 0 {
+        st.hold_dir = d as i8;
+        st.hold_key = k;
+        return 1;
+    }
+    if state != key::STATE_PRESSED { return 1; }
+    let s = (st.active_slot & 3).min(2) as usize;
+    if d != 0 {
+        st.pop_val += d;
+        if st.pop_kind == POP_SLIDER {
+            st.pop_val = st.pop_val.clamp(0, 9);
+            st.channels[s].squelch_level = st.pop_val as u8;
+            let _ = api.prop_set(prop::RF_SQUELCH, st.pop_val as u8);
+        } else if st.pop_kind == POP_SAVE_CH {
+            st.save_slot = (st.save_slot as i32 + d).clamp(0, 254) as u16;
+        } else {
+            let lim = if st.pop_kind == POP_FONT { FONT_COUNT as i32 - 1 } else { 8 };
+            if st.pop_val < 0 { st.pop_val = lim; } else if st.pop_val > lim { st.pop_val = 0; }
+            if st.pop_kind == POP_FONT {
+                st.cfg.digit_font_id = st.pop_val as u8;
+                queue_blk(st, PAGE_FONTS, 0, 0);
+                save_cfg(api, st);
+            } else {
+                let ch = &mut st.channels[s];
+                let f = ch.rx_frequency_hz;
+                ch.flags &= !(CH_FLAG_REVERSE | CH_FLAG_TALKAROUND);
+                const OFF_KHZ: [i16; 7] = [0, -600, 600, -5000, 5000, -7600, 7600];
+                let pv = st.pop_val as usize;
+                ch.tx_frequency_hz = if pv < 7 {
+                    f.saturating_add_signed(OFF_KHZ[pv] as i32 * 1000)
+                } else if pv == 7 {
+                    ch.flags |= CH_FLAG_REVERSE;
+                    ch.tx_frequency_hz
+                } else {
+                    ch.flags |= CH_FLAG_TALKAROUND;
+                    f
+                };
+                queue_blk(st, PAGE_MENU_OPS, 1, 0);
+            }
+        }
+    } else if k == key::STAR && st.pop_kind == POP_FONT {
+        st.cfg.flags ^= CFG_FLAG_HALO;
+        save_cfg(api, st);
+    } else if k == key::MENU || k == key::EXIT {
+        if k == key::MENU {
+            if st.pop_kind == POP_SAVE_CH { queue_blk(st, PAGE_MEMORY, CMD_STO_SAVE_CH, 0); }
+            st.dirty_vfo_ticks = 60;
+        } else {
+            st.exit_swallow = 1;
+        }
+        st.ui_mode = st.nav_prev;
+    }
+    1
+}
+
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
@@ -112,6 +176,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_STO_BOOT => boot_load(api, st),
         CMD_STO_FLUSH_VFO => flush_vfo_files(api, st),
         CMD_STO_SAVE_CFG => save_cfg(api, st),
+        10 => return on_popover_key(api, st, st.op_arg),
         _ => {}
     }
     1
