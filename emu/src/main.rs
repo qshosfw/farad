@@ -6,7 +6,10 @@
 //!   physical keypad matrix injection, battery/RF telemetry overrides, warm/cold reset, turbo mode)
 
 mod board;
+mod chips;
 mod cpu;
+mod models;
+mod rf;
 mod soc;
 
 use std::collections::BTreeMap;
@@ -21,6 +24,8 @@ use std::time::{Duration, Instant};
 
 use board::{FlashInitMode, key_name_to_bit};
 use cpu::CortexM0Plus;
+use models::ModelId;
+use rf::{AudioSinkMode, RadioSnapshot, RfEngine, SimLevel, TrafficEvent, TrafficPreset};
 use soc::Py32Soc;
 
 enum CtlReq {
@@ -62,6 +67,14 @@ enum CtlReq {
     SetUsb { connected: bool, charging: bool },
     SetRf { rssi_dbm: i16, carrier: bool, ctcss: bool, dcs: bool },
     SetQsb { enabled: bool },
+    SetSimLevel { level: String },
+    SetModel { model: String },
+    SetTraffic { preset: String },
+    TxCw { text: String, wpm: u16, tone_hz: u16, freq_hz: Option<u32> },
+    TxAfsk { payload: Vec<u8>, baud: u16, freq_hz: Option<u32> },
+    TxDtmfAir { code: String },
+    RxAudioCapture { samples: usize },
+    AudioStats,
     Bk4829Reg { reg: u8, val: Option<u16> },
     RfStationAdd { freq_hz: u32, rssi_dbm: i16, ctcss_deci_hz: u16, dcs: bool, label: String },
     RfStationDel { freq_hz: u32 },
@@ -293,6 +306,40 @@ fn handle_ctl_client(stream: TcpStream, tx: Sender<(CtlReq, Sender<String>)>) {
             "set_qsb" => CtlReq::SetQsb {
                 enabled: json_bool(trimmed, "enabled").unwrap_or(false),
             },
+            "set_sim_level" | "sim_level" => CtlReq::SetSimLevel {
+                level: json_str(trimmed, "level").unwrap_or("functional").to_string(),
+            },
+            "set_model" | "model" => CtlReq::SetModel {
+                model: json_str(trimmed, "model").unwrap_or("uv-k1").to_string(),
+            },
+            "set_traffic" | "traffic" => CtlReq::SetTraffic {
+                preset: json_str(trimmed, "preset").unwrap_or("off").to_string(),
+            },
+            "tx_cw" => CtlReq::TxCw {
+                text: json_str(trimmed, "text").unwrap_or("CQ DE K1EMU").to_string(),
+                wpm: json_i64(trimmed, "wpm").unwrap_or(18).clamp(5, 50) as u16,
+                tone_hz: json_i64(trimmed, "tone_hz").unwrap_or(700).clamp(300, 2200) as u16,
+                freq_hz: json_i64(trimmed, "freq_hz").map(|v| v.max(18_000_000) as u32),
+            },
+            "tx_afsk" | "tx_fsk_air" => {
+                let payload = if let Some(h) = json_str(trimmed, "hex") {
+                    hex_decode(h)
+                } else {
+                    json_str(trimmed, "text").unwrap_or("K1EMU>APRS:TEST").as_bytes().to_vec()
+                };
+                CtlReq::TxAfsk {
+                    payload,
+                    baud: json_i64(trimmed, "baud").unwrap_or(1200).clamp(300, 4800) as u16,
+                    freq_hz: json_i64(trimmed, "freq_hz").map(|v| v.max(18_000_000) as u32),
+                }
+            }
+            "tx_dtmf_air" => CtlReq::TxDtmfAir {
+                code: json_str(trimmed, "code").unwrap_or("123#").to_string(),
+            },
+            "rx_audio_capture" | "audio_capture" => CtlReq::RxAudioCapture {
+                samples: json_i64(trimmed, "samples").unwrap_or(256).clamp(16, 4096) as usize,
+            },
+            "audio_stats" => CtlReq::AudioStats,
             "bk4829_reg" => CtlReq::Bk4829Reg {
                 reg: (json_addr(trimmed, "reg").unwrap_or(0) & 0x7F) as u8,
                 val: json_addr(trimmed, "val").map(|v| (v & 0xFFFF) as u16),
@@ -364,6 +411,11 @@ struct Config {
     boot_key: Option<String>,
     boot_key_ms: u64,
     turbo: bool,
+    model: Option<ModelId>,
+    sim_level: SimLevel,
+    audio_out: AudioSinkMode,
+    audio_rate: u32,
+    traffic: TrafficPreset,
 }
 
 fn parse_args() -> Result<Config, String> {
@@ -377,6 +429,11 @@ fn parse_args() -> Result<Config, String> {
     let mut boot_key: Option<String> = None;
     let mut boot_key_ms: u64 = 1500;
     let mut turbo = false;
+    let mut model: Option<ModelId> = None;
+    let mut sim_level = SimLevel::Functional;
+    let mut audio_out = AudioSinkMode::None;
+    let mut audio_rate: u32 = 12_000;
+    let mut traffic = TrafficPreset::Off;
 
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
@@ -426,9 +483,36 @@ fn parse_args() -> Result<Config, String> {
                     .map_err(|_| "invalid --boot-key-ms")?;
             }
             "--turbo" => turbo = true,
+            "--model" => {
+                let m = args.next().ok_or("missing value after --model")?;
+                if m.eq_ignore_ascii_case("auto") {
+                    model = None;
+                } else {
+                    model = Some(ModelId::parse(&m).ok_or_else(|| format!("unknown --model '{m}'"))?);
+                }
+            }
+            "--sim-level" | "--level" => {
+                let l = args.next().ok_or("missing value after --sim-level")?;
+                sim_level = SimLevel::parse(&l).ok_or_else(|| format!("unknown --sim-level '{l}'"))?;
+            }
+            "--audio-out" | "--audio" => {
+                let a = args.next().ok_or("missing value after --audio-out")?;
+                audio_out = AudioSinkMode::parse(&a);
+            }
+            "--audio-rate" => {
+                audio_rate = args
+                    .next()
+                    .ok_or("missing value after --audio-rate")?
+                    .parse()
+                    .map_err(|_| "invalid --audio-rate")?;
+            }
+            "--traffic" => {
+                let t = args.next().ok_or("missing value after --traffic")?;
+                traffic = TrafficPreset::parse(&t).ok_or_else(|| format!("unknown --traffic '{t}'"))?;
+            }
             "-h" | "--help" => {
                 println!(
-                    "farad-emu [options]\n  --firmware <elf|bin>\n  --flash <flash.img>\n  --ephemeral\n  --flash-mode <normal|blank|blank-no-calib|corrupt>\n  --serial-port <port> (default 4446)\n  --ctl-port <port>    (default 4445)\n  --boot-key <key> [--boot-key-ms <ms>]\n  --turbo"
+                    "farad-emu [options]\n  --firmware <elf|bin>\n  --flash <flash.img>\n  --ephemeral\n  --flash-mode <normal|blank|blank-no-calib|corrupt>\n  --model <auto|uv-k1|uv-k5v3|uv-k10pro>\n  --sim-level <fast|functional|sampled|silicon>\n  --audio-out <none|live|file.wav> [--audio-rate <12000|16000|24000>]\n  --traffic <off|default|repeater|aprs|cw|pileup>\n  --serial-port <port> (default 4446)\n  --ctl-port <port>    (default 4445)\n  --boot-key <key> [--boot-key-ms <ms>]\n  --turbo"
                 );
                 std::process::exit(0);
             }
@@ -448,6 +532,11 @@ fn parse_args() -> Result<Config, String> {
         boot_key,
         boot_key_ms,
         turbo,
+        model,
+        sim_level,
+        audio_out,
+        audio_rate,
+        traffic,
     })
 }
 
@@ -522,6 +611,11 @@ fn main() {
         }
     };
     let mut cpu = CortexM0Plus::new(&mut soc);
+    if let Some(m) = cfg.model {
+        soc.set_model(m);
+    }
+    let mut rf_engine = RfEngine::new(cfg.sim_level, cfg.audio_rate, cfg.audio_out.clone());
+    rf_engine.set_traffic_preset(cfg.traffic);
 
     if let Some(ref k) = cfg.boot_key {
         apply_key_chord(&mut soc, k, cfg.boot_key_ms, 0);
@@ -1173,6 +1267,100 @@ fn main() {
                     soc.bk4829.tick_fading(soc.virtual_us / 1000);
                     format!("{{\"ok\":true,\"qsb_fading\":{enabled}}}")
                 }
+                CtlReq::SetSimLevel { level } => match SimLevel::parse(&level) {
+                    Some(l) => {
+                        rf_engine.set_level(l);
+                        format!("{{\"ok\":true,\"sim_level\":\"{}\"}}", l.as_str())
+                    }
+                    None => format!("{{\"ok\":false,\"error\":\"unknown sim_level '{}'\"}}", json_escape(&level)),
+                },
+                CtlReq::SetModel { model } => match ModelId::parse(&model) {
+                    Some(m) => {
+                        soc.set_model(m);
+                        format!(
+                            "{{\"ok\":true,\"model\":\"{}\",\"is_k10pro\":{},\"has_si4732\":{},\"has_ble\":{}}}",
+                            m.as_str(),
+                            soc.is_k10pro,
+                            m.spec().has_si4732_hf,
+                            m.spec().has_ble_coproc
+                        )
+                    }
+                    None => format!("{{\"ok\":false,\"error\":\"unknown model '{}'\"}}", json_escape(&model)),
+                },
+                CtlReq::SetTraffic { preset } => match TrafficPreset::parse(&preset) {
+                    Some(p) => {
+                        rf_engine.set_traffic_preset(p);
+                        format!("{{\"ok\":true,\"traffic\":\"{}\"}}", p.as_str())
+                    }
+                    None => format!("{{\"ok\":false,\"error\":\"unknown traffic preset '{}'\"}}", json_escape(&preset)),
+                },
+                CtlReq::TxCw { text, wpm, tone_hz, freq_hz } => {
+                    if let Some(f) = freq_hz {
+                        soc.bk4829.add_station_full(f, -68, 0, false, format!("CW:{text}"));
+                    }
+                    rf_engine.queue_cw(&text, wpm, tone_hz);
+                    format!("{{\"ok\":true,\"wpm\":{wpm},\"tone_hz\":{tone_hz}}}")
+                }
+                CtlReq::TxAfsk { payload, baud, freq_hz } => {
+                    if let Some(f) = freq_hz {
+                        soc.bk4829.add_station_full(f, -66, 0, false, "AFSK".to_string());
+                    }
+                    let words = soc.bk4829.inject_fsk_bytes(&payload);
+                    rf_engine.queue_afsk(&payload, baud);
+                    format!("{{\"ok\":true,\"baud\":{baud},\"fsk_words\":{words},\"bytes\":{}}}", payload.len())
+                }
+                CtlReq::TxDtmfAir { code } => {
+                    let mut sent = 0usize;
+                    for ch in code.chars() {
+                        if soc.bk4829.inject_dtmf(ch) {
+                            sent += 1;
+                        }
+                    }
+                    rf_engine.queue_dtmf(&code);
+                    format!("{{\"ok\":true,\"sent\":{sent}}}")
+                }
+                CtlReq::RxAudioCapture { samples } => {
+                    let pcm = rf_engine.capture_recent(samples);
+                    let list: Vec<String> = pcm.iter().map(|s| s.to_string()).collect();
+                    let st = rf_engine.stats();
+                    format!(
+                        "{{\"ok\":true,\"rate_hz\":{},\"active_source\":\"{}\",\"rms_dbfs\":{:.1},\"peak\":{},\"samples\":[{}]}}",
+                        st.sample_rate_hz,
+                        st.active_source,
+                        st.rx_rms_dbfs,
+                        st.rx_peak,
+                        list.join(",")
+                    )
+                }
+                CtlReq::AudioStats => {
+                    let st = rf_engine.stats();
+                    format!(
+                        "{{\"ok\":true,\"sim_level\":\"{}\",\"model\":\"{}\",\"rate_hz\":{},\"samples_generated\":{},\"tx_samples_captured\":{},\"rx_rms_dbfs\":{:.1},\"rx_peak\":{},\"last_adc_u12\":{},\"active_source\":\"{}\",\"traffic\":\"{}\",\"sink\":\"{}\",\"cw_active\":{},\"afsk_active\":{},\"dtmf_active\":{},\"si4732\":{{\"powered\":{},\"mode\":\"{}\",\"freq_khz\":{},\"rssi_dbuv\":{},\"gpo2_am_en\":{}}},\"ble\":{{\"powered\":{},\"connected\":{},\"rx_bytes\":{},\"tx_bytes\":{}}}}}",
+                        st.sim_level,
+                        soc.model.as_str(),
+                        st.sample_rate_hz,
+                        st.samples_generated,
+                        st.tx_samples_captured,
+                        st.rx_rms_dbfs,
+                        st.rx_peak,
+                        st.last_adc_u12,
+                        st.active_source,
+                        st.traffic_preset,
+                        json_escape(&st.sink_mode),
+                        st.cw_active,
+                        st.afsk_active,
+                        st.dtmf_active,
+                        soc.si4732.powered,
+                        soc.si4732.mode_name(),
+                        soc.si4732.tuned_freq_khz,
+                        soc.si4732.rssi_dbuv,
+                        soc.si4732.gpo2_am_en,
+                        soc.ble.powered,
+                        soc.ble.connected,
+                        soc.ble.rx_bytes,
+                        soc.ble.tx_bytes
+                    )
+                }
                 CtlReq::Bk4829Reg { reg, val } => {
                     if let Some(v) = val {
                         soc.bk4829.write_reg_direct(reg, v);
@@ -1339,6 +1527,59 @@ fn main() {
             }
         }
         soc.keypad.tick_ms(soc.virtual_us / 1000);
+        if soc.gnss.powered {
+            soc.gnss.tick_ms(soc.virtual_us / 1000);
+            while let Some(b) = soc.gnss.rx_fifo.pop_front() {
+                soc.uart_rx_fifo.push_back(b);
+            }
+        }
+
+        // 3b. Step simulated RF traffic, baseband DSP, ADC1/DMA1_Ch1 audio, and host speaker output
+        if rf_engine.level != SimLevel::Fast && !soc.stock_dfu_active {
+            let ctcss_raw = soc.bk4829.regs[0x68];
+            let ctcss_hz = if (ctcss_raw & 0x8000) == 0 && (soc.bk4829.regs[0x0C] & (1 << 10)) != 0 {
+                ((ctcss_raw & 0x1FFF) as u64 * 10_000 / 20_649) as u16
+            } else {
+                0
+            };
+            let snap = RadioSnapshot {
+                tuned_hz: soc.bk4829.tuned_freq_hz(),
+                rssi_dbm: soc.bk4829.rssi_dbm_live(),
+                squelch_open: (soc.bk4829.regs[0x0C] & (1 << 1)) != 0,
+                tx_active: soc.bk4829.is_tx_active(),
+                tx_audio_muted: soc.bk4829.is_tx_audio_muted(),
+                audio_pa_on: soc.audio_pa_on(),
+                volume_pct: soc.volume_pct,
+                modulation_am: soc.bk4829.modulation_name() == "AM",
+                ctcss_hz,
+                tone1_hz: soc.bk4829.tone1_hz(),
+                dac_sample_u12: (soc.dac_dor1 & 0x0FFF) as u16,
+                dac_enabled: soc.dac_enabled(),
+            };
+            let (events, adc_samples) = rf_engine.step(soc.virtual_us, snap);
+            for ev in events {
+                match ev {
+                    TrafficEvent::CwBurst { freq_hz, text, .. } => {
+                        soc.bk4829.add_station_full(freq_hz, -68, 0, false, format!("CW:{text}"));
+                    }
+                    TrafficEvent::AfskPacket { freq_hz, payload, .. } => {
+                        soc.bk4829.add_station_full(freq_hz, -66, 0, false, "APRS".to_string());
+                        soc.bk4829.inject_fsk_bytes(&payload);
+                    }
+                    TrafficEvent::DtmfBurst { code, .. } => {
+                        for ch in code.chars() {
+                            soc.bk4829.inject_dtmf(ch);
+                        }
+                    }
+                    TrafficEvent::StationPulse { freq_hz, rssi_dbm, ctcss_deci_hz, label } => {
+                        soc.bk4829.add_station_full(freq_hz, rssi_dbm, ctcss_deci_hz, false, label);
+                    }
+                }
+            }
+            if !adc_samples.is_empty() {
+                soc.feed_audio_dma(&adc_samples);
+            }
+        }
 
         // 4. Periodic SPI Flash flush (every 500 ms if dirty)
         if last_flush_wall.elapsed() >= Duration::from_millis(500) {

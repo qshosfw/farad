@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use crate::board::{Bk1080Chip, Bk4829Chip, FlashInitMode, KeypadMatrix, Py25q16Flash, St7565Panel};
+use crate::chips::{Atgm336hGnss, Phy6235Ble, Si4732Chip};
+use crate::models::{BoardModel, ModelId};
 
 pub const FLASH_BASE: u32 = 0x0800_0000;
 pub const FLASH_LEN: usize = 128 * 1024;
@@ -304,6 +306,23 @@ pub struct Py32Soc {
     pub tim16_cr1: u32,
     pub tim16_arr: u32,
     pub tim16_ccr1: u32,
+    // Basic / audio TRGO timers (TIM6 @ 0x4000_1000, TIM7 @ 0x4000_1400, TIM15 @ 0x4001_4000)
+    pub tim6_cr1: u32,
+    pub tim6_cr2: u32,
+    pub tim6_psc: u32,
+    pub tim6_arr: u32,
+    pub tim6_sr: u32,
+    pub tim7_cr1: u32,
+    pub tim7_cr2: u32,
+    pub tim7_psc: u32,
+    pub tim7_arr: u32,
+    pub tim15_cr1: u32,
+    pub tim15_psc: u32,
+    pub tim15_arr: u32,
+    // DAC1 (PA4 VOICE_DAC / BEEP @ 0x4000_7400)
+    pub dac_cr: u32,
+    pub dac_dhr12r1: u32,
+    pub dac_dor1: u32,
     pub iwdg_enabled: bool,
     pub iwdg_feeds: u64,
 
@@ -333,6 +352,8 @@ pub struct Py32Soc {
     pub adc_htr: u32,
     pub battery_adc_raw: u16, // ~2227 => 7.60V (~82%)
     pub temp_adc_raw: u16,    // 895 => 25.0C @ 3.30V VDDA
+    /// Live buffered discriminator / APRS_AF sample (`PB1` / `ADC1_IN9`, 0..4095).
+    pub af_adc_raw: u16,
 
     // GPIO ports A(0), B(1), C(2), D(3), F(5)
     pub gpio: [GpioPort; 6],
@@ -372,12 +393,26 @@ pub struct Py32Soc {
     pub lptim_arr: u32,
     pub usbd_regs: [u8; 0x800],
 
+    // CTC (Clock Trimming Controller @ 0x4000_6C00), COMP1..3 (@ 0x4001_0200), OPA1..3 (@ 0x4001_0300)
+    pub ctc_cr: u32,
+    pub ctc_ctl: u32,
+    pub comp_csr: [u32; 3],
+    pub opa_cr: [u32; 3],
+    // USART3 (`PHY6235SC` BLE 5.4 coprocessor on UV-K10 Pro)
+    pub usart3_cr1: u32,
+    pub usart3_brr: u32,
+    pub usart3_cr3: u32,
+
     // Board peripherals
     pub lcd: St7565Panel,
     pub spiflash: Py25q16Flash,
     pub bk4829: Bk4829Chip,
     pub bk1080: Bk1080Chip,
+    pub si4732: Si4732Chip,
+    pub ble: Phy6235Ble,
+    pub gnss: Atgm336hGnss,
     pub keypad: KeypadMatrix,
+    pub model: ModelId,
     pub boot_vector_base: u32,
     /// True when emulating Quansheng UV-K10 Pro (`0x0800_2000`, `LCD_A0=PF2`, `BK4829=PF5/PF6/PF9`, `PB7` power sense).
     pub is_k10pro: bool,
@@ -512,6 +547,21 @@ impl Py32Soc {
             tim16_cr1: 0,
             tim16_arr: 127,
             tim16_ccr1: 0,
+            tim6_cr1: 0,
+            tim6_cr2: 0,
+            tim6_psc: 0,
+            tim6_arr: 1999,
+            tim6_sr: 0,
+            tim7_cr1: 0,
+            tim7_cr2: 0,
+            tim7_psc: 0,
+            tim7_arr: 1999,
+            tim15_cr1: 0,
+            tim15_psc: 0,
+            tim15_arr: 1999,
+            dac_cr: 0,
+            dac_dhr12r1: 2048,
+            dac_dor1: 2048,
             iwdg_enabled: false,
             iwdg_feeds: 0,
             crc_dr: 0xFFFF_FFFF,
@@ -535,6 +585,7 @@ impl Py32Soc {
             adc_htr: 0x0FFF,
             battery_adc_raw: 2227,
             temp_adc_raw: 895,
+            af_adc_raw: 2048,
             gpio: [GpioPort::default(); 6],
             exti_imr: 0,
             exti_rtsr: 0,
@@ -565,11 +616,22 @@ impl Py32Soc {
             lptim_cr: 0,
             lptim_arr: 0,
             usbd_regs: [0; 0x800],
+            ctc_cr: 0,
+            ctc_ctl: 0,
+            comp_csr: [0; 3],
+            opa_cr: [0; 3],
+            usart3_cr1: 0,
+            usart3_brr: 417,
+            usart3_cr3: 0,
             lcd: St7565Panel::new(),
             spiflash,
             bk4829: Bk4829Chip::new(),
             bk1080: Bk1080Chip::new(),
+            si4732: Si4732Chip::new(),
+            ble: Phy6235Ble::new(),
+            gnss: Atgm336hGnss::new(),
             keypad: KeypadMatrix::new(),
+            model: if is_k10pro { ModelId::UvK10Pro } else { ModelId::UvK1 },
             boot_vector_base,
             is_k10pro,
             watchpoints: Vec::new(),
@@ -1154,11 +1216,8 @@ impl Py32Soc {
 
     #[inline]
     fn lcd_dc_high(&self) -> bool {
-        if self.is_k10pro {
-            self.gpio[5].pin_out_high(2) // PF2 on UV-K10 Pro
-        } else {
-            self.gpio[0].pin_out_high(6) // PA6 on UV-K1 / UV-K5v3
-        }
+        let p = self.model_spec().lcd_a0;
+        self.gpio[p.port].pin_out_high(p.pin)
     }
 
     pub fn rgb_backlight(&self) -> (bool, bool, bool) {
@@ -1177,28 +1236,28 @@ impl Py32Soc {
     }
 
     pub fn backlight_on(&self) -> bool {
-        if self.is_k10pro {
+        let spec = self.model_spec();
+        if spec.has_rgb_backlight {
             let (r, g, b) = self.rgb_backlight();
             r || g || b
+        } else if let Some(p) = spec.mono_backlight {
+            self.gpio[p.port].pin_out_high(p.pin) || ((self.tim16_cr1 & 1) != 0 && self.tim16_ccr1 > 0)
         } else {
-            self.gpio[5].pin_out_high(8) || ((self.tim16_cr1 & 1) != 0 && self.tim16_ccr1 > 0)
+            false
         }
     }
 
     pub fn flashlight_on(&self) -> bool {
-        if self.is_k10pro {
-            false
+        if let Some(p) = self.model_spec().flashlight {
+            self.gpio[p.port].pin_out_high(p.pin)
         } else {
-            self.gpio[2].pin_out_high(13) // PC13
+            false
         }
     }
 
     pub fn audio_pa_on(&self) -> bool {
-        if self.is_k10pro {
-            self.gpio[0].pin_out_high(6) // PA6 on UV-K10 Pro
-        } else {
-            self.gpio[0].pin_out_high(8) // PA8 on UV-K1 / UV-K5v3
-        }
+        let p = self.model_spec().audio_pa;
+        self.gpio[p.port].pin_out_high(p.pin)
     }
 
     #[inline]
@@ -1334,31 +1393,112 @@ impl Py32Soc {
         self.sysclk_hz = (base >> shift).max(1_000_000);
     }
 
+    pub fn set_model(&mut self, model: ModelId) {
+        self.model = model;
+        self.is_k10pro = model == ModelId::UvK10Pro;
+        let prof = if self.is_k10pro {
+            BootloaderProfile::UvK10ProStock802
+        } else {
+            BootloaderProfile::UvK1Stock702
+        };
+        if self.bl_profile != BootloaderProfile::ExternalRom {
+            self.bl_profile = prof;
+            populate_bootloader_stub(&mut self.flash, prof);
+        }
+    }
+
+    pub fn model_spec(&self) -> &'static BoardModel {
+        self.model.spec()
+    }
+
+    /// Feed live baseband 12-bit unsigned ADC samples (`PB1` `APRS_AF` / `ADC1_IN9`).
+    /// In `Silicon` mode, when `DMA1_Ch1` is enabled for `ADC1` (`SYSCFG_CFGR3[5:0] == 0x00`),
+    /// streams samples directly into the guest circular ping-pong SRAM buffer and raises `HTIF1`/`TCIF1`.
+    pub fn feed_audio_dma(&mut self, samples_u12: &[u16]) {
+        if let Some(&last) = samples_u12.last() {
+            self.af_adc_raw = last & 0x0FFF;
+            if (self.adc_cr1 & (1 << 23)) != 0
+                && (self.af_adc_raw as u32 > self.adc_htr || (self.af_adc_raw as u32) < self.adc_ltr)
+            {
+                self.adc_sr |= 1 << 0; // AWD flag
+            }
+        }
+        let dma_ch1 = &mut self.dma[0];
+        let req0 = self.syscfg_regs[2] & 0x3F; // SYSCFG_CFGR3 bits [5:0] = Ch1 req (0x00 = ADC1)
+        let adc_dma_en = (self.adc_cr2 & (1 << 8)) != 0;
+        if (dma_ch1.ccr & 1) == 0 || !adc_dma_en || req0 != 0x00 || dma_ch1.init_ndtr == 0 {
+            return;
+        }
+        for &s in samples_u12 {
+            let dst = dma_ch1.cmar;
+            if (SRAM_BASE..SRAM_BASE + SRAM_LEN as u32).contains(&dst) {
+                let off = (dst - SRAM_BASE) as usize;
+                if off + 1 < SRAM_LEN {
+                    let b = (s & 0x0FFF).to_le_bytes();
+                    self.sram[off] = b[0];
+                    self.sram[off + 1] = b[1];
+                }
+            }
+            if (dma_ch1.ccr & (1 << 7)) != 0 {
+                dma_ch1.cmar = dma_ch1.cmar.wrapping_add(2);
+            }
+            dma_ch1.cndtr = dma_ch1.cndtr.saturating_sub(1);
+            let half = dma_ch1.init_ndtr / 2;
+            if dma_ch1.cndtr == half {
+                self.dma_isr |= (1 << 0) | (1 << 2); // GIF1 | HTIF1
+                if (dma_ch1.ccr & (1 << 2)) != 0 {
+                    self.nvic_ispr |= 1 << 9; // DMA1_Channel1_IRQn
+                }
+            }
+            if dma_ch1.cndtr == 0 {
+                self.dma_isr |= (1 << 0) | (1 << 1); // GIF1 | TCIF1
+                if (dma_ch1.ccr & (1 << 1)) != 0 {
+                    self.nvic_ispr |= 1 << 9;
+                }
+                if (dma_ch1.ccr & (1 << 5)) != 0 {
+                    dma_ch1.cmar = dma_ch1.init_mar;
+                    dma_ch1.cndtr = dma_ch1.init_ndtr;
+                } else {
+                    dma_ch1.ccr &= !1;
+                    break;
+                }
+            }
+        }
+    }
+
+    pub fn dac_enabled(&self) -> bool {
+        (self.dac_cr & 1) != 0
+    }
+
     fn sync_gpio_side_effects(&mut self) {
-        // PA3 -> SPI Flash CS
-        let flash_cs_low = !self.gpio[0].pin_out_high(3);
+        let spec = self.model_spec();
+        // External SPI Flash CS
+        let flash_cs_low = !self.gpio[spec.flash_cs.port].pin_out_high(spec.flash_cs.pin);
         self.spiflash.set_cs(flash_cs_low);
 
-        if self.is_k10pro {
-            // UV-K10 Pro: BK4829 = PF9(CSN), PF5(SCL), PF6(SDA); BK1080 = PB8(SCL), PB9(SDA)
-            let csn = self.gpio[5].pin_out_high(9);
-            let scl = self.gpio[5].pin_out_high(5);
-            let sda = self.gpio[5].pin_out_high(6);
-            self.bk4829.on_pins(csn, scl, sda);
+        // BK4829 3-wire SPI routed declaratively per model
+        let csn = self.gpio[spec.bk_csn.port].pin_out_high(spec.bk_csn.pin);
+        let scl = self.gpio[spec.bk_scl.port].pin_out_high(spec.bk_scl.pin);
+        let sda = self.gpio[spec.bk_sda.port].pin_out_high(spec.bk_sda.pin);
+        self.bk4829.on_pins(csn, scl, sda);
 
-            let fm_scl = self.gpio[1].pin_out_high(8);
-            let fm_sda = self.gpio[1].pin_out_high(9);
-            self.bk1080.on_pins(fm_scl, fm_sda);
-        } else {
-            // UV-K1 / UV-K5v3: BK4829 = PF9(CSN), PB8(SCL), PB9(SDA); BK1080 = PF5(SCL), PF6(SDA)
-            let csn = self.gpio[5].pin_out_high(9);
-            let scl = self.gpio[1].pin_out_high(8);
-            let sda = self.gpio[1].pin_out_high(9);
-            self.bk4829.on_pins(csn, scl, sda);
+        if spec.has_ble_coproc {
+            // BK4829 REG_33 bit 5 gates PHY6235SC BLE 3V rail
+            let bt_en = (self.bk4829.regs[0x33] & (1 << 5)) != 0;
+            self.ble.set_powered(bt_en);
+        }
+        if spec.has_gnss_mux {
+            // BK4829 REG_33 bit 6 gates ATGM336H GNSS LDO + BL1551B USART1 mux
+            let gps_en = (self.bk4829.regs[0x33] & (1 << 6)) != 0;
+            self.gnss.set_powered(gps_en);
+        }
 
-            let fm_scl = self.gpio[5].pin_out_high(5);
-            let fm_sda = self.gpio[5].pin_out_high(6);
-            self.bk1080.on_pins(fm_scl, fm_sda);
+        // FM / HF I2C bus routed declaratively per model
+        let fm_scl = self.gpio[spec.fm_scl.port].pin_out_high(spec.fm_scl.pin);
+        let fm_sda = self.gpio[spec.fm_sda.port].pin_out_high(spec.fm_sda.pin);
+        self.bk1080.on_pins(fm_scl, fm_sda);
+        if spec.has_si4732_hf {
+            self.si4732.on_pins(fm_scl, fm_sda);
         }
     }
 
@@ -1422,6 +1562,7 @@ impl Py32Soc {
                 let eff_mv = self.effective_battery_mv() as u32;
                 ((eff_mv * 2227) / 7600).min(4095)
             }
+            9 => self.af_adc_raw as u32, // PB1 APRS_AF buffered discriminator tap
             16 => self.temp_adc_raw as u32,
             17 => 1489, // 1.20V @ 3.30V VDDA
             _ => 2048,
@@ -1710,8 +1851,46 @@ impl Py32Soc {
             0x4001_3808 => self.usart1_brr,
             0x4001_380C => self.usart1_cr1,
             0x4001_3814 => self.usart1_cr3,
-            // USART3 (K10Pro stub)
-            0x4000_4800 => (1 << 7) | (1 << 6),
+            // TIM6 (0x4000_1000), TIM7 (0x4000_1400), TIM15 (0x4001_4000) audio TRGO timers
+            0x4000_1000 => self.tim6_cr1,
+            0x4000_1004 => self.tim6_cr2,
+            0x4000_1010 => self.tim6_sr,
+            0x4000_1028 => self.tim6_psc,
+            0x4000_102C => self.tim6_arr,
+            0x4000_1400 => self.tim7_cr1,
+            0x4000_1404 => self.tim7_cr2,
+            0x4000_1428 => self.tim7_psc,
+            0x4000_142C => self.tim7_arr,
+            0x4001_4000 => self.tim15_cr1,
+            0x4001_4028 => self.tim15_psc,
+            0x4001_402C => self.tim15_arr,
+            // CTC (Clock Trimming Controller @ 0x4000_6C00)
+            0x4000_6C00 => self.ctc_cr,
+            0x4000_6C04 => self.ctc_ctl,
+            0x4000_6C08 => (1 << 0) | (1 << 1), // CKOKF | CKSF ready
+            // COMP1..3 (@ 0x4001_0200) & OPA1..3 (@ 0x4001_0300)
+            0x4001_0200 => self.comp_csr[0],
+            0x4001_0210 => self.comp_csr[1],
+            0x4001_0220 => self.comp_csr[2],
+            0x4001_0300 => self.opa_cr[0],
+            0x4001_0310 => self.opa_cr[1],
+            0x4001_0320 => self.opa_cr[2],
+            // DAC1 (PA4 @ 0x4000_7400)
+            0x4000_7400 => self.dac_cr,
+            0x4000_7408 => self.dac_dhr12r1,
+            0x4000_742C => self.dac_dor1,
+            // USART3 (`PHY6235SC` BLE on UV-K10 Pro)
+            0x4000_4800 => {
+                let mut sr = (1 << 7) | (1 << 6); // TXE | TC
+                if self.ble.powered && !self.ble.rx_fifo.is_empty() {
+                    sr |= 1 << 5; // RXNE
+                }
+                sr
+            }
+            0x4000_4804 => self.ble.pop_to_mcu().unwrap_or(0) as u32,
+            0x4000_4808 => self.usart3_brr,
+            0x4000_480C => self.usart3_cr1,
+            0x4000_4814 => self.usart3_cr3,
             // DMA1 (0x4002_0000 ..= 0x4002_0093)
             0x4002_0000 => self.dma_isr,
             0x4002_0008..=0x4002_0093 => {
@@ -1794,7 +1973,7 @@ impl Py32Soc {
                             idr &= !(1 << 7);
                         }
                         if ((p.moder >> 18) & 0b11) == 0b00 {
-                            if self.bk1080.sda_level() {
+                            if self.bk1080.sda_level() && self.si4732.sda_level() {
                                 idr |= 1 << 9;
                             } else {
                                 idr &= !(1 << 9);
@@ -2043,6 +2222,55 @@ impl Py32Soc {
             0x4001_242C => self.adc_ltr = val & 0x0FFF,
             0x4001_2438 => self.adc_sqr3 = val & 0x1F,
             0x4001_243C => self.adc_jsqr = val & 0x003F_FFFF,
+            // TIM6 / TIM7 / TIM15 audio TRGO timers
+            0x4000_1000 => self.tim6_cr1 = val,
+            0x4000_1004 => self.tim6_cr2 = val,
+            0x4000_1010 => self.tim6_sr &= val,
+            0x4000_1028 => self.tim6_psc = val & 0xFFFF,
+            0x4000_102C => self.tim6_arr = (val & 0xFFFF).max(1),
+            0x4000_1400 => self.tim7_cr1 = val,
+            0x4000_1404 => self.tim7_cr2 = val,
+            0x4000_1428 => self.tim7_psc = val & 0xFFFF,
+            0x4000_142C => self.tim7_arr = (val & 0xFFFF).max(1),
+            0x4001_4000 => self.tim15_cr1 = val,
+            0x4001_4028 => self.tim15_psc = val & 0xFFFF,
+            0x4001_402C => self.tim15_arr = (val & 0xFFFF).max(1),
+            // CTC (Clock Trimming Controller @ 0x4000_6C00)
+            0x4000_6C00 => self.ctc_cr = val,
+            0x4000_6C04 => self.ctc_ctl = val,
+            // COMP1..3 (@ 0x4001_0200) & OPA1..3 (@ 0x4001_0300)
+            0x4001_0200 => self.comp_csr[0] = val,
+            0x4001_0210 => self.comp_csr[1] = val,
+            0x4001_0220 => self.comp_csr[2] = val,
+            0x4001_0300 => self.opa_cr[0] = val,
+            0x4001_0310 => self.opa_cr[1] = val,
+            0x4001_0320 => self.opa_cr[2] = val,
+            // DAC1 (PA4 VOICE_DAC / BEEP)
+            0x4000_7400 => self.dac_cr = val,
+            0x4000_7404 => {
+                if (val & 1) != 0 {
+                    self.dac_dor1 = self.dac_dhr12r1 & 0x0FFF;
+                }
+            }
+            0x4000_7408 => {
+                self.dac_dhr12r1 = val & 0x0FFF;
+                self.dac_dor1 = self.dac_dhr12r1;
+            }
+            0x4000_740C => {
+                self.dac_dhr12r1 = (val >> 4) & 0x0FFF;
+                self.dac_dor1 = self.dac_dhr12r1;
+            }
+            0x4000_7410 => {
+                self.dac_dhr12r1 = (val & 0xFF) << 4;
+                self.dac_dor1 = self.dac_dhr12r1;
+            }
+            // USART3 (`PHY6235SC` BLE on UV-K10 Pro)
+            0x4000_4804 => {
+                self.ble.push_from_mcu((val & 0xFF) as u8);
+            }
+            0x4000_4808 => self.usart3_brr = val,
+            0x4000_480C => self.usart3_cr1 = val,
+            0x4000_4814 => self.usart3_cr3 = val,
             // TIM3 & TIM14 PWM ARR/CCR writes
             0x4000_042C => self.tim3_arr = val.max(1),
             0x4000_0434 => self.tim3_ccr[0] = val,
@@ -3067,5 +3295,68 @@ mod tests {
         soc.sram[0x20..0x28].copy_from_slice(&[173, 28, 0x52, 0x1C, 0xF7, 0xE7, 1, 2]);
         soc.on_stub_bl_entry();
         assert_eq!(&soc.sram[0x20..0x28], &[1, 0, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn silicon_audio_dma_dac1_awd_and_k10pro_ble_usart3() {
+        let mut fw = vec![0u8; 256];
+        fw[0..4].copy_from_slice(&0x2000_3F00u32.to_le_bytes());
+        fw[4..8].copy_from_slice(&0x0800_2801u32.to_le_bytes());
+        let mut soc = Py32Soc::new(&fw, None, true, FlashInitMode::BlankWithCalib).unwrap();
+
+        // TIM6 & DAC1 (PA4)
+        soc.write_u32(0x4000_102C, 1999);
+        assert_eq!(soc.read_u32(0x4000_102C), 1999);
+        soc.write_u32(0x4000_7400, 1); // DAC1 EN
+        soc.write_u32(0x4000_7408, 3000);
+        assert_eq!(soc.read_u32(0x4000_742C), 3000);
+        assert!(soc.dac_enabled());
+
+        // ADC1 regular CH9 (PB1 APRS_AF) + AWD + DMA1_Ch1 circular ping-pong
+        soc.write_u32(0x4001_0008, 0x00); // SYSCFG_CFGR3: Ch1 = ADC1 (0x00)
+        soc.write_u32(0x4001_2428, 3500); // HTR
+        soc.write_u32(0x4001_242C, 500);  // LTR
+        soc.write_u32(0x4001_2404, 1 << 23); // AWDEN
+        soc.write_u32(0x4001_2408, 1 << 8); // DMA enable
+        soc.write_u32(0x4001_2438, 9); // SQR3 = CH9
+        soc.write_u32(0x4002_0014, 0x2000_0200); // CMAR
+        soc.write_u32(0x4002_000C, 4); // CNDTR = 4 samples
+        soc.write_u32(0x4002_0008, (1 << 0) | (1 << 1) | (1 << 2) | (1 << 5) | (1 << 7)); // EN|TCIE|HTIE|CIRC|MINC
+        soc.feed_audio_dma(&[1000, 2048, 3000, 3900]);
+        assert_eq!(u16::from_le_bytes([soc.sram[0x200], soc.sram[0x201]]), 1000);
+        assert_eq!(u16::from_le_bytes([soc.sram[0x206], soc.sram[0x207]]), 3900);
+        assert_ne!(soc.adc_sr & 1, 0, "AWD flag must latch when sample exceeds HTR");
+        assert_ne!(soc.dma_isr & (1 << 1), 0, "TCIF1 must latch at buffer wrap");
+        assert_ne!(soc.dma_isr & (1 << 2), 0, "HTIF1 must latch at half buffer");
+
+        // Regular software conversion on CH9 reads live AF sample
+        soc.write_u32(0x4001_2408, 1 << 22);
+        assert_eq!(soc.read_u32(0x4001_2450), 3900);
+
+        // UV-K10 Pro PHY6235SC BLE AT command responder over USART3
+        soc.set_model(ModelId::UvK10Pro);
+        soc.ble.set_powered(true);
+        let mut ready = String::new();
+        while (soc.read_u32(0x4000_4800) & (1 << 5)) != 0 {
+            ready.push(soc.read_u32(0x4000_4804) as u8 as char);
+        }
+        assert!(ready.contains("BLE CHIP RDY"), "got: {ready:?}");
+        for &b in b"AT\r\n" {
+            soc.write_u32(0x4000_4804, b as u32);
+        }
+        let mut reply = String::new();
+        while (soc.read_u32(0x4000_4800) & (1 << 5)) != 0 {
+            reply.push(soc.read_u32(0x4000_4804) as u8 as char);
+        }
+        assert!(reply.contains("OK"), "got: {reply:?}");
+
+        // CTC (0x4000_6C00), COMP1..3 (0x4001_0200), OPA1..3 (0x4001_0300)
+        soc.write_u32(0x4000_6C00, 0x0041);
+        assert_eq!(soc.read_u32(0x4000_6C00), 0x0041);
+        assert_eq!(soc.read_u32(0x4000_6C08) & 0x3, 0x3);
+        soc.write_u32(0x4001_0200, 0x01);
+        soc.write_u32(0x4001_0300, 0x03);
+        assert_eq!(soc.read_u32(0x4001_0200), 0x01);
+        assert_eq!(soc.read_u32(0x4001_0300), 0x03);
     }
 }
