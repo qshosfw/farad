@@ -192,7 +192,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     fn hot_cache_insert(&mut self, hash: u32, ino: u16) {
         let mut i = 0usize;
         while i < 4 {
@@ -208,6 +208,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.hot_next = self.hot_next.wrapping_add(1) & 3;
     }
 
+    #[inline(never)]
     pub(crate) fn reset_tables(&mut self) {
         self.hot_cache_clear();
         self.cur_inode.ino = 0;
@@ -222,6 +223,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.low_power = low_power;
     }
 
+    #[inline(never)]
     pub(crate) fn page_counts(&self) -> (u16, u16, u16) {
         let mut free_pages = 0u16;
         let mut obs_pages = 0u16;
@@ -238,6 +240,23 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         (free_pages, obs_pages, bad_blocks)
     }
 
+    /// Returns `true` if `need_bytes` fits in available (free + obsolete) space, scrubbing
+    /// any leaked orphan pages on demand before reporting insufficient space.
+    #[inline(never)]
+    pub fn has_space_for(&mut self, need_bytes: usize) -> bool {
+        let mut tried = false;
+        loop {
+            if need_bytes <= self.stats().avail_bytes() {
+                return true;
+            }
+            if tried || !self.scrub_orphans() {
+                return false;
+            }
+            tried = true;
+        }
+    }
+
+    #[inline(never)]
     pub fn stats(&self) -> FsStats {
         let total = D::TOTAL_BLOCKS as u16;
         let (free_pages, obs_pages, bad_blocks) = self.page_counts();
@@ -280,6 +299,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         Ok(())
     }
 
+    #[inline(never)]
     pub(crate) fn load_page_or_zero(&mut self, phys: u16) -> Result<(), FsError> {
         if phys != 0 {
             self.load_page(phys)
@@ -476,7 +496,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.cur_inode = Inode::EMPTY;
         self.cur_inode.parent_ino = parent_ino;
         let l = name.len().min(MAX_NAME_LEN);
-        self.cur_inode.name[..l].copy_from_slice(&name[..l]);
+        unsafe {
+            core::ptr::copy_nonoverlapping(name.as_ptr(), self.cur_inode.name.as_mut_ptr(), l);
+        }
         self.cur_inode.name_len = l as u8;
     }
 
@@ -488,7 +510,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         inode: Option<&Inode>,
         extra_obsolete: &[u16],
     ) -> Result<(), FsError> {
-        let new_mp = self.alloc_page_no_gc()?;
+        let erases_before = self.total_erases;
+        let new_mp = self.alloc_page(true)?;
         let g = (((target_ino - 2) >> 2) as usize) & (MAX_META_GROUPS - 1);
         let slot = ((target_ino - 2) & 3) as usize;
         let old_mp = self.meta_pages[g];
@@ -499,11 +522,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             .write_slot(&mut self.page_buf, slot);
         self.program_page_buf(new_mp, 0, g as u16, TAG_KIND_META)?;
         self.meta_pages[g] = new_mp;
-        if old_mp != 0 {
-            let _ = self.set_tag_state(old_mp, TAG_STATE_OBSOLETE);
-        }
-        for &ep in extra_obsolete {
-            if ep != 0 {
+        let _ = self.set_tag_state(old_mp, TAG_STATE_OBSOLETE);
+        if self.total_erases == erases_before {
+            for &ep in extra_obsolete {
                 let _ = self.set_tag_state(ep, TAG_STATE_OBSOLETE);
             }
         }
@@ -661,12 +682,14 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.commit_cur_inode(&[])
     }
 
+    #[inline(never)]
     pub(crate) fn resolve_inode_page(
         &mut self,
-        inode: &Inode,
+        inode: Option<&Inode>,
         lpage_idx: usize,
     ) -> Result<u16, FsError> {
-        let depth = inode.depth;
+        let i = inode.unwrap_or(&self.cur_inode);
+        let depth = i.depth;
         let s = if depth == DEPTH_DIRECT {
             lpage_idx
         } else if depth == DEPTH_SINGLE_INDIRECT {
@@ -677,7 +700,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if s >= MAX_L1_ROOTS {
             return Ok(0);
         }
-        let mut p = inode.l1_page(s);
+        let mut p = i.l1_page(s);
         if p != 0 && depth == DEPTH_SINGLE_INDIRECT {
             self.load_page(p)?;
             p = read_idx_u16(&self.page_buf, lpage_idx & 0x7F);
@@ -685,29 +708,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         Ok(p)
     }
 
-    #[inline(never)]
+    #[inline(always)]
     pub(crate) fn resolve_data_page(&mut self, lpage_idx: u16) -> Result<u16, FsError> {
-        let idx = lpage_idx as usize;
-        match self.cur_inode.depth {
-            DEPTH_DIRECT => Ok(if idx < MAX_L1_ROOTS {
-                self.cur_inode.l1_page(idx)
-            } else {
-                0
-            }),
-            DEPTH_SINGLE_INDIRECT => {
-                let s = idx >> 7;
-                if s >= MAX_L1_ROOTS {
-                    return Ok(0);
-                }
-                let l1 = self.cur_inode.l1_page(s);
-                if l1 == 0 {
-                    return Ok(0);
-                }
-                self.load_page(l1)?;
-                Ok(read_idx_u16(&self.page_buf, idx & 0x7F))
-            }
-            _ => Ok(0),
-        }
+        self.resolve_inode_page(None, lpage_idx as usize)
     }
 
     /// Return `(ino, depth, size)` and up to `MAX_L1_ROOTS` (`12`) L1 physical page IDs for the

@@ -407,3 +407,35 @@ fn guards_staging_buf_and_maps_fs_errors_precisely() {
     );
     assert_eq!(st, Status::Ok);
 }
+
+#[test]
+fn repeated_wire_package_installs_survive_multi_wrap_gc() {
+    let mut dev = MemFlash::new();
+    let mut fs = kernfs::KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+    let mut t = ActiveTransfer::empty();
+    let mut next_tid = 1u16;
+    let mut host = TestHost::new();
+
+    // MemFlash is 64 KiB (14 usable blocks = ~52 KiB). Repeatedly installing and overwriting
+    // 3 multi-KiB indirect packages across 8 rounds writes >4x total flash capacity through
+    // OP_TRANSFER_OPEN/CHUNK/CLOSE and must never spuriously return Status::NoSpace.
+    let paths = ["/apps/vfo.pkg", "/apps/settings.pkg", "/apps/home.pkg"];
+    for round in 0..8usize {
+        for (idx, path) in paths.iter().enumerate() {
+            let sz = 4096 + idx * 1024 + (round & 1) * 333;
+            let payload: Vec<u8> = (0..sz)
+                .map(|k| ((k * 31 + round * 17 + idx * 7) & 0xFF) as u8)
+                .collect();
+            push_and_pull_roundtrip(
+                &mut fs,
+                &mut t,
+                &mut next_tid,
+                &mut host,
+                path,
+                &payload,
+                256,
+            );
+        }
+    }
+}

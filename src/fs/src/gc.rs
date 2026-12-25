@@ -5,9 +5,8 @@ use crate::format::*;
 use crate::fs::{KernFS, MetaQuery};
 
 impl<'a, D: BlockDevice> KernFS<'a, D> {
-    pub(crate) fn has_free_room_for_new(&self) -> bool {
-        let (free, obs, _) = self.page_counts();
-        (free + obs) as usize > RESERVE_BLOCKS * DATA_PAGES_PER_BLOCK + 2
+    pub(crate) fn has_free_room_for_new(&mut self) -> bool {
+        self.has_space_for((RESERVE_BLOCKS * DATA_PAGES_PER_BLOCK + 3) * PAGE_SIZE)
     }
 
     /// Fast page allocation without triggering GC (used by metadata commits & live-page relocation).
@@ -45,6 +44,17 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
     }
 
     #[inline(never)]
+    pub(crate) fn erased_block_count(&self) -> usize {
+        let mut n = 0usize;
+        for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
+            if self.block_table[b] == BLOCK_TBL_ERASED {
+                n += 1;
+            }
+        }
+        n
+    }
+
+    #[inline(never)]
     pub(crate) fn alloc_page(&mut self, allow_gc: bool) -> Result<u16, FsError> {
         if !allow_gc || self.in_gc {
             return self.alloc_page_no_gc();
@@ -52,29 +62,34 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if self.low_power {
             return Err(FsError::LowPower);
         }
-        if (self.page_counts().0 as usize) <= (RESERVE_BLOCKS + 1) * DATA_PAGES_PER_BLOCK {
-            self.in_gc = true;
-            let _ = self.gc_reclaim_one(self.cur_alloc_block as usize);
-            self.in_gc = false;
-        }
-        for _attempt in 0..D::TOTAL_BLOCKS {
-            match self.alloc_page_no_gc() {
-                Ok(phys) => return Ok(phys),
-                Err(FsError::CapacityFull) => {
-                    let b = self.cur_alloc_block as usize;
-                    self.in_gc = true;
-                    let ok = self.gc_reclaim_one(b);
-                    self.in_gc = false;
-                    if !ok? {
-                        return Err(FsError::CapacityFull);
-                    }
-                }
-                Err(e) => return Err(e),
+        // Maintain at least RESERVE_BLOCKS erased blocks so GC live-page relocation never starves,
+        // even when abandoned partial blocks inflate raw free_pages counts.
+        for _ in 0..RESERVE_BLOCKS + 2 {
+            if self.erased_block_count() >= RESERVE_BLOCKS
+                || !matches!(self.gc_reclaim_one(), Ok(true))
+            {
+                break;
             }
         }
-        Err(FsError::CapacityFull)
+        let mut scrubbed = false;
+        loop {
+            match self.alloc_page_no_gc() {
+                Err(FsError::CapacityFull) => {
+                    if self.gc_reclaim_one()? {
+                        continue;
+                    }
+                    if !scrubbed && self.scrub_orphans() {
+                        scrubbed = true;
+                        continue;
+                    }
+                    return Err(FsError::CapacityFull);
+                }
+                res => return res,
+            }
+        }
     }
 
+    #[inline(never)]
     fn read_block_ec(&mut self, block: usize) -> u32 {
         let mut h = [0u32; 4];
         let b = unsafe { core::slice::from_raw_parts_mut(h.as_mut_ptr() as *mut u8, 16) };
@@ -88,38 +103,38 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
     }
 
     fn pick_next_alloc_block(&mut self) -> u16 {
-        let mut best_erased = 0usize;
-        let mut best_ec = u32::MAX;
-        for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
-            if self.block_table[b] != BLOCK_TBL_ERASED {
-                continue;
+        loop {
+            let mut best_erased = 0usize;
+            let mut best_ec = u32::MAX;
+            for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
+                if self.block_table[b] != BLOCK_TBL_ERASED {
+                    continue;
+                }
+                let ec = self.read_block_ec(b);
+                if ec < best_ec {
+                    best_ec = ec;
+                    best_erased = b;
+                }
             }
-            let ec = self.read_block_ec(b);
-            if ec < best_ec {
-                best_ec = ec;
-                best_erased = b;
+            if best_erased == 0 {
+                return 0;
             }
-        }
-
-        if best_erased != 0 {
             self.block_seq = self.block_seq.wrapping_add(1);
             let bs = self.block_seq.to_le_bytes();
             let meta_bytes = [bs[0], bs[1], BLOCK_KIND_ACTIVE, 0xFF];
             if self
                 .dev
                 .program(best_erased * D::BLOCK_SIZE + 12, &meta_bytes)
-                .is_err()
+                .is_ok()
             {
-                self.retire_block(best_erased);
-                return 0;
+                return best_erased as u16;
             }
-            return best_erased as u16;
+            self.retire_block(best_erased);
         }
-        0
     }
 
     pub(crate) fn retire_block(&mut self, block: usize) {
-        if block < FIRST_DATA_BLOCK || block >= D::TOTAL_BLOCKS || block >= MAX_BLOCKS {
+        if block < FIRST_DATA_BLOCK || block >= D::TOTAL_BLOCKS {
             return;
         }
         self.block_table[block] = BLOCK_TBL_BAD;
@@ -129,9 +144,6 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
     }
 
     fn erase_and_init_block(&mut self, block: usize, prev_ec: u32) -> Result<(), FsError> {
-        if block < FIRST_DATA_BLOCK || block >= D::TOTAL_BLOCKS || block >= MAX_BLOCKS {
-            return Err(FsError::InvalidPath);
-        }
         let addr = block * D::BLOCK_SIZE;
         if self.dev.erase_sector(addr).is_err() {
             self.retire_block(block);
@@ -154,36 +166,30 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
 
     /// Reclaim one block via GC (or static wear leveling every 256 erases). Returns `true` if a block was erased.
     #[inline(never)]
-    pub(crate) fn gc_reclaim_one(&mut self, avoid_block: usize) -> Result<bool, FsError> {
+    pub(crate) fn gc_reclaim_one(&mut self) -> Result<bool, FsError> {
         let mut best_block = 0usize;
         let mut best_ec = 0u32;
         let mut best_score = 0u32;
-        let static_wl = (self.total_erases & 0xFF) == 0 && self.total_erases > 0;
+        let static_wl = (self.total_erases & 0xFF) == 0
+            && self.total_erases >= D::TOTAL_BLOCKS as u32
+            && self.erased_block_count() >= RESERVE_BLOCKS;
 
         for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
-            if b == avoid_block {
-                continue;
-            }
             let v = self.block_table[b];
-            if v == BLOCK_TBL_BAD || v == BLOCK_TBL_ERASED {
+            if v == BLOCK_TBL_BAD
+                || v == BLOCK_TBL_ERASED
+                || (b == self.cur_alloc_block as usize && (v >> 4) > 0)
+            {
                 continue;
             }
             let obs = (v & 0x0F) as u32;
             let free = (v >> 4) as u32;
-            if obs == 0 && !static_wl {
+            let reclaimable = obs + free;
+            if reclaimable == 0 && !static_wl {
                 continue;
             }
             let ec = self.read_block_ec(b);
-            let zero_live_bonus = if free + obs == DATA_PAGES_PER_BLOCK as u32 {
-                1u32 << 20
-            } else {
-                0
-            };
-            let score = if static_wl && obs == 0 && free == 0 {
-                1000u32.saturating_sub(ec.min(999))
-            } else {
-                zero_live_bonus + obs * 1024 + (15 - free) * 16 + 100u32.saturating_sub(ec.min(100))
-            };
+            let score = (reclaimable << 10) + 100u32.saturating_sub(ec).max(1);
             if score > best_score {
                 best_score = score;
                 best_block = b;
@@ -195,40 +201,98 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             return Ok(false);
         }
 
+        self.in_gc = true;
+        let mut res = Ok(true);
         for s in 1..PAGES_PER_BLOCK {
             let phys = make_phys_page(best_block, s);
-            self.read_tag(phys)?;
-            if self.cur_tag.state == TAG_STATE_COMMITTED {
-                self.relocate_if_live(phys)?;
+            if let Err(e) = self.read_tag(phys) {
+                res = Err(e);
+                break;
+            }
+            if self.cur_tag.state == TAG_STATE_COMMITTED
+                && let Err(e) = self.relocate_if_live(phys)
+            {
+                res = Err(e);
+                break;
             }
         }
-
-        self.erase_and_init_block(best_block, best_ec)?;
-        Ok(true)
+        if res.is_ok()
+            && let Err(e) = self.erase_and_init_block(best_block, best_ec)
+        {
+            res = Err(e);
+        }
+        self.in_gc = false;
+        res
     }
 
-    /// Allocates a COW L1 index page with `slot = new_ptr`, returning `(new_l1, prev_ptr)` packed as `u32`.
-    /// Arguments are packed into 4 AAPCS register slots to avoid caller stack spills:
-    /// - `ino_l2`: `(ino as u32) | ((l2_idx as u32) << 16)`
-    /// - `old_slot`: `(old_idx_p as u32) | ((slot as u32) << 16)`
-    /// - `new_gc`: `(new_ptr as u32) | ((allow_gc as u32) << 16)`
+    /// Allocates a CoW L1 index page with `slot = new_ptr` during GC relocation.
     fn cow_set_idx_slot(
         &mut self,
         ino_l2: u32,
         old_slot: u32,
-        new_gc: u32,
-    ) -> Result<u32, FsError> {
-        let new_p = self.alloc_page((new_gc >> 16) != 0)?;
+        new_ptr: u16,
+    ) -> Result<u16, FsError> {
+        let new_p = self.alloc_page_no_gc()?;
         let old_idx_p = old_slot as u16;
         let slot = (old_slot >> 16) as usize;
-        let new_ptr = new_gc as u16;
         self.load_page_or_zero(old_idx_p)?;
-        let prev = read_idx_u16(&self.page_buf, slot);
         self.invalidate_cache();
         write_idx_u16(&mut self.page_buf, slot, new_ptr);
-        let written =
-            self.program_page_buf(new_p, ino_l2 as u16, (ino_l2 >> 16) as u16, TAG_KIND_INDEX1)?;
-        Ok((written as u32) | ((prev as u32) << 16))
+        self.program_page_buf(new_p, ino_l2 as u16, (ino_l2 >> 16) as u16, TAG_KIND_INDEX1)
+    }
+
+    /// Checks whether `phys` (whose `PageTag` is loaded in `self.cur_tag`) is still referenced
+    /// by a live metadata/inode tree, populating `inode` for `DATA`/`INDEX1` pages.
+    #[inline(never)]
+    fn is_page_live(&mut self, phys: u16, inode: &mut Inode) -> Result<bool, FsError> {
+        let ino = self.cur_tag.ino;
+        let idx = self.cur_tag.page_idx as usize;
+        match self.cur_tag.kind {
+            TAG_KIND_META => Ok(idx < MAX_META_GROUPS && self.meta_pages[idx] == phys),
+            TAG_KIND_DATA | TAG_KIND_INDEX1 => {
+                if !self.read_inode(ino, Some(inode))? {
+                    return Ok(false);
+                }
+                let expected = if self.cur_tag.kind == TAG_KIND_INDEX1 {
+                    inode.l1_page(idx)
+                } else {
+                    self.resolve_inode_page(Some(inode), idx)?
+                };
+                Ok(expected == phys)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Scans active blocks for unreferenced `TAG_STATE_COMMITTED` orphan pages (e.g. left by
+    /// prior power cuts or aborted writes) and marks them `TAG_STATE_OBSOLETE` so GC can reclaim them.
+    #[inline(never)]
+    pub fn scrub_orphans(&mut self) -> bool {
+        if !self.mounted || self.low_power {
+            return false;
+        }
+        let mut found = false;
+        let mut inode_uninit = core::mem::MaybeUninit::<Inode>::uninit();
+        let inode = unsafe { &mut *inode_uninit.as_mut_ptr() };
+        for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
+            let v = self.block_table[b];
+            if v == BLOCK_TBL_BAD || v == BLOCK_TBL_ERASED || b == self.cur_alloc_block as usize {
+                continue;
+            }
+            for s in 1..PAGES_PER_BLOCK {
+                let phys = make_phys_page(b, s);
+                if self.read_tag(phys).is_ok()
+                    && self.cur_tag.state == TAG_STATE_COMMITTED
+                    && (self.cur_tag.ino != self.cur_inode.ino
+                        || self.cur_tag.generation <= self.cur_inode.generation)
+                    && matches!(self.is_page_live(phys, inode), Ok(false))
+                    && self.set_tag_state(phys, TAG_STATE_OBSOLETE).is_ok()
+                {
+                    found = true;
+                }
+            }
+        }
+        found
     }
 
     #[inline(never)]
@@ -239,26 +303,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         let idx = page_idx as usize;
         let mut inode_uninit = core::mem::MaybeUninit::<Inode>::uninit();
         let inode = unsafe { &mut *inode_uninit.as_mut_ptr() };
-        match kind {
-            TAG_KIND_META => {
-                if idx >= MAX_META_GROUPS || self.meta_pages[idx] != phys {
-                    return Ok(());
-                }
-            }
-            TAG_KIND_DATA | TAG_KIND_INDEX1 => {
-                if !self.read_inode(ino, Some(inode))? {
-                    return Ok(());
-                }
-                let expected = if kind == TAG_KIND_INDEX1 {
-                    inode.l1_page(idx)
-                } else {
-                    self.resolve_inode_page(inode, idx)?
-                };
-                if expected != phys {
-                    return Ok(());
-                }
-            }
-            _ => return Ok(()),
+        if !self.is_page_live(phys, inode)? {
+            return Ok(());
         }
 
         let new_p = self.alloc_page_no_gc()?;
@@ -272,22 +318,25 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         }
 
         let mut obs = [phys, 0u16];
-        if kind == TAG_KIND_INDEX1 || inode.depth == DEPTH_DIRECT {
-            inode.set_l1_page(idx, new_p);
+        let (slot, old_val, new_val) = if kind == TAG_KIND_INDEX1 || inode.depth == DEPTH_DIRECT {
+            (idx, phys, new_p)
         } else {
             let l2_idx = idx >> 7;
             let old_l1 = inode.l1_page(l2_idx);
-            let packed = self.cow_set_idx_slot(
+            let new_l1 = self.cow_set_idx_slot(
                 (inode.ino as u32) | ((l2_idx as u32) << 16),
                 (old_l1 as u32) | (((idx & 0x7F) as u32) << 16),
-                new_p as u32,
+                new_p,
             )?;
-            inode.set_l1_page(l2_idx, packed as u16);
             obs[1] = old_l1;
-        }
-        if self.cur_inode.ino == inode.ino {
-            self.cur_inode.inline_data = inode.inline_data;
-            self.cur_inode.depth = inode.depth;
+            (l2_idx, old_l1, new_l1)
+        };
+        inode.set_l1_page(slot, new_val);
+        if self.cur_inode.ino == inode.ino
+            && self.cur_inode.depth == inode.depth
+            && self.cur_inode.l1_page(slot) == old_val
+        {
+            self.cur_inode.set_l1_page(slot, new_val);
         }
         self.commit_inode(inode, &obs)
     }
@@ -297,30 +346,22 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if !self.mounted || self.low_power {
             return Ok(false);
         }
-        let mut erased_cnt = 0usize;
-        for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
-            if self.block_table[b] == BLOCK_TBL_ERASED {
-                erased_cnt += 1;
-            }
-        }
-        if erased_cnt < 4 {
-            return self.gc_reclaim_one(self.cur_alloc_block as usize);
+        if self.erased_block_count() < 4 {
+            return self.gc_reclaim_one();
         }
         Ok(false)
     }
 
-    fn spill_inline_to_page(
-        &mut self,
-        len: usize,
-        kind: u8,
-        extra_idx: Option<(usize, u16)>,
-    ) -> Result<u16, FsError> {
+    fn spill_inline_to_page(&mut self, len: usize, kind: u8) -> Result<u16, FsError> {
         let phys = self.alloc_page(true)?;
         self.invalidate_cache();
         self.page_buf.fill(0);
-        self.page_buf[..len].copy_from_slice(&self.cur_inode.inline_data[..len]);
-        if let Some((slot, val)) = extra_idx {
-            write_idx_u16(&mut self.page_buf, slot, val);
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.cur_inode.inline_data.as_ptr(),
+                self.page_buf.as_mut_ptr(),
+                len.min(MAX_INLINE_LEN),
+            );
         }
         self.program_page_buf(phys, self.cur_inode.ino, 0, kind)?;
         self.cur_inode.inline_data = [0; MAX_INLINE_LEN];
@@ -328,12 +369,14 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         Ok(phys)
     }
 
+    /// Writes `data` at `offset` using batched CoW L1 index updates (up to 8 contiguous pages
+    /// per L1/inode commit) to minimize flash write amplification and GC erases.
     pub(crate) fn write_pages_at(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
         let ino = self.cur_inode.ino;
         if self.cur_inode.is_inline() {
             if self.cur_inode.size > 0 {
                 let ilen = (self.cur_inode.size as usize).min(MAX_INLINE_LEN);
-                self.spill_inline_to_page(ilen, TAG_KIND_DATA, None)?;
+                self.spill_inline_to_page(ilen, TAG_KIND_DATA)?;
             } else {
                 self.cur_inode.inline_data = [0; MAX_INLINE_LEN];
             }
@@ -342,109 +385,90 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         }
 
         let mut pos = 0usize;
-        let mut obs_batch = [0u16; 8];
-        let mut obs_cnt = 0usize;
-        let mut batch_block = self.cur_alloc_block;
-
         while pos < data.len() {
-            let abs_pos = offset + pos;
-            let lpage = (abs_pos >> 8) as u16;
-            if (lpage as usize) >= MAX_L1_ROOTS * INDEX_PTRS_PER_PAGE {
+            let start_lpage = (offset + pos) >> 8;
+            if start_lpage >= MAX_L1_ROOTS * INDEX_PTRS_PER_PAGE {
                 return Err(FsError::CapacityFull);
             }
-            let in_page = abs_pos & 0xFF;
-            let chunk = (data.len() - pos).min(PAGE_SIZE - in_page);
+            let l2_idx = start_lpage >> 7;
+            let base_l1 = start_lpage & 0x7F;
+            let mut max_run = (INDEX_PTRS_PER_PAGE - base_l1).min(8);
+            if self.cur_inode.depth == DEPTH_DIRECT && start_lpage < MAX_L1_ROOTS {
+                max_run = max_run.min(MAX_L1_ROOTS - start_lpage);
+            }
 
-            let new_p = self.alloc_page(true)?;
-            if in_page != 0 || chunk < PAGE_SIZE {
-                let old_p = self.resolve_data_page(lpage)?;
-                self.load_page_or_zero(old_p)?;
+            let mut new_pages = [0u16; 8];
+            let mut run_cnt = 0usize;
+            while pos < data.len() && run_cnt < max_run {
+                let abs_pos = offset + pos;
+                let lpage = (start_lpage + run_cnt) as u16;
+                let in_page = abs_pos & 0xFF;
+                let chunk = (data.len() - pos).min(PAGE_SIZE - in_page);
+
+                let new_p = self.alloc_page(true)?;
+                if in_page != 0 || chunk < PAGE_SIZE {
+                    let old_p = self.resolve_data_page(lpage)?;
+                    self.load_page_or_zero(old_p)?;
+                }
+                self.invalidate_cache();
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        data.as_ptr().add(pos),
+                        self.page_buf.as_mut_ptr().add(in_page),
+                        chunk,
+                    );
+                }
+                self.program_page_buf(new_p, ino, lpage, TAG_KIND_DATA)?;
+                new_pages[run_cnt] = new_p;
+                run_cnt += 1;
+                pos += chunk;
+                let new_end = (abs_pos + chunk) as u32;
+                if new_end > self.cur_inode.size {
+                    self.cur_inode.size = new_end;
+                }
             }
-            self.invalidate_cache();
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr().add(pos),
-                    self.page_buf.as_mut_ptr().add(in_page),
-                    chunk,
-                );
-            }
-            self.program_page_buf(new_p, ino, lpage, TAG_KIND_DATA)?;
-            let new_end = (abs_pos + chunk) as u32;
-            if new_end > self.cur_inode.size {
-                self.cur_inode.size = new_end;
-            }
-            let mut pair = self.cow_update_data_ptr(lpage, new_p)?;
-            while pair != 0 {
-                let p = pair as u16;
-                pair >>= 16;
-                if p != 0 {
-                    obs_batch[obs_cnt & 7] = p;
+
+            let mut obs_batch = [0u16; 10];
+            let mut obs_cnt = 0usize;
+            if self.cur_inode.depth == DEPTH_DIRECT && start_lpage + run_cnt <= MAX_L1_ROOTS {
+                for k in 0..run_cnt {
+                    let old_p = self.cur_inode.l1_page(start_lpage + k);
+                    if old_p != 0 && old_p != new_pages[k] {
+                        obs_batch[obs_cnt] = old_p;
+                        obs_cnt += 1;
+                    }
+                    self.cur_inode.set_l1_page(start_lpage + k, new_pages[k]);
+                }
+            } else {
+                if self.cur_inode.depth == DEPTH_DIRECT {
+                    self.spill_inline_to_page(MAX_INLINE_LEN, TAG_KIND_INDEX1)?;
+                    self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
+                }
+                let new_l1 = self.alloc_page(true)?;
+                let old_l1 = self.cur_inode.l1_page(l2_idx);
+                self.load_page_or_zero(old_l1)?;
+                self.invalidate_cache();
+                for k in 0..run_cnt {
+                    let prev = read_idx_u16(&self.page_buf, base_l1 + k);
+                    if prev != 0 && prev != new_pages[k] {
+                        obs_batch[obs_cnt] = prev;
+                        obs_cnt += 1;
+                    }
+                    write_idx_u16(&mut self.page_buf, base_l1 + k, new_pages[k]);
+                }
+                self.program_page_buf(new_l1, ino, l2_idx as u16, TAG_KIND_INDEX1)?;
+                self.cur_inode.set_l1_page(l2_idx, new_l1);
+                self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
+                if old_l1 != 0 {
+                    obs_batch[obs_cnt] = old_l1;
                     obs_cnt += 1;
                 }
             }
-            pos += chunk;
-            if pos >= data.len() || obs_cnt >= 6 || self.cur_alloc_block != batch_block {
-                self.cur_inode.generation = self.global_gen + 1;
-                let n = obs_cnt.min(8);
-                let slice = unsafe { core::slice::from_raw_parts(obs_batch.as_ptr(), n) };
-                self.commit_cur_inode(slice)?;
-                obs_cnt = 0;
-                batch_block = self.cur_alloc_block;
-            }
+
+            self.cur_inode.generation = self.global_gen + 1;
+            self.commit_cur_inode(&obs_batch[..obs_cnt])?;
         }
         Ok(())
-    }
-
-    #[inline(never)]
-    pub(crate) fn cow_update_data_ptr(
-        &mut self,
-        lpage: u16,
-        new_data_p: u16,
-    ) -> Result<u32, FsError> {
-        let ino = self.cur_inode.ino;
-        let mut obs0 = 0u16;
-        let mut obs1 = 0u16;
-        let old_d = self.cur_inode.depth;
-
-        if old_d <= DEPTH_DIRECT && (lpage as usize) < MAX_L1_ROOTS {
-            let old_p = self.cur_inode.l1_page(lpage as usize);
-            if old_d == DEPTH_DIRECT && old_p != new_data_p {
-                obs0 = old_p;
-            }
-            self.cur_inode.depth = DEPTH_DIRECT;
-            self.cur_inode.set_l1_page(lpage as usize, new_data_p);
-        } else {
-            let l2_idx = (lpage >> 7) as usize;
-            let l1_idx = (lpage & 0x7F) as usize;
-            if l2_idx >= MAX_L1_ROOTS {
-                return Err(FsError::CapacityFull);
-            }
-            if old_d == DEPTH_DIRECT {
-                let extra = (l2_idx == 0).then_some((l1_idx, new_data_p));
-                self.spill_inline_to_page(MAX_INLINE_LEN, TAG_KIND_INDEX1, extra)?;
-                self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
-                if l2_idx != 0 {
-                    self.commit_cur_inode(&[])?;
-                }
-            }
-            if !(old_d == DEPTH_DIRECT && l2_idx == 0) {
-                let old_l1 = self.cur_inode.l1_page(l2_idx);
-                let packed = self.cow_set_idx_slot(
-                    (ino as u32) | ((l2_idx as u32) << 16),
-                    (old_l1 as u32) | ((l1_idx as u32) << 16),
-                    (new_data_p as u32) | (1 << 16),
-                )?;
-                let prev = (packed >> 16) as u16;
-                obs0 = old_l1;
-                if prev != new_data_p {
-                    obs1 = prev;
-                }
-                self.cur_inode.set_l1_page(l2_idx, packed as u16);
-                self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
-            }
-        }
-
-        Ok((obs0 as u32) | ((obs1 as u32) << 16))
     }
 
     pub(crate) fn mark_tree_obsolete(&mut self, depth: u8, ptrs: &[u8; MAX_INLINE_LEN]) {
@@ -452,7 +476,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             return;
         }
         for s in 0..MAX_L1_ROOTS {
-            let p = u16::from_le_bytes([ptrs[s * 2], ptrs[s * 2 + 1]]);
+            let p = unsafe {
+                u16::from_le_bytes([*ptrs.get_unchecked(s * 2), *ptrs.get_unchecked(s * 2 + 1)])
+            };
             if p != 0 {
                 if depth == DEPTH_SINGLE_INDIRECT && self.load_page(p).is_ok() {
                     for i in 0..INDEX_PTRS_PER_PAGE {
@@ -514,7 +540,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         }
 
         src_inode.generation = self.global_gen + 1;
-        self.commit_inode(&src_inode, &[])?;
+        self.cur_inode = src_inode;
+        self.commit_cur_inode(&[])?;
         self.hot_cache_clear();
         self.cur_inode.ino = 0;
         Ok(())
@@ -631,6 +658,16 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.reset_tables();
 
         for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
+            if crate::device::guard_write(
+                D::PROTECTED,
+                (b * D::BLOCK_SIZE) as u32,
+                D::BLOCK_SIZE as u32,
+            )
+            .is_err()
+            {
+                self.block_table[b] = BLOCK_TBL_BAD;
+                continue;
+            }
             let ec = self.read_block_ec(b);
             let _ = self.erase_and_init_block(b, ec);
         }
@@ -678,6 +715,16 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         let mut best_active_seq = 0u16;
 
         for b in FIRST_DATA_BLOCK..D::TOTAL_BLOCKS {
+            if crate::device::guard_write(
+                D::PROTECTED,
+                (b * D::BLOCK_SIZE) as u32,
+                D::BLOCK_SIZE as u32,
+            )
+            .is_err()
+            {
+                self.block_table[b] = BLOCK_TBL_BAD;
+                continue;
+            }
             self.cur_page = 0;
             if self
                 .dev
@@ -732,6 +779,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                         {
                             if prev != 0 {
                                 let _ = self.set_tag_state(prev, TAG_STATE_OBSOLETE);
+                                if split_phys_page(prev).0 == b {
+                                    obs += 1;
+                                }
                             }
                             self.meta_pages[g] = phys;
                         } else {

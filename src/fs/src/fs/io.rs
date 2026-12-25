@@ -155,13 +155,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
 
             let mut phys_buf = [0u16; 8];
             if depth == DEPTH_DIRECT {
-                let mut i = 0usize;
-                while i < batch_pages {
-                    let lp = start_lpage + i;
-                    if lp < MAX_L1_ROOTS {
-                        phys_buf[i] = self.cur_inode.l1_page(lp);
-                    }
-                    i += 1;
+                for i in 0..batch_pages {
+                    phys_buf[i] = self.cur_inode.l1_page(start_lpage + i);
                 }
             } else if depth == DEPTH_SINGLE_INDIRECT {
                 if batch_pages == 1
@@ -174,15 +169,11 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                     let s = start_lpage >> 7;
                     let off_in_l1 = start_lpage & 0x7F;
                     batch_pages = batch_pages.min(128 - off_in_l1);
-                    if s < MAX_L1_ROOTS {
-                        let l1_phys = self.cur_inode.l1_page(s);
-                        if l1_phys != 0 {
-                            self.load_page(l1_phys)?;
-                            let mut i = 0usize;
-                            while i < batch_pages {
-                                phys_buf[i] = read_idx_u16(&self.page_buf, off_in_l1 + i);
-                                i += 1;
-                            }
+                    let l1_phys = self.cur_inode.l1_page(s);
+                    if l1_phys != 0 {
+                        self.load_page(l1_phys)?;
+                        for i in 0..batch_pages {
+                            phys_buf[i] = read_idx_u16(&self.page_buf, off_in_l1 + i);
                         }
                     }
                 }
@@ -197,45 +188,57 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 // Fast zero-copy coalesced DMA burst for aligned full 256-byte pages:
                 // streams directly into `buf` (preserving L1 index in `self.page_buf`)
                 // and verifies each page's `PageTag` CRC-32 in-place.
-                if cur_in_page == 0 && rem >= PAGE_SIZE && first_phys != 0 {
-                    let max_full = (rem >> 8).min(batch_pages - p_idx);
-                    let mut run_pages = 1usize;
-                    while run_pages < max_full
-                        && phys_buf[p_idx + run_pages] == first_phys.wrapping_add(run_pages as u16)
-                    {
-                        run_pages += 1;
-                    }
-                    let run_bytes = run_pages << 8;
-                    let dst = &mut buf[copied..copied + run_bytes];
-                    self.dev.read(page_flash_offset(first_phys), dst)?;
-                    let mut k = 0usize;
-                    while k < run_pages {
-                        self.read_tag(first_phys.wrapping_add(k as u16))?;
-                        if CrcEngine::crc32(&dst[(k << 8)..((k + 1) << 8)]) != self.cur_tag.crc32 {
-                            return Err(FsError::CorruptedData);
+                let (adv_pages, adv_bytes, last_phys) =
+                    if cur_in_page == 0 && rem >= PAGE_SIZE && first_phys != 0 {
+                        let max_full = (rem >> 8).min(batch_pages - p_idx);
+                        let mut run_pages = 1usize;
+                        while run_pages < max_full
+                            && phys_buf[p_idx + run_pages]
+                                == first_phys.wrapping_add(run_pages as u16)
+                        {
+                            run_pages += 1;
                         }
-                        k += 1;
-                    }
-                    self.data_ino = ino;
-                    self.data_lpage = (start_lpage + p_idx + run_pages - 1) as u16;
-                    self.data_phys = first_phys.wrapping_add((run_pages - 1) as u16);
-                    copied += run_bytes;
-                    p_idx += run_pages;
-                } else {
-                    let take = rem.min(PAGE_SIZE - cur_in_page);
-                    if first_phys == 0 {
-                        buf[copied..copied + take].fill(0);
+                        let run_bytes = run_pages << 8;
+                        let dst = unsafe {
+                            core::slice::from_raw_parts_mut(buf.as_mut_ptr().add(copied), run_bytes)
+                        };
+                        self.dev.read(page_flash_offset(first_phys), dst)?;
+                        for k in 0..run_pages {
+                            self.read_tag(first_phys.wrapping_add(k as u16))?;
+                            let page = unsafe {
+                                core::slice::from_raw_parts(dst.as_ptr().add(k << 8), PAGE_SIZE)
+                            };
+                            if CrcEngine::crc32(page) != self.cur_tag.crc32 {
+                                return Err(FsError::CorruptedData);
+                            }
+                        }
+                        (
+                            run_pages,
+                            run_bytes,
+                            first_phys.wrapping_add((run_pages - 1) as u16),
+                        )
                     } else {
-                        self.load_page(first_phys)?;
-                        buf[copied..copied + take]
-                            .copy_from_slice(&self.page_buf[cur_in_page..cur_in_page + take]);
-                    }
-                    self.data_ino = ino;
-                    self.data_lpage = (start_lpage + p_idx) as u16;
-                    self.data_phys = first_phys;
-                    copied += take;
-                    p_idx += 1;
-                }
+                        let take = rem.min(PAGE_SIZE - cur_in_page);
+                        unsafe {
+                            let dst_ptr = buf.as_mut_ptr().add(copied);
+                            if first_phys == 0 {
+                                core::ptr::write_bytes(dst_ptr, 0, take);
+                            } else {
+                                self.load_page(first_phys)?;
+                                core::ptr::copy_nonoverlapping(
+                                    self.page_buf.as_ptr().add(cur_in_page),
+                                    dst_ptr,
+                                    take,
+                                );
+                            }
+                        }
+                        (1, take, first_phys)
+                    };
+                self.data_ino = ino;
+                self.data_lpage = (start_lpage + p_idx + adv_pages - 1) as u16;
+                self.data_phys = last_phys;
+                copied += adv_bytes;
+                p_idx += adv_pages;
             }
         }
         Ok(copied)
@@ -277,7 +280,12 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if self.low_power {
             return Err(FsError::LowPower);
         }
-        if let Ok(perm) = self.get_permission(path) {
+        let has_existing = self.resolve_path(path, true)?;
+        if has_existing {
+            if self.cur_inode.is_dir() {
+                return Err(FsError::InvalidPath);
+            }
+            let perm = self.cur_inode.perm;
             if (perm & (ATTR_READ_ONLY | ATTR_SYSTEM)) != 0 {
                 return Err(FsError::AccessDenied);
             }
@@ -288,17 +296,24 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 return Err(FsError::EncryptedNoKey);
             }
         }
-        self.write_file_raw(path, data)
+        self.write_file_resolved(path, data, has_existing)
     }
 
+    #[cfg(feature = "secure_fs")]
     fn write_file_raw(&mut self, path: &str, data: &[u8]) -> Result<(), FsError> {
-        if self.low_power {
-            return Err(FsError::LowPower);
-        }
         let has_existing = self.resolve_path(path, true)?;
         if has_existing && self.cur_inode.is_dir() {
             return Err(FsError::InvalidPath);
         }
+        self.write_file_resolved(path, data, has_existing)
+    }
+
+    fn write_file_resolved(
+        &mut self,
+        path: &str,
+        data: &[u8],
+        has_existing: bool,
+    ) -> Result<(), FsError> {
         if !has_existing && !self.has_free_room_for_new() {
             return Err(FsError::CapacityFull);
         }
@@ -318,26 +333,10 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         } else {
             self.cur_inode.ino = self.alloc_ino()?;
         }
-        self.cur_inode.size = data.len() as u32;
-        self.cur_inode.generation = self.global_gen + 1;
-
-        if data.len() <= MAX_INLINE_LEN {
-            self.cur_inode.flags = INODE_FLAG_INLINE;
-            self.cur_inode.depth = DEPTH_NONE_OR_INLINE;
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    self.cur_inode.inline_data.as_mut_ptr(),
-                    data.len(),
-                );
-            }
-            self.commit_cur_inode(&[])?;
-        } else {
-            self.cur_inode.flags = 0;
-            self.cur_inode.size = 0;
-            self.cur_inode.depth = DEPTH_DIRECT;
-            self.write_pages_at(0, data)?;
-        }
+        self.cur_inode.flags = INODE_FLAG_INLINE;
+        self.cur_inode.size = 0;
+        self.cur_inode.depth = DEPTH_NONE_OR_INLINE;
+        self.write_cur_inode_at(0, data)?;
         self.hot_cache_insert(CrcEngine::crc32(path.as_bytes()), self.cur_inode.ino);
 
         if has_existing {
@@ -349,6 +348,25 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             self.active_files = self.active_files.saturating_add(1);
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    fn write_cur_inode_at(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
+        let new_end = offset + data.len();
+        let new_size = (self.cur_inode.size as usize).max(new_end);
+        if new_size <= MAX_INLINE_LEN && self.cur_inode.is_inline() {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    self.cur_inode.inline_data.as_mut_ptr().add(offset),
+                    data.len(),
+                );
+            }
+            self.cur_inode.size = new_size as u32;
+            self.cur_inode.generation = self.global_gen + 1;
+            return self.commit_cur_inode(&[]);
+        }
+        self.write_pages_at(offset, data)
     }
 
     pub fn write_at(&mut self, path: &str, offset: usize, data: &[u8]) -> Result<(), FsError> {
@@ -368,21 +386,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if self.low_power {
             return Err(FsError::LowPower);
         }
-        let new_end = offset + data.len();
-        let new_size = (self.cur_inode.size as usize).max(new_end);
-        if new_size <= MAX_INLINE_LEN && self.cur_inode.is_inline() {
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr(),
-                    self.cur_inode.inline_data.as_mut_ptr().add(offset),
-                    data.len(),
-                );
-            }
-            self.cur_inode.size = new_size as u32;
-            self.cur_inode.generation = self.global_gen + 1;
-            return self.commit_cur_inode(&[]);
-        }
-        self.write_pages_at(offset, data)
+        self.write_cur_inode_at(offset, data)
     }
 
     pub fn append_file(&mut self, path: &str, data: &[u8]) -> Result<(), FsError> {

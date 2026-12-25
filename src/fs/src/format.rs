@@ -17,7 +17,7 @@ pub const MAX_BLOCKS: usize = 512;
 pub const INODES_PER_PAGE: usize = 4;
 pub const INDEX_PTRS_PER_PAGE: usize = 128;
 #[cfg(target_arch = "arm")]
-pub const MAX_META_GROUPS: usize = 32; // 32 * 4 = 128 inodes max on 2 MB SPI Flash (must be power of two)
+pub const MAX_META_GROUPS: usize = 128; // 128 * 4 = 512 inodes max on 2 MB SPI Flash (must be power of two)
 #[cfg(not(target_arch = "arm"))]
 pub const MAX_META_GROUPS: usize = 256; // 256 * 4 = 1,024 inodes max for host stress tests
 
@@ -29,7 +29,7 @@ pub const MAX_NAME_LEN: usize = 20;
 /// 24 B inline payload OR 12 × `u16` L1 root pointers (`12 × 128 × 256 B = 393,216 B` max file).
 pub const MAX_INLINE_LEN: usize = 24;
 pub const MAX_L1_ROOTS: usize = MAX_INLINE_LEN / 2;
-pub const RESERVE_BLOCKS: usize = 2;
+pub const RESERVE_BLOCKS: usize = 3;
 
 pub const ROOT_INO: u16 = 1;
 
@@ -267,15 +267,22 @@ impl Inode {
         if idx >= MAX_L1_ROOTS {
             return 0;
         }
-        u16::from_le_bytes([self.inline_data[idx * 2], self.inline_data[idx * 2 + 1]])
+        unsafe {
+            u16::from_le_bytes([
+                *self.inline_data.get_unchecked(idx * 2),
+                *self.inline_data.get_unchecked(idx * 2 + 1),
+            ])
+        }
     }
 
     #[inline(always)]
     pub fn set_l1_page(&mut self, idx: usize, page: u16) {
         if idx < MAX_L1_ROOTS {
             let b = page.to_le_bytes();
-            self.inline_data[idx * 2] = b[0];
-            self.inline_data[idx * 2 + 1] = b[1];
+            unsafe {
+                *self.inline_data.get_unchecked_mut(idx * 2) = b[0];
+                *self.inline_data.get_unchecked_mut(idx * 2 + 1) = b[1];
+            }
         }
     }
 
@@ -298,7 +305,12 @@ impl Inode {
     #[inline(always)]
     pub fn slot_is_free(page_buf: &[u8; PAGE_SIZE], slot: usize) -> bool {
         let off = (slot & 3) * 64 + core::mem::offset_of!(Self, ino);
-        u16::from_le_bytes([page_buf[off], page_buf[off + 1]]) < 2
+        unsafe {
+            u16::from_le_bytes([
+                *page_buf.get_unchecked(off),
+                *page_buf.get_unchecked(off + 1),
+            ]) < 2
+        }
     }
 
     pub fn read_slot_into(page_buf: &[u8; PAGE_SIZE], slot: usize, out: &mut Self) {
@@ -326,7 +338,12 @@ impl Inode {
 #[inline(always)]
 pub fn read_idx_u16(page_buf: &[u8; PAGE_SIZE], idx: usize) -> u16 {
     let off = (idx & 0x7F) * 2;
-    u16::from_le_bytes([page_buf[off], page_buf[off + 1]])
+    unsafe {
+        u16::from_le_bytes([
+            *page_buf.get_unchecked(off),
+            *page_buf.get_unchecked(off + 1),
+        ])
+    }
 }
 
 /// Write an index entry (`u16` physical page ID) into a 256-byte index page.
@@ -334,8 +351,10 @@ pub fn read_idx_u16(page_buf: &[u8; PAGE_SIZE], idx: usize) -> u16 {
 pub fn write_idx_u16(page_buf: &mut [u8; PAGE_SIZE], idx: usize, val: u16) {
     let off = (idx & 0x7F) * 2;
     let b = val.to_le_bytes();
-    page_buf[off] = b[0];
-    page_buf[off + 1] = b[1];
+    unsafe {
+        *page_buf.get_unchecked_mut(off) = b[0];
+        *page_buf.get_unchecked_mut(off + 1) = b[1];
+    }
 }
 
 const _: () = {

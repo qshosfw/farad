@@ -810,3 +810,212 @@ fn fuzz_kernfs_power_cut_gc_and_mount_replay() {
         }
     }
 }
+
+#[test]
+fn test_commit_inode_and_gc_never_starve_with_abandoned_partials() {
+    use crate::format::{
+        BLOCK_KIND_ACTIVE, BLOCK_TBL_ERASED, DATA_PAGES_PER_BLOCK, FIRST_DATA_BLOCK, TAG_KIND_DATA,
+        TAG_STATE_COMMITTED,
+    };
+
+    let mut flash = SmallFlash::new();
+    let mut fs = KernFS::new(&mut flash);
+    fs.format(None).unwrap();
+
+    // Write a live indirect file that must stay intact throughout GC.
+    let keep: Vec<u8> = (0..4096).map(|i| ((i * 29) ^ 0xA5) as u8).collect();
+    fs.write_file("/user/keep.bin", &keep).unwrap();
+
+    // Artificially convert every remaining erased block into an abandoned partial block
+    // (1 committed orphan page + 14 tail_free pages, obs = 0) so raw free_pages is huge
+    // while erased_block_count() == 0 — the exact condition that previously caused
+    // commit_inode_at() and proactive GC to fail with CapacityFull (NO_SPACE).
+    for b in FIRST_DATA_BLOCK..SmallFlash::TOTAL_BLOCKS {
+        if fs.block_table[b] == BLOCK_TBL_ERASED {
+            let hdr_meta = [1u8, 0u8, BLOCK_KIND_ACTIVE, 0xFF];
+            fs.dev
+                .program(b * SmallFlash::BLOCK_SIZE + 12, &hdr_meta)
+                .unwrap();
+            let phys = crate::format::make_phys_page(b, 1);
+            fs.page_buf.fill(0x55);
+            fs.program_page_buf(phys, 999, 0, TAG_KIND_DATA).unwrap();
+            fs.block_table[b] = ((DATA_PAGES_PER_BLOCK as u8 - 1) << 4) | 0;
+        }
+    }
+    // Exhaust cur_alloc_block so the very next inode commit must trigger GC.
+    fs.cur_alloc_page = (DATA_PAGES_PER_BLOCK + 1) as u8;
+    let cur_b = fs.cur_alloc_block as usize;
+    if cur_b >= FIRST_DATA_BLOCK {
+        fs.block_table[cur_b] &= 0x0F;
+    }
+    assert_eq!(fs.erased_block_count(), 0);
+
+    // Empty inline file creation (exact call OP_TRANSFER_OPEN makes) must GC & succeed.
+    fs.write_file("/apps/fresh.pkg", &[]).unwrap();
+    // Streaming a 12 KiB file in 512 B chunks must reclaim abandoned partials & succeed.
+    let pkg: Vec<u8> = (0..12 * 1024)
+        .map(|i| ((i * 17 + 3) & 0xFF) as u8)
+        .collect();
+    for (i, chunk) in pkg.chunks(512).enumerate() {
+        fs.write_at("/apps/fresh.pkg", i * 512, chunk).unwrap();
+    }
+
+    // Verify both the new package and the pre-existing file survived intact after remount.
+    let mut fs2 = KernFS::new(&mut flash);
+    fs2.mount().unwrap();
+    let mut got_pkg = vec![0u8; pkg.len()];
+    assert_eq!(
+        fs2.read_file("/apps/fresh.pkg", &mut got_pkg).unwrap(),
+        pkg.len()
+    );
+    assert_eq!(got_pkg, pkg);
+    let mut got_keep = vec![0u8; keep.len()];
+    assert_eq!(
+        fs2.read_file("/user/keep.bin", &mut got_keep).unwrap(),
+        keep.len()
+    );
+    assert_eq!(got_keep, keep);
+    let _ = TAG_STATE_COMMITTED;
+}
+
+#[test]
+fn test_scrub_orphans_reclaims_leaked_committed_blocks_after_remount() {
+    use crate::format::{
+        BLOCK_KIND_ACTIVE, BLOCK_TBL_ERASED, FIRST_DATA_BLOCK, PAGES_PER_BLOCK, TAG_KIND_DATA,
+    };
+
+    let mut flash = SmallFlash::new();
+    {
+        let mut fs = KernFS::new(&mut flash);
+        fs.format(None).unwrap();
+        let keep: Vec<u8> = (0..2048).map(|i| (i & 0xFF) as u8).collect();
+        fs.write_file("/user/keep.bin", &keep).unwrap();
+
+        // Fill EVERY remaining erased block with unreferenced TAG_STATE_COMMITTED orphan pages
+        // (ino=999, obs=0, free=0) simulating leaked pages from prior crashes/aborts.
+        for b in FIRST_DATA_BLOCK..SmallFlash::TOTAL_BLOCKS {
+            if fs.block_table[b] == BLOCK_TBL_ERASED {
+                let hdr_meta = [2u8, 0u8, BLOCK_KIND_ACTIVE, 0xFF];
+                fs.dev
+                    .program(b * SmallFlash::BLOCK_SIZE + 12, &hdr_meta)
+                    .unwrap();
+                for s in 1..PAGES_PER_BLOCK {
+                    let phys = crate::format::make_phys_page(b, s);
+                    fs.page_buf.fill(0xAA);
+                    fs.program_page_buf(phys, 999, s as u16, TAG_KIND_DATA)
+                        .unwrap();
+                }
+            }
+        }
+    }
+
+    // Remount: block_table sees 0 erased blocks and 0 obsolete pages in those leaked blocks.
+    let mut fs = KernFS::new(&mut flash);
+    fs.mount().unwrap();
+    assert_eq!(fs.erased_block_count(), 0);
+
+    // Writing a new 16 KiB file must automatically scrub orphans, reclaim blocks, and succeed.
+    let payload: Vec<u8> = (0..16 * 1024).map(|i| ((i * 41) ^ 0x5C) as u8).collect();
+    assert!(fs.has_space_for(payload.len()));
+    fs.write_file("/apps/scrubbed.pkg", &payload).unwrap();
+
+    let mut out = vec![0u8; payload.len()];
+    assert_eq!(
+        fs.read_file("/apps/scrubbed.pkg", &mut out).unwrap(),
+        payload.len()
+    );
+    assert_eq!(out, payload);
+
+    let mut keep_out = vec![0u8; 2048];
+    assert_eq!(fs.read_file("/user/keep.bin", &mut keep_out).unwrap(), 2048);
+    assert!(
+        keep_out
+            .iter()
+            .enumerate()
+            .all(|(i, &b)| b == (i & 0xFF) as u8)
+    );
+}
+
+#[test]
+fn test_protected_partition_fencing_and_batched_l1_efficiency() {
+    use crate::device::{ProtectedRegion, ProtectionReason, guard_write};
+
+    struct PartitionedFlash {
+        data: [u8; 16 * 4096],
+        page_programs: usize,
+    }
+    impl PartitionedFlash {
+        fn new() -> Self {
+            let mut data = [0xFF; 16 * 4096];
+            // Seed a protected calibration/raw partition at blocks 6..8 with a sentinel pattern.
+            for i in 0..(2 * 4096) {
+                data[6 * 4096 + i] = ((i * 13) ^ 0x5A) as u8;
+            }
+            Self {
+                data,
+                page_programs: 0,
+            }
+        }
+    }
+    impl BlockDevice for PartitionedFlash {
+        const TOTAL_BLOCKS: usize = 16;
+        const PROTECTED: &'static [ProtectedRegion] = &[ProtectedRegion {
+            start: 6 * 4096,
+            end: 8 * 4096,
+            reason: ProtectionReason::FactoryCalibration,
+            flags: 1,
+        }];
+        fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), FsError> {
+            buf.copy_from_slice(&self.data[offset..offset + buf.len()]);
+            Ok(())
+        }
+        fn program(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
+            guard_write(Self::PROTECTED, offset as u32, data.len() as u32)?;
+            if data.len() == 256 {
+                self.page_programs += 1;
+            }
+            for (i, &b) in data.iter().enumerate() {
+                self.data[offset + i] &= b;
+            }
+            Ok(())
+        }
+        fn erase_sector(&mut self, sector_addr: usize) -> Result<(), FsError> {
+            guard_write(Self::PROTECTED, sector_addr as u32, Self::BLOCK_SIZE as u32)?;
+            self.data[sector_addr..sector_addr + Self::BLOCK_SIZE].fill(0xFF);
+            Ok(())
+        }
+    }
+
+    let mut flash = PartitionedFlash::new();
+    let expected_part = flash.data[6 * 4096..8 * 4096].to_vec();
+    {
+        let mut fs = KernFS::new(&mut flash);
+        fs.format(None).unwrap();
+        let before = fs.dev.page_programs;
+        // Write a 16 KiB indirect file (64 data pages). With 8-page batched L1 commits:
+        // 64 data pages + ~8 L1 pages + ~8 meta pages (~80 total, vs ~190 unbatched!).
+        let payload: Vec<u8> = (0..16 * 1024)
+            .map(|i| ((i * 23) ^ (i >> 6)) as u8)
+            .collect();
+        fs.write_file("/apps/batched.pkg", &payload).unwrap();
+        let written_pages = fs.dev.page_programs - before;
+        assert!(
+            written_pages <= 100,
+            "batched L1 writes should keep write amplification low (got {written_pages} pages for 64 data pages)"
+        );
+
+        let mut out = vec![0u8; payload.len()];
+        assert_eq!(
+            fs.read_file("/apps/batched.pkg", &mut out).unwrap(),
+            payload.len()
+        );
+        assert_eq!(out, payload);
+    }
+
+    // Remount and verify both the protected partition and the file are untouched.
+    assert_eq!(&flash.data[6 * 4096..8 * 4096], expected_part.as_slice());
+    let mut fs2 = KernFS::new(&mut flash);
+    fs2.mount().unwrap();
+    assert_eq!(fs2.file_size("/apps/batched.pkg").unwrap(), 16 * 1024);
+    assert_eq!(&flash.data[6 * 4096..8 * 4096], expected_part.as_slice());
+}

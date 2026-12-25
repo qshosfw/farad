@@ -190,7 +190,7 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
                 return Err(Status::SafetyBlocked);
             }
         }
-        if req_sz > fs.stats().avail_bytes() + existing as usize {
+        if !fs.has_space_for(req_sz.saturating_sub(existing as usize)) {
             return Err(Status::NoSpace);
         }
         if !is_calib {
