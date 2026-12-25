@@ -62,6 +62,7 @@ fn step_ch(api: &KrxApiTable, st: &mut VfoState, up: bool) {
         {
             st.mem_idx[s] = idx;
             st.channels[s] = rec;
+            st.marquee_px = 0;
             st.vfo_slide_q4 = if up { 8 << 4 } else { -(8 << 4) };
             push_channel_to_radio(api, st, st.active_slot);
             st.dirty_vfo_ticks = 60;

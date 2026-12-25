@@ -102,6 +102,14 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
     if st.radio.squelch_open != 0 && st.cfg.rx_style == RX_STYLE_DITHER && (st.tick_div & 3) == 0 {
         dirty = true;
     }
+    if s1 != 0 && (st.cfg.ch_display_mode & 3) != 0 && (st.tick_div & 1) == 0 {
+        let has_mr_nm = (st.op_modes[0] != 0 && st.channels[0].name[0] != 0)
+            || (st.op_modes[1] != 0 && st.channels[1].name[0] != 0);
+        if has_mr_nm {
+            st.marquee_px = st.marquee_px.wrapping_add(1);
+            dirty = true;
+        }
+    }
 
     if st.radio.ptt_active != 0 {
         let af = (api.prop_get32(prop::AUD_MIC_LEVEL) & 0x7F) as u8;

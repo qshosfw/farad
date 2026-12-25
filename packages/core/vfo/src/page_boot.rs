@@ -78,7 +78,8 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
         key::SIDE3 => {
-            st.cfg.ch_display_mode ^= 1;
+            st.cfg.ch_display_mode = (st.cfg.ch_display_mode + 1) & 3;
+            st.marquee_px = 0;
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
         key::EXIT => queue_blk(st, PAGE_TUNING, CMD_TUN_COMMIT_DIG, 1),

@@ -8,16 +8,10 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB,
-    KrxApiTable, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice,
+    KrxApiTable, KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice,
+    types::{KRX_TEXT_CLIP, KRX_TEXT_MEASURE},
 };
 use shared::*;
-
-const TAGS: &[u8] = b"F+\0ENT\0";
-
-#[inline(never)]
-fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
-    nth_packed_slice(tbl, i)
-}
 
 #[inline(never)]
 fn rect(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, c: u8) {
@@ -31,8 +25,32 @@ fn pill_fill(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8) {
 }
 
 #[inline(never)]
-fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], align: i16) {
-    api.draw_text(x, y, s, FONT_TOMTHUMB, COLOR_FILL, align);
+fn draw_marquee(api: &KrxApiTable, st: &VfoState, x0: i16, y: i16, w_max: i16, raw: &[u8; 16], font: u8) {
+    let mut n = 0usize;
+    while n < 16 && raw[n] != 0 { n += 1; }
+    if n == 16 && (raw[15] & 0x80) != 0 {
+        while n > 0 && (raw[n - 1] & 0xC0) == 0x80 { n -= 1; }
+        if n > 0 && raw[n - 1] >= 0xC0 { n -= 1; }
+    }
+    let mut req = KrxTextReq {
+        text: raw.as_ptr(), x: x0, y, len: n as u16, arg: 0, font, color: COLOR_FILL,
+        flags: KRX_TEXT_MEASURE, _pad: 0,
+    };
+    let tw = api.call_op(Op::GfxText, &req as *const KrxTextReq as usize, 0, 0) as i16;
+    let mut ox = 0i16;
+    if tw > w_max && st.anim_speed != 0 {
+        let span = (tw - w_max) as u32;
+        let half = span + 16;
+        let cyc = half << 1;
+        let mut ph = 0u32;
+        let _ = api.udivmod_rem(st.marquee_px as u32, cyc, &mut ph);
+        let pos = if ph < half { ph } else { cyc - ph };
+        ox = pos.saturating_sub(8).min(span) as i16;
+    }
+    req.x = x0 - ox;
+    req.arg = (x0 + w_max) - req.x;
+    req.flags = KRX_TEXT_CLIP;
+    let _ = api.call_op(Op::GfxText, &req as *const KrxTextReq as usize, 0, 0);
 }
 
 #[inline(never)]
@@ -78,6 +96,11 @@ fn blit_big(fb: *mut u8, x: i16, y: i16, dy: u8, g: u8, st: &VfoState) {
     }
 }
 
+#[inline(never)]
+fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], align: i16) {
+    api.draw_text(x, y, s, FONT_TOMTHUMB, COLOR_FILL, align);
+}
+
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &*(arg as *const VfoState) };
@@ -95,45 +118,27 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         ch.rx_frequency_hz
     };
 
-    // Aspect-corrected 11x9 [A]/[B] badge: Filled when selected, Outlined when unselected!
-    let vtag = [b'A' + slot];
-    pill_fill(api, 2, y0 + 3, 11, 9);
-    if is_sel {
-        api.draw_text(5, y0 + 10, &vtag, FONT_MUMATRIX, COLOR_CLEAR, ALIGN_LEFT);
-    } else {
-        rect(api, 3, y0 + 4, 9, 7, COLOR_CLEAR);
-        txt(api, 6, y0 + 9, &vtag, ALIGN_LEFT);
-    }
-
     let ent = is_sel && st.entry_len > 0 && st.op_modes[slot as usize] == 0;
-    if is_sel && st.f_mod != 0 {
-        pill_fill(api, 2, y0 + 15, 11, 7);
-        api.draw_text(7, y0 + 20, nth(TAGS, 0), FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
-    } else if ent {
-        txt(api, 2, ay, nth(TAGS, 1), ALIGN_LEFT);
-    } else if st.op_modes[slot as usize] != 0 {
-        let mut mb = [b'M', 0, 0, 0];
-        split3(st.mem_idx[slot as usize] + 1, &mut mb[1..4]);
-        mb[1] += b'0'; mb[2] += b'0'; mb[3] += b'0';
-        txt(api, 2, ay, &mb, ALIGN_LEFT);
-    }
-
     let mut digs = [0u8; 8];
-    let lo_hz = (st.cfg.lo_offset_khz as i64) * 1_000;
-    let disp_hz = (hz as i64 - lo_hz).max(0) as u32;
+    let disp_hz = hz.saturating_sub((st.cfg.lo_offset_khz as u32) * 1_000);
     split_freq(api, disp_hz, &mut digs);
     let sw = st.hero_w.max(10) as i16;
     let hh = st.hero_h.max(11) as i16;
     let y = y0 + 1 + ((16 - hh) >> 1);
     let slide = if is_sel && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 >> 4 } else { 0 };
 
-    // Memory Channel Name Display Mode (`ch_display_mode != 0` when channel has a name)
-    let mut nlen = 0usize;
-    if st.op_modes[slot as usize] != 0 && st.cfg.ch_display_mode != 0 && !ent {
-        while nlen < 12 && ch.name[nlen] != 0 { nlen += 1; }
-    }
-    if nlen > 0 {
-        api.draw_text(26 + slide, y0 + 13, &ch.name[..nlen], FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
+    // Memory Channel Display Modes: 0=Freq, 1=UTF-8 Name, 2=Name+Freq, 3=Compact Name+Freq
+    let dm = st.cfg.ch_display_mode & 3;
+    if st.op_modes[slot as usize] != 0 && !ent && dm != 0 && ch.name[0] != 0 {
+        let tfont = if dm == 3 || st.cfg.text_font_id != 0 { FONT_TOMTHUMB } else { FONT_MUMATRIX };
+        let ny = if dm == 1 { y0 + 12 } else { y0 + 8 };
+        draw_marquee(api, st, 24 + slide, ny, 86, &ch.name, tfont);
+        if dm >= 2 {
+            let fstr = [b'0' + digs[0], b'0' + digs[1], b'0' + digs[2], b'.', b'0' + digs[3], b'0' + digs[4], b'0' + digs[5]];
+            let off = usize::from(fstr[0] == b'0');
+            txt(api, 24 + slide, y0 + 15, unsafe { core::slice::from_raw_parts(fstr.as_ptr().add(off), 7 - off) }, ALIGN_LEFT);
+        }
+        rect(api, 0, y0, 22, 16, COLOR_CLEAR);
     } else {
         let mut x = 112 - (sw * 6 + 4) + slide;
         let mut i = 0usize;
@@ -150,13 +155,34 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
     }
 
+    // Aspect-corrected 11x9 [A]/[B] badge drawn last so marquee never bleeds over left gutter
+    let vtag = [b'A' + slot];
+    pill_fill(api, 2, y0 + 3, 11, 9);
+    if is_sel {
+        api.draw_text(5, y0 + 10, &vtag, FONT_MUMATRIX, COLOR_CLEAR, ALIGN_LEFT);
+    } else {
+        rect(api, 3, y0 + 4, 9, 7, COLOR_CLEAR);
+        txt(api, 6, y0 + 9, &vtag, ALIGN_LEFT);
+    }
+    if is_sel && st.f_mod != 0 {
+        pill_fill(api, 2, y0 + 15, 11, 7);
+        api.draw_text(7, y0 + 20, b"F+", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
+    } else if ent {
+        txt(api, 2, ay, b"ENT", ALIGN_LEFT);
+    } else if st.op_modes[slot as usize] != 0 {
+        let mut mb = [b'M', 0, 0, 0];
+        split3(st.mem_idx[slot as usize] + 1, &mut mb[1..4]);
+        mb[1] += b'0'; mb[2] += b'0'; mb[3] += b'0';
+        txt(api, 2, ay, &mb, ALIGN_LEFT);
+    }
+
     // Align FM to top of big digits and 10Hz/100Hz tail flush with bottom of big digits
-    txt(api, 126, y + 5, nth(MOD_NAMES, ch.modulation), ALIGN_RIGHT);
+    txt(api, 126, y + 5, nth_packed_slice(MOD_NAMES, ch.modulation), ALIGN_RIGHT);
     let tail = [b'0' + digs[6], b'0' + digs[7]];
     api.draw_text(126, y + hh - 1, &tail, FONT_MUMATRIX, COLOR_FILL, ALIGN_RIGHT);
 
     let sq = [b'S', b'Q', b'0' + ch.squelch_level.min(9)];
-    let right_lbl = if is_sel { nth(STEP_NAMES, st.step_idx[slot as usize]) } else { &sq };
+    let right_lbl = if is_sel { nth_packed_slice(STEP_NAMES, st.step_idx[slot as usize]) } else { &sq };
     txt(api, 126, ay, right_lbl, ALIGN_RIGHT);
     1
 }
