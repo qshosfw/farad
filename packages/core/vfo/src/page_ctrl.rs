@@ -88,6 +88,7 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
         key::KEY0 => cycle_layout(st),
         key::STAR => st.scanning ^= 1,
         key::HASH => { st.nav_prev = UI_VFO; st.ui_mode = UI_TONE_DCS; q(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0); }
+        key::EXIT => q(st, PAGE_TUNING, CMD_TUN_COMMIT_DIG, 1),
         _ => {}
     }
     1
@@ -146,7 +147,10 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT;
                 st.pop_val = st.cfg.digit_font_id as i32;
             }
-            key::EXIT => q(st, PAGE_TUNING, CMD_TUN_SWAP_LAST, 0),
+            key::EXIT => {
+                if st.entry_len > 0 { st.entry_len = 0; st.exit_swallow = 1; }
+                else { q(st, PAGE_TUNING, CMD_TUN_SWAP_LAST, 0); }
+            }
             key::SIDE1 => { st.sniffing_tone ^= 1; st.sniffed_ctcss = 0; }
             key::SIDE2 => cycle_power(api, st),
             key::SIDE3 => st.scanning ^= 1,
@@ -209,12 +213,16 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         key::HASH | key::AB => swap_vfo(api, st),
         key::VM => q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
         key::STAR => {
-            let s = st.active_slot as usize;
-            st.step_idx[s] = (st.step_idx[s] + 1) & 15;
-            let hz = step_hz_for(st.step_idx[s]);
-            let f = active_ch(st).rx_frequency_hz;
-            let _ = api.call_op(Op::RfTune, f as usize, 0, hz as usize);
-            st.dirty_vfo_ticks = 60;
+            if st.entry_len > 0 && st.entry_len < 3 {
+                q(st, PAGE_TUNING, CMD_TUN_DIGIT, 10);
+            } else {
+                let s = st.active_slot as usize;
+                st.step_idx[s] = (st.step_idx[s] + 1) & 15;
+                let hz = step_hz_for(st.step_idx[s]);
+                let f = active_ch(st).rx_frequency_hz;
+                let _ = api.call_op(Op::RfTune, f as usize, 0, hz as usize);
+                st.dirty_vfo_ticks = 60;
+            }
         }
         key::BAND => q(st, PAGE_TUNING, CMD_TUN_BAND, 0),
         key::SIDE1 => { let _ = api.prop_set32(prop::RF_MONITOR, 2); }

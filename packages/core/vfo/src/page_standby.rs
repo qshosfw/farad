@@ -20,28 +20,41 @@ const MICRO_ICONS: [[u8; 5]; 5] = [
     [0x0A, 0x0A, 0x1F, 0x0A, 0x0A], // 4: Swap Arrows (Reverse)
 ];
 
+const TOK_ICON: u8 = 0x80;
+
 #[inline(never)]
-fn blit_ico5(fb: *mut u8, tx: &mut i16, y: i16, id: u8) {
-    if fb.is_null() || *tx > 94 { return; }
+fn blit_ico5(fb: *mut u8, x: i16, y: i16, id: u8) {
+    if fb.is_null() { return; }
     let cols = unsafe { MICRO_ICONS.get_unchecked(id as usize) };
-    let base = (((y as usize) >> 3) << 7) + (*tx as usize);
+    let base = (((y as usize) >> 3) << 7) + (x as usize);
     let mut c = 0usize;
     while c < 5 {
         unsafe { *fb.add(base + c) |= (*cols.get_unchecked(c)) << 1; }
         c += 1;
     }
-    *tx += 8;
 }
 
 #[inline(never)]
-fn tag_i(api: &KrxApiTable, tx: &mut i16, ty: i16, spec: u8) {
-    let s = nth_packed_slice(ATTR_TAGS, spec & 0x1F);
-    let cap = (spec >> 5) as usize;
-    let len = if cap != 0 && cap < s.len() { cap } else { s.len() };
-    if *tx <= 96 {
-        let sl = unsafe { core::slice::from_raw_parts(s.as_ptr(), len) };
-        api.draw_text(*tx, ty, sl, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-        *tx += (len as i16) * 4 + 4;
+fn tok_slice(tok: u8, tier: u8) -> &'static [u8] {
+    let id = tok & 0x7F;
+    let s = nth_packed_slice(ATTR_TAGS, id);
+    let cap = if id >= 6 && id <= 8 {
+        if tier == 0 { 4 } else if tier == 1 { 2 } else { 1 }
+    } else if id == 9 || id == 10 {
+        if tier == 0 { 4 } else { 1 }
+    } else {
+        4
+    };
+    let len = if cap < s.len() { cap } else { s.len() };
+    unsafe { core::slice::from_raw_parts(s.as_ptr(), len) }
+}
+
+#[inline(never)]
+fn tok_width(tok: u8, tier: u8) -> i16 {
+    if (tok & TOK_ICON) != 0 {
+        5
+    } else {
+        (tok_slice(tok, tier).len() as i16) * 4 - 1
     }
 }
 
@@ -51,31 +64,75 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
     let fb = api.framebuffer_ptr();
     let ay = if slot == 0 { 29i16 } else { 61i16 };
     let iy = ay - 4;
-    // Adaptive density: auto-abbreviates Power (HIGH->HI->H, LOW->LO->L) & BW (WIDE->W, NAR->N)
+
+    // Pass 1: Declarative token collection (max 8 active attributes, zero overlap)
+    let mut toks = [0u8; 8];
+    let mut n = 0usize;
+    if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 {
+        toks[n] = TOK_ICON | 0; n += 1; // Padlock replaces power when TX is inhibited
+    } else {
+        let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
+        toks[n] = 6 + pi; n += 1;
+    }
+    toks[n] = 9 + u8::from((ch.flags & CH_FLAG_WIDE) == 0); n += 1;
     let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
-    let shift = ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz;
-    let fbits = ch.flags & (CH_FLAG_REVERSE | CH_FLAG_TALKAROUND | CH_FLAG_TX_INHIBIT | CH_FLAG_BCLO);
-    let extras = (sub != 0) as u8 + shift as u8 + ((ch.scram_mode | ch.compand) != 0) as u8 + (fbits != 0) as u8;
-    let p_cap: u8 = if extras == 0 { 0 } else if extras == 1 { 2 } else { 1 };
-    let bw_cap: u8 = u8::from(extras != 0);
+    if sub != 0 {
+        toks[n] = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 2 } else { 1 };
+        n += 1;
+    }
+    if (ch.flags & CH_FLAG_REVERSE) != 0 {
+        toks[n] = TOK_ICON | 4; n += 1;
+    } else if (ch.flags & CH_FLAG_TALKAROUND) != 0 {
+        toks[n] = 3; n += 1;
+    } else if ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz {
+        toks[n] = if ch.tx_frequency_hz > ch.rx_frequency_hz { 4 } else { 5 };
+        n += 1;
+    }
+    if ch.scram_mode != 0 && n < 8 { toks[n] = TOK_ICON | 1; n += 1; }
+    if ch.compand != 0 && n < 8 { toks[n] = TOK_ICON | 2; n += 1; }
+    if (ch.flags & CH_FLAG_BCLO) != 0 && (ch.flags & CH_FLAG_TX_INHIBIT) == 0 && n < 8 {
+        toks[n] = TOK_ICON | 3; n += 1;
+    }
+
+    // Pass 2: Dynamic available-width fit + automatic abbreviation tier + justified spacing
+    let right_w: i16 = if st.active_slot == slot {
+        (nth_packed_slice(STEP_NAMES, st.step_idx[slot as usize]).len() as i16) * 4
+    } else {
+        12
+    };
+    let avail_w = (126 - right_w - 6) - 26;
+    let mut tier = 0u8;
+    let mut sum_w = 0i16;
+    loop {
+        sum_w = 0;
+        let mut i = 0usize;
+        while i < n { sum_w += tok_width(toks[i], tier); i += 1; }
+        let min_need = sum_w + ((n.saturating_sub(1)) as i16) * 3;
+        if min_need <= avail_w || tier >= 2 { break; }
+        tier += 1;
+    }
+    let gap: i16 = if n <= 1 {
+        0
+    } else {
+        let extra = (avail_w - sum_w).max(0);
+        let g = api.udivmod(extra as u32, (n - 1) as u32) as i16;
+        g.clamp(3, 6)
+    };
 
     let mut tx = 26i16;
-    let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
-    tag_i(api, &mut tx, ay, (6 + pi) | (p_cap << 5));
-    tag_i(api, &mut tx, ay, (9 + u8::from((ch.flags & CH_FLAG_WIDE) == 0)) | (bw_cap << 5));
-    if sub != 0 {
-        let ti = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 2 } else { 1 };
-        tag_i(api, &mut tx, ay, ti);
+    let mut i = 0usize;
+    while i < n {
+        let tk = toks[i];
+        let w = tok_width(tk, tier);
+        if tx + w > 26 + avail_w { break; }
+        if (tk & TOK_ICON) != 0 {
+            blit_ico5(fb, tx, iy, tk & 0x7F);
+        } else {
+            api.draw_text(tx, ay, tok_slice(tk, tier), FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        }
+        tx += w + gap;
+        i += 1;
     }
-    if (ch.flags & CH_FLAG_REVERSE) != 0 { blit_ico5(fb, &mut tx, iy, 4); }
-    else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { tag_i(api, &mut tx, ay, 3); }
-    else if shift {
-        tag_i(api, &mut tx, ay, if ch.tx_frequency_hz > ch.rx_frequency_hz { 4 } else { 5 });
-    }
-    if ch.scram_mode != 0 { blit_ico5(fb, &mut tx, iy, 1); }
-    if ch.compand != 0 { blit_ico5(fb, &mut tx, iy, 2); }
-    if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { blit_ico5(fb, &mut tx, iy, 0); }
-    else if (ch.flags & CH_FLAG_BCLO) != 0 { blit_ico5(fb, &mut tx, iy, 3); }
 }
 
 #[inline(never)]

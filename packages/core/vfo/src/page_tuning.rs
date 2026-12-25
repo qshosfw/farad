@@ -171,13 +171,28 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     match cmd as u8 {
         CMD_TUN_STEP => step_freq(api, st, st.op_arg != 0),
         CMD_TUN_DIGIT => {
-            if st.entry_len < 6 {
+            if st.op_arg == 10 && st.entry_len > 0 && st.entry_len < 3 {
+                let d = &mut st.entry_digits;
+                if st.entry_len == 1 { d[2] = d[0]; d[1] = 0; } else { d[2] = d[1]; d[1] = d[0]; }
+                d[0] = 0;
+                st.entry_len = 3;
+            } else if st.op_arg < 10 && st.entry_len < 6 {
                 st.entry_digits[st.entry_len as usize] = st.op_arg;
                 st.entry_len += 1;
+                if st.entry_len >= 6 { commit_digits(api, st); }
             }
-            if st.entry_len >= 6 { commit_digits(api, st); }
         }
-        CMD_TUN_COMMIT_DIG => commit_digits(api, st),
+        CMD_TUN_COMMIT_DIG => {
+            if st.op_arg != 0 {
+                let s = (st.active_slot & 3).min(2) as usize;
+                let step = step_hz_for(st.step_idx[s]);
+                let f = st.channels[s].rx_frequency_hz;
+                let snapped = api.udivmod(f + (step >> 1), step).saturating_mul(step);
+                apply_freq(api, st, snapped, 0);
+            } else {
+                commit_digits(api, st);
+            }
+        }
         CMD_TUN_BAND => {
             st.entry_len = 0;
             let cur = active_ch(st).rx_frequency_hz;
