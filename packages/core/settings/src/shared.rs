@@ -95,7 +95,7 @@ pub const ACT_BANDPLANS: u8 = 3;
 pub const ACT_SYS_INFO: u8 = 4;
 pub const ACT_SUB_SPLASH: u8 = 5;
 pub const ACT_SUB_DISP_TWEAKS: u8 = 6;
-pub const ACT_SUB_AUDIO_TWEAKS: u8 = 7;
+pub const ACT_EQ_CUSTOM: u8 = 7;
 pub const ACT_SUB_BTN_TWEAKS: u8 = 8;
 pub const ACT_SUB_RUNTIME: u8 = 9;
 pub const ACT_SYS_TIME: u8 = 10;
@@ -121,7 +121,6 @@ pub const ACT_SYS_DFU: u8 = 29;
 pub const ACT_AUDIO_VOICE_PROMPT: u8 = 30;
 pub const ACT_RGB_COLOR: u8 = 31;
 pub const ACT_SYS_BT: u8 = 32;
-pub const ACT_EQ_CUSTOM: u8 = 33;
 
 // ── Item Kinds & Choice Table IDs ────────────────────────────────────────────
 pub const KIND_TOGGLE: u8 = 0;
