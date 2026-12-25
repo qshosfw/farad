@@ -314,6 +314,11 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
                 af.read(),
             )
 
+    for res in m.get("resource", []):
+        r_path = os.path.join(pkg_dir, res["file"])
+        with open(r_path, "rb") as rf:
+            builder.block_files.append((int(res["id"]) & 0xFF, int(res.get("flags", 0)) & 0xFF, rf.read()))
+
     if "string_table" in m:
         st_in = os.path.join(pkg_dir, m["string_table"])
         records = bytearray()

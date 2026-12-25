@@ -156,6 +156,52 @@ fn render_settings(api: &KrxApiTable, st: &State) {
     api.draw_scrollbar(126, 9, 53, scroll_row, SETTINGS_ITEMS as u16, 4);
 }
 
+#[inline(never)]
+fn sync_window_and_cfg(api: &KrxApiTable, st: &mut State, do_cfg: bool) -> u32 {
+    if do_cfg {
+        st.show_nums = u8::from(api.prop_get(prop::SHOW_NUMBERS) != 0);
+        st.show_labels = u8::from(api.prop_get(prop::SHOW_LABELS) != 0);
+        st.nav_layout = api.prop_get(prop::NAV_LAYOUT);
+        st.ui_anim = api.prop_get(prop::UI_ANIMATIONS);
+        return 0;
+    }
+    let total = total_len(st);
+    if st.sel >= total {
+        st.sel = total.saturating_sub(1);
+    }
+    if st.sel < st.top {
+        st.top = st.sel;
+    } else if st.sel >= st.top + 4 {
+        st.top = st.sel - 3;
+    }
+    let max_top = total.saturating_sub(4);
+    if st.top > max_top {
+        st.top = max_top;
+    }
+    st.list_target_y = (st.top as i16) * 13;
+    if effective_anim(st) == 0 {
+        st.list_scroll_y = st.list_target_y;
+    }
+    let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
+    let per_page = grid_per_page(st.cfg.grid_density);
+    let vis_lo = match st.active_view {
+        VIEW_LIST => st.top,
+        VIEW_CARDS => st.sel.saturating_sub(1),
+        _ => grid_page_of(st.sel, st.cfg.grid_density) * per_page,
+    };
+    let app_lo = vis_lo.saturating_sub(2);
+    let win_end = st.win_start.saturating_add(st.win_len as u16);
+    let need_end = app_lo.saturating_add(per_page).min(st.total_apps);
+    if st.dirty_scan != 0
+        || (st.total_apps > MAX_WIN as u16 && (app_lo < st.win_start || need_end > win_end))
+    {
+        st.win_start = app_lo;
+        1
+    } else {
+        0
+    }
+}
+
 fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if param.is_null() {
         return 0;
@@ -173,6 +219,8 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             render_settings(api, st);
             0
         }
+        0x21 => sync_window_and_cfg(api, st, true),
+        0x22 => sync_window_and_cfg(api, st, false),
         _ => 0,
     }
 }

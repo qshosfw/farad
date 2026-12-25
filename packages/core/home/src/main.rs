@@ -6,8 +6,8 @@ mod shared;
 
 use kern_sdk::{
     KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
-    KRX_OP_RENDER, KRX_OP_START, KRX_STATUS_CUSTOM_TITLE, KRX_STATUS_DIVIDER, KRX_STATUS_VISIBLE,
-    KrxApiTable, KrxEvent, KrxStatusBar, MODAL_RESULT_SHEET_SELECTED, Op, krx_entry, prop, sub,
+    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_SHEET_SELECTED, Op,
+    krx_entry, prop, sub,
 };
 use shared::*;
 
@@ -26,44 +26,11 @@ fn call_block(api: &KrxApiTable, blk: usize, cmd: u32, st: *const State) -> u32 
 }
 
 fn sync_config(api: &KrxApiTable, st: &mut State) {
-    st.show_nums = u8::from(api.prop_get(prop::SHOW_NUMBERS) != 0);
-    st.show_labels = u8::from(api.prop_get(prop::SHOW_LABELS) != 0);
-    st.nav_layout = api.prop_get(prop::NAV_LAYOUT);
-    st.ui_anim = api.prop_get(prop::UI_ANIMATIONS);
+    call_block(api, BLK_SETTINGS, 0x21, st as *const State);
 }
 
 fn sync_window(api: &KrxApiTable, st: &mut State) {
-    let total = total_len(st);
-    if st.sel >= total {
-        st.sel = total.saturating_sub(1);
-    }
-    if st.sel < st.top {
-        st.top = st.sel;
-    } else if st.sel >= st.top + 4 {
-        st.top = st.sel - 3;
-    }
-    let max_top = total.saturating_sub(4);
-    if st.top > max_top {
-        st.top = max_top;
-    }
-    st.list_target_y = (st.top as i16) * 13;
-    if effective_anim(st) == 0 {
-        st.list_scroll_y = st.list_target_y;
-    }
-    let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
-    let per_page = grid_per_page(st.cfg.grid_density);
-    let vis_lo = match st.active_view {
-        VIEW_LIST => st.top,
-        VIEW_CARDS => st.sel.saturating_sub(1),
-        _ => grid_page_of(st.sel, st.cfg.grid_density) * per_page,
-    };
-    let app_lo = vis_lo.saturating_sub(2);
-    let win_end = st.win_start.saturating_add(st.win_len as u16);
-    let need_end = app_lo.saturating_add(per_page).min(st.total_apps);
-    if st.dirty_scan != 0
-        || (st.total_apps > MAX_WIN as u16 && (app_lo < st.win_start || need_end > win_end))
-    {
-        st.win_start = app_lo;
+    if call_block(api, BLK_SETTINGS, 0x22, st as *const State) != 0 {
         call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
     }
 }
@@ -78,20 +45,8 @@ fn target_sel_rect(st: &State) -> (i16, i16, i16) {
     }
 }
 
-fn snap_anim(st: &mut State) {
-    let (tx, ty, tw) = target_sel_rect(st);
-    st.sel_x_q4 = tx;
-    st.sel_y_q4 = ty;
-    st.sel_w_q4 = tw;
-    st.list_target_y = (st.top as i16) * 13;
-    st.list_scroll_y = st.list_target_y;
-    st.page_slide_q4 = 0;
-    st.drawer_y_q4 = if st.drawer_open != 0 {
-        DRAWER_OPEN_Y
-    } else {
-        DRAWER_HIDDEN_Y
-    };
-    st.drawer_pill_q4 = ((st.drawer_sel.saturating_sub(st.drawer_top) as i16) * 10) << 4;
+fn snap_anim(api: &KrxApiTable, st: &mut State) {
+    call_block(api, BLK_LIST, 0x23, st as *const State);
 }
 
 fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
@@ -189,75 +144,23 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
     }
 }
 
-#[inline(never)]
 fn update_status_bar(api: &KrxApiTable, st: &State) {
-    let mut sb = [0u8; 64];
-    sb[0] = KRX_STATUS_VISIBLE | KRX_STATUS_DIVIDER | KRX_STATUS_CUSTOM_TITLE;
-    if st.active_view == VIEW_SETTINGS {
-        let _ = copy_bytes(&mut sb, 12, b"Home Settings");
-        unsafe { api.set_status_bar(&*(sb.as_ptr() as *const KrxStatusBar)) };
-        return;
-    }
-    let prefix: &[u8] = if st.drawer_open != 0 {
-        b"Quick Controls"
-    } else if st.active_view == VIEW_CARDS {
-        b"Apps "
-    } else {
-        b"Home "
-    };
-    let mut p = copy_bytes(&mut sb, 12, prefix);
-    if st.drawer_open == 0 {
-        let total = total_len(st);
-        let d = st.cfg.grid_density;
-        let per = grid_per_page(d);
-        let (a, b) = if st.active_view != VIEW_GRID {
-            (st.sel + 1, total)
-        } else {
-            (
-                grid_page_of(st.sel, d) + 1,
-                grid_page_of(total + per - 1, d).max(1),
-            )
-        };
-        let mut v = a.min(999);
-        let mut pass = 0u8;
-        unsafe {
-            let sp = sb.as_mut_ptr();
-            while pass < 2 {
-                let (q, r) = kern_sdk::div_rem_10_u16(v);
-                let (h, t) = kern_sdk::div_rem_10_u16(q);
-                if h > 0 {
-                    *sp.add(p) = b'0' + (h as u8);
-                    p += 1;
-                }
-                if h > 0 || t > 0 {
-                    *sp.add(p) = b'0' + t;
-                    p += 1;
-                }
-                *sp.add(p) = b'0' + r;
-                p += 1;
-                if pass == 0 {
-                    *sp.add(p) = b'/';
-                    p += 1;
-                    v = b.min(999);
-                }
-                pass += 1;
-            }
-        }
-    }
-    unsafe { api.set_status_bar(&*(sb.as_ptr() as *const KrxStatusBar)) };
+    call_block(api, BLK_HOOKS, 0x20, st as *const State);
 }
 
 fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let st = unsafe { &mut *(*core::ptr::addr_of_mut!(STATE)).as_mut_ptr() };
     match op {
         KRX_OP_START => {
-            unsafe {
-                core::ptr::write_bytes(
-                    st as *mut State as *mut u8,
-                    0,
-                    core::mem::size_of::<State>(),
-                );
-            }
+            kern_sdk::util::fill_bytes(
+                unsafe {
+                    core::slice::from_raw_parts_mut(
+                        st as *mut State as *mut u8,
+                        core::mem::size_of::<State>(),
+                    )
+                },
+                0,
+            );
             sync_config(api, st);
             call_block(api, BLK_HOOKS, CMD_SET_LOAD, st as *const State);
             st.dirty_scan = 1;
@@ -276,7 +179,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             st.sel = (saved_nav & 0xFFFF) as u16;
             st.top = (saved_nav >> 16) as u16;
             sync_window(api, st);
-            snap_anim(st);
+            snap_anim(api, st);
             st.last_page = grid_page_of(st.sel, st.cfg.grid_density);
             update_status_bar(api, st);
             0
@@ -313,7 +216,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     if (rc & 1) != 0 {
                         sync_window(api, st);
                         if (rc & 8) != 0 {
-                            snap_anim(st);
+                            snap_anim(api, st);
                         }
                         update_status_bar(api, st);
                         1

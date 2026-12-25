@@ -212,3 +212,50 @@ pub fn draw_key_badge_right(api: &KrxApiTable, right_x: i16, y: i16, key: &[u8],
     };
     draw_key_badge(api, right_x - kw - lw, y, key, label);
 }
+
+/// Locate an embedded `[[resource]]` / `SEC_BLOCK_MAP` (`0x0005`) data block inside a KRX
+/// package on KernFS (`0 B` SRAM; streams directly from flash via `api.read_file_at`).
+/// Returns `Some((flash_offset, size_bytes))` for the matching `block_id`.
+#[inline(never)]
+pub fn find_krx_resource(api: &KrxApiTable, pkg_path: &[u8], block_id: u8) -> Option<(u32, u16)> {
+    let mut pre = [0u8; 24];
+    if api.read_file_at(pkg_path, 0, &mut pre) < 24 {
+        return None;
+    }
+    let nsec = u16::from_le_bytes([byte_at(&pre, 6), byte_at(&pre, 7)]) as usize;
+    let mut off = 24u32;
+    let mut s = 0usize;
+    while s < nsec {
+        let mut sh = [0u8; 4];
+        if api.read_file_at(pkg_path, off, &mut sh) < 4 {
+            return None;
+        }
+        let sid = u16::from_le_bytes([byte_at(&sh, 0), byte_at(&sh, 1)]);
+        let slen = u16::from_le_bytes([byte_at(&sh, 2), byte_at(&sh, 3)]) as u32;
+        if sid == 0x0005 && slen >= 12 {
+            let mut boff = off + 4;
+            let bend = off + slen;
+            while boff + 8 <= bend {
+                let mut be = [0u8; 8];
+                if api.read_file_at(pkg_path, boff, &mut be) < 8 {
+                    break;
+                }
+                if byte_at(&be, 0) == block_id {
+                    let bsz = u16::from_le_bytes([byte_at(&be, 2), byte_at(&be, 3)]);
+                    let foff = u32::from_le_bytes([
+                        byte_at(&be, 4),
+                        byte_at(&be, 5),
+                        byte_at(&be, 6),
+                        byte_at(&be, 7),
+                    ]);
+                    return Some((foff, bsz));
+                }
+                boff += 8;
+            }
+            return None;
+        }
+        off += (slen + 3) & !3;
+        s += 1;
+    }
+    None
+}
