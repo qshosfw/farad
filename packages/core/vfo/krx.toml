@@ -39,6 +39,7 @@ blocks = [
     "page_olafi_fonts.rs",
     "page_tone_dcs.rs",
     "page_dsp.rs",
+    "page_boot.rs",
 ]
 
 [[action]]

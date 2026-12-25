@@ -35,6 +35,7 @@ pub const PAGE_STANDBY: u8 = 14;
 pub const PAGE_OLAFI_FONTS: u8 = 15;
 pub const PAGE_TONE_DCS: u8 = 16;
 pub const PAGE_DSP: u8 = 17;
+pub const PAGE_BOOT: u8 = 18;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;

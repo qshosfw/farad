@@ -59,7 +59,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.nav_prev = UI_VFO;
             st.menu_expanded = 0;
             st.start_arg = arg as usize;
-            run_root(api, st, PAGE_STANDBY, CMD_STO_START, 0)
+            run_root(api, st, PAGE_BOOT, 0, 0)
         }
         KRX_OP_EVENT if !arg.is_null() => {
             let ev = unsafe { &*(arg as *const KrxEvent) };

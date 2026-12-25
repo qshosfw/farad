@@ -6,10 +6,77 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_FILL, KrxApiTable, VFO_SLOT_ATTR_LINE, VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER,
-    VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx, krx_entry, prop,
+    ALIGN_LEFT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, VFO_SLOT_ATTR_LINE, VFO_SLOT_OP_QUERY,
+    VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx, krx_entry, nth_packed_slice, prop,
 };
 use shared::*;
+
+const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0";
+const MICRO_ICONS: [[u8; 5]; 5] = [
+    [0x1C, 0x1F, 0x15, 0x1F, 0x1C], // 0: Padlock (TX Inhibit)
+    [0x06, 0x09, 0x06, 0x04, 0x1C], // 1: Key (Scrambler)
+    [0x04, 0x0A, 0x15, 0x0A, 0x15], // 2: Wave (Compander)
+    [0x07, 0x0D, 0x15, 0x0D, 0x07], // 3: Shield (Busy Lock)
+    [0x0A, 0x0A, 0x1F, 0x0A, 0x0A], // 4: Swap Arrows (Reverse)
+];
+
+#[inline(never)]
+fn blit_ico5(fb: *mut u8, tx: &mut i16, y: i16, id: u8) {
+    if fb.is_null() || *tx > 94 { return; }
+    let cols = unsafe { MICRO_ICONS.get_unchecked(id as usize) };
+    let base = (((y as usize) >> 3) << 7) + (*tx as usize);
+    let mut c = 0usize;
+    while c < 5 {
+        unsafe { *fb.add(base + c) |= (*cols.get_unchecked(c)) << 1; }
+        c += 1;
+    }
+    *tx += 8;
+}
+
+#[inline(never)]
+fn tag_i(api: &KrxApiTable, tx: &mut i16, ty: i16, spec: u8) {
+    let s = nth_packed_slice(ATTR_TAGS, spec & 0x1F);
+    let cap = (spec >> 5) as usize;
+    let len = if cap != 0 && cap < s.len() { cap } else { s.len() };
+    if *tx <= 96 {
+        let sl = unsafe { core::slice::from_raw_parts(s.as_ptr(), len) };
+        api.draw_text(*tx, ty, sl, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        *tx += (len as i16) * 4 + 4;
+    }
+}
+
+#[inline(never)]
+fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
+    let ch = &st.channels[slot as usize];
+    let fb = api.framebuffer_ptr();
+    let ay = if slot == 0 { 29i16 } else { 61i16 };
+    let iy = ay - 4;
+    // Adaptive density: auto-abbreviates Power (HIGH->HI->H, LOW->LO->L) & BW (WIDE->W, NAR->N)
+    let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
+    let shift = ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz;
+    let fbits = ch.flags & (CH_FLAG_REVERSE | CH_FLAG_TALKAROUND | CH_FLAG_TX_INHIBIT | CH_FLAG_BCLO);
+    let extras = (sub != 0) as u8 + shift as u8 + ((ch.scram_mode | ch.compand) != 0) as u8 + (fbits != 0) as u8;
+    let p_cap: u8 = if extras == 0 { 0 } else if extras == 1 { 2 } else { 1 };
+    let bw_cap: u8 = u8::from(extras != 0);
+
+    let mut tx = 26i16;
+    let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
+    tag_i(api, &mut tx, ay, (6 + pi) | (p_cap << 5));
+    tag_i(api, &mut tx, ay, (9 + u8::from((ch.flags & CH_FLAG_WIDE) == 0)) | (bw_cap << 5));
+    if sub != 0 {
+        let ti = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 2 } else { 1 };
+        tag_i(api, &mut tx, ay, ti);
+    }
+    if (ch.flags & CH_FLAG_REVERSE) != 0 { blit_ico5(fb, &mut tx, iy, 4); }
+    else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { tag_i(api, &mut tx, ay, 3); }
+    else if shift {
+        tag_i(api, &mut tx, ay, if ch.tx_frequency_hz > ch.rx_frequency_hz { 4 } else { 5 });
+    }
+    if ch.scram_mode != 0 { blit_ico5(fb, &mut tx, iy, 1); }
+    if ch.compand != 0 { blit_ico5(fb, &mut tx, iy, 2); }
+    if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { blit_ico5(fb, &mut tx, iy, 0); }
+    else if (ch.flags & CH_FLAG_BCLO) != 0 { blit_ico5(fb, &mut tx, iy, 3); }
+}
 
 #[inline(never)]
 fn apply_half_fx(api: &KrxApiTable, st: &VfoState, top: bool) {
@@ -50,60 +117,11 @@ fn apply_half_fx(api: &KrxApiTable, st: &VfoState, top: bool) {
     }
 }
 
-#[inline(never)]
-fn on_start(api: &KrxApiTable, st: &mut VfoState) {
-    let sa = st.start_arg;
-    let hflag = (sa >> 16) as u8;
-    let hval = (sa & 0xFFFF) as u16;
-    st.anim_speed = api.prop_get(prop::UI_ANIMATIONS).min(3);
-    queue_blk(st, PAGE_STORAGE, CMD_STO_BOOT, 0);
-    queue_blk(st, PAGE_OPS, CMD_OPS_DISCOVER, 0);
-    if hval == settings_radio_hook() || hval == settings_display_hook() || hflag == 1 || hflag == 2 {
-        st.return_to_settings = 1;
-        st.ui_mode = UI_SETTINGS;
-        let sub_cat = u8::from(hflag == 2 || hval == settings_display_hook());
-        queue_blk(st, PAGE_SETTINGS, CMD_SET_OPEN, sub_cat);
-    } else {
-        st.return_to_settings = 0;
-        st.ui_mode = UI_VFO;
-        st.center_wipe = 255;
-        st.half_wipe = 255;
-        st.f_mod = 0;
-        let mut push = false;
-        match sa {
-            1 => st.sniffing_tone = 1,
-            2 => st.cfg.layout_id = LAYOUT_SPLIT_SCOPE,
-            3 => {
-                let lim = if st.cfg.watch_mode == 4 { 3 } else { 2 };
-                st.active_slot = if st.active_slot + 1 >= lim { 0 } else { st.active_slot + 1 };
-                select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
-            }
-            4 => queue_blk(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
-            5 => queue_blk(st, PAGE_TUNING, CMD_TUN_BAND, 0),
-            6 => {
-                let ch = active_ch_mut(st);
-                let next = if ch.power_mw >= 4000 { 0 } else if ch.power_mw >= 1500 { 2 } else { 1 };
-                ch.power_mw = [500, 2000, 5000][next as usize];
-                let _ = api.prop_set(prop::RF_TX_POWER, next);
-            }
-            7 => { active_ch_mut(st).flags ^= CH_FLAG_REVERSE; push = true; }
-            8 => st.scanning = 1,
-            9 => { active_ch_mut(st).rx_frequency_hz = 162_400_000; push = true; }
-            10 => { st.ui_mode = UI_DSP; queue_blk(st, PAGE_DSP, CMD_SET_OPEN, 0); }
-            _ => {}
-        }
-        if push { push_channel_to_radio(api, st, st.active_slot); }
-        queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
-    }
-}
-
-fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
-    if cmd as u8 == CMD_STO_START {
-        on_start(api, unsafe { &mut *(arg as *mut VfoState) });
-        return 1;
-    }
     let st = unsafe { &*(arg as *const VfoState) };
+    render_attrs(api, st, 0);
+    render_attrs(api, st, 1);
     if st.has_slot_plugin != 0 {
         let ch = active_ch(st);
         let opp_y = if st.active_slot == 0 { 40i16 } else { 8i16 };
