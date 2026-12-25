@@ -51,18 +51,46 @@ pub fn service_registry_mut() -> &'static mut ServiceRegistry<6> {
     unsafe { &mut *core::ptr::addr_of_mut!(SERVICE_REGISTRY) }
 }
 
-/// Zero-overhead kernel hook dispatch over the unified `ServiceRegistry`.
-/// Returns `None` immediately if no resident driver/module registered `hook_id`.
+/// Zero-overhead kernel hook dispatch over the unified `ServiceRegistry`, with transparent
+/// demand-wake for parked Zone A services whose code was evicted while their state is in `SVC_SWAP`.
+/// Returns `None` immediately if no resident or parked driver/module registered `hook_id`.
 #[inline(never)]
 pub fn dispatch_kernel_hook(hook_id: u16, op: u32, param: *const ()) -> Option<u32> {
-    let (pid, fn_ptr) = service_registry_mut().peek_entry(hook_id)?;
     #[cfg(feature = "krx_native")]
     {
-        super::super::background::BgManager::invoke_hook_pid(pid, fn_ptr, op, param)
+        let (pid, cb) = match service_registry_mut().peek_entry(hook_id) {
+            Some(e) => e,
+            None => {
+                #[cfg(all(feature = "filesystem", not(test)))]
+                {
+                    let ino = if hook_id != ::abi::SVC_SWAP
+                        && kernel::sys::SystemDiagnostics::stack_margin_bytes() >= 512
+                    {
+                        super::super::background::BgManager::take_parked_hook(hook_id)
+                    } else {
+                        0
+                    };
+                    if ino == 0 {
+                        return None;
+                    }
+                    super::super::loader::wake_parked_ino(ino);
+                    match service_registry_mut().peek_entry(hook_id) {
+                        Some(e) => e,
+                        None => {
+                            super::super::background::BgManager::park_hook(hook_id, ino);
+                            return None;
+                        }
+                    }
+                }
+                #[cfg(not(all(feature = "filesystem", not(test))))]
+                return None;
+            }
+        };
+        super::super::background::BgManager::invoke_hook_pid(pid, cb, op, param)
     }
     #[cfg(not(feature = "krx_native"))]
     {
-        let _ = (pid, fn_ptr, op, param);
+        let _ = (hook_id, op, param);
         None
     }
 }

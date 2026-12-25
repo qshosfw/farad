@@ -13,6 +13,15 @@ pub use abi::{
     NOTIFY_FLAG_STICKY, NOTIFY_FLAG_WAKE,
 };
 
+/// Top-edge slide-down banner (default style `0`).
+pub const NOTIFY_STYLE_BANNER: u8 = 0;
+/// Animated pop-in centered modal card with 4 rounded corners (`1`).
+pub const NOTIFY_STYLE_CENTER: u8 = 1;
+/// Compact animated floating capsule pill with 4 rounded corners (`2`).
+pub const NOTIFY_STYLE_PILL: u8 = 2;
+/// High-contrast inverted center alert card with 2 px dark rounded frame (`3`).
+pub const NOTIFY_STYLE_ALERT: u8 = 3;
+
 /// The notification service handle.
 pub const SERVICE: Service = Service(SVC_NOTIFY);
 
@@ -91,6 +100,23 @@ impl Notify {
     pub fn timeout_ms(mut self, ms: u16) -> Self {
         self.0.timeout_ms = ms;
         self
+    }
+    /// Select visual style (`NOTIFY_STYLE_*`, low 2 bits of `flags`).
+    pub fn style(mut self, style: u8) -> Self {
+        self.0.flags = (self.0.flags & !0x03) | (style & 0x03);
+        self
+    }
+    /// Animated pop-in centered modal card with 4 rounded corners.
+    pub fn center(self) -> Self {
+        self.style(NOTIFY_STYLE_CENTER)
+    }
+    /// Compact animated floating capsule pill with 4 rounded corners.
+    pub fn pill(self) -> Self {
+        self.style(NOTIFY_STYLE_PILL)
+    }
+    /// High-contrast inverted center alert card with dark rounded frame.
+    pub fn alert(self) -> Self {
+        self.style(NOTIFY_STYLE_ALERT)
     }
     /// Render a minimalist progress bar (`0..=100`%) inside the `notifyd` banner.
     pub fn progress(mut self, pct: u8) -> Self {

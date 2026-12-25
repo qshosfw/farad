@@ -392,7 +392,7 @@ fn zone_a_alloc_never_overwrites_loaded_foreground_zone_b() {
     // Simulate a foreground app loaded at pinned Zone B offset 256 (immune to parallel
     // host tests touching global `NATIVE_SLOT` by using `find_zone_a_gap_within` directly).
     let fg_limit = 256usize;
-    assert_eq!(BgManager::find_zone_a_gap_within(256, fg_limit, 0), Some(0));
+    assert_eq!(BgManager::find_zone_a_gap_within(256, fg_limit, 0, false), Some(0));
     assert!(
         BgManager::alloc_slot(
             Pid(10),
@@ -405,7 +405,7 @@ fn zone_a_alloc_never_overwrites_loaded_foreground_zone_b() {
         .is_ok()
     );
     // Any further Zone A allocation would overlap Zone B [256..) and must be refused.
-    assert_eq!(BgManager::find_zone_a_gap_within(64, fg_limit, 0), None);
+    assert_eq!(BgManager::find_zone_a_gap_within(64, fg_limit, 0, false), None);
     // Stopping the daemon frees [0..256) so Zone A can allocate below `fg_limit` again,
     // while a local `NativeExecSlot` with pinned `arena_off = 256` never shifts its base.
     let mut fg: super::super::native_runner::NativeExecSlot = unsafe { core::mem::zeroed() };
@@ -414,7 +414,7 @@ fn zone_a_alloc_never_overwrites_loaded_foreground_zone_b() {
     let pinned = fg.arena_base();
     assert!(BgManager::stop_pid(Pid(10)));
     assert_eq!(BgManager::zone_a_used_bytes(), 0);
-    assert_eq!(BgManager::find_zone_a_gap_within(64, fg_limit, 0), Some(0));
+    assert_eq!(BgManager::find_zone_a_gap_within(64, fg_limit, 0, false), Some(0));
     assert_eq!(fg.arena_base(), pinned);
 
     BgManager::reset();
@@ -509,7 +509,7 @@ fn fuzz_zone_a_zone_b_fg_lifecycle_interleaving() {
             let free_idx = slots_ref().iter().position(|s| !s.active);
             if let (Some(idx), Some(off)) = (
                 free_idx,
-                BgManager::find_zone_a_gap_within(aligned, limit, 0),
+                BgManager::find_zone_a_gap_within(aligned, limit, 0, false),
             ) {
                 let pid = next_pid;
                 next_pid = if next_pid >= 240 { 2 } else { next_pid + 1 };
@@ -816,4 +816,104 @@ fn dual_ended_arena_allows_radio_driver_load_after_top_aligned_fg_app() {
     crate::runtime::native_runner::slot_mut().is_loaded = false;
     crate::runtime::native_runner::slot_mut().arena_off = 0;
     BgManager::reset();
+}
+
+#[test]
+fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
+    let _g = BgTestGuard::lock();
+    BgManager::reset();
+    let reg = crate::runtime::syscall::service::service_registry_mut();
+    reg.unbind_provider(Pid(31));
+    reg.unbind_provider(Pid(32));
+    reg.unbind_provider(Pid(33));
+
+    // 1. Boot: notifyd.dmn (2,944 B, Idle) loads first and registers SVC_NOTIFY, then goes dormant.
+    let (s_not, off_not) = BgManager::alloc_slot(
+        Pid(31),
+        KrxExecType::Daemon,
+        Priority::Idle,
+        CapabilitySet::NONE,
+        2944,
+        0,
+    )
+    .expect("notifyd must load into Zone A");
+    assert_eq!(off_not, 0);
+    BgManager::set_slot_ino(s_not, 101);
+    BgManager::set_wait_mask(Pid(31), 0, 0);
+    assert!(reg.register(::abi::SVC_NOTIFY, 1, Pid(31), 0x1001, false));
+
+    // 2. Boot continues: modald.dmn (4,048 B, same Priority::Idle) parks dormant notifyd into
+    //    PARKED_HOOKS without adding it to SUSPENDED_INOS (zero ping-pong).
+    let (s_mod, off_mod) = BgManager::alloc_slot(
+        Pid(32),
+        KrxExecType::Daemon,
+        Priority::Idle,
+        CapabilitySet::NONE,
+        4048,
+        0,
+    )
+    .expect("modald must cleanly park dormant notifyd");
+    assert_eq!(off_mod, 0);
+    BgManager::set_slot_ino(s_mod, 102);
+    BgManager::set_wait_mask(Pid(32), 0, 0);
+    assert!(reg.register(
+        crate::orchestrator::compositor::SVC_MODAL,
+        1,
+        Pid(32),
+        0x2001,
+        false,
+    ));
+    assert!(BgManager::has_parked_hooks());
+    assert!(
+        !BgManager::has_suspended(),
+        "dormant park must not trigger resume ping-pong"
+    );
+    assert_eq!(BgManager::take_parked_hook(::abi::SVC_NOTIFY), 101);
+
+    // 3. Demand-wake notifyd while actively animating (`wake_mask != 0`): modald is parked, and
+    //    while notifyd is actively animating, a same-priority daemon must NOT evict it (no thrashing).
+    let (s_not2, off_not2) = BgManager::alloc_slot(
+        Pid(33),
+        KrxExecType::Daemon,
+        Priority::Idle,
+        CapabilitySet::NONE,
+        2944,
+        33,
+    )
+    .expect("notifyd must demand-wake by parking dormant modald");
+    assert_eq!(off_not2, 0);
+    BgManager::set_slot_ino(s_not2, 101);
+    BgManager::set_wait_mask(
+        Pid(33),
+        ::abi::sub::wake::TICK | ::abi::sub::wake::OVERLAY | ::abi::sub::wake::OVERLAY_KEY,
+        33,
+    );
+    assert_eq!(
+        BgManager::take_parked_hook(crate::orchestrator::compositor::SVC_MODAL),
+        102
+    );
+    assert_eq!(
+        BgManager::alloc_slot(
+            Pid(34),
+            KrxExecType::Daemon,
+            Priority::Idle,
+            CapabilitySet::NONE,
+            4048,
+            0,
+        ),
+        Err(BgError::OutOfArena),
+        "active animating notifyd must not be evicted by same-priority daemon"
+    );
+
+    // 4. VFO coexistence: notifyd (2,944 B) + vfo.pkg (3,704 B) = 6,648 B <= 6,656 B TRANSIENT_ARENA.
+    let used = BgManager::reclaim_for_foreground(3704);
+    assert_eq!(
+        used, 2944,
+        "vfo.pkg must coexist with notifyd without evicting it"
+    );
+
+    BgManager::reset();
+    reg.unbind_provider(Pid(31));
+    reg.unbind_provider(Pid(32));
+    reg.unbind_provider(Pid(33));
 }

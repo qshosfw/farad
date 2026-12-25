@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use super::BgSlot;
-use super::{ACTIVE_BG_IDX, BgManager, MAX_BG_SLOTS, slots_mut, slots_ref};
+use super::{ACTIVE_BG_IDX, ANY_WAKE_PENDING, BgManager, MAX_BG_SLOTS, slots_mut, slots_ref};
 use kernel::proc::Pid;
 use kernel::sched::Priority;
 
@@ -147,18 +147,67 @@ impl BgManager {
         false
     }
 
-    /// Cooperative OS tick hook called from the orchestrator when background tasks are loaded.
-    /// Returns `true` if any active Zone A service has `wake::OVERLAY` armed (requests compositor redraw).
-    pub fn tick_system(now_ms: u32) -> bool {
+    /// Enforce `daemon_budget_ms` & `max_strikes` on a non-`Safety` Zone A slot:
+    /// demotes priority by one tier on budget overrun and quarantines/reaps after `max_strikes`.
+    pub(crate) fn enforce_budget(idx: usize, elapsed_ms: u32, budget_ms: u8, max_strikes: u8) {
+        if elapsed_ms <= budget_ms as u32 {
+            return;
+        }
+        let (pid, is_safety) = {
+            let s = &mut slots_mut()[idx];
+            if !s.active || s.priority == Priority::Safety {
+                return;
+            }
+            s.priority = match s.priority {
+                Priority::Capture => Priority::Radio,
+                Priority::Radio => Priority::Ui,
+                _ => Priority::Idle,
+            };
+            (s.pid, false)
+        };
+        let _ = is_safety;
+        let faults = if let Some(pcb) = crate::orchestrator::proc_table_mut().find_mut(pid) {
+            pcb.health.record_fault();
+            pcb.health.faults
+        } else {
+            1
+        };
+        if max_strikes > 0 && faults >= max_strikes {
+            crate::orchestrator::reap_pid_only(pid);
+        }
+    }
+
+    /// Unified cooperative Zone A dispatcher:
+    /// - `events_only = true`: sub-1ms fast path for latched hardware/IPC wakes (`AUD_DMA`,
+    ///   `USB_EP`, `RF_RX`, `SERIAL_PROTO`, `IPC`), skipping periodic `TICK` timers.
+    /// - `events_only = false`: full periodic + event sweep from the orchestrator tick.
+    /// Returns `true` if any active Zone A service has `wake::OVERLAY` armed.
+    #[inline(never)]
+    fn dispatch_due(now_ms: u32, events_only: bool) -> bool {
+        if events_only {
+            if !Self::has_pending_wakes() {
+                return false;
+            }
+            unsafe { *core::ptr::addr_of_mut!(ANY_WAKE_PENDING) = false };
+        }
+        let apps_cfg = &crate::master_config_ref().apps;
+        let (budget_ms, max_strikes) = (apps_cfg.daemon_budget_ms.max(2), apps_cfg.max_strikes);
         let mut has_ov = false;
         for idx in Self::prio_order() {
             let idx = idx as usize;
             let (reason, is_safety) = {
                 let s = &mut slots_mut()[idx];
-                if s.active && (s.wake_mask & ::abi::sub::wake::OVERLAY) != 0 {
+                if !s.active || s.entry_point == 0 {
+                    continue;
+                }
+                if (s.wake_mask & ::abi::sub::wake::OVERLAY) != 0 {
                     has_ov = true;
                 }
-                let r = s.due_reason(now_ms);
+                let r = if events_only {
+                    s.wake_pending & s.wake_mask
+                } else {
+                    s.due_reason(now_ms)
+                };
                 if r == 0 {
                     continue;
                 }
@@ -179,12 +228,28 @@ impl BgManager {
                 reserved: 0,
                 payload: reason as u32,
             };
+            let t0 = py32_hal::delay::millis();
             let _ = Self::invoke_slot_op(
                 idx,
                 kernel::proc::abi::KRX_OP_EVENT,
                 &raw const tick_ev as *const (),
             );
+            let elapsed = py32_hal::delay::millis().wrapping_sub(t0);
+            Self::enforce_budget(idx, elapsed, budget_ms, max_strikes);
         }
         has_ov
+    }
+
+    /// Sub-1ms fast event pump called from the 1 ms system loop when hardware/IPC wakes latch.
+    #[inline(always)]
+    pub fn dispatch_pending_wakes(now_ms: u32) -> bool {
+        Self::dispatch_due(now_ms, true)
+    }
+
+    /// Cooperative OS tick hook called from the orchestrator when background tasks are loaded.
+    /// Returns `true` if any active Zone A service has `wake::OVERLAY` armed (requests compositor redraw).
+    #[inline(always)]
+    pub fn tick_system(now_ms: u32) -> bool {
+        Self::dispatch_due(now_ms, false)
     }
 }

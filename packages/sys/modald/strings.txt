@@ -1,0 +1,37 @@
+# Farad OS `modald.dmn` Rich Diagnostic String Table (`/sys/modald.str`)
+# Packed into 16 B `MSTR` header + 24 x 128 B (2^7 B) O(1) flash records.
+#
+# Records 0..7   : Crash reasons F1..F8  ->  Title|Line 2 (cause)|Line 3 (impact/fix)
+#                  (Line 1 is the kernel fault context: `<app> +0x<pc>` or `<app> OP:0x<op>`)
+# Records 8..23  : Launch errors L0..LF  ->  Line 1 (error)|Line 2 (cause)|Line 3 (how to fix)
+#                  (Header title is the package filename provided by the kernel)
+#
+# Every line must be <= 30 chars (TomThumb 4 px/char fits 120 px inner width cleanly).
+
+# --- F1..F8: Runtime Faults ---
+App Memory Fault|Accessed invalid RAM address.|App stopped. Radio unaffected.
+Stack Overflow|Exceeded call stack limit.|App stopped. Update package.
+App Unresponsive|Event loop froze (>2s limit).|Terminated safely. Radio OK.
+Permission Denied|Blocked: missing capability.|Check package caps & update.
+Invalid Pointer|Pointer outside app sandbox.|App stopped. Radio unaffected.
+Invalid Argument|Rejected invalid API argument.|Update or reinstall package.
+Bus Not Leased|Hardware bus used unleased.|Close conflicting driver/app.
+Unknown Syscall|Unsupported kernel API call.|Update firmware or package.
+
+# --- L0..LF: Package Launch Errors ---
+Package file not found.|Missing from /apps on flash.|Install via RigWire or PkgMan.
+Flash read I/O failure.|Storage busy or bad sector.|Retry or check flash health.
+Corrupt KRX package header.|Invalid format identifier.|Re-upload package via RigWire.
+CRC-32 checksum mismatch.|Image damaged in flash/xfer.|Re-upload package via RigWire.
+Missing package identity.|KRX metadata section absent.|Rebuild & reinstall package.
+Missing executable section.|Package has no code payload.|Rebuild & reinstall package.
+Required capability denied.|Hardware feature unavailable.|Check radio model & caps.
+Not enough free SRAM arena.|RAM full for this package.|Close background apps & retry.
+Low hardware call stack.|Not enough stack headroom.|Close nested views & retry.
+Code relocation failed.|Invalid Thumb reloc entry.|Rebuild & reinstall package.
+Kernel ABI version mismatch.|Package built for older ABI.|Update package or firmware.
+Package payload too large.|Exceeds target RAM arena.|Use paged runtime or trim app.
+Package start hook failed.|Init returned error status.|Check config or reinstall.
+Invalid package entry point.|Entry offset outside code.|Rebuild & reinstall package.
+Truncated package image.|File shorter than header size.|Re-upload package via RigWire.
+Unsupported runtime profile.|Package target not supported.|Install build for this radio.

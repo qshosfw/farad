@@ -101,9 +101,16 @@ impl BgSlot {
 
 static mut BG_SLOTS: [BgSlot; MAX_BG_SLOTS] = [const { BgSlot::empty() }; MAX_BG_SLOTS];
 static mut ACTIVE_BG_IDX: u8 = 0xFF;
+/// Fast 1-byte latch set whenever any Zone A slot receives a hardware/IPC wake bit
+/// (`AUD_DMA`, `RF_RX`, `USB_EP`, `SERIAL_PROTO`, `IPC`), enabling O(1) sub-1ms dispatch.
+static mut ANY_WAKE_PENDING: bool = false;
 /// KernFS inodes of Zone A daemons temporarily suspended to satisfy foreground RAM demand
 /// (`12 B` SRAM). Automatically respawned when the foreground app exits back to idle.
 static mut SUSPENDED_INOS: [u16; MAX_BG_SLOTS] = [0; MAX_BG_SLOTS];
+/// Demand-wake index of `(hook_id, pkg_ino)` pairs whose code was evicted to `0 B` SRAM while
+/// their mutable state is hibernated in `SVC_SWAP` (`24 B` SRAM). Calling `dispatch_kernel_hook`
+/// on a parked `hook_id` transparently reloads `pkg_ino`, restores its state, and invokes it.
+static mut PARKED_HOOKS: [(u16, u16); MAX_BG_SLOTS] = [(0, 0); MAX_BG_SLOTS];
 
 #[inline(always)]
 fn slots_ref() -> &'static [BgSlot; MAX_BG_SLOTS] {
@@ -118,12 +125,19 @@ fn suspended_mut() -> &'static mut [u16; MAX_BG_SLOTS] {
     unsafe { &mut *core::ptr::addr_of_mut!(SUSPENDED_INOS) }
 }
 
+fn parked_hooks_mut() -> &'static mut [(u16, u16); MAX_BG_SLOTS] {
+    unsafe { &mut *core::ptr::addr_of_mut!(PARKED_HOOKS) }
+}
+
 /// Cooperative multi-slot Zone A background manager for daemons, services, drivers, and modules.
 pub struct BgManager;
 
 impl BgManager {
     pub fn reset() {
-        unsafe { *core::ptr::addr_of_mut!(ACTIVE_BG_IDX) = 0xFF };
+        unsafe {
+            *core::ptr::addr_of_mut!(ACTIVE_BG_IDX) = 0xFF;
+            *core::ptr::addr_of_mut!(ANY_WAKE_PENDING) = false;
+        }
         for s in slots_mut().iter_mut() {
             s.active = false;
             s.pid = Pid(0);
@@ -131,8 +145,15 @@ impl BgManager {
             s.entry_point = 0;
         }
         *suspended_mut() = [0; MAX_BG_SLOTS];
+        *parked_hooks_mut() = [(0, 0); MAX_BG_SLOTS];
         #[cfg(feature = "filesystem")]
         crate::services::lang::reset_arena_cache();
+    }
+
+    /// Fast check: true if any evicted daemon/service has a demand-wakeable hook in `PARKED_HOOKS`.
+    #[inline(always)]
+    pub fn has_parked_hooks() -> bool {
+        parked_hooks_mut().iter().any(|&(h, ino)| h != 0 && ino != 0)
     }
 
     /// Record a suspended Zone A package inode for automatic respawn once Zone B clears.
@@ -149,7 +170,7 @@ impl BgManager {
         }
     }
 
-    /// Remove `ino` from the suspended respawn list (e.g. when relaunched manually).
+    /// Remove `ino` from the suspended respawn list and parked-hook index (e.g. on reload).
     pub fn clear_suspended_ino(ino: u16) {
         if ino == 0 {
             return;
@@ -159,6 +180,44 @@ impl BgManager {
                 *v = 0;
             }
         }
+        let _ = Self::parked_hook_op(0, ino);
+    }
+
+    /// Unified parked-hook table op:
+    /// - `hook_id == 0, ino != 0`: clear all parked hooks for `ino`.
+    /// - `hook_id != 0, ino != 0`: park `(hook_id, ino)` for demand-wake.
+    /// - `hook_id != 0, ino == 0`: look up and consume the backing `pkg_ino` for `hook_id`.
+    #[inline(never)]
+    fn parked_hook_op(hook_id: u16, ino: u16) -> u16 {
+        for entry in parked_hooks_mut().iter_mut() {
+            if hook_id == 0 {
+                if entry.1 == ino {
+                    *entry = (0, 0);
+                }
+            } else if ino != 0 {
+                if entry.0 == hook_id || entry.0 == 0 {
+                    *entry = (hook_id, ino);
+                    return ino;
+                }
+            } else if entry.0 == hook_id {
+                let found = entry.1;
+                *entry = (0, 0);
+                return found;
+            }
+        }
+        0
+    }
+
+    #[inline(always)]
+    pub fn park_hook(hook_id: u16, ino: u16) {
+        if ino != 0 {
+            let _ = Self::parked_hook_op(hook_id, ino);
+        }
+    }
+
+    #[inline(always)]
+    pub fn take_parked_hook(hook_id: u16) -> u16 {
+        Self::parked_hook_op(hook_id, 0)
     }
 
     /// Returns `true` if at least one Zone A daemon is queued for automatic respawn.
@@ -286,7 +345,7 @@ impl BgManager {
                 // Evict cleanly (hibernating mutable tail), without adding to `SUSPENDED_INOS`
                 // because we reload immediately.
                 Self::swap_slot_tail(&s, false);
-                Self::evict_slot(idx, false);
+                Self::evict_slot(idx, 0);
             }
         }
         (out, n)
@@ -305,14 +364,19 @@ impl BgManager {
     /// Find the lowest 8-byte-aligned disjoint Zone A offset of length `aligned_len` (first-fit,
     /// reusing gaps left by unloaded driver modules without heap fragmentation).
     fn find_zone_a_gap(aligned_len: usize) -> Option<usize> {
-        Self::find_zone_a_gap_within(aligned_len, Self::zone_a_limit(), 0)
+        Self::find_zone_a_gap_within(aligned_len, Self::zone_a_limit(), 0, false)
     }
 
-    /// Check whether evicting strictly lower-priority non-`Safety` slots (and `.lng` cache) would
-    /// actually yield a contiguous gap of `aligned_len` within `zone_a_limit`, preventing pointless
-    /// evictions on doomed allocations.
-    fn can_fit_after_evicting_lower(aligned_len: usize, priority: Priority) -> bool {
-        Self::find_zone_a_gap_within(aligned_len, Self::zone_a_limit(), priority as u8).is_some()
+    /// Check whether evicting strictly lower-priority non-`Safety` slots (or dormant same-priority
+    /// slots when `evict_dormant_eq` is set) would yield a contiguous gap of `aligned_len`.
+    fn can_fit_after_evicting(aligned_len: usize, priority: Priority, evict_dormant_eq: bool) -> bool {
+        Self::find_zone_a_gap_within(
+            aligned_len,
+            Self::zone_a_limit(),
+            priority as u8,
+            evict_dormant_eq,
+        )
+        .is_some()
     }
 
     #[inline(never)]
@@ -320,13 +384,14 @@ impl BgManager {
         aligned_len: usize,
         zone_a_limit: usize,
         min_prio: u8,
+        evict_dormant_eq: bool,
     ) -> Option<usize> {
         const LANG_CACHE_MAX_BYTES: usize = 272;
         if aligned_len > zone_a_limit {
             return None;
         }
         let slots = slots_ref();
-        let ignore_lang = min_prio != 0;
+        let ignore_lang = min_prio != 0 || evict_dormant_eq;
         #[cfg(feature = "filesystem")]
         let lang_end = if ignore_lang {
             0
@@ -338,10 +403,17 @@ impl BgManager {
         let lang_start = lang_end.saturating_sub(LANG_CACHE_MAX_BYTES) & !7;
 
         let keep = |s: &BgSlot| {
-            s.active
-                && (min_prio == 0
-                    || s.priority == Priority::Safety
-                    || (s.priority as u8) >= min_prio)
+            if !s.active {
+                return false;
+            }
+            if s.priority == Priority::Safety {
+                return true;
+            }
+            let p = s.priority as u8;
+            if evict_dormant_eq && p == min_prio && s.wake_mask == 0 {
+                return false;
+            }
+            min_prio == 0 || p >= min_prio
         };
 
         let mut best: Option<usize> = None;
@@ -381,20 +453,26 @@ impl BgManager {
         best
     }
 
-    /// Cleanly evict Zone A slot `idx` (invoking `KRX_OP_EXIT`, optionally hibernating its
-    /// mutable tail when `app_hibernation` is enabled, recording its `pkg_ino` for auto-respawn
-    /// if `suspend` is true, and atomically reaping PCB/services/leases/IPC).
+    /// Cleanly evict Zone A slot `idx` (`park_mode`: `0` = reap only, `1` = hibernate + park hooks
+    /// without `SUSPENDED_INOS` ping-pong, `2` = hibernate + `SUSPENDED_INOS` + park hooks).
     #[inline(never)]
-    fn evict_slot(idx: usize, suspend: bool) {
+    fn evict_slot(idx: usize, park_mode: u8) {
         let Some(s) = slots_ref().get(idx).copied() else {
             return;
         };
         if !s.active {
             return;
         }
-        if suspend && s.pkg_ino != 0 {
+        if park_mode != 0 && s.pkg_ino != 0 {
             Self::swap_slot_tail(&s, false);
-            Self::record_suspended_ino(s.pkg_ino);
+            if park_mode >= 2 {
+                Self::record_suspended_ino(s.pkg_ino);
+            }
+            for entry in super::syscall::service::service_registry_mut().entries.iter() {
+                if entry.is_active() && entry.provider_pid == s.pid {
+                    Self::park_hook(entry.interface_id, s.pkg_ino);
+                }
+            }
         }
         if s.entry_point != 0 {
             let _ = Self::invoke_slot_op(idx, kernel::proc::abi::KRX_OP_EXIT, core::ptr::null());
@@ -446,16 +524,18 @@ impl BgManager {
     }
 
     /// Pick the best evictable non-`Safety` Zone A slot whose priority is `< max_prio`
-    /// (pass `u8::MAX` to consider all non-`Safety` slots). When `prefer_high_end` is true,
-    /// prefers highest `end_off` first (to directly lower the watermark); otherwise prefers
-    /// lowest priority first, breaking ties by highest `end_off`.
+    /// (or `== max_prio` with `wake_mask == 0` when `allow_dormant_eq` is true).
     #[inline(never)]
-    fn pick_victim(max_prio: u8, prefer_high_end: bool) -> Option<usize> {
+    fn pick_victim(max_prio: u8, prefer_high_end: bool, allow_dormant_eq: bool) -> Option<usize> {
         let slots = slots_ref();
         let mut victim: Option<usize> = None;
         for (idx, s) in slots.iter().enumerate() {
             let p = s.priority as u8;
-            if !s.active || s.priority == Priority::Safety || p >= max_prio {
+            if !s.active
+                || s.priority == Priority::Safety
+                || p > max_prio
+                || (p == max_prio && (!allow_dormant_eq || s.wake_mask != 0))
+            {
                 continue;
             }
             let replace = match victim {
@@ -481,8 +561,8 @@ impl BgManager {
     /// when `PROC_TABLE` is full so foreground launches never fail with `Out of RAM.`).
     #[inline(never)]
     pub fn reclaim_one_slot() -> bool {
-        if let Some(idx) = Self::pick_victim(u8::MAX, false) {
-            Self::evict_slot(idx, true);
+        if let Some(idx) = Self::pick_victim(u8::MAX, false, false) {
+            Self::evict_slot(idx, 2);
             true
         } else {
             false
@@ -535,14 +615,19 @@ impl BgManager {
                 crate::services::lang::reset_arena_cache();
                 continue;
             }
-            // Step 2: only evict strictly lower-priority non-Safety slots if eviction can succeed.
-            let victim = if Self::can_fit_after_evicting_lower(aligned_len, priority) {
-                Self::pick_victim(priority as u8, false)
-            } else {
-                None
-            };
-            if let Some(v) = victim {
-                Self::evict_slot(v, true);
+            // Step 2: evict strictly lower-priority non-Safety slots if eviction can succeed.
+            if Self::can_fit_after_evicting(aligned_len, priority, false)
+                && let Some(v) = Self::pick_victim(priority as u8, false, false)
+            {
+                Self::evict_slot(v, 2);
+                continue;
+            }
+            // Step 3: park dormant (`wake_mask == 0`) same-priority daemons (e.g. `notifyd` <-> `modald`)
+            // into `PARKED_HOOKS` without adding to `SUSPENDED_INOS` (zero ping-pong, zero active eviction).
+            if Self::can_fit_after_evicting(aligned_len, priority, true)
+                && let Some(v) = Self::pick_victim(priority as u8, false, true)
+            {
+                Self::evict_slot(v, 1);
                 continue;
             }
             return Err(if free_idx.is_none() {
@@ -571,16 +656,45 @@ impl BgManager {
         true
     }
 
-    /// Latch a wake event bit (`abi::sub::wake::*`) on the Zone A slot owned by `pid`.
-    pub fn notify_pid(pid: u8, wake_bit: u8) -> bool {
+    /// Fast 2-cycle check: true if any Zone A daemon has a latched hardware/IPC wake pending.
+    #[inline(always)]
+    pub fn has_pending_wakes() -> bool {
+        unsafe { *core::ptr::addr_of!(ANY_WAKE_PENDING) }
+    }
+
+    /// Latch `wake_bit` (`abi::sub::wake::*`) on `pid` (`pid != 0`), or broadcast to every
+    /// active Zone A slot subscribed to `wake_bit` (`pid == 0`).
+    #[inline(never)]
+    fn notify_inner(pid: u8, wake_bit: u8) -> usize {
         if wake_bit == 0 {
-            return false;
+            return 0;
         }
-        let Some(slot) = Self::slot_by_pid_mut(pid) else {
-            return false;
-        };
-        slot.wake_pending |= wake_bit;
-        true
+        let mut count = 0usize;
+        for s in slots_mut().iter_mut() {
+            if !s.active {
+                continue;
+            }
+            if (pid != 0 && s.pid.0 == pid) || (pid == 0 && (s.wake_mask & wake_bit) != 0) {
+                s.wake_pending |= wake_bit;
+                if (s.wake_mask & wake_bit) != 0 {
+                    unsafe { *core::ptr::addr_of_mut!(ANY_WAKE_PENDING) = true };
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Latch a wake event bit (`abi::sub::wake::*`) on the Zone A slot owned by `pid`.
+    #[inline(always)]
+    pub fn notify_pid(pid: u8, wake_bit: u8) -> bool {
+        pid != 0 && Self::notify_inner(pid, wake_bit) != 0
+    }
+
+    /// Latch `wake_bit` (`abi::sub::wake::*`) on every active Zone A slot subscribed to it.
+    #[inline(always)]
+    pub fn notify_mask(wake_bit: u8) -> usize {
+        Self::notify_inner(0, wake_bit)
     }
 
     /// Locate the Zone A slot index owned by `pid` (if active and ready).
@@ -679,8 +793,8 @@ impl BgManager {
             // When `pkg_ino == 0` (synthetic test slots that cannot reload), prefer highest end_off
             // so evicting directly lowers the watermark.
             let can_compact = slots_ref().iter().any(|s| s.active && s.pkg_ino != 0);
-            if let Some(idx) = Self::pick_victim(u8::MAX, !can_compact) {
-                Self::evict_slot(idx, true);
+            if let Some(idx) = Self::pick_victim(u8::MAX, !can_compact, false) {
+                Self::evict_slot(idx, 2);
             } else {
                 return used;
             }

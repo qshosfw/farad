@@ -203,6 +203,15 @@ pub(super) fn validate_and_reclaim<'a>(
                     )
                 });
             zone_a_off = BgManager::reclaim_for_foreground(needed);
+            if BgManager::has_parked_hooks() {
+                let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
+                    .saturating_sub(needed)
+                    .min(crate::data::arena::ZONE_A_MAX_BYTES)
+                    & !7;
+                if spare > zone_a_off {
+                    zone_a_off = spare;
+                }
+            }
             validate_with_seal(
                 storage,
                 summary,

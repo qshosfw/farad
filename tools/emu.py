@@ -518,6 +518,7 @@ def _provision_core_packages_if_present(emu: Emulator) -> list[str]:
         Path("packages/sys/recovery/recovery.mod"),
         Path("packages/sys/dfu/dfu.mod"),
         Path("packages/sys/notifyd/notifyd.dmn"),
+        Path("packages/sys/modald/modald.dmn"),
         Path("packages/sys/swap/swap.dmn"),
     ):
         full = REPO_ROOT / rel

@@ -313,15 +313,50 @@ pub unsafe extern "C" fn invoke_krx_trampoline(
 
 #[inline(never)]
 fn show_fault_dialog(fault: &AppFault, app_name: &str) {
-    // Format into idle `KERNEL_IO_SCRATCH` instead of a 96 B stack buffer so stack-overflow
+    // Format into idle `KERNEL_IO_SCRATCH` instead of a stack buffer so stack-overflow
     // containment never risks a secondary stack overrun while presenting the fault modal.
+    // On `krx_native`, emit compact raw diagnostics (`F<kind> <app> +0x<pc>` / `OP:0x<op>`)
+    // so barebones ROM drops verbose English tables while `modald.dmn` expands them into
+    // full human-language Farad crash dialogs.
     let msg_buf = unsafe { &mut *(crate::services::staging_buf().as_mut_ptr() as *mut [u8; 96]) };
-    let msg = fault.format_message(app_name, msg_buf);
+    #[cfg(all(feature = "krx_native", not(test)))]
+    let (title, msg) = {
+        let hex = utils::format::HEX_CHARS;
+        msg_buf[0] = b'F';
+        msg_buf[1] = b'0' + ((fault.kind as u8) & 0xF);
+        msg_buf[2] = b' ';
+        let mut p = 3usize;
+        let name = if app_name.is_empty() { "App" } else { app_name }.as_bytes();
+        let n = name.len().min(16);
+        msg_buf[p..p + n].copy_from_slice(&name[..n]);
+        p += n;
+        if matches!(fault.kind, Exception::Fault) && fault.pc_off != 0 {
+            msg_buf[p..p + 4].copy_from_slice(b" +0x");
+            p += 4;
+            let mut sh = 12i8;
+            while sh >= 0 {
+                msg_buf[p] = hex[((fault.pc_off >> sh) & 0xF) as usize];
+                p += 1;
+                sh -= 4;
+            }
+        } else if fault.op >= 0x10 {
+            msg_buf[p..p + 6].copy_from_slice(b" OP:0x");
+            p += 6;
+            msg_buf[p] = hex[((fault.op >> 4) & 0xF) as usize];
+            msg_buf[p + 1] = hex[(fault.op & 0xF) as usize];
+            p += 2;
+        }
+        let s = unsafe { core::str::from_utf8_unchecked(&msg_buf[..p]) };
+        ("FAULT", s)
+    };
+    #[cfg(any(test, not(feature = "krx_native")))]
+    let (title, msg) = (fault.kind.dialog_title(), fault.format_message(app_name, msg_buf));
+
     #[cfg(not(test))]
     crate::services::play_dialog_sound(crate::services::melody::DialogSoundType::Error);
     crate::orchestrator::compositor::active_modal_mut().show_confirm(
         crate::orchestrator::TAG_FAULT_CONFIRM,
-        fault.kind.dialog_title(),
+        title,
         msg,
         "Retry",
         "Close",

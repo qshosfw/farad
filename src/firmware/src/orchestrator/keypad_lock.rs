@@ -434,36 +434,92 @@ impl KeypadLockManager {
         }
     }
 
+    #[inline(never)]
     fn render_overlay_active(&self, canvas: &mut Canvas) {
         let y_offset = self.sheet_anim.slide_offset(SHEET_H);
         if y_offset >= SHEET_H as i8 {
             return;
         }
 
-        let (t_idx, m_idx, icon, show_bar, show_hint) = if self.hold_ui_open {
+        let (t_idx, m_idx, show_bar, show_hint) = if self.hold_ui_open {
             let k = self.hold_kind as u8;
-            (k * 2, k * 2 + 1, HOLD_ICONS[k as usize], true, false)
+            (k * 2, k * 2 + 1, true, false)
         } else {
             match self.toast {
-                LockToast::Unlocked => (8u8, 9u8, Icon::Unlock, false, false),
-                LockToast::Locked => (8, 4, Icon::Lock, false, false),
-                LockToast::PromptUnlock => (4, 10, Icon::Lock, false, true),
+                LockToast::Unlocked => (8u8, 9u8, false, false),
+                LockToast::Locked => (8, 4, false, false),
+                LockToast::PromptUnlock => (4, 10, false, true),
                 LockToast::None => return,
             }
         };
         let title = utils::format::nth_cstr(&HOLD_STRINGS, t_idx);
         let msg = utils::format::nth_cstr(&HOLD_STRINGS, m_idx);
-        gfx::views::dialog::draw_lock_sheet(
-            canvas,
-            title,
-            msg,
-            icon,
-            SHEET_H,
-            show_bar.then(|| self.hold.percent()),
-            show_hint,
-            y_offset,
-            self.sheet_anim.progress() >= 8,
-        );
+        #[cfg(any(test, not(feature = "krx_native")))]
+        {
+            let icon = if self.hold_ui_open {
+                HOLD_ICONS[(self.hold_kind as usize) & 3]
+            } else if self.toast == LockToast::Unlocked {
+                Icon::Unlock
+            } else {
+                Icon::Lock
+            };
+            gfx::views::dialog::draw_lock_sheet(
+                canvas,
+                title,
+                msg,
+                icon,
+                SHEET_H,
+                show_bar.then(|| self.hold.percent()),
+                show_hint,
+                y_offset,
+                self.sheet_anim.progress() >= 8,
+            );
+        }
+        #[cfg(all(feature = "krx_native", not(test)))]
+        {
+            #[repr(C)]
+            struct KrxLockView {
+                y_offset: i8,
+                icon_id: u8,
+                pct: u8,
+                flags: u8,
+                title_ptr: u32,
+                title_len: u16,
+                msg_len: u16,
+                msg_ptr: u32,
+            }
+            let icon = if self.hold_ui_open {
+                HOLD_ICONS[(self.hold_kind as usize) & 3]
+            } else if self.toast == LockToast::Unlocked {
+                Icon::Unlock
+            } else {
+                Icon::Lock
+            };
+            let lv = KrxLockView {
+                y_offset,
+                icon_id: icon as u8,
+                pct: self.hold.percent(),
+                flags: u8::from(show_bar) | (u8::from(show_hint) << 1),
+                title_ptr: title.as_ptr() as u32,
+                title_len: title.len() as u16,
+                msg_len: msg.len() as u16,
+                msg_ptr: msg.as_ptr() as u32,
+            };
+            if super::compositor::try_render_modal_hook_raw(
+                4,
+                0,
+                0,
+                &raw const lv as *const (),
+            ) != 0
+            {
+                return;
+            }
+            let top = (28i16 + y_offset as i16) as u8;
+            super::compositor::draw_modal_frame(canvas, top, 64 - top, title, msg);
+            if show_bar {
+                canvas.fill_rect(10, top.saturating_add(24), lv.pct.min(108), 4, gfx::Color::Fill);
+            }
+        }
     }
 }
 

@@ -1,0 +1,15 @@
+name = "Modals"
+output = "modald.dmn"
+author = "KERN-SYS"
+type = "daemon"
+runtime = "resident"
+icon = "APP_SETTINGS"
+caps = [
+    "DISPLAY_DIRECT",
+    "SERVICE_REGISTRY",
+    "TASK_CONTROL",
+    "STORAGE_READ",
+]
+root = "main.rs"
+string_table = "strings.txt"
+string_table_output = "modald.str"
