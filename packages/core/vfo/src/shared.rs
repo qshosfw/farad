@@ -158,10 +158,10 @@ pub const STEPS_10HZ: [u16; 16] = [
 ];
 
 pub const STEP_NAMES: &[u8] =
-    b"10Hz\0 50Hz\0 100H\0 250H\0 500H\0 1k\0 2.5k\0 5k\0 6.25\0 8.33\0 9k\0 10k\0 12.5\0 20k\0 25k\0 50k\0";
+    b"10Hz\050Hz\0100Hz\0250Hz\0500Hz\01k\02.5k\05k\06.25k\08.33k\09k\010k\012.5k\020k\025k\050k\0";
 pub const MOD_NAMES: &[u8] =
     b"FM\0AM\0AMB\0USB\0DSB\0CW\0WFM\0PKT\0DIG\0RAW\0BYP\0";
-pub const BW_NAMES: &[u8] = b"25k\012.5\06.25\0OPEN\0";
+pub const BW_NAMES: &[u8] = b"WIDE\0NAR\0VNAR\0OPEN\0";
 pub const PWR_NAMES: &[u8] = b"LOW\0MID\0HIGH\0";
 pub const WATCH_NAMES: &[u8] = b"Off\0Dual\0Prio\0Adap\0Trip\0";
 pub const LAYOUT_NAMES: &[u8] = b"Dual\0Triple\0Scope\0DX/CW\0";

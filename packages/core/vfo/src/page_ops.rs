@@ -35,7 +35,7 @@ fn sync_status_bar(api: &KrxApiTable, st: &VfoState) {
     let _ = copy_bytes(&mut sb.title, 0, t);
     let bi = if thm { 4 }
         else if fsk { 3 }
-        else if st.radio.lock_active != 0 { 5 }
+        else if api.prop_get(prop::TX_LOCK) != 0 { 5 }
         else if mon { 1 }
         else if st.scanning != 0 { 2 }
         else { 0 };

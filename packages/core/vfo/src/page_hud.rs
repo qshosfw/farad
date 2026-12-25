@@ -12,7 +12,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const TAGS: &[u8] = b"CT\0DN\0DI\0R\0T\0+\0-\0SCR\0CMP\0TX!\0BL\0F+\0ENT\0LOW\0MID\0HI\0";
+const TAGS: &[u8] = b"CT\0DN\0DI\0R\0T\0+\0-\0SCR\0CMP\0TX!\0BL\0F+\0ENT\0LOW\0MID\0HIGH\0";
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
@@ -137,7 +137,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let hh = st.hero_h.max(11) as i16;
     let y = y0 + 1 + ((16 - hh) >> 1);
     let slide = if is_sel && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 >> 4 } else { 0 };
-    let mut x = 110 - (sw * 6 + 4) + slide;
+    let mut x = 112 - (sw * 6 + 4) + slide;
     let mut i = 0usize;
     while i < 6 {
         if i == 3 { rect(api, x + 1, y + hh - 4, 2, 2, COLOR_FILL); x += 4; }
@@ -151,9 +151,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         i += 1;
     }
 
-    txt(api, 126, y0 + 7, nth(MOD_NAMES, ch.modulation), ALIGN_RIGHT);
+    // Align FM to top of big digits and 10Hz/100Hz tail flush with bottom of big digits
+    txt(api, 126, y + 5, nth(MOD_NAMES, ch.modulation), ALIGN_RIGHT);
     let tail = [b'0' + digs[6], b'0' + digs[7]];
-    api.draw_text(126, y0 + 15, &tail, FONT_MUMATRIX, COLOR_FILL, ALIGN_RIGHT);
+    api.draw_text(126, y + hh - 1, &tail, FONT_MUMATRIX, COLOR_FILL, ALIGN_RIGHT);
 
     let mut tx = 26i16;
     let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
