@@ -238,7 +238,7 @@ pub struct VfoCfg {
     pub rx_style: u8,
     pub tx_style: u8,
     pub anim_style: u8,
-    pub reserved: u8,
+    pub ptt_mode: u8, // 0 = Normal (P1), 1 = Toggle (PT), 2 = Side-Key Dual/Tri PTT (P2/P3)
     pub crc32: u32,
 }
 
@@ -333,7 +333,7 @@ pub struct VfoState {
     pub has_small_digits: u8,
     pub hero_digits: [u8; 286],
     pub small_digits: [u8; 77],
-    pub _pad_f: u8,
+    pub ptt_latched: u8,
 
     // Built-in 64-bin inline Split-Scope ring
     pub scope_idx: u8,

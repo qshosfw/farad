@@ -68,30 +68,9 @@ fn swap_vfo(api: &KrxApiTable, st: &mut VfoState) {
 }
 
 #[inline(never)]
-fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
+fn handle_f_chord(st: &mut VfoState, k: u8) -> u32 {
     st.f_mod = 0;
-    st.dirty_mask = DIRTY_ALL;
-    match k {
-        key::KEY1 => q(st, PAGE_TUNING, CMD_TUN_BAND, 0),
-        key::KEY2 => swap_vfo(api, st),
-        key::KEY3 => q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
-        key::KEY4 => { st.sniffing_tone ^= 1; st.sniffed_ctcss = 0; }
-        key::KEY5 => {
-            active_ch_mut(st).rx_frequency_hz = 162_400_000;
-            push_ch(api, st);
-            api.show_toast(b"WX 162.400", 800);
-        }
-        key::KEY6 => cycle_power(api, st),
-        key::KEY7 => { st.nav_prev = UI_VFO; st.ui_mode = UI_DSP; q(st, PAGE_DSP, CMD_SET_OPEN, 0); }
-        key::KEY8 => toggle_rev(api, st),
-        key::KEY9 => open_sq(st),
-        key::KEY0 => cycle_layout(st),
-        key::STAR => st.scanning ^= 1,
-        key::HASH => { st.nav_prev = UI_VFO; st.ui_mode = UI_TONE_DCS; q(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0); }
-        key::EXIT => q(st, PAGE_TUNING, CMD_TUN_COMMIT_DIG, 1),
-        _ => {}
-    }
-    1
+    chain_page(PAGE_BOOT, 1, k)
 }
 
 #[inline(never)]
@@ -105,6 +84,10 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     if state == key::STATE_RELEASED {
         st.hold_dir = 0;
         st.hold_key = 0;
+        if k == key::SIDE1 && st.cfg.ptt_mode == 2 {
+            let _ = api.prop_set(prop::RF_TX, 0);
+            return 1;
+        }
         if st.ui_mode == UI_VFO && st.pending_num != 0 {
             let d = st.pending_num - 1;
             st.pending_num = 0;
@@ -129,7 +112,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     if state == key::STATE_HELD {
         if k >= key::KEY0 && k <= key::KEY9 {
             st.pending_num = 0;
-            return handle_f_chord(api, st, k);
+            return handle_f_chord(st, k);
         }
         match k {
             key::UP => st.hold_dir = 1,
@@ -159,7 +142,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         return 1;
     }
     if state != key::STATE_PRESSED { return 0; }
-    if st.f_mod != 0 { return handle_f_chord(api, st, k); }
+    if st.f_mod != 0 { return handle_f_chord(st, k); }
     if k == key::F { st.f_mod = 1; st.dirty_mask = DIRTY_HUD; return 1; }
 
     if st.cursor_pos > 0 {
@@ -225,7 +208,14 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             }
         }
         key::BAND => q(st, PAGE_TUNING, CMD_TUN_BAND, 0),
-        key::SIDE1 => { let _ = api.prop_set32(prop::RF_MONITOR, 2); }
+        key::SIDE1 => {
+            if st.cfg.ptt_mode == 2 {
+                let _ = api.prop_set(prop::RF_TX, 1);
+            } else {
+                let _ = api.prop_set32(prop::RF_MONITOR, 2);
+            }
+        }
+        key::PTT => return chain_page(PAGE_BOOT, 2, 0),
         key::SIDE2 => open_sq(st),
         key::SIDE3 => toggle_rev(api, st),
         key::EXIT => {

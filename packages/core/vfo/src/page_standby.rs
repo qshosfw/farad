@@ -11,7 +11,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0";
+const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0UP\0";
 const MICRO_ICONS: [[u8; 5]; 5] = [
     [0x1C, 0x1F, 0x15, 0x1F, 0x1C], // 0: Padlock (TX Inhibit)
     [0x06, 0x09, 0x06, 0x04, 0x1C], // 1: Key (Scrambler)
@@ -93,6 +93,7 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
     if (ch.flags & CH_FLAG_BCLO) != 0 && (ch.flags & CH_FLAG_TX_INHIBIT) == 0 && n < 8 {
         toks[n] = TOK_ICON | 3; n += 1;
     }
+    if st.cfg.lo_offset_khz != 0 && n < 8 { toks[n] = 11; n += 1; }
 
     // Pass 2: Dynamic available-width fit + automatic abbreviation tier + justified spacing
     let right_w: i16 = if st.active_slot == slot {

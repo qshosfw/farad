@@ -119,23 +119,35 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
 
     let mut digs = [0u8; 8];
-    split_freq(api, hz, &mut digs);
+    let lo_hz = (st.cfg.lo_offset_khz as i64) * 1_000;
+    let disp_hz = (hz as i64 - lo_hz).max(0) as u32;
+    split_freq(api, disp_hz, &mut digs);
     let sw = st.hero_w.max(10) as i16;
     let hh = st.hero_h.max(11) as i16;
     let y = y0 + 1 + ((16 - hh) >> 1);
     let slide = if is_sel && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 >> 4 } else { 0 };
-    let mut x = 112 - (sw * 6 + 4) + slide;
-    let mut i = 0usize;
-    while i < 6 {
-        if i == 3 { rect(api, x + 1, y + hh - 4, 2, 2, COLOR_FILL); x += 4; }
-        if !ent || i < st.entry_len as usize {
-            let d = if ent { st.entry_digits[i] } else { digs[i] };
-            if !(i == 0 && d == 0 && !ent) { blit_big(fb, x, y, if is_sel { st.digit_roll[i] } else { 0 }, d, st); }
-        } else {
-            rect(api, x + 2, y + (hh >> 1), (sw - 4) as u8, 2, COLOR_FILL);
+
+    // Memory Channel Name Display Mode (`ch_display_mode != 0` when channel has a name)
+    let mut nlen = 0usize;
+    if st.op_modes[slot as usize] != 0 && st.cfg.ch_display_mode != 0 && !ent {
+        while nlen < 12 && ch.name[nlen] != 0 { nlen += 1; }
+    }
+    if nlen > 0 {
+        api.draw_text(26 + slide, y0 + 13, &ch.name[..nlen], FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
+    } else {
+        let mut x = 112 - (sw * 6 + 4) + slide;
+        let mut i = 0usize;
+        while i < 6 {
+            if i == 3 { rect(api, x + 1, y + hh - 4, 2, 2, COLOR_FILL); x += 4; }
+            if !ent || i < st.entry_len as usize {
+                let d = if ent { st.entry_digits[i] } else { digs[i] };
+                if !(i == 0 && d == 0 && !ent) { blit_big(fb, x, y, if is_sel { st.digit_roll[i] } else { 0 }, d, st); }
+            } else {
+                rect(api, x + 2, y + (hh >> 1), (sw - 4) as u8, 2, COLOR_FILL);
+            }
+            x += sw;
+            i += 1;
         }
-        x += sw;
-        i += 1;
     }
 
     // Align FM to top of big digits and 10Hz/100Hz tail flush with bottom of big digits
