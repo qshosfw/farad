@@ -14,6 +14,11 @@ fn vfo_path(slot: u8, out: &mut [u8; 15]) {
 }
 
 #[inline(never)]
+fn vfo_crc(api: &KrxApiTable, b: &[u8]) -> u32 {
+    api.crc32(&b[0..28]) ^ api.crc32(&b[32..160]).rotate_left(1)
+}
+
+#[inline(never)]
 fn save_cfg(api: &KrxApiTable, st: &mut VfoState) {
     st.cfg.ident = VFOC_IDENT;
     st.cfg.version = 0x0100;
@@ -32,14 +37,18 @@ fn flush_vfo_files(api: &KrxApiTable, st: &VfoState) {
         let _ = copy_bytes(&mut buf, 0, b"VFO \x00\x01");
         buf[6] = s as u8;
         buf[7] = st.op_modes[s];
-        let _ = copy_bytes(&mut buf, 8, &st.mem_idx[s].to_le_bytes());
+        let mi = st.mem_idx[s];
+        buf[8] = mi as u8;
+        buf[9] = (mi >> 8) as u8;
         buf[10] = st.active_zone;
-        let _ = copy_bytes(&mut buf, 12, &st.fine_dhz[s].to_le_bytes());
+        let fd = st.fine_dhz[s] as u16;
+        buf[12] = fd as u8;
+        buf[13] = (fd >> 8) as u8;
         let ch_b = unsafe { core::slice::from_raw_parts(&st.channels[s] as *const ChannelRec as *const u8, 64) };
         let _ = copy_bytes(&mut buf, 32, ch_b);
         let _ = copy_bytes(&mut buf, 96, ch_b);
         let _ = copy_bytes(&mut buf, 96, &st.shadow_freqs[s].to_le_bytes());
-        let crc = api.crc32(&buf[0..28]) ^ api.crc32(&buf[32..160]).rotate_left(1);
+        let crc = vfo_crc(api, &buf);
         let _ = copy_bytes(&mut buf, 28, &crc.to_le_bytes());
         vfo_path(s as u8, &mut path);
         let _ = api.write_file(&path, &buf);
@@ -70,7 +79,9 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     }
 
     let mut hdr = [0u8; 16];
-    if api.read_file_at(CH_PATH, 0, &mut hdr) == 16 && hdr[0] == b'C' && hdr[1] == b'H' && hdr[2] == b'A' && hdr[3] == b'N' {
+    if api.read_file_at(CH_PATH, 0, &mut hdr) == 16
+        && u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) == 0x4E41_4843
+    {
         st.ch_total = u16::from_le_bytes([hdr[6], hdr[7]]);
     }
 
@@ -81,8 +92,10 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
         let idx = s as usize;
         vfo_path(s, &mut path);
         let vbuf = &mut st.hero_digits[..160];
-        if api.read_file(&path, vbuf) == 160 && vbuf[0] == b'V' && vbuf[1] == b'F' && vbuf[2] == b'O' {
-            let crc = api.crc32(&vbuf[0..28]) ^ api.crc32(&vbuf[32..160]).rotate_left(1);
+        if api.read_file(&path, vbuf) == 160
+            && u32::from_le_bytes([vbuf[0], vbuf[1], vbuf[2], vbuf[3]]) == 0x204F_4656
+        {
+            let crc = vfo_crc(api, vbuf);
             if crc == u32::from_le_bytes([vbuf[28], vbuf[29], vbuf[30], vbuf[31]]) {
                 st.op_modes[idx] = vbuf[7].min(2);
                 st.mem_idx[idx] = u16::from_le_bytes([vbuf[8], vbuf[9]]);
@@ -106,6 +119,16 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
 }
 
 #[inline(never)]
+fn slider_meta(pk: u8) -> (u8, i32) {
+    match pk {
+        POP_SLIDER => (prop::RF_SQUELCH, 9),
+        POP_MIC_GAIN => (prop::MIC_GAIN, 31),
+        POP_RF_AFC => (prop::RF_AFC, 8),
+        _ => (0, 0),
+    }
+}
+
+#[inline(never)]
 fn on_popover_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
@@ -121,12 +144,13 @@ fn on_popover_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     }
     if state != key::STATE_PRESSED { return 1; }
     let s = (st.active_slot & 3).min(2) as usize;
+    let (pid, mx) = slider_meta(st.pop_kind);
     if d != 0 {
         st.pop_val += d;
-        if st.pop_kind == POP_SLIDER {
-            st.pop_val = st.pop_val.clamp(0, 9);
-            st.channels[s].squelch_level = st.pop_val as u8;
-            let _ = api.prop_set(prop::RF_SQUELCH, st.pop_val as u8);
+        if mx > 0 {
+            st.pop_val = st.pop_val.clamp(0, mx);
+            if st.pop_kind == POP_SLIDER { st.channels[s].squelch_level = st.pop_val as u8; }
+            let _ = api.prop_set(pid, st.pop_val as u8);
         } else if st.pop_kind == POP_SAVE_CH {
             st.save_slot = (st.save_slot as i32 + d).clamp(0, 254) as u16;
         } else {
@@ -137,26 +161,27 @@ fn on_popover_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 queue_blk(st, PAGE_FONTS, 0, 0);
                 save_cfg(api, st);
             } else {
-                let ch = &mut st.channels[s];
-                let f = ch.rx_frequency_hz;
-                ch.flags &= !(CH_FLAG_REVERSE | CH_FLAG_TALKAROUND);
-                const OFF_KHZ: [i16; 7] = [0, -600, 600, -5000, 5000, -7600, 7600];
-                let pv = st.pop_val as usize;
-                ch.tx_frequency_hz = if pv < 7 {
-                    f.saturating_add_signed(OFF_KHZ[pv] as i32 * 1000)
-                } else if pv == 7 {
-                    ch.flags |= CH_FLAG_REVERSE;
-                    ch.tx_frequency_hz
-                } else {
-                    ch.flags |= CH_FLAG_TALKAROUND;
-                    f
-                };
                 queue_blk(st, PAGE_MENU_OPS, 1, 0);
             }
         }
-    } else if k == key::STAR && st.pop_kind == POP_FONT {
-        st.cfg.flags ^= CFG_FLAG_HALO;
-        save_cfg(api, st);
+    } else if k == key::STAR {
+        if st.pop_kind == POP_FONT {
+            st.cfg.flags ^= CFG_FLAG_HALO;
+            save_cfg(api, st);
+        } else if mx > 0 {
+            let nk = match st.pop_kind {
+                POP_SLIDER => POP_MIC_GAIN,
+                POP_MIC_GAIN => POP_RF_AFC,
+                _ => POP_SLIDER,
+            };
+            st.pop_kind = nk;
+            let (np, nm) = slider_meta(nk);
+            st.pop_val = if nk == POP_SLIDER {
+                st.channels[s].squelch_level as i32
+            } else {
+                (api.prop_get32(np) as i32).clamp(0, nm)
+            };
+        }
     } else if k == key::MENU || k == key::EXIT {
         if k == key::MENU {
             if st.pop_kind == POP_SAVE_CH { queue_blk(st, PAGE_MEMORY, CMD_STO_SAVE_CH, 0); }

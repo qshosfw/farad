@@ -56,13 +56,20 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             st.ui_mode = UI_POPOVER;
             st.pop_kind = POP_SLIDER;
             st.pop_val = active_ch(st).squelch_level as i32;
+            st.sel_y_q4 = 0;
+            st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
         }
         key::KEY0 => {
             st.cfg.layout_id = inc_wrap(st.cfg.layout_id, LAYOUT_COUNT);
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
         key::STAR => st.scanning ^= 1,
-        key::HASH => { st.nav_prev = UI_VFO; st.ui_mode = UI_TONE_DCS; queue_blk(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0); }
+        key::HASH => {
+            st.nav_prev = UI_VFO;
+            st.ui_mode = UI_TONE_DCS;
+            st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+            queue_blk(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0);
+        }
         key::PTT | key::SIDE1 => {
             st.cfg.ptt_mode = inc_wrap(st.cfg.ptt_mode, 3);
             st.ptt_latched = 0;

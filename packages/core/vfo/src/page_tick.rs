@@ -84,11 +84,29 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
         st.menu_x_q4 = sp_step(st.menu_x_q4, st.menu_target_x_q4, s1);
         dirty = true;
     }
-    if st.ui_mode == UI_POPOVER && st.pop_kind == POP_SLIDER {
-        let v = st.pop_val.clamp(0, 9) as i16;
-        let tgt = (v * 13 + (v >> 3)) << 4;
-        if st.sel_y_q4 != tgt {
-            st.sel_y_q4 = sp_step(st.sel_y_q4, tgt, s1);
+    if st.ui_mode == UI_POPOVER || st.ui_mode == UI_TONE_DCS {
+        if st.menu_x_q4 != 0 {
+            st.menu_x_q4 = sp_step(st.menu_x_q4, 0, s1);
+            dirty = true;
+        }
+        if st.ui_mode == UI_POPOVER
+            && (st.pop_kind == POP_SLIDER || st.pop_kind == POP_MIC_GAIN || st.pop_kind == POP_RF_AFC)
+        {
+            let tgt: i16 = if st.pop_kind == POP_SLIDER {
+                let v = st.pop_val.clamp(0, 9) as i16;
+                (v * 13 + (v >> 3)) << 4
+            } else if st.pop_kind == POP_MIC_GAIN {
+                let v = st.pop_val.clamp(0, 31) as i16;
+                (v * 3 + ((v * 13) >> 4)).min(118) << 4
+            } else {
+                ((st.pop_val.clamp(0, 8) as i16) * 15).min(118) << 4
+            };
+            if st.sel_y_q4 != tgt {
+                st.sel_y_q4 = sp_step(st.sel_y_q4, tgt, s1);
+                dirty = true;
+            }
+        }
+        if (st.tick_div & 7) == 0 {
             dirty = true;
         }
     }

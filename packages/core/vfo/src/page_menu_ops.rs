@@ -75,6 +75,21 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd == 1 {
+        let s = (st.active_slot & 3).min(2) as usize;
+        let ch = &mut st.channels[s];
+        let f = ch.rx_frequency_hz;
+        ch.flags &= !(CH_FLAG_REVERSE | CH_FLAG_TALKAROUND);
+        const OFF_KHZ: [i16; 7] = [0, -600, 600, -5000, 5000, -7600, 7600];
+        let pv = st.pop_val.clamp(0, 8) as usize;
+        ch.tx_frequency_hz = if pv < 7 {
+            f.saturating_add_signed(OFF_KHZ[pv] as i32 * 1000)
+        } else if pv == 7 {
+            ch.flags |= CH_FLAG_REVERSE;
+            ch.tx_frequency_hz
+        } else {
+            ch.flags |= CH_FLAG_TALKAROUND;
+            f
+        };
         push_channel_to_radio(api, st, st.active_slot);
         return 1;
     }
@@ -110,16 +125,18 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         key::MENU => {
             st.nav_prev = UI_FLOAT_MENU;
+            let slide = if st.anim_speed == 0 { 0 } else { 30 << 4 };
             if st.menu_sel == 6 {
                 st.ui_mode = UI_TONE_DCS;
+                st.menu_x_q4 = slide;
                 queue_blk(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0);
             } else if st.menu_sel == 7 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_OFFSET; st.pop_val = 0;
+                st.ui_mode = UI_POPOVER; st.pop_kind = POP_OFFSET; st.pop_val = 0; st.menu_x_q4 = slide;
             } else if st.menu_sel == 8 {
                 st.ui_mode = UI_DSP;
                 queue_blk(st, PAGE_DSP, CMD_SET_OPEN, 0);
             } else if st.menu_sel == 9 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_SAVE_CH;
+                st.ui_mode = UI_POPOVER; st.pop_kind = POP_SAVE_CH; st.menu_x_q4 = slide;
                 st.save_slot = st.ch_total.min(254);
             } else if st.menu_sel == 11 {
                 st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT;

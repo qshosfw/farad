@@ -108,6 +108,8 @@ pub const POP_SLIDER: u8 = 1;
 pub const POP_OFFSET: u8 = 2;
 pub const POP_FONT: u8 = 3;
 pub const POP_SAVE_CH: u8 = 4;
+pub const POP_MIC_GAIN: u8 = 5;
+pub const POP_RF_AFC: u8 = 6;
 
 pub const DIRTY_HUD: u8 = 1 << 0;
 pub const DIRTY_BAR: u8 = 1 << 1;

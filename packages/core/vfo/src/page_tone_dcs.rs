@@ -7,7 +7,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    div_rem_10, div_rem_10_u16, icon, key, krx_entry, nth_packed_slice,
+    div_rem_10, div_rem_10_u16, key, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -45,10 +45,10 @@ fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], col: u8, align: i16) {
 }
 
 #[inline(never)]
-fn badge(api: &KrxApiTable, x: i16, y: i16, k: &[u8], lbl: &[u8]) {
-    let kw = (k.len() as u8) * 4 + 4;
+fn badge(api: &KrxApiTable, x: i16, y: i16, k: u8, lbl: &[u8]) {
+    let kw = if k == b'M' { 9u8 } else { 7u8 };
     rect(api, x, y, kw, 7, COLOR_FILL);
-    txt(api, x + 2, y + 5, k, COLOR_CLEAR, ALIGN_LEFT);
+    txt(api, x + 2, y + 5, &[k], COLOR_CLEAR, ALIGN_LEFT);
     txt(api, x + kw as i16 + 2, y + 5, lbl, COLOR_FILL, ALIGN_LEFT);
 }
 
@@ -90,19 +90,29 @@ fn encode_current(st: &VfoState) -> u16 {
 
 #[inline(never)]
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
-    rect(api, 0, 34, 128, 1, COLOR_FILL);
-    rect(api, 0, 35, 128, 29, COLOR_CLEAR);
-    // Upside-down hanging tab anchored to y = 34 divider.
-    rect(api, 4, 35, 44, 8, COLOR_FILL);
-    rect(api, 4, 42, 1, 1, COLOR_CLEAR);
-    rect(api, 47, 42, 1, 1, COLOR_CLEAR);
-    txt(api, 26, 40, b"TONE / DCS", COLOR_CLEAR, ALIGN_CENTER);
-    txt(api, 124, 41, nth_packed_slice(TARGET_NAMES, st.tone_target.min(2)), COLOR_FILL, ALIGN_RIGHT);
-    api.draw_icon(8, 45, icon::ARROW_LEFT, COLOR_FILL);
-    api.draw_icon(112, 45, icon::ARROW_RIGHT, COLOR_FILL);
+    let dy = (st.menu_x_q4 >> 4).clamp(0, 30);
+    let y0 = 34 + dy;
+    rect(api, 0, y0, 128, 1, COLOR_FILL);
+    rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
+    // Flared upside-down hanging tab fused organically into y0 divider.
+    rect(api, 5, y0 + 1, 44, 8, COLOR_FILL);
+    rect(api, 4, y0 + 1, 1, 1, COLOR_FILL);
+    rect(api, 49, y0 + 1, 1, 1, COLOR_FILL);
+    rect(api, 5, y0 + 8, 1, 1, COLOR_CLEAR);
+    rect(api, 48, y0 + 8, 1, 1, COLOR_CLEAR);
+    txt(api, 27, y0 + 6, b"TONE / DCS", COLOR_CLEAR, ALIGN_CENTER);
+    txt(api, 124, y0 + 7, nth_packed_slice(TARGET_NAMES, st.tone_target.min(2)), COLOR_FILL, ALIGN_RIGHT);
+    let n = ((st.tick_div >> 4) & 1) as i16;
+    let mut i = 0i16;
+    while i < 5 {
+        let d = (i - 2).abs();
+        rect(api, 9 - n + d, y0 + 12 + i, 2, 1, COLOR_FILL);
+        rect(api, 117 + n - d, y0 + 12 + i, 2, 1, COLOR_FILL);
+        i += 1;
+    }
 
     if st.tone_kind == 0 {
-        txt(api, 64, 51, b"OFF (Carrier)", COLOR_FILL, ALIGN_CENTER);
+        txt(api, 64, y0 + 17, b"OFF (Carrier)", COLOR_FILL, ALIGN_CENTER);
     } else if st.tone_kind == 1 {
         let hz = CTCSS_50[(st.tone_idx as usize).min(49)];
         let (q, r) = div_rem_10_u16(hz);
@@ -113,7 +123,7 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
             if d3 > 0 { b'0' + d3 } else { b' ' },
             b'0' + d2, b'0' + d1, b'.', b'0' + r, b'H', b'z',
         ];
-        txt(api, 64, 51, &tb, COLOR_FILL, ALIGN_CENTER);
+        txt(api, 64, y0 + 17, &tb, COLOR_FILL, ALIGN_CENTER);
     } else {
         let code = DCS_104[(st.tone_idx as usize).min(103)];
         let o2 = ((code >> 6) & 7) as u8;
@@ -121,16 +131,16 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
         let o0 = (code & 7) as u8;
         let pol = if st.tone_kind == 3 { b'I' } else { b'N' };
         let tb = [b'D', b'C', b'S', b' ', b'0' + o2, b'0' + o1, b'0' + o0, pol];
-        txt(api, 64, 51, &tb, COLOR_FILL, ALIGN_CENTER);
+        txt(api, 64, y0 + 17, &tb, COLOR_FILL, ALIGN_CENTER);
     }
     let mut dx = 0i16;
     while dx < 128 {
-        rect(api, dx, 54, 1, 1, COLOR_FILL);
+        rect(api, dx, y0 + 20, 1, 1, COLOR_FILL);
         dx += 2;
     }
-    badge(api, 3, 56, b"*", b"Type");
-    badge(api, 40, 56, b"#", b"RX/TX");
-    badge(api, 97, 56, b"M", b"Set");
+    badge(api, 3, y0 + 22, b'*', b"Type");
+    badge(api, 40, y0 + 22, b'#', b"RX/TX");
+    badge(api, 102, y0 + 22, b'M', b"Set");
 }
 
 #[inline(never)]

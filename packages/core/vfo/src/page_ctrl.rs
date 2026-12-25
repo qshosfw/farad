@@ -33,6 +33,7 @@ fn open_sq(st: &mut VfoState) {
     let v = active_ch(st).squelch_level as i32;
     st.pop_val = v;
     st.sel_y_q4 = if st.anim_speed == 0 { ((v as i16) * 13 + ((v as i16) >> 3)) << 4 } else { 0 };
+    st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
 }
 
 #[inline(never)]
@@ -131,6 +132,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 st.nav_prev = UI_VFO;
                 st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT;
                 st.pop_val = st.cfg.digit_font_id as i32;
+                st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
             }
             key::EXIT => {
                 if st.entry_len > 0 { st.entry_len = 0; st.exit_swallow = 1; }

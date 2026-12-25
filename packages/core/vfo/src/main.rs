@@ -70,7 +70,8 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if d == 0 {
                         0
                     } else {
-                        let list_mode = st.ui_mode != UI_VFO && st.ui_mode != UI_POPOVER;
+                        let list_mode =
+                            st.ui_mode != UI_VFO && st.ui_mode != UI_POPOVER && st.ui_mode != UI_TONE_DCS;
                         st.dirty_mask |= if st.ui_mode == UI_VFO { DIRTY_HUD } else { DIRTY_ALL };
                         let k = if (d > 0) ^ list_mode { key::UP } else { key::DOWN };
                         run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k & 0x3F)

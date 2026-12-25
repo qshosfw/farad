@@ -1,5 +1,5 @@
-//! P1 v2 Block 9 (`PAGE_POPOVER`): Farad-Native Bottom Sheets over Live Hero VFO
-//! (Squelch Bar, Band-Aware Repeater Shift, Live Digit Font Picker + Halo, Save Channel).
+//! P1 v2 Block 9 (`PAGE_POPOVER`): Animated Slide-Up Farad Bottom Sheets over Live Hero VFO
+//! (Flared Hanging Tabs, Dithered Squelch / Mic Gain / RF AFC Graphs, Animated Chevrons, Soft-Key Bar).
 #![no_std]
 #![no_main]
 
@@ -7,16 +7,15 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    KrxTextReq, Op, div_rem_10, icon, krx_entry, nth_packed_slice,
+    KrxTextReq, Op, div_rem_10, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
 const TEXT_MEASURE: u8 = 1;
-
-const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CH\0";
+const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CH\0MIC GAIN\0RF AFC\0";
 const SHIFT_LBLS: &[u8] =
     b"SIMPLEX\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0REVERSE\0TALKAROUND\0";
-const KEY_TXT: &[u8] = b"Type\0Adjust\0Shift\0Halo\0Slot\0";
+const KEY_TXT: &[u8] = b"Set\0Shift\0Halo\0Slot\0";
 const SQ_LBLS: &[u8] = b"0 OPEN\01 LOW\02 LOW\03 LOW\04 MID\05 MID\06 MID\07 HI\08 HI\09 MAX\0";
 const VFO_LBLS: &[u8] = b"VFO A\0VFO B\0VFO C\0";
 
@@ -59,85 +58,127 @@ fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
     }
 }
 
-/// Dynamic upside-down rounded tab anchored directly to the top divider (`y = 34`).
+/// Inverted-round ("flared") upside-down hanging tab fused organically into top divider `y0`.
 #[inline(never)]
-fn hang_tab(api: &KrxApiTable, title: &[u8]) {
-    let tw = (measure(api, title) + 8) as u8;
-    rect(api, 4, 35, tw, 8, COLOR_FILL);
-    dots(api, 4, 3 + tw as i16, 42, tw as i16 - 1, COLOR_CLEAR);
-    txt(api, 8, 40, title, COLOR_CLEAR, ALIGN_LEFT);
+fn hang_tab(api: &KrxApiTable, y0: i16, title: &[u8]) {
+    let tw = (measure(api, title) + 7) as i16;
+    rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
+    // Concave top fillets fusing tab into y0 divider + convex rounded bottom corners.
+    dots(api, 4, 5 + tw, y0 + 1, tw + 1, COLOR_FILL);
+    dots(api, 5, 4 + tw, y0 + 8, tw - 1, COLOR_CLEAR);
+    txt(api, 9, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
 }
 
-/// Farad-native soft-key badge (matches `gfx::elements::draw_key_badge`).
+/// Crisp 2px-thick animated Farad navigation chevrons `<` / `>`.
 #[inline(never)]
-fn soft_key(api: &KrxApiTable, x: i16, k: &[u8], lbl: &[u8]) {
-    let kw = if k.is_empty() { 7u8 } else { (measure(api, k) as u8) + 4 };
-    rect(api, x, 56, kw, 7, COLOR_FILL);
-    if k.is_empty() {
+fn draw_chevrons(api: &KrxApiTable, y0: i16, ticks: u16) {
+    let n = ((ticks >> 4) & 1) as i16;
+    let mut i = 0i16;
+    while i < 5 {
+        let d = if i <= 2 { 2 - i } else { i - 2 };
+        rect(api, 9 - n + d, y0 + 12 + i, 2, 1, COLOR_FILL);
+        rect(api, 117 + n - d, y0 + 12 + i, 2, 1, COLOR_FILL);
+        i += 1;
+    }
+}
+
+/// Farad-native soft-key badge (exact symmetric 2px left/right border around key glyph).
+#[inline(never)]
+fn soft_key(api: &KrxApiTable, x: i16, y0: i16, k: u8, lbl: &[u8]) {
+    let kw = if k == b'M' { 9u8 } else { 7u8 };
+    let by = y0 + 22;
+    rect(api, x, by, kw, 7, COLOR_FILL);
+    if k == 0 {
         for &b in &[0x31u8, 0x22, 0x24, 0x35] {
             let dx = (b >> 4) as i16;
-            rect(api, x + dx, 56 + (b & 7) as i16, if dx == 3 { 1 } else { 3 }, 1, COLOR_CLEAR);
+            rect(api, x + dx, by + (b & 7) as i16, if dx == 3 { 1 } else { 3 }, 1, COLOR_CLEAR);
         }
     } else {
-        txt(api, x + 2, 61, k, COLOR_CLEAR, ALIGN_LEFT);
+        txt(api, x + 2, by + 5, &[k], COLOR_CLEAR, ALIGN_LEFT);
     }
-    txt(api, x + kw as i16 + 2, 61, lbl, COLOR_FILL, ALIGN_LEFT);
+    txt(api, x + kw as i16 + 2, by + 5, lbl, COLOR_FILL, ALIGN_LEFT);
 }
 
 #[inline(never)]
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
-    rect(api, 0, 34, 128, 1, COLOR_FILL);
-    rect(api, 0, 35, 128, 29, COLOR_CLEAR);
+    let dy = (st.menu_x_q4 >> 4).clamp(0, 30);
+    let y0 = 34 + dy;
+    rect(api, 0, y0, 128, 1, COLOR_FILL);
+    rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
 
-    let pk = st.pop_kind.min(4);
-    hang_tab(api, nth(TITLES, pk));
+    let pk = st.pop_kind.min(6);
+    hang_tab(api, y0, nth(TITLES, pk));
 
-    if pk == POP_SLIDER {
-        let v = st.pop_val.clamp(0, 9) as u8;
-        txt(api, 124, 41, nth(SQ_LBLS, v), COLOR_FILL, ALIGN_RIGHT);
+    let is_slider = pk == POP_SLIDER || pk == POP_MIC_GAIN || pk == POP_RF_AFC;
+    if is_slider {
+        let v = st.pop_val as u8;
+        let (d1, d0) = div_rem_10(v);
+        let mb = [b'+', if d1 > 0 { b'0' + d1 } else { b' ' }, b'0' + d0, b'd', b'B'];
+        let ab = [b'L', b'V', b' ', b'0' + v];
+        let hdr: &[u8] = if pk == POP_SLIDER {
+            nth(SQ_LBLS, v)
+        } else if pk == POP_MIC_GAIN {
+            &mb
+        } else if v == 0 {
+            b"OFF"
+        } else {
+            &ab
+        };
+        txt(api, 124, y0 + 7, hdr, COLOR_FILL, ALIGN_RIGHT);
 
-        // Sleek rounded capsule graph (zero interior padding gap, spring-animated fill).
-        api.draw_rect(4, 45, 120, 7, COLOR_FILL);
-        api.clear_corners(4, 45, 120, 7);
+        // Sleek rounded capsule graph: zero interior padding gap, spring fill + dithered center rail.
+        api.draw_rect(4, y0 + 11, 120, 7, COLOR_FILL);
+        api.clear_corners(4, y0 + 11, 120, 7);
         let fill_w = ((st.sel_y_q4 >> 4) as i16).clamp(0, 118) as u8;
         if fill_w > 0 {
-            rect(api, 5, 46, fill_w, 5, COLOR_FILL);
+            rect(api, 5, y0 + 12, fill_w, 5, COLOR_FILL);
         }
-        // Live RSSI signal needle on the squelch threshold bar (-127..-49 dBm -> 5..122 px).
-        let rssi = st.radio.rssi_dbm;
-        if rssi > -130 {
-            let r = (rssi as i32 + 127).clamp(0, 78);
-            let sx = 5 + ((r * 3) >> 1) as i16;
-            let nc = if sx < 5 + fill_w as i16 { COLOR_CLEAR } else { COLOR_FILL };
-            rect(api, sx, 46, 1, 5, nc);
+        let rx0 = 6 + fill_w as i16;
+        if rx0 <= 121 {
+            dots(api, rx0 | 1, 121, y0 + 14, 2, COLOR_FILL);
         }
-        // Scale band ticks directly under the graph (0 / LOW / MID / MAX).
-        dots(api, 5, 122, 52, 39, COLOR_FILL);
-    } else {
-        api.draw_icon(8, 45, icon::ARROW_LEFT, COLOR_FILL);
-        api.draw_icon(112, 45, icon::ARROW_RIGHT, COLOR_FILL);
-        if pk == POP_FONT {
-            let halo: &[u8] = if (st.cfg.flags & CFG_FLAG_HALO) != 0 { b"Halo:ON" } else { b"Halo:OFF" };
-            txt(api, 124, 41, halo, COLOR_FILL, ALIGN_RIGHT);
-            txt(api, 64, 51, nth(FONT_NAMES, st.cfg.digit_font_id), COLOR_FILL, ALIGN_CENTER);
-        } else if pk == POP_SAVE_CH {
-            txt(api, 124, 41, nth(VFO_LBLS, (st.active_slot & 3).min(2)), COLOR_FILL, ALIGN_RIGHT);
-            let (q, r) = div_rem_10((st.save_slot + 1) as u8);
-            let (d2, d1) = div_rem_10(q);
-            let sb = [b'C', b'H', b' ', b'0' + d2, b'0' + d1, b'0' + r];
-            txt(api, 64, 51, &sb, COLOR_FILL, ALIGN_CENTER);
+        // Live telemetry needle inside bar (RSSI on Squelch, Mic level on Mic Gain).
+        let sx_opt: i16 = if pk == POP_SLIDER && st.radio.rssi_dbm > -130 {
+            5 + ((((st.radio.rssi_dbm as i32 + 127).clamp(0, 78)) * 3) >> 1) as i16
+        } else if pk == POP_MIC_GAIN && st.mic_q4 > 15 {
+            5 + ((st.mic_q4 >> 4) as i16).min(117)
         } else {
-            let si = st.pop_val.clamp(0, 8) as u8;
-            txt(api, 64, 51, nth(SHIFT_LBLS, si), COLOR_FILL, ALIGN_CENTER);
+            -1
+        };
+        if sx_opt >= 5 {
+            rect(api, sx_opt, y0 + 12, 1, 5, if sx_opt < 5 + fill_w as i16 { COLOR_CLEAR } else { COLOR_FILL });
         }
+    } else {
+        draw_chevrons(api, y0, st.tick_div);
+        let (q, r) = div_rem_10((st.save_slot + 1) as u8);
+        let (d2, d1) = div_rem_10(q);
+        let sb = [b'C', b'H', b' ', b'0' + d2, b'0' + d1, b'0' + r];
+        let (hdr, val): (&[u8], &[u8]) = if pk == POP_FONT {
+            (
+                if (st.cfg.flags & CFG_FLAG_HALO) != 0 { b"Halo:ON" } else { b"Halo:OFF" },
+                nth(FONT_NAMES, st.cfg.digit_font_id),
+            )
+        } else if pk == POP_SAVE_CH {
+            (nth(VFO_LBLS, (st.active_slot & 3).min(2)), &sb)
+        } else {
+            (b"", nth(SHIFT_LBLS, st.pop_val as u8))
+        };
+        if !hdr.is_empty() { txt(api, 124, y0 + 7, hdr, COLOR_FILL, ALIGN_RIGHT); }
+        txt(api, 64, y0 + 17, val, COLOR_FILL, ALIGN_CENTER);
     }
-    // Farad soft-key bar divider (dotted at y = 54) + real hardware soft keys.
-    dots(api, 0, 127, 54, 2, COLOR_FILL);
-    let lk: &[u8] = if pk == POP_FONT || pk == POP_TONE { b"*" } else { b"" };
-    soft_key(api, 3, lk, nth(KEY_TXT, pk));
-    let rlbl: &[u8] = if pk == POP_SAVE_CH { b"Save" } else { b"Done" };
-    let rw = measure(api, b"M") + 6 + measure(api, rlbl);
-    soft_key(api, 125 - rw, b"M", rlbl);
+    // Farad soft-key bar divider (dotted at y0 + 20) + exact hardware soft keys.
+    dots(api, 0, 127, y0 + 20, 2, COLOR_FILL);
+    let (lk, ki): (u8, u8) = match pk {
+        POP_OFFSET => (0, 1),
+        POP_FONT => (b'*', 2),
+        POP_SAVE_CH => (0, 3),
+        _ => (0, 0),
+    };
+    soft_key(api, 3, y0, lk, nth(KEY_TXT, ki));
+    if is_slider {
+        soft_key(api, 44, y0, b'*', b"Mode");
+    }
+    soft_key(api, 98, y0, b'M', if pk == POP_SAVE_CH { b"Save" } else { b"Done" });
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
