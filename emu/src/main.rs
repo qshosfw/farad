@@ -1300,12 +1300,11 @@ fn main() {
             // drive the behavioral Quansheng DFU protocol concurrently while Armv6mCpu executes
             // the real 30 Hz `dfu_hook.bin` SysTick ISR in Upper SRAM!
             let in_stub_bl = !soc.has_external_bootloader
-                && cpu.pc >= soc::FLASH_BASE
-                && cpu.pc < soc::FLASH_BASE + soc.bl_profile.app_flash_offset() as u32;
+                && (soc.scb_vtor == 0x2000_3400
+                    || (cpu.pc >= soc::FLASH_BASE
+                        && cpu.pc < soc::FLASH_BASE + soc.bl_profile.app_flash_offset() as u32));
             if in_stub_bl {
-                if soc.sram[0x20] == 0 {
-                    soc.sram[0x20] = 1; // enter standby once __main starts
-                }
+                soc.on_stub_bl_entry();
                 if soc.step_stock_bootloader(0) {
                     cpu.reset(&mut soc);
                 }

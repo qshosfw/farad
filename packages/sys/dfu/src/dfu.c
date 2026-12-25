@@ -110,7 +110,7 @@ static void handoff_to_bootloader(void) {
     u32 tramp0 = g_state.tramp[0];
     u32 tramp1 = g_state.tramp[1];
     u32 tramp2 = g_state.tramp[2];
-    const u8* stage_src = g_state.stage_buf;
+    const u8* fb_ptr = g_state.fb_ptr;
     u8 has_recovery = g_state.has_recovery;
     u8 has_stage = g_state.has_stage;
     u8 use_hook = g_state.use_hook && (hook_len <= DFU_SRAM_CODE_MAX) &&
@@ -119,17 +119,20 @@ static void handoff_to_bootloader(void) {
     u8 is_stock = (g_state.kbhp.bl_kind == KBHP_BL_STOCK_K1 ||
                    g_state.kbhp.bl_kind == KBHP_BL_STOCK_K10PRO) ? 1u : 0u;
 
+    /* Copy in strict top-down order so Upper-SRAM destinations (0x2000_2E00..0x2000_33BF)
+     * NEVER clobber dfu_hook_start..dfu_hook_end or g_state inside TRANSIENT_ARENA! */
+    if (use_hook) {
+        dfu_move_bytes((u8*)DFU_SRAM_CODE, dfu_hook_start, hook_len);
+    }
     dfu_move_bytes((u8*)KBHP_SRAM_ADDR, (const u8*)&g_state.kbhp, sizeof(KbhpEnvelope));
 
     if (use_hook && is_stock && has_stage) {
         dfu_move_bytes((u8*)DFU_SRAM_VIDPID, g_state.sram_vidpid, sizeof(g_state.sram_vidpid));
         dfu_move_bytes((u8*)DFU_SRAM_ARROW, g_state.sram_arrow, sizeof(g_state.sram_arrow));
-        /* Copy K10Pro RLE splash BEFORE DFU_SRAM_BANNERS (0x20003000) overwrites stage_buf tail,
-         * and cache tramp[]/flags in stack locals first since 0x20002E00 may overlap root .bss. */
         if (k10pro) {
-            dfu_move_bytes((u8*)DFU_SRAM_SPLASH, stage_src, DFU_SRAM_SPLASH_MAX);
+            dfu_move_bytes((u8*)DFU_SRAM_SPLASH, g_state.sram_splash, DFU_SRAM_SPLASH_MAX);
         }
-        dfu_move_bytes((u8*)DFU_SRAM_BANNERS, g_state.fb_ptr, DFU_BANNERS_BYTES + DFU_TITLES_BYTES);
+        dfu_move_bytes((u8*)DFU_SRAM_BANNERS, fb_ptr, DFU_BANNERS_BYTES + DFU_TITLES_BYTES);
     }
 
     dfu_quiesce_hw(use_hook ? (1u << 12) : 0u, k10pro);
@@ -154,8 +157,6 @@ static void handoff_to_bootloader(void) {
         hs->last_serial_hash = 0x00000800u;
         *(u32*)&hs->flash_elapsed_s = 0xFFFFFFFFu;
         hs->prev_cndtr       = 2048u;
-
-        dfu_move_bytes((u8*)DFU_SRAM_CODE, dfu_hook_start, hook_len);
 
         void (*sys_init_fn)(void) = (void (*)(void))(tramp1);
         sys_init_fn();
@@ -188,7 +189,6 @@ static void enter_dfu_session(const KrxApiTable* api) {
     u32 base_addr = (u32)dfu_root_base;
     g_state.ui.softbar  = root_draw_softbar;
     g_state.ui.pack_rle = dfu_packbits_rle;
-    g_state.stage_buf   = (u8*)(base_addr + DFU_STAGE_OFFSET);
 
     static const u8 LEAVES[3] = { DFU_LEAF_PROBE, DFU_LEAF_SPLASH, DFU_LEAF_STAGE };
     for (u32 i = 0u; i < 3u; i++) krx_leaf_call(api, LEAVES[i], (u32)&g_state);

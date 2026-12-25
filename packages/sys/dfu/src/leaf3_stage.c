@@ -80,7 +80,9 @@ u32 leaf3_entry(u32 op, const KrxApiTable* api, void* param) {
         for (u32 page = 0u; page < 2u; page++) {
             copy_s(st->sram_arrow + page * 19u, fb + ((2u + page) << 7) + 49u, 19u);
         }
-        st->ui.pack_rle(st->stage_buf, fb, 1024u, DFU_SRAM_SPLASH_MAX);
+        if (k10) {
+            st->ui.pack_rle(st->sram_splash, fb, 1024u, DFU_SRAM_SPLASH_MAX);
+        }
         char vp[9];
         u32 tv = st->kbhp.bl_vid_pid;
         for (u32 j = 0u; j < 9u; j++) {

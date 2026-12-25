@@ -60,11 +60,50 @@ pub struct GpioPort {
     pub ospeedr: u32,
     pub pupdr: u32,
     pub odr: u32,
+    pub lckr: u32,
+    pub lck_step: u8,
     pub afrl: u32,
     pub afrh: u32,
 }
 
 impl GpioPort {
+    fn lock_mask_1b(&self) -> u32 {
+        if (self.lckr & (1 << 16)) != 0 {
+            self.lckr & 0xFFFF
+        } else {
+            0
+        }
+    }
+
+    fn lock_mask_2b(&self) -> u32 {
+        let m = self.lock_mask_1b();
+        if m == 0 {
+            return 0;
+        }
+        let mut out = 0u32;
+        for p in 0..16u32 {
+            if (m & (1 << p)) != 0 {
+                out |= 0b11 << (p * 2);
+            }
+        }
+        out
+    }
+
+    fn lock_mask_4b(&self, hi: bool) -> u32 {
+        let m = self.lock_mask_1b();
+        if m == 0 {
+            return 0;
+        }
+        let base = if hi { 8 } else { 0 };
+        let mut out = 0u32;
+        for i in 0..8u32 {
+            if (m & (1 << (base + i))) != 0 {
+                out |= 0xF << (i * 4);
+            }
+        }
+        out
+    }
+
     pub fn read(&self, off: u32, idr: u32) -> u32 {
         match off {
             0x00 => self.moder,
@@ -73,6 +112,7 @@ impl GpioPort {
             0x0C => self.pupdr,
             0x10 => idr,
             0x14 => self.odr & 0xFFFF,
+            0x1C => self.lckr,
             0x20 => self.afrl,
             0x24 => self.afrh,
             _ => 0,
@@ -82,19 +122,23 @@ impl GpioPort {
     pub fn write(&mut self, off: u32, val: u32) -> Option<(u32, u32)> {
         match off {
             0x00 => {
-                self.moder = val;
+                let m = self.lock_mask_2b();
+                self.moder = (self.moder & m) | (val & !m);
                 None
             }
             0x04 => {
-                self.otyper = val & 0xFFFF;
+                let m = self.lock_mask_1b();
+                self.otyper = (self.otyper & m) | ((val & 0xFFFF) & !m);
                 None
             }
             0x08 => {
-                self.ospeedr = val;
+                let m = self.lock_mask_2b();
+                self.ospeedr = (self.ospeedr & m) | (val & !m);
                 None
             }
             0x0C => {
-                self.pupdr = val;
+                let m = self.lock_mask_2b();
+                self.pupdr = (self.pupdr & m) | (val & !m);
                 None
             }
             0x14 => {
@@ -109,12 +153,39 @@ impl GpioPort {
                 self.odr = ((self.odr | set) & !rst) & 0xFFFF;
                 Some((prev, self.odr))
             }
+            0x1C => {
+                // PY32F071 GPIO_LCKR lock-key sequence: WR LCKK=1 -> WR LCKK=0 -> WR LCKK=1
+                if (self.lckr & (1 << 16)) == 0 {
+                    let pins = val & 0xFFFF;
+                    let lckk = (val & (1 << 16)) != 0;
+                    match self.lck_step {
+                        0 if lckk => {
+                            self.lckr = pins;
+                            self.lck_step = 1;
+                        }
+                        1 if !lckk && pins == (self.lckr & 0xFFFF) => {
+                            self.lck_step = 2;
+                        }
+                        2 if lckk && pins == (self.lckr & 0xFFFF) => {
+                            self.lckr = (1 << 16) | pins;
+                            self.lck_step = 3;
+                        }
+                        _ => {
+                            self.lckr = pins;
+                            self.lck_step = u8::from(lckk);
+                        }
+                    }
+                }
+                None
+            }
             0x20 => {
-                self.afrl = val;
+                let m = self.lock_mask_4b(false);
+                self.afrl = (self.afrl & m) | (val & !m);
                 None
             }
             0x24 => {
-                self.afrh = val;
+                let m = self.lock_mask_4b(true);
+                self.afrh = (self.afrh & m) | (val & !m);
                 None
             }
             0x28 => {
@@ -202,6 +273,7 @@ pub struct Py32Soc {
     pub has_external_bootloader: bool,
     pub bl_profile: BootloaderProfile,
     pub stock_dfu_active: bool,
+    pub stub_bl_entered: bool,
     pub stock_dfu_packed_xor: bool,
     pub stock_dfu_last_beacon_us: u64,
     pub stock_dfu_pages_written: u32,
@@ -411,6 +483,7 @@ impl Py32Soc {
             has_external_bootloader,
             bl_profile,
             stock_dfu_active: false,
+            stub_bl_entered: false,
             stock_dfu_packed_xor: false,
             stock_dfu_last_beacon_us: 0,
             stock_dfu_pages_written: 0,
@@ -518,13 +591,49 @@ impl Py32Soc {
         self.pendsv_pending = false;
         self.systick_pending = false;
         self.warm_reset_requested = false;
+        self.stub_bl_entered = false;
+        for g in &mut self.gpio {
+            g.lckr = 0;
+            g.lck_step = 0;
+        }
         self.scb_vtor = self.boot_vector_base;
         self.rcc_csr = 1 << 28; // SFTRSTF
         self.usart1_rx_dr = None;
         self.flash_cr = 1 << 31;
         self.flash_sr = 0;
         self.flash_key_step = 0;
+        self.stub_bl_entered = false;
+        for g in &mut self.gpio {
+            g.lckr = 0;
+            g.lck_step = 0;
+        }
         self.evaluate_boot_mode();
+    }
+
+    /// Emulate RVCT `__main` startup when `dfu.mod` hands off into the stub bootloader ROM:
+    /// zeroes bootloader `.bss` (`0x2000_0020..0x2000_0028`), sets standby `state = 1`, and
+    /// for UV-K10 Pro draws the authentic 8.02.05 startup progress box (which `dfu_hook.bin`
+    /// then scrubs and replaces via `k10_restore_screen`).
+    pub fn on_stub_bl_entry(&mut self) {
+        if self.stub_bl_entered {
+            return;
+        }
+        self.stub_bl_entered = true;
+        self.sram[0x20..0x28].fill(0);
+        self.sram[0x20] = 1;
+        if self.bl_profile == BootloaderProfile::UvK10ProStock802 {
+            self.lcd.gram[2 * 128 + 3] = 0x80;
+            self.lcd.gram[3 * 128 + 3] = 0xFF;
+            self.lcd.gram[4 * 128 + 3] = 0x01;
+            self.lcd.gram[2 * 128 + 124] = 0x80;
+            self.lcd.gram[3 * 128 + 124] = 0xFF;
+            self.lcd.gram[4 * 128 + 124] = 0x01;
+            for x in 4..124 {
+                self.lcd.gram[2 * 128 + x] = 0x80;
+                self.lcd.gram[4 * 128 + x] = 0x01;
+            }
+            self.lcd.frame_seq = self.lcd.frame_seq.wrapping_add(1);
+        }
     }
 
     /// Evaluate hardware boot chords & `RTC_ALR` reboot tag after cold/warm reset.
@@ -678,6 +787,11 @@ impl Py32Soc {
         self.pendsv_pending = false;
         self.systick_pending = false;
         self.warm_reset_requested = false;
+        self.stub_bl_entered = false;
+        for g in &mut self.gpio {
+            g.lckr = 0;
+            g.lck_step = 0;
+        }
         match mode {
             "bootloader" | "bl" | "dfu" => {
                 self.has_external_bootloader = false;
@@ -2033,6 +2147,15 @@ impl Py32Soc {
                 self.rcc_pllcfgr = val;
                 self.resync_sysclk();
             }
+            0x4002_1024 => {
+                // RCC_IOPRSTR: resets selected GPIO ports, clearing GPIO_LCKR locks
+                for port_idx in 0..self.gpio.len() {
+                    if (val & (1 << port_idx)) != 0 {
+                        self.gpio[port_idx].lckr = 0;
+                        self.gpio[port_idx].lck_step = 0;
+                    }
+                }
+            }
             0x4002_1034 => self.rcc_iopenr = val,
             0x4002_1038 => self.rcc_ahbenr = val,
             0x4002_103C => self.rcc_apb1enr = val,
@@ -2912,5 +3035,37 @@ mod tests {
         assert_eq!(u16::from_le_bytes([soc.sram[0x35F4], soc.sram[0x35F5]]), 3, "UV-K1 KBHP flashed_pages = 3");
         assert_eq!(u16::from_le_bytes([soc.sram[0x35F6], soc.sram[0x35F7]]), 8, "UV-K1 KBHP total_pages = 8");
         assert!(soc.dfu_telemetry_json().contains("\"bl_profile\":\"uv-k1-7.02\""));
+    }
+
+    #[test]
+    fn gpio_lckr_enforces_pin_locks_and_ioprstr_unlocks_and_stub_bl_clears_sram() {
+        let mut img = vec![0xFFu8; 512];
+        img[0..4].copy_from_slice(&0x2000_4000u32.to_le_bytes());
+        img[4..8].copy_from_slice(&0x0800_2881u32.to_le_bytes());
+        let mut soc = Py32Soc::new(&img, None, true, FlashInitMode::Normal).unwrap();
+
+        // Configure PB10 as output (01) and PB3 as input (00), then lock PB10 via 3-step LCKK sequence
+        soc.write_u32(0x5000_0400, 1 << 20);
+        let mask = 1u32 << 10;
+        soc.write_u32(0x5000_041C, (1 << 16) | mask);
+        soc.write_u32(0x5000_041C, mask);
+        soc.write_u32(0x5000_041C, (1 << 16) | mask);
+        assert_eq!(soc.read_u32(0x5000_041C), (1 << 16) | mask);
+
+        // Writes to locked PB10 MODER are ignored, while unlocked PB3 MODER still updates
+        soc.write_u32(0x5000_0400, 1 << 6);
+        assert_eq!(soc.read_u32(0x5000_0400) & (3 << 20), 1 << 20, "locked PB10 must stay output");
+        assert_eq!(soc.read_u32(0x5000_0400) & (3 << 6), 1 << 6, "unlocked PB3 must remain writable");
+
+        // RCC_IOPRSTR bit 1 (GPIOB) unlocks PB10
+        soc.write_u32(0x4002_1024, 1 << 1);
+        assert_eq!(soc.read_u32(0x5000_041C), 0);
+        soc.write_u32(0x5000_0400, 0);
+        assert_eq!(soc.read_u32(0x5000_0400) & (3 << 20), 0);
+
+        // on_stub_bl_entry clears stale OS SRAM at 0x2000_0020..0x2000_0028 and enters standby (state=1)
+        soc.sram[0x20..0x28].copy_from_slice(&[173, 28, 0x52, 0x1C, 0xF7, 0xE7, 1, 2]);
+        soc.on_stub_bl_entry();
+        assert_eq!(&soc.sram[0x20..0x28], &[1, 0, 0, 0, 0, 0, 0, 0]);
     }
 }
