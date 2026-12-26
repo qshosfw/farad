@@ -10,6 +10,7 @@ pub const PKG_PATH: &[u8] = b"/apps/vfo.pkg";
 pub const CFG_PATH: &[u8] = b"/pref/app/vfo.cfg";
 pub const CH_PATH: &[u8] = b"/user/channels.ch";
 pub const ZONE_PATH: &[u8] = b"/user/zones.zn";
+pub const CONTACT_PATH: &[u8] = b"/user/contacts.ct";
 pub const BAND_PATH: &[u8] = b"/user/bandplans.bnd";
 pub const VFO_PATH_TPL: &[u8; 15] = b"/user/vfo_a.vfo";
 
@@ -36,6 +37,7 @@ pub const PAGE_OLAFI_FONTS: u8 = 15;
 pub const PAGE_TONE_DCS: u8 = 16;
 pub const PAGE_DSP: u8 = 17;
 pub const PAGE_BOOT: u8 = 18;
+pub const PAGE_POP_KEY: u8 = 19;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;
@@ -110,6 +112,8 @@ pub const POP_FONT: u8 = 3;
 pub const POP_SAVE_CH: u8 = 4;
 pub const POP_MIC_GAIN: u8 = 5;
 pub const POP_RF_AFC: u8 = 6;
+pub const POP_ZONE: u8 = 7;
+pub const POP_CONTACT: u8 = 8;
 
 pub const DIRTY_HUD: u8 = 1 << 0;
 pub const DIRTY_BAR: u8 = 1 << 1;
@@ -136,6 +140,7 @@ pub const CMD_STO_START: u8 = 3;
 pub const CMD_STO_LOAD_FONT: u8 = 3;
 pub const CMD_STO_STEP_CH: u8 = 4;
 pub const CMD_STO_SAVE_CH: u8 = 5;
+pub const CMD_STO_CALL_CT: u8 = 6;
 pub const CMD_STO_TOGGLE_VM: u8 = 6;
 
 pub const CMD_OPS_SCAN_TICK: u8 = 0;
@@ -258,8 +263,10 @@ pub struct VfoState {
     pub active_slot: u8,
     pub op_modes: [u8; 3], // 0=VFO, 1=Memory, 2=Zone
     pub active_zone: u8,
+    pub zone_total: u8,
     pub mem_idx: [u16; 3],
     pub ch_total: u16,
+    pub ct_total: u16,
     pub step_idx: [u8; 3],
     pub air_phase: u8,
     pub fine_dhz: [i16; 3],

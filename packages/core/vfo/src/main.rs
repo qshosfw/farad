@@ -125,7 +125,8 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 } else if st.ui_mode == UI_TONE_DCS {
                     run_root(api, st, PAGE_TONE_DCS, CMD_MENU_RENDER, 0);
                 } else if st.ui_mode == UI_POPOVER {
-                    run_root(api, st, PAGE_POPOVER, CMD_MENU_RENDER, 0);
+                    let pg = if st.pop_kind >= POP_ZONE { PAGE_POP_KEY } else { PAGE_POPOVER };
+                    run_root(api, st, pg, CMD_MENU_RENDER, 0);
                 }
                 api.commit();
                 1

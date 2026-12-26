@@ -12,13 +12,14 @@ use kern_sdk::{
 };
 use shared::*;
 
-const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0UP\0HOP\0";
-const MICRO_ICONS: [[u8; 5]; 5] = [
+const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0UP\0";
+const MICRO_ICONS: [[u8; 5]; 6] = [
     [0x1C, 0x1F, 0x15, 0x1F, 0x1C], // 0: Padlock (TX Inhibit)
     [0x06, 0x09, 0x06, 0x04, 0x1C], // 1: Key (Scrambler)
     [0x04, 0x0A, 0x15, 0x0A, 0x15], // 2: Wave (Compander)
     [0x07, 0x0D, 0x15, 0x0D, 0x07], // 3: Shield (Busy Lock)
     [0x0A, 0x0A, 0x1F, 0x0A, 0x0A], // 4: Swap Arrows (Reverse)
+    [0x1C, 0x1D, 0x04, 0x1D, 0x1C], // 5: Group of Persons (Active Zone)
 ];
 
 const TOK_ICON: u8 = 0x80;
@@ -89,15 +90,15 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
         toks[n] = if ch.tx_frequency_hz > ch.rx_frequency_hz { 4 } else { 5 };
         n += 1;
     }
-    if ch.scram_mode != 0 && n < 8 {
-        toks[n] = TOK_ICON | 1; n += 1;
-        if ch.scram_mode >= 2 && n < 8 { toks[n] = 12; n += 1; }
-    }
+    if ch.scram_mode != 0 && n < 8 { toks[n] = TOK_ICON | 1; n += 1; }
     if ch.compand != 0 && n < 8 { toks[n] = TOK_ICON | 2; n += 1; }
     if (ch.flags & CH_FLAG_BCLO) != 0 && (ch.flags & CH_FLAG_TX_INHIBIT) == 0 && n < 8 {
         toks[n] = TOK_ICON | 3; n += 1;
     }
     if st.cfg.lo_offset_khz != 0 && n < 8 { toks[n] = 11; n += 1; }
+    if st.active_zone > 0 && st.op_modes[slot as usize] != 0 && n < 8 {
+        toks[n] = TOK_ICON | 5; n += 1;
+    }
 
     // Pass 2: Dynamic available-width fit + automatic abbreviation tier + justified spacing
     let right_w: i16 = if st.active_slot == slot {

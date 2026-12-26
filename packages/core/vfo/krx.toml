@@ -40,6 +40,7 @@ blocks = [
     "page_tone_dcs.rs",
     "page_dsp.rs",
     "page_boot.rs",
+    "page_pop_key.rs",
 ]
 
 [[action]]

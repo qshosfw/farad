@@ -89,7 +89,7 @@ fn draw_attrs(api: &KrxApiTable, ch: &ChannelRec, y: i16) {
     let b = [
         p, b' ',
         if (ch.flags & CH_FLAG_WIDE) != 0 { b'W' } else { b'N' }, b' ',
-        if ch.scram_mode >= 2 { b'H' } else if ch.scram_mode != 0 { b'S' } else { b' ' },
+        if ch.scram_mode != 0 { b'S' } else { b' ' },
     ];
     tt(api, 17, y, &b, ALIGN_LEFT);
 }

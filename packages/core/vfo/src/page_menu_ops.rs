@@ -8,7 +8,7 @@ mod shared;
 use kern_sdk::{KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_OPEN, key, krx_entry, prop};
 use shared::*;
 
-const BASE_ITEMS: u8 = 15;
+const BASE_ITEMS: u8 = 17;
 
 #[inline(always)]
 fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
@@ -52,20 +52,20 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        10 => {
+        12 => {
             st.cfg.layout_id = wrap(st.cfg.layout_id, dir, LAYOUT_COUNT);
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        11 => {
+        13 => {
             st.cfg.digit_font_id = wrap(st.cfg.digit_font_id, dir, FONT_COUNT);
             queue_blk(st, PAGE_FONTS, 0, 0);
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        12 => {
+        14 => {
             st.cfg.meter_style = wrap(st.cfg.meter_style, dir, METER_COUNT);
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        13 => st.scanning ^= 1,
+        15 => st.scanning ^= 1,
         _ => {}
     }
     st.dirty_vfo_ticks = 60;
@@ -98,6 +98,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let state = (packed >> 6) as u32;
     if state == key::STATE_RELEASED { return 1; }
     if state == key::STATE_HELD {
+        if k == key::EXIT { return 0; }
         if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
             st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
             st.hold_key = k;
@@ -138,10 +139,16 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             } else if st.menu_sel == 9 {
                 st.ui_mode = UI_POPOVER; st.pop_kind = POP_SAVE_CH; st.menu_x_q4 = slide;
                 st.save_slot = st.ch_total.min(254);
+            } else if st.menu_sel == 10 {
+                st.ui_mode = UI_POPOVER; st.pop_kind = POP_ZONE; st.menu_x_q4 = slide;
+                st.pop_val = st.active_zone as i32;
             } else if st.menu_sel == 11 {
+                st.ui_mode = UI_POPOVER; st.pop_kind = POP_CONTACT; st.menu_x_q4 = slide;
+                st.pop_val = 0;
+            } else if st.menu_sel == 13 {
                 st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT; st.menu_x_q4 = slide;
                 st.pop_val = st.cfg.digit_font_id as i32;
-            } else if st.menu_sel == 14 {
+            } else if st.menu_sel == 16 {
                 st.ui_mode = UI_SETTINGS;
                 queue_blk(st, PAGE_SETTINGS, CMD_SET_OPEN, 0);
             } else if st.menu_sel < BASE_ITEMS {

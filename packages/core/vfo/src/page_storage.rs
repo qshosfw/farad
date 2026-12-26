@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, key, krx_entry, prop, util::copy_bytes};
+use kern_sdk::{KrxApiTable, krx_entry, prop, util::copy_bytes};
 use shared::*;
 
 #[inline(never)]
@@ -16,6 +16,18 @@ fn vfo_path(slot: u8, out: &mut [u8; 15]) {
 #[inline(never)]
 fn vfo_crc(api: &KrxApiTable, b: &[u8]) -> u32 {
     api.crc32(&b[0..28]) ^ api.crc32(&b[32..160]).rotate_left(1)
+}
+
+#[inline(never)]
+fn hdr_count(api: &KrxApiTable, path: &[u8], ident: u32) -> u16 {
+    let mut hdr = [0u8; 16];
+    if api.read_file_at(path, 0, &mut hdr) == 16
+        && u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) == ident
+    {
+        u16::from_le_bytes([hdr[6], hdr[7]])
+    } else {
+        0
+    }
 }
 
 #[inline(never)]
@@ -78,12 +90,9 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
         st.initialized = 1;
     }
 
-    let mut hdr = [0u8; 16];
-    if api.read_file_at(CH_PATH, 0, &mut hdr) == 16
-        && u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) == 0x4E41_4843
-    {
-        st.ch_total = u16::from_le_bytes([hdr[6], hdr[7]]);
-    }
+    st.ch_total = hdr_count(api, CH_PATH, 0x4E41_4843);
+    st.zone_total = hdr_count(api, ZONE_PATH, 0x454E_4F5A).min(16) as u8;
+    st.ct_total = hdr_count(api, CONTACT_PATH, 0x544E_4F43);
 
     let mut path = [0u8; 15];
     let mut s = 0u8;
@@ -118,82 +127,6 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     queue_blk(st, PAGE_FONTS, 0, 0);
 }
 
-#[inline(never)]
-fn slider_meta(pk: u8) -> (u8, i32) {
-    match pk {
-        POP_SLIDER => (prop::RF_SQUELCH, 9),
-        POP_MIC_GAIN => (prop::MIC_GAIN, 31),
-        POP_RF_AFC => (prop::RF_AFC, 8),
-        _ => (0, 0),
-    }
-}
-
-#[inline(never)]
-fn on_popover_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
-    let k = packed & 0x3F;
-    let state = (packed >> 6) as u32;
-    let d: i32 = match k {
-        key::UP | key::KEY6 => 1,
-        key::DOWN | key::KEY4 => -1,
-        _ => 0,
-    };
-    if state == key::STATE_HELD && d != 0 {
-        st.hold_dir = d as i8;
-        st.hold_key = k;
-        return 1;
-    }
-    if state != key::STATE_PRESSED { return 1; }
-    let s = (st.active_slot & 3).min(2) as usize;
-    let (pid, mx) = slider_meta(st.pop_kind);
-    if d != 0 {
-        st.pop_val += d;
-        if mx > 0 {
-            st.pop_val = st.pop_val.clamp(0, mx);
-            if st.pop_kind == POP_SLIDER { st.channels[s].squelch_level = st.pop_val as u8; }
-            let _ = api.prop_set(pid, st.pop_val as u8);
-        } else if st.pop_kind == POP_SAVE_CH {
-            st.save_slot = (st.save_slot as i32 + d).clamp(0, 254) as u16;
-        } else {
-            let lim = if st.pop_kind == POP_FONT { FONT_COUNT as i32 - 1 } else { 8 };
-            if st.pop_val < 0 { st.pop_val = lim; } else if st.pop_val > lim { st.pop_val = 0; }
-            if st.pop_kind == POP_FONT {
-                st.cfg.digit_font_id = st.pop_val as u8;
-                queue_blk(st, PAGE_FONTS, 0, 0);
-                save_cfg(api, st);
-            } else {
-                queue_blk(st, PAGE_MENU_OPS, CMD_MENU_APPLY_SHIFT, 0);
-            }
-        }
-    } else if k == key::STAR {
-        if st.pop_kind == POP_FONT {
-            st.cfg.flags ^= CFG_FLAG_HALO;
-            save_cfg(api, st);
-        } else if mx > 0 {
-            let nk = match st.pop_kind {
-                POP_SLIDER => POP_MIC_GAIN,
-                POP_MIC_GAIN => POP_RF_AFC,
-                _ => POP_SLIDER,
-            };
-            st.pop_kind = nk;
-            let (np, nm) = slider_meta(nk);
-            st.pop_val = if nk == POP_SLIDER {
-                st.channels[s].squelch_level as i32
-            } else {
-                (api.prop_get32(np) as i32).clamp(0, nm)
-            };
-        }
-    } else if k == key::MENU || k == key::EXIT {
-        if k == key::MENU {
-            if st.pop_kind == POP_SAVE_CH { queue_blk(st, PAGE_MEMORY, CMD_STO_SAVE_CH, 0); }
-            st.dirty_vfo_ticks = 60;
-        } else {
-            st.exit_swallow = 1;
-        }
-        st.ui_mode = st.nav_prev;
-    }
-    1
-}
-
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
@@ -201,7 +134,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_STO_BOOT => boot_load(api, st),
         CMD_STO_FLUSH_VFO => flush_vfo_files(api, st),
         CMD_STO_SAVE_CFG => save_cfg(api, st),
-        10 => return on_popover_key(api, st, st.op_arg),
         _ => {}
     }
     1

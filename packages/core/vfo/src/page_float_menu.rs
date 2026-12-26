@@ -11,15 +11,15 @@ use kern_sdk::{
 };
 use shared::*;
 
-const BASE_ITEMS: u8 = 15;
+const BASE_ITEMS: u8 = 17;
 const ROW_SUBMENU: u8 = 1 << 2;
 const LABELS: &[u8] =
-    b"Power\0Squelch\0Mode\0Step\0Bandwidth\0Watch\0Tone\0Shift\0Audio & DSP\0Save Ch\0Layout\0Font\0Meter\0Scan\0Settings\0";
+    b"Power\0Squelch\0Mode\0Step\0Bandwidth\0Watch\0Tone\0Shift\0Audio & DSP\0Save Ch\0Zone\0Contacts\0Layout\0Font\0Meter\0Scan\0Settings\0";
 const VALS: &[u8] = b"Off\0ON\0CT\0DN\0DI\0SMP\0SPL\0REV\0TLK\0";
-const ICONS: [u8; 15] = [
+const ICONS: [u8; 17] = [
     icon::BATTERY, icon::AUDIO, icon::APP_RADIO, icon::GEAR, icon::VFO, icon::DEVICE, icon::AUDIO,
-    icon::SYSTEM, icon::AUDIO, icon::CH, icon::DISPLAY, icon::DISPLAY, icon::APP_DIAG, icon::VFO,
-    icon::GEAR,
+    icon::SYSTEM, icon::AUDIO, icon::CH, icon::FOLDER, icon::DEVICE, icon::DISPLAY, icon::DISPLAY,
+    icon::APP_DIAG, icon::VFO, icon::GEAR,
 ];
 
 #[inline(never)]
@@ -64,9 +64,9 @@ fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
             else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { 8 }
             else if ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz { 6 }
             else { 5 }),
-        10 => nth(LAYOUT_NAMES, st.cfg.layout_id),
-        12 => nth(METER_NAMES, st.cfg.meter_style),
-        13 => nth(VALS, u8::from(st.scanning != 0)),
+        12 => nth(LAYOUT_NAMES, st.cfg.layout_id),
+        14 => nth(METER_NAMES, st.cfg.meter_style),
+        15 => nth(VALS, u8::from(st.scanning != 0)),
         _ => b"",
     }
 }

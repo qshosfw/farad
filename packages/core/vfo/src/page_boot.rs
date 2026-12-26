@@ -90,7 +90,14 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             st.marquee_px = 0;
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        key::EXIT => queue_blk(st, PAGE_TUNING, CMD_TUN_COMMIT_DIG, 1),
+        key::MENU => {
+            st.nav_prev = UI_VFO;
+            st.ui_mode = UI_POPOVER;
+            st.pop_kind = POP_CONTACT;
+            st.pop_val = 0;
+            st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+        }
+        key::EXIT => { st.exit_swallow = 1; queue_blk(st, PAGE_TUNING, CMD_TUN_COMMIT_DIG, 1); }
         _ => {}
     }
     1

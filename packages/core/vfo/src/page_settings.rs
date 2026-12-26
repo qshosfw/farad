@@ -100,9 +100,12 @@ fn on_settings_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
     if state == key::STATE_RELEASED {
-        return 1;
+        return u32::from(k != key::EXIT || st.return_to_settings == 0);
     }
     if state == key::STATE_HELD {
+        if k == key::EXIT {
+            return 0;
+        }
         if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
             st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
             st.hold_key = k;

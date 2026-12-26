@@ -80,7 +80,9 @@ fn handle_f_chord(st: &mut VfoState, k: u8) -> u32 {
 fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if k == key::EXIT && st.exit_swallow != 0 {
+    if state == key::STATE_PRESSED {
+        st.exit_swallow = 0;
+    } else if k == key::EXIT && st.exit_swallow != 0 {
         if state == key::STATE_RELEASED { st.exit_swallow = 0; }
         return 1;
     }
@@ -101,7 +103,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     if st.ui_mode == UI_SETTINGS { return chain_page(PAGE_SETTINGS, CMD_SET_KEY, packed); }
     if st.ui_mode == UI_DSP { return chain_page(PAGE_DSP, CMD_SET_KEY, packed); }
     if st.ui_mode == UI_TONE_DCS { return chain_page(PAGE_TONE_DCS, CMD_MENU_KEY, packed); }
-    if st.ui_mode == UI_POPOVER { return chain_page(PAGE_STORAGE, 10, packed); }
+    if st.ui_mode == UI_POPOVER { return chain_page(PAGE_POP_KEY, CMD_MENU_KEY, packed); }
     if st.ui_mode == UI_FLOAT_MENU { return chain_page(PAGE_MENU_OPS, CMD_MENU_KEY, packed); }
 
     if st.radio.ptt_active != 0 && state == key::STATE_PRESSED {
@@ -159,7 +161,11 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             key::KEY4 => { st.cursor_pos = st.cursor_pos.saturating_sub(1).max(1); return 1; }
             key::KEY6 => { st.cursor_pos = (st.cursor_pos + 1).min(10); return 1; }
             key::UP | key::DOWN => { q(st, PAGE_TUNING, CMD_TUN_VERNIER, u8::from(k == key::UP)); return 1; }
-            key::EXIT | key::MENU => { st.cursor_pos = 0; return 1; }
+            key::EXIT | key::MENU => {
+                st.cursor_pos = 0;
+                if k == key::EXIT { st.exit_swallow = 1; }
+                return 1;
+            }
             _ => {}
         }
     }
