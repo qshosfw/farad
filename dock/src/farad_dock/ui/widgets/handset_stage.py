@@ -784,15 +784,18 @@ class HandsetStage(Gtk.Box):
         self._show_device_context_menu(x, y)
 
     def _copy_lcd_to_clipboard(self) -> None:
-        fb, _pr, _led, _torch = self.current_display_state()
-        w, h, rgba = render_lcd_to_rgba(fb, dataclasses.replace(self.runtime.lcd_st, ghosting=False), width=540, height=374)
-        png = encode_png_rgba(w, h, rgba)
-        disp = Gdk.Display.get_default()
-        if disp is None:
-            return
-        tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(png))
-        disp.get_clipboard().set_texture(tex)
-        self._on_toast("Copied LCD image to clipboard")
+        from .util import copy_png_to_clipboard
+
+        try:
+            fb, _pr, _led, _torch = self.current_display_state()
+            w, h, rgba = render_lcd_to_rgba(fb, dataclasses.replace(self.runtime.lcd_st, ghosting=False), width=540, height=374)
+            png = encode_png_rgba(w, h, rgba)
+            if copy_png_to_clipboard(png):
+                self._on_toast("Copied LCD image to clipboard")
+            else:
+                self._on_toast("Clipboard unavailable")
+        except Exception as exc:
+            self._on_toast(f"Clipboard copy failed: {exc}")
 
     def _show_device_context_menu(self, x: float, y: float) -> None:
         """Native GNOME HIG nested context menu on handset body/LCD using stateful Gio actions."""

@@ -610,6 +610,8 @@ class CaptureView:
         dlg.save(self.win, None, _done)
 
     def copy_screenshot(self) -> None:
+        from ..widgets.util import copy_png_to_clipboard
+
         try:
             fb, pr, led, torch = self.stage.current_display_state()
             if self._export_mode == "body":
@@ -617,9 +619,10 @@ class CaptureView:
             else:
                 w, h, rgba = render_lcd_to_rgba(fb, self.runtime.lcd_st, width=540, height=374)
             png = encode_png_rgba(w, h, rgba)
-            provider = Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(png))
-            Gdk.Display.get_default().get_clipboard().set_content(provider)
-            self._on_toast("Copied PNG snapshot to clipboard")
+            if copy_png_to_clipboard(png):
+                self._on_toast("Copied PNG snapshot to clipboard")
+            else:
+                self._on_toast("Clipboard unavailable")
         except Exception as exc:
             self._on_toast(f"Clipboard copy failed: {exc}")
 

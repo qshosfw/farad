@@ -92,3 +92,18 @@ def make_section_heading(text: str, *, margin_start: int = 8, margin_top: int = 
     lbl.add_css_class("caption-heading")
     lbl.add_css_class("dim-label")
     return lbl
+
+
+def copy_png_to_clipboard(png_bytes: bytes) -> bool:
+    """Copy PNG bytes to the GTK4 clipboard using `Gdk.ContentProvider` (Wayland + X11 safe)."""
+    import gi
+
+    gi.require_version("Gdk", "4.0")
+    from gi.repository import Gdk, GLib
+
+    disp = Gdk.Display.get_default()
+    if disp is None:
+        return False
+    provider = Gdk.ContentProvider.new_for_bytes("image/png", GLib.Bytes.new(png_bytes))
+    disp.get_clipboard().set_content(provider)
+    return True

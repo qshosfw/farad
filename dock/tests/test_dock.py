@@ -1314,6 +1314,11 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
             fw_mod._FLASH_IN_FLIGHT_LOCK.release()
         self.assertFalse(fw_mod.is_flash_in_flight())
 
+        # Regression guard: Wayland Gdk.Clipboard lacks `set_texture`; ensure Dock never calls it
+        dock_src = Path(__file__).resolve().parents[1] / "src" / "farad_dock"
+        for pyf in dock_src.rglob("*.py"):
+            self.assertNotIn("set_texture(", pyf.read_text(encoding="utf-8"), f"broken Wayland API in {pyf}")
+
 
 if __name__ == "__main__":
     unittest.main()
