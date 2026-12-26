@@ -1,140 +1,99 @@
-//! P1 v2 Block 2 (`PAGE_EDIT`): Full Canonical Channel Inspector & Editor (`draw_menu_item`).
+//! P1 v2 Block 7 (`PAGE_EDIT`): Live Custom Icon Header + 15-Field Canonical Channel Editor Renderer.
 #![no_std]
 #![no_main]
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, icon, key, krx_entry, nth_packed_slice};
+use kern_sdk::{
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, icon, krx_entry,
+    nth_packed_slice,
+};
 use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
+const ROW_CHEVRON: u8 = 1 << 1;
+const ROW_OUTLINE: u8 = 1 << 2;
 const ROW_TOGGLE: u8 = 1 << 3;
 const ROW_TOGGLE_ON: u8 = 1 << 4;
+const ROW_ARROW_LEFT: u8 = 1 << 5;
+const ROW_ARROW_RIGHT: u8 = 1 << 6;
 
-const ITEM_COUNT: u8 = 10;
+const ITEM_COUNT: u8 = 15;
 const LABELS: &[u8] =
-    b"Mode\0Power\0Width\0Squelch\0Skip Scan\0TX Inhibit\0Busy Lock\0Reverse\0Compander\0Delete Ch\0";
-const ICONS: [u8; 10] = [
-    icon::VFO, icon::SIGNAL, icon::SIGNAL, icon::LEVELS, icon::APPS, icon::LOCK, icon::SIGNAL,
-    icon::VFO, icon::AUDIO, icon::TRASH,
+    b"Name\0Icon\0Fav\0RX Freq\0Offset\0Mode\0Power\0Width\0Squelch\0Zones\0Skip\0TX Lock\0BCLO\0Reverse\0Delete\0";
+const ROW_ICONS: [u8; 15] = [
+    icon::EDIT, icon::APPS, icon::STAR, icon::VFO, icon::VFO, icon::VFO, icon::SIGNAL,
+    icon::SIGNAL, icon::LEVELS, icon::APPS, icon::SCAN, icon::LOCK, icon::SIGNAL, icon::VFO,
+    icon::TRASH,
 ];
 
-#[inline(never)]
-fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
-    if dir < 0 {
-        if cur == 0 { max - 1 } else { cur - 1 }
-    } else if cur + 1 >= max {
-        0
-    } else {
-        cur + 1
-    }
-}
-
-#[inline(never)]
-fn render_edit(api: &KrxApiTable, st: &ChState) {
+fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+    if arg.is_null() { return 0; }
+    let st = unsafe { &*(arg as *const ChState) };
     api.clear();
     let ch = &st.cur;
+
+    let ico = effective_icon(ch) as usize;
+    api.draw_bitmap_color(2, 10, 8, 8, &CUSTOM_ICONS[ico & 15], COLOR_FILL);
+    let nl = name_len(&ch.name);
+    let mut fb = [b' '; 7];
+    fmt_freq(api, ch.rx_frequency_hz, &mut fb);
+    if nl > 0 {
+        api.draw_text(13, 16, &ch.name[..nl.min(14)], FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    } else {
+        api.draw_text(13, 16, &fb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    }
+    if st.edit_dirty != 0 {
+        api.draw_text(124, 16, b"*", FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
+    }
+    api.draw_dotted_h(0, 127, 19, 2, COLOR_FILL);
+
     let sq = [b'0' + ch.squelch_level.min(9)];
+    let zm = (ch.zone_mask & 15) as u8;
+    let zb = [if zm < 10 { b'0' + zm } else { b'A' + zm - 10 }];
+    let off_lbl: &[u8] = if ch.tx_frequency_hz == 0 || ch.tx_frequency_hz == ch.rx_frequency_hz {
+        b"SX"
+    } else if ch.tx_frequency_hz > ch.rx_frequency_hz { b"+SPL" } else { b"-SPL" };
+
     let mut row = 0u8;
-    while row < 4 {
+    while row < 3 {
         let idx = st.edit_top + row;
         if idx >= ITEM_COUNT { break; }
-        let y = 10 + (row as i16) * 13;
-        let mut flags = if idx == st.edit_sel { ROW_SELECTED } else { 0 };
+        let y = 22 + (row as i16) * 13;
+        let is_sel = idx == st.edit_sel;
+        let mut flags = if is_sel { ROW_SELECTED } else { 0 };
+        if matches!(idx, 0 | 1 | 3) {
+            flags |= ROW_CHEVRON;
+        } else if is_sel && matches!(idx, 4..=9) {
+            flags |= ROW_OUTLINE;
+            if idx != 8 || ch.squelch_level > 0 { flags |= ROW_ARROW_LEFT; }
+            if idx != 8 || ch.squelch_level < 9 { flags |= ROW_ARROW_RIGHT; }
+        }
         let val: &[u8] = match idx {
-            0 => nth_packed_slice(MOD_NAMES, ch.modulation),
-            1 => {
-                let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
-                nth_packed_slice(PWR_NAMES, pi)
+            0 => if nl > 0 { &ch.name[..nl.min(10)] } else { b"-" },
+            1 => nth_packed_slice(ICON_NAMES, rec_icon_raw(ch)),
+            2 => { flags |= ROW_TOGGLE | if rec_is_fav(ch) { ROW_TOGGLE_ON } else { 0 }; b"" }
+            3 => &fb,
+            4 => off_lbl,
+            5 => nth_packed_slice(MOD_NAMES, ch.modulation),
+            6 => nth_packed_slice(PWR_NAMES, if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 }),
+            7 => nth_packed_slice(BW_NAMES, u8::from((ch.flags & CH_FLAG_WIDE) == 0)),
+            8 => &sq,
+            9 => &zb,
+            10..=13 => {
+                let bit = match idx { 10 => CH_FLAG_SKIP, 11 => CH_FLAG_TX_INHIBIT, 12 => CH_FLAG_BCLO, _ => CH_FLAG_REVERSE };
+                flags |= ROW_TOGGLE | if (ch.flags & bit) != 0 { ROW_TOGGLE_ON } else { 0 };
+                b""
             }
-            2 => nth_packed_slice(BW_NAMES, u8::from((ch.flags & CH_FLAG_WIDE) == 0)),
-            3 => &sq,
-            4 => { flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_SKIP) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
-            5 => { flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
-            6 => { flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_BCLO) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
-            7 => { flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_REVERSE) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
-            8 => nth_packed_slice(COMP_NAMES, ch.compand & 3),
             _ => b"DEL",
         };
-        api.draw_menu_item(y, nth_packed_slice(LABELS, idx), val, ICONS[idx as usize], flags);
+        let ico = unsafe { *ROW_ICONS.get_unchecked(idx as usize) };
+        api.draw_menu_item(y, nth_packed_slice(LABELS, idx), val, ico, flags);
         row += 1;
     }
-    api.draw_scrollbar(125, 10, 52, st.edit_top as u16, ITEM_COUNT as u16, 4);
+    api.draw_scrollbar(125, 22, 39, st.edit_top as u16, ITEM_COUNT as u16, 3);
     api.commit();
-}
-
-#[inline(never)]
-fn adjust(st: &mut ChState, dir: i8) {
-    let ch = &mut st.cur;
-    match st.edit_sel {
-        0 => ch.modulation = wrap(ch.modulation, dir, 11),
-        1 => {
-            let cur = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
-            const MW: [u16; 3] = [500, 2000, 5000];
-            ch.power_mw = MW[wrap(cur, dir, 3) as usize];
-        }
-        2 => ch.flags ^= CH_FLAG_WIDE,
-        3 => ch.squelch_level = (ch.squelch_level as i8 + dir).clamp(0, 9) as u8,
-        4 => ch.flags ^= CH_FLAG_SKIP,
-        5 => ch.flags ^= CH_FLAG_TX_INHIBIT,
-        6 => ch.flags ^= CH_FLAG_BCLO,
-        7 => ch.flags ^= CH_FLAG_REVERSE,
-        8 => ch.compand = wrap(ch.compand & 3, dir, 4),
-        _ => {}
-    }
-    st.edit_dirty = 1;
-}
-
-#[inline(never)]
-fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
-    let k = packed & 0x3F;
-    let state = (packed >> 6) as u32;
-    if state == key::STATE_HELD {
-        if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
-            st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
-            st.hold_key = k;
-        }
-        return 1;
-    }
-    if state != key::STATE_PRESSED { return 1; }
-    match k {
-        key::UP | key::KEY2 | key::DOWN | key::KEY8 => {
-            let dir: i8 = if k == key::UP || k == key::KEY2 { -1 } else { 1 };
-            st.edit_sel = wrap(st.edit_sel, dir, ITEM_COUNT);
-            if st.edit_sel < st.edit_top { st.edit_top = st.edit_sel; }
-            else if st.edit_sel >= st.edit_top + 4 { st.edit_top = st.edit_sel - 3; }
-        }
-        key::KEY4 => if st.edit_sel < 9 { adjust(st, -1); }
-        key::KEY6 | key::MENU | key::STAR => {
-            if st.edit_sel == 9 {
-                queue_blk(st, PAGE_IO, CMD_IO_DELETE, 0);
-                st.view = VIEW_LIST;
-                api.set_status_title(b"Channels");
-            } else {
-                adjust(st, 1);
-            }
-        }
-        key::EXIT => {
-            if st.edit_dirty != 0 {
-                queue_blk(st, PAGE_IO, CMD_IO_SAVE_CUR, 0);
-            }
-            st.view = VIEW_LIST;
-            st.exit_swallow = 1;
-            api.set_status_title(b"Channels");
-        }
-        _ => {}
-    }
     1
-}
-
-fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    if arg.is_null() { return 0; }
-    let st = unsafe { &mut *(arg as *mut ChState) };
-    match cmd as u8 {
-        CMD_RENDER => { render_edit(api, st); 1 }
-        CMD_KEY => on_key(api, st, st.op_arg),
-        _ => 0,
-    }
 }
 
 krx_entry!(entry);

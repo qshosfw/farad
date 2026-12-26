@@ -18,9 +18,18 @@ caps = [
 root = "main.rs"
 blocks = [
     "page_io.rs",
+    "page_ops.rs",
+    "page_store.rs",
+    "page_icons.rs",
     "page_list.rs",
+    "page_list_hud.rs",
+    "page_list_ctrl.rs",
     "page_edit.rs",
+    "page_edit_ctrl.rs",
     "page_zones.rs",
+    "page_bands.rs",
+    "page_hits.rs",
+    "page_actions.rs",
 ]
 
 [[action]]

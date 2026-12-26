@@ -43,8 +43,12 @@ pub fn set_icon_hook(hook: Option<IconHookFn>) {
     }
 }
 
-/// Resolve an 8x8 glyph from the Tier-0 ROM core or the external `/sys/icons.icn` hook.
+/// Resolve an 8x8 glyph from status ROM icons (`0..22`), the Tier-0 ROM core, or the external
+/// `/sys/icons.icn` hook (`ICN1`, `base_id = 22`).
 pub fn resolve_icon_8<'a>(id: u8, scratch: &'a mut [u8; 8]) -> Option<&'a [u8; 8]> {
+    if let Some(st) = Icon::from_u8(id) {
+        return Some(&status::ICONS_8[st as usize]);
+    }
     if let Some(bits) = system_icon(id) {
         return Some(bits);
     }
@@ -340,6 +344,24 @@ mod tests {
                 assert_ne!(system_icon(a), system_icon(b), "ids {a} and {b} share art");
             }
         }
+    }
+
+    #[test]
+    fn resolve_icon_8_covers_status_rom_and_external_icn() {
+        let mut scratch = [0u8; 8];
+        // Status icons (0..22) must resolve directly from status ROM table.
+        assert_eq!(resolve_icon_8(icon::ANTENNA, &mut scratch), Some(ICON_ANTENNA));
+        assert!(resolve_icon_8(icon::LOCK, &mut scratch).is_some());
+        assert!(resolve_icon_8(icon::SCAN, &mut scratch).is_some());
+        // Tier-0 system icon resolves directly from ROM.
+        assert_eq!(resolve_icon_8(icon::VFO, &mut scratch), system_icon(icon::VFO));
+        // Bundled sys_icons.icn matches SYSTEM_ICONS_8 count and header invariants.
+        let pack = include_bytes!("../../../../assets/media/sys_icons.icn");
+        let hdr = crate::media::IconPackHeader::from_bytes(pack[..16].try_into().unwrap());
+        assert!(hdr.is_valid());
+        assert_eq!(hdr.base_id, icon::SYSTEM_BASE as u16);
+        assert_eq!(hdr.count, icon::SYSTEM_COUNT as u16);
+        assert_eq!(hdr.record_stride, 8);
     }
 
     #[test]

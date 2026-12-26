@@ -1,0 +1,34 @@
+name = "Symbol Picker"
+output = "iconpicker.mod"
+author = "FARAD-SYS"
+type = "module"
+runtime = "paged"
+page_size = 2048
+cache_blocks = 0
+root_max = 2048
+icon = "STAR"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "STORAGE_READ",
+    "TASK_CONTROL",
+]
+root = "main.rs"
+blocks = [
+    "page_render.rs",
+]
+
+[[action]]
+hook = "os.iconpicker"
+label = "Icon & Symbol Picker"
+
+icon_8 = """
+...##...
+...##...
+..####..
+########
+.######.
+..####..
+.##..##.
+.#....#.
+"""

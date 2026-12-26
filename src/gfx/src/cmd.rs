@@ -215,7 +215,8 @@ pub fn execute_display_list(canvas: &mut Canvas, cmds: &[u8]) -> usize {
                 if i + 4 > cmds.len() {
                     break;
                 }
-                if let Some(bits) = icons::system_icon(cmds[i + 2]) {
+                let mut ext = [0u8; 8];
+                if let Some(bits) = icons::resolve_icon_8(cmds[i + 2], &mut ext) {
                     draw::draw_bitmap(
                         canvas,
                         cmds[i] as i16,

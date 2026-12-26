@@ -1,13 +1,15 @@
-//! Farad Core Channels & Zones Manager (`/apps/channels.pkg`, `P1 v2` Paged).
-//! Direct $O(1)$ Flash Streaming over canonical `64 B` `CHAN` & `32 B` `ZONE` tables (`0 B` heap).
+//! Farad Core Channels, Zones, Band Presets & Scan Hits Manager (`/apps/channels.pkg`, `P1 v2`).
+//! Direct $O(1)$ Flash Streaming over canonical `CHAN` (64 B), `ZONE` (32 B), `RFSC` (32 B) &
+//! `HITS` (32 B) tables (`0 B` heap).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_RENDER, KRX_OP_START,
-    KrxApiTable, KrxEvent, key, krx_entry, util::call_paged,
+    KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_RENDER,
+    KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_CONFIRMED, MODAL_RESULT_NUMBER_DONE,
+    MODAL_RESULT_SHEET_SELECTED, MODAL_RESULT_TEXT_DONE, key, krx_entry, util::call_paged,
 };
 use shared::*;
 
@@ -28,20 +30,78 @@ fn run_root(api: &KrxApiTable, st: &mut ChState, blk: u8, cmd: u8, arg: u8) -> u
         st.q_head = (st.q_head + 1) & 7;
         st.op_arg = item[2];
         let sub_rc = call_paged(api, item[0], st, item[1]);
-        if sub_rc != 0 {
-            rc |= 1;
-        }
+        if sub_rc != 0 { rc |= 1; }
         guard += 1;
     }
     rc
 }
 
 #[inline(always)]
-fn view_page(v: u8) -> u8 {
+fn view_page(v: u8, cmd: u8) -> u8 {
     match v {
-        VIEW_EDIT => PAGE_EDIT,
         VIEW_ZONES => PAGE_ZONES,
+        VIEW_BANDS => PAGE_BANDS,
+        VIEW_HITS => PAGE_HITS,
+        VIEW_EDIT if cmd == CMD_KEY => PAGE_EDIT_CTRL,
+        VIEW_EDIT => PAGE_EDIT,
+        VIEW_ICONS => PAGE_ICONS,
+        _ if cmd == CMD_KEY => PAGE_LIST_CTRL,
         _ => PAGE_LIST,
+    }
+}
+
+#[inline(never)]
+fn handle_modal(api: &KrxApiTable, st: &mut ChState, ev: &KrxEvent) -> u32 {
+    let tag = ev.key;
+    let res = ev.flags;
+    match tag {
+        MODAL_ACTIONS if res == MODAL_RESULT_SHEET_SELECTED => {
+            run_root(api, st, PAGE_ACTIONS, CMD_SUB_ACTION, ev.payload as u8)
+        }
+        MODAL_BATCH if res == MODAL_RESULT_SHEET_SELECTED => {
+            run_root(api, st, PAGE_OPS, CMD_OPS_BATCH, ev.payload as u8)
+        }
+        MODAL_DEL_CONFIRM if res == MODAL_RESULT_CONFIRMED => {
+            st.view = VIEW_LIST; api.set_status_title(b"Channels");
+            let _ = run_root(api, st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
+            run_root(api, st, PAGE_OPS, CMD_OPS_DELETE, 0)
+        }
+        MODAL_HITS_CLEAR if res == MODAL_RESULT_CONFIRMED => {
+            run_root(api, st, PAGE_HITS, CMD_SUB_ACTION, 0)
+        }
+        MODAL_RENAME_CH if res == MODAL_RESULT_TEXT_DONE => {
+            let n = api.get_modal_text(&mut st.modal_buf).min(16);
+            let mut i = 0usize;
+            while i < 16 { st.cur.name[i] = if i < n { st.modal_buf[i] } else { 0 }; i += 1; }
+            st.edit_dirty = 1;
+            1
+        }
+        MODAL_FREQ_RX if res == MODAL_RESULT_NUMBER_DONE => {
+            let khz = ev.payload;
+            if khz >= 18_000 && khz <= 1_300_000 {
+                let new_rx = khz * 1_000;
+                if st.cur.tx_frequency_hz == st.cur.rx_frequency_hz || st.cur.tx_frequency_hz == 0 {
+                    st.cur.tx_frequency_hz = new_rx;
+                }
+                st.cur.rx_frequency_hz = new_rx;
+                st.edit_dirty = 1;
+            }
+            1
+        }
+        MODAL_JUMP_CH if res == MODAL_RESULT_NUMBER_DONE => {
+            st.modal_val = ev.payload;
+            run_root(api, st, PAGE_IO, CMD_IO_JUMP, 0)
+        }
+        MODAL_ADD_ZONE | MODAL_RENAME_ZONE if res == MODAL_RESULT_TEXT_DONE => {
+            let n = api.get_modal_text(&mut st.modal_buf).min(12);
+            st.modal_len = n as u8;
+            if n > 0 {
+                let c = if tag == MODAL_ADD_ZONE { CMD_STO_ADD_ZONE } else { CMD_STO_RENAME_ZONE };
+                return run_root(api, st, PAGE_STORE, c, 0);
+            }
+            1
+        }
+        _ => 1,
     }
 }
 
@@ -49,25 +109,20 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = st_mut();
     match op {
         KRX_OP_START => {
-            st.q_head = 0;
-            st.q_tail = 0;
-            st.view = VIEW_LIST;
-            st.exit_swallow = 0;
-            st.hold_dir = 0;
-            let sa = arg as usize;
+            st.q_head = 0; st.q_tail = 0; st.view = VIEW_LIST; st.filter = FILTER_ALL;
+            st.disp_mode = 0; st.exit_swallow = 0; st.hold_dir = 0; st.edit_dirty = 0;
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
-            if sa == 2 {
-                let _ = run_root(api, st, PAGE_IO, CMD_IO_ADD_VFO, 0);
-            }
+            if arg as usize == 2 { let _ = run_root(api, st, PAGE_STORE, CMD_STO_ADD_VFO, 0); }
             1
         }
         KRX_OP_EVENT if !arg.is_null() => {
             let ev = unsafe { &*(arg as *const KrxEvent) };
             match ev.kind {
+                KRX_EV_MODAL => handle_modal(api, st, ev),
                 KRX_EV_TICK => {
                     st.tick_div = st.tick_div.wrapping_add(1);
                     if st.hold_dir != 0 && (st.tick_div & 1) == 0 {
-                        return run_root(api, st, view_page(st.view), CMD_KEY, st.hold_key & 0x3F);
+                        return run_root(api, st, view_page(st.view, CMD_KEY), CMD_KEY, st.hold_key & 0x3F);
                     }
                     0
                 }
@@ -75,7 +130,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let d = ev.payload as i32;
                     if d == 0 { return 0; }
                     let k = if d > 0 { key::DOWN } else { key::UP };
-                    run_root(api, st, view_page(st.view), CMD_KEY, k & 0x3F)
+                    run_root(api, st, view_page(st.view, CMD_KEY), CMD_KEY, k & 0x3F)
                 }
                 KRX_EV_KEY => {
                     let k = ev.key;
@@ -84,18 +139,14 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         if state == key::STATE_RELEASED { st.exit_swallow = 0; }
                         return 1;
                     }
-                    if state == key::STATE_RELEASED {
-                        st.hold_dir = 0;
-                        st.hold_key = 0;
-                        return 0;
-                    }
+                    if state == key::STATE_RELEASED { st.hold_dir = 0; st.hold_key = 0; return 0; }
                     let packed = (k & 0x3F) | ((state as u8) << 6);
-                    run_root(api, st, view_page(st.view), CMD_KEY, packed)
+                    run_root(api, st, view_page(st.view, CMD_KEY), CMD_KEY, packed)
                 }
                 _ => 0,
             }
         }
-        KRX_OP_RENDER => run_root(api, st, view_page(st.view), CMD_RENDER, 0),
+        KRX_OP_RENDER => run_root(api, st, view_page(st.view, CMD_RENDER), CMD_RENDER, 0),
         _ => 0,
     }
 }

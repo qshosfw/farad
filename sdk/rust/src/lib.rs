@@ -6,6 +6,7 @@
 #![no_std]
 
 pub mod hooks;
+pub mod iconpicker;
 pub mod modal;
 pub mod notify;
 pub mod svc;

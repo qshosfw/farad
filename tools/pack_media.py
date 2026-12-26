@@ -13,6 +13,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import re
 import struct
 import sys
 import tomllib
@@ -289,6 +290,38 @@ def compile_icon_pack(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(header + payload)
     print(f"Packed {len(icons)} icons ({cell_w}x{cell_h}, stride {stride} B) -> {dst} ({len(header)+len(payload)} bytes)")
+
+
+def export_sys_icons(src: Path, dst: Path, base_id: int = 22) -> None:
+    """Compile `src/gfx/src/assets/icons/system.rs` (`SYSTEM_ICONS_8`) into `/sys/icons.icn` (`ICN1`)."""
+    text = src.read_text(encoding="utf-8")
+    pattern = re.compile(r'\(\s*icon::([A-Z0-9_]+)\s*,\s*"([^"]+)"\s*,?\s*\)', re.MULTILINE)
+    matches = pattern.findall(text)
+    if not matches:
+        raise ValueError(f"No icon entries found in {src}")
+    payload = bytearray()
+    for name, art in matches:
+        rows = [line.strip() for line in art.strip().splitlines() if line.strip()]
+        if len(rows) != 8 or any(len(r) != 8 for r in rows):
+            raise ValueError(f"System icon {name} must be 8x8, got {len(rows)} rows")
+        payload.extend(pack_rows_msb(rows, 8))
+    crc = crc16_ccitt(bytes(payload))
+    header = struct.pack(
+        "<4sHHBBBBHH",
+        FILE_ID_ICON_PACK,
+        0x0100,
+        len(matches),
+        8,
+        8,
+        8,
+        0,
+        base_id,
+        crc,
+    )
+    assert len(header) == 16
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(header + payload)
+    print(f"Exported {len(matches)} system icons (base_id={base_id}) -> {dst} ({len(header)+len(payload)} bytes)")
 
 
 def pack_xy_offset(xo: int, yo: int) -> int:
@@ -835,6 +868,10 @@ def main() -> int:
     p_ic = sub.add_parser("pack-icons", help="Compile ASCII icon catalog into .icn pack")
     p_ic.add_argument("src", type=Path)
     p_ic.add_argument("dst", type=Path)
+    p_sys = sub.add_parser("export-sys-icons", help="Export src/gfx/src/assets/icons/system.rs to /sys/icons.icn")
+    p_sys.add_argument("src", type=Path, nargs="?", default=Path("src/gfx/src/assets/icons/system.rs"))
+    p_sys.add_argument("dst", type=Path, nargs="?", default=Path("assets/media/sys_icons.icn"))
+    p_sys.add_argument("--base-id", type=int, default=22)
     p_fn = sub.add_parser("build-tiny5", help="Build compact Tiny5-extended .fnt pack")
     p_fn.add_argument("dst", type=Path)
     p_bdf = sub.add_parser("pack-bdf", help="Compile BDF 2.1 font (Tiny5, Fusion Pixel CJK, Ark Pixel, Misaki) into .fnt")
@@ -863,6 +900,8 @@ def main() -> int:
     args = ap.parse_args()
     if args.cmd == "pack-icons":
         compile_icon_pack(args.src, args.dst)
+    elif args.cmd == "export-sys-icons":
+        export_sys_icons(args.src, args.dst, args.base_id)
     elif args.cmd == "build-tiny5":
         build_tiny5_font(args.dst)
     elif args.cmd == "pack-bdf":

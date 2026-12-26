@@ -213,6 +213,114 @@ pub fn draw_key_badge_right(api: &KrxApiTable, right_x: i16, y: i16, key: &[u8],
     draw_key_badge(api, right_x - kw - lw, y, key, label);
 }
 
+/// Model-agnostic physical keycap label for a logical [`crate::key`] code.
+///
+/// Centralizing keycap strings here lets every `.pkg` bind softbars to logical key codes
+/// (`key::MENU`, `key::EXIT`, `key::SIDE1`, etc.) rather than hardcoding radio-specific
+/// silkscreen text. When called with a constant `key::*`, LLVM folds this to a single literal
+/// with zero PIC relocations and zero table overhead.
+#[inline(always)]
+pub const fn key_label(code: u8) -> &'static [u8] {
+    use crate::key;
+    match code {
+        key::PTT => b"PTT",
+        key::SIDE1 => b"S1",
+        key::SIDE2 => b"S2",
+        key::UP => b"^",
+        key::DOWN => b"v",
+        key::MENU => b"M",
+        key::EXIT => b"EXIT",
+        key::F => b"F",
+        key::KEY0 => b"0",
+        key::KEY1 => b"1",
+        key::KEY2 => b"2",
+        key::KEY3 => b"3",
+        key::KEY4 => b"4",
+        key::KEY5 => b"5",
+        key::KEY6 => b"6",
+        key::KEY7 => b"7",
+        key::KEY8 => b"8",
+        key::KEY9 => b"9",
+        key::STAR => b"*",
+        key::HASH => b"#",
+        key::SIDE3 => b"S3",
+        key::AB => b"A/B",
+        key::VM => b"V/M",
+        key::BAND => b"BND",
+        _ => b"?",
+    }
+}
+
+/// Crisp 5x5 pixel-art arrow bitmaps for keycap badges (avoids ASCII `^`/`v`/`<>`).
+pub const GLYPH_ARROW_UP: [u8; 5] = [0x20, 0x70, 0xF8, 0x20, 0x20];
+pub const GLYPH_ARROW_DOWN: [u8; 5] = [0x20, 0x20, 0xF8, 0x70, 0x20];
+pub const GLYPH_ARROW_LEFT: [u8; 5] = [0x20, 0x60, 0xF8, 0x60, 0x20];
+pub const GLYPH_ARROW_RIGHT: [u8; 5] = [0x20, 0x30, 0xF8, 0x30, 0x20];
+
+/// Draw a standard Farad keycap badge containing a crisp 5x5 pixel-art directional arrow
+/// (`key::UP` ▲, `key::DOWN` ▼, or `horizontal = true` for `◄►` / `false` for `▲▼`).
+#[inline]
+pub fn draw_nav_badge(api: &KrxApiTable, x: i16, y: i16, horizontal: bool, label: &[u8]) {
+    let bw = 13i16;
+    api.fill_rect(x, y, bw as u8, 7, crate::COLOR_FILL);
+    let (a, b) = if horizontal {
+        (&GLYPH_ARROW_LEFT, &GLYPH_ARROW_RIGHT)
+    } else {
+        (&GLYPH_ARROW_UP, &GLYPH_ARROW_DOWN)
+    };
+    api.draw_bitmap_color(x + 1, y + 1, 5, 5, a, crate::COLOR_CLEAR);
+    api.draw_bitmap_color(x + 7, y + 1, 5, 5, b, crate::COLOR_CLEAR);
+    if !label.is_empty() {
+        api.draw_text(
+            x + bw + 2,
+            y + 5,
+            label,
+            crate::FONT_TOMTHUMB,
+            crate::COLOR_FILL,
+            crate::ALIGN_LEFT,
+        );
+    }
+}
+
+/// Draw a standard Farad keycap badge resolved dynamically from a logical [`crate::key`] code.
+/// Renders pixel-art arrows for `key::UP` / `key::DOWN` instead of ASCII `^` / `v`.
+#[inline]
+pub fn draw_key_code_badge(api: &KrxApiTable, x: i16, y: i16, code: u8, label: &[u8]) {
+    if code == crate::key::UP || code == crate::key::DOWN {
+        let bw = 9i16;
+        api.fill_rect(x, y, bw as u8, 7, crate::COLOR_FILL);
+        let g = if code == crate::key::UP { &GLYPH_ARROW_UP } else { &GLYPH_ARROW_DOWN };
+        api.draw_bitmap_color(x + 2, y + 1, 5, 5, g, crate::COLOR_CLEAR);
+        if !label.is_empty() {
+            api.draw_text(
+                x + bw + 2,
+                y + 5,
+                label,
+                crate::FONT_TOMTHUMB,
+                crate::COLOR_FILL,
+                crate::ALIGN_LEFT,
+            );
+        }
+        return;
+    }
+    draw_key_badge(api, x, y, key_label(code), label);
+}
+
+/// Draw a right-aligned Farad keycap badge resolved dynamically from a logical [`crate::key`] code.
+#[inline]
+pub fn draw_key_code_badge_right(api: &KrxApiTable, right_x: i16, y: i16, code: u8, label: &[u8]) {
+    if code == crate::key::UP || code == crate::key::DOWN {
+        let lw = if label.is_empty() {
+            0
+        } else {
+            api.measure_text(label, crate::FONT_TOMTHUMB) + 2
+        };
+        draw_key_code_badge(api, right_x - 9 - lw, y, code, label);
+        return;
+    }
+    draw_key_badge_right(api, right_x, y, key_label(code), label);
+}
+
 /// Locate an embedded `[[resource]]` / `SEC_BLOCK_MAP` (`0x0005`) data block inside a KRX
 /// package on KernFS (`0 B` SRAM; streams directly from flash via `api.read_file_at`).
 /// Returns `Some((flash_offset, size_bytes))` for the matching `block_id`.
