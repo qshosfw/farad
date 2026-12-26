@@ -11,8 +11,8 @@ use shared::*;
 
 static MODERN_13X14: &[u8; 260] = include_bytes!("../assets/modern_13x16.bin");
 static BOLD_12X14: &[u8; 240] = include_bytes!("../assets/modern_11x14.bin");
-static NARROW_11X16: &[u8; 220] = include_bytes!("../assets/narrow_11x16.bin");
-static COMPACT_10X11: &[u8; 200] = include_bytes!("../assets/compact_10x11.bin");
+static NARROW_12X14: &[u8; 240] = include_bytes!("../assets/narrow_11x16.bin");
+static COMPACT_11X11: &[u8; 220] = include_bytes!("../assets/compact_10x11.bin");
 static SMALL_7X8: &[u8; 77] = include_bytes!("../assets/delta_7x8.bin");
 
 #[inline(never)]
@@ -72,12 +72,12 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     match fid {
         FONT_CLASSIC => set_font(st, BOLD_12X14, 12, 14, fid),
-        FONT_NARROW => set_font(st, NARROW_11X16, 11, 16, fid),
-        FONT_COMPACT => set_font(st, COMPACT_10X11, 10, 11, fid),
+        FONT_NARROW => set_font(st, NARROW_12X14, 12, 14, fid),
+        FONT_COMPACT => set_font(st, COMPACT_11X11, 11, 11, fid),
         FONT_SLASHED | FONT_HEAVY | FONT_TERMINUS | FONT_ROUNDED | FONT_7SEG => {
             queue_blk(st, PAGE_OLAFI_FONTS, fid, 0);
         }
-        _ => set_font(st, MODERN_13X14, 13, 14, FONT_MODERN),
+        _ => set_font(st, MODERN_13X14, 13, 12, FONT_MODERN),
     }
     1
 }

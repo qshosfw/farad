@@ -124,7 +124,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     split_freq(api, disp_hz, &mut digs);
     let sw = st.hero_w.max(10) as i16;
     let hh = st.hero_h.max(11) as i16;
-    let y = y0 + 1 + ((16 - hh) >> 1);
+    let y = y0 + 1 + ((15 - hh) >> 1);
     let slide = if is_sel && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 >> 4 } else { 0 };
 
     // Memory Channel Display Modes: 0=Freq, 1=UTF-8 Name, 2=Name+Freq, 3=Compact Name+Freq
@@ -143,7 +143,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let mut x = 112 - (sw * 6 + 4) + slide;
         let mut i = 0usize;
         while i < 6 {
-            if i == 3 { rect(api, x + 1, y + hh - 4, 2, 2, COLOR_FILL); x += 4; }
+            if i == 3 { rect(api, x + 1, y + hh - 2, 2, 2, COLOR_FILL); x += 4; }
             if !ent || i < st.entry_len as usize {
                 let d = if ent { st.entry_digits[i] } else { digs[i] };
                 if !(i == 0 && d == 0 && !ent) { blit_big(fb, x, y, if is_sel { st.digit_roll[i] } else { 0 }, d, st); }
@@ -173,10 +173,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         txt(api, 2, ay, &mb, ALIGN_LEFT);
     }
 
-    // Align FM to top of big digits and 10Hz/100Hz tail flush with bottom of big digits
-    txt(api, 126, y + 5, nth_packed_slice(MOD_NAMES, ch.modulation), ALIGN_RIGHT);
+    // Align FM flush with top of big digits and 10Hz/100Hz tail flush with bottom (never colliding)
+    let tail_y = (y + hh).min(y0 + 15);
+    let fm_y = (y + 4).min(tail_y - 8);
+    txt(api, 126, fm_y, nth_packed_slice(MOD_NAMES, ch.modulation), ALIGN_RIGHT);
     let tail = [b'0' + digs[6], b'0' + digs[7]];
-    api.draw_text(126, y + hh - 1, &tail, FONT_MUMATRIX, COLOR_FILL, ALIGN_RIGHT);
+    api.draw_text(126, tail_y, &tail, FONT_MUMATRIX, COLOR_FILL, ALIGN_RIGHT);
 
     let sq = [b'S', b'Q', b'0' + ch.squelch_level.min(9)];
     let right_lbl = if is_sel { nth_packed_slice(STEP_NAMES, st.step_idx[slot as usize]) } else { &sq };
