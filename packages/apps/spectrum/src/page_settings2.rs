@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, krx_entry, nth_packed_slice};
+use kern_sdk::{COLOR_CLEAR, KrxApiTable, krx_entry, nth_packed_slice};
 use shared::*;
 
 const SIG_TITLES: &[u8] = b"\
@@ -24,7 +24,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let mut idx = 0u8;
     while idx < count {
         let y = 10 + (idx as i16) * 13 - sy;
-        if y >= 9 && y < 64 {
+        if y > -12 && y < 64 {
             let is_sel = idx == st.set_sel;
             let mut flags = u8::from(is_sel);
             let (title, val): (&[u8], &[u8]) = if cat == CAT_SIGNAL {
@@ -92,10 +92,11 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 };
                 (nth_packed_slice(SCOPE_TITLES, idx), v)
             };
-            api.draw_menu_item(y, title, val, 0xFF, flags);
+            api.draw_menu_item(y, title, val, 0, flags);
         }
         idx += 1;
     }
+    api.fill_rect(0, 0, 128, 8, COLOR_CLEAR);
     if count > 4 {
         let scroll_row = api.udivmod(sy.max(0) as u32, 13) as u16;
         api.draw_scrollbar(126, 9, 53, scroll_row, count as u16, 4);

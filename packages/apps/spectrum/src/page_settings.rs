@@ -4,19 +4,11 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, icon, krx_entry, nth_packed_slice};
+use kern_sdk::{COLOR_CLEAR, KrxApiTable, krx_entry, nth_packed_slice};
 use shared::*;
 
 const HUB_TITLES: &[u8] = b"\
 Radio & Tuning\0Display & Ghost\0Signal & Trigger\0Audio Scope\0Save Settings\0Reset Defaults\0";
-const HUB_ICONS: [u8; 6] = [
-    icon::ANTENNA,
-    icon::MONITOR,
-    icon::SCAN,
-    icon::SPEAKER,
-    icon::CHECK,
-    icon::APP_SETTINGS,
-];
 const RADIO_TITLES: &[u8] = b"\
 Frequency Span\0Channel BW\0Modulation\0Auto AGC\0Sweep Speed\0Band Preset\0Set Frequency\0Log Hit\0";
 const DISP_TITLES: &[u8] = b"\
@@ -34,16 +26,14 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let mut idx = 0u8;
     while idx < count {
         let y = 10 + (idx as i16) * 13 - sy;
-        if y >= 9 && y < 64 {
+        if y > -12 && y < 64 {
             let is_sel = idx == st.set_sel;
             let mut flags = u8::from(is_sel);
-            let mut ic = 0xFFu8;
             let (title, val): (&[u8], &[u8]) = match cat {
                 CAT_HUB => {
                     if is_sel {
                         flags |= FLAG_CHEVRON;
                     }
-                    ic = HUB_ICONS[(idx as usize).min(5)];
                     (nth_packed_slice(HUB_TITLES, idx), b"")
                 }
                 CAT_RADIO => {
@@ -91,10 +81,11 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     (nth_packed_slice(DISP_TITLES, idx), v)
                 }
             };
-            api.draw_menu_item(y, title, val, ic, flags);
+            api.draw_menu_item(y, title, val, 0, flags);
         }
         idx += 1;
     }
+    api.fill_rect(0, 0, 128, 8, COLOR_CLEAR);
     if count > 4 {
         let scroll_row = api.udivmod(sy.max(0) as u32, 13) as u16;
         api.draw_scrollbar(126, 9, 53, scroll_row, count as u16, 4);

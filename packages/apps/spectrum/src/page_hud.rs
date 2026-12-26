@@ -14,6 +14,23 @@ fn xor_px(fb: *mut u8, x: i32, y: i32, lo: i32, hi: i32) {
     }
 }
 
+/// Canonical Farad floating pill: 1px clear halo, 7px rounded fill, exact measured width + 4px pad,
+/// and TomThumb `y + 5` baseline (1px top + 5px glyph + 1px bottom).
+#[inline(never)]
+fn draw_pill(api: &KrxApiTable, anchor_x: i16, flip_left: bool, text: &[u8]) {
+    let pw = (api.measure_text(text, FONT_TOMTHUMB) + 4).clamp(11, 78) as u8;
+    let px = if flip_left {
+        anchor_x - (pw as i16) - 4
+    } else {
+        anchor_x + 4
+    }
+    .clamp(2, 126 - pw as i16);
+    api.fill_rect(px - 1, 9, pw + 2, 9, COLOR_CLEAR);
+    api.fill_rect(px, 10, pw, 7, COLOR_FILL);
+    api.clear_corners(px, 10, pw, 7);
+    api.draw_text(px + 2, 15, text, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+}
+
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if param.is_null() {
         return 0;
@@ -67,7 +84,20 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         }
     }
 
-    // Marker M1 vertical dotted line + flag
+    // Falcon-style visual lockout marks along baseline for blacklisted/masked spur bins
+    let mut m = st.spur_mask;
+    if m != 0 && spec_bot > spec_top + 2 {
+        let mut bx = 1usize;
+        while m != 0 {
+            if (m & 1) != 0 {
+                unsafe { fb_xor(fb, bx, spec_bot - 1) };
+            }
+            m >>= 1;
+            bx += 2;
+        }
+    }
+
+    // Marker M1 vertical dotted line + crisp rounded Farad tag pill
     if st.marker_on != 0 {
         let mx = ((st.marker_bin as usize) << 1) + 1;
         let mut y = spec_top;
@@ -77,14 +107,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
             y += 1;
         }
-        api.draw_text(
-            (mx as i16).clamp(4, 118),
-            (spec_top + 6) as i16,
-            b"M1",
-            FONT_TOMTHUMB,
-            COLOR_FILL,
-            ALIGN_LEFT,
-        );
+        draw_pill(api, (mx as i16) - 9, false, b"M1");
     }
 
     // SDR Passband Bandwidth Curtain & Brackets (`CUR_SDR_BW` default!)
@@ -135,26 +158,21 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         y += 1;
     }
 
-    match st.cfg.cursor_style {
-        CUR_LINE => {}
-        CUR_DIAMOND => {
-            xor_px(fb, cxi - 2, cyi, lo, hi);
-            xor_px(fb, cxi + 2, cyi, lo, hi);
-            xor_px(fb, cxi - 1, cyi - 1, lo, hi);
-            xor_px(fb, cxi + 1, cyi - 1, lo, hi);
-            xor_px(fb, cxi - 1, cyi + 1, lo, hi);
-            xor_px(fb, cxi + 1, cyi + 1, lo, hi);
-            xor_px(fb, cxi, cyi - 2, lo, hi);
-            xor_px(fb, cxi, cyi + 2, lo, hi);
-        }
-        _ => {
-            // CUR_SDR_BW & CUR_CROSSHAIR center reticle
-            xor_px(fb, cxi - 2, cyi, lo, hi);
-            xor_px(fb, cxi - 1, cyi, lo, hi);
-            xor_px(fb, cxi + 1, cyi, lo, hi);
-            xor_px(fb, cxi + 2, cyi, lo, hi);
-            xor_px(fb, cxi, cyi - 1, lo, hi);
-            xor_px(fb, cxi, cyi + 1, lo, hi);
+    if st.cfg.cursor_style != CUR_LINE {
+        const DIA: [(i8, i8); 8] = [
+            (-2, 0), (2, 0), (-1, -1), (1, -1), (-1, 1), (1, 1), (0, -2), (0, 2),
+        ];
+        const XHR: [(i8, i8); 6] = [(-2, 0), (-1, 0), (1, 0), (2, 0), (0, -1), (0, 1)];
+        let pts: &[(i8, i8)] = if st.cfg.cursor_style == CUR_DIAMOND {
+            &DIA
+        } else {
+            &XHR
+        };
+        let mut pi = 0usize;
+        while pi < pts.len() {
+            let (dx, dy) = pts[pi];
+            xor_px(fb, cxi + dx as i32, cyi + dy as i32, lo, hi);
+            pi += 1;
         }
     }
 
@@ -176,28 +194,20 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         q = push_i16(&mut pbuf, q, ddb);
         copy_bytes(&mut pbuf, q, b"dB")
     } else {
-        let q = push_i16(&mut pbuf, 0, val_to_dbm(cv));
+        let mut q = if st.cfg.auto_listen == 1 {
+            copy_bytes(&mut pbuf, 0, b"AX ")
+        } else if st.cfg.auto_listen == 2 {
+            copy_bytes(&mut pbuf, 0, b"PK ")
+        } else {
+            0
+        };
+        q = push_i16(&mut pbuf, q, val_to_dbm(cv));
         copy_bytes(&mut pbuf, q, b" dBm")
     };
     if p > 18 {
         p = 18;
     }
-    let pw = ((p as u8) * 4 + 4).min(74);
-    let px = if cx > 64 {
-        (cx as i16) - (pw as i16) - 4
-    } else {
-        (cx as i16) + 4
-    }
-    .clamp(1, 127 - pw as i16);
-    api.fill_rect(px, 10, pw, 7, COLOR_FILL);
-    api.draw_text(
-        px + 2,
-        16,
-        &pbuf[..p],
-        FONT_TOMTHUMB,
-        COLOR_CLEAR,
-        ALIGN_LEFT,
-    );
+    draw_pill(api, cx as i16, cx > 64, &pbuf[..p]);
     0
 }
 

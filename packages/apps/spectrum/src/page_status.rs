@@ -58,7 +58,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let mut p = copy_bytes(&mut sb, 12, &fbuf[..flen]);
     p = copy_bytes(&mut sb, p, b" ");
     let tag: &[u8] = if st.monitoring != 0 {
-        b"Listen"
+        if st.muted != 0 { b"MUTE" } else { b"RX" }
     } else if st.frozen != 0 {
         b"Hold"
     } else if st.active_view == VIEW_SCOPE {

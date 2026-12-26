@@ -5,24 +5,22 @@ use super::super::tone::CssTailMode;
 use super::super::tx::{RadioEnv, TxPayload, TxRefusal};
 use super::super::{RadioService, RfLedState, RfToneGenerator};
 use super::Radio;
-use utils::units::Frequency;
 
 impl<R: RadioService> Radio<R> {
-    /// Gate-checked RSSI sweep; restores converged RX state via `reconcile()`.
+    /// Gate-checked ultra-fast RSSI sweep; holds PLL in-band across consecutive slices
+    /// (zero VCO re-cal churn) and converges back to VFO automatically when sweeping pauses.
     pub fn sweep_rssi(&mut self, start_hz: u32, step_hz: u32, out: &mut [i16]) -> usize {
         if self.is_tx() {
             return 0;
         }
         let count = out.len().min(128);
-        self.chip.mute_audio(true);
-        self.applied.audio_muted = true;
-        let mut freq = start_hz;
-        for dst in &mut out[..count] {
-            self.chip.set_rx_frequency(Frequency::new(freq));
-            *dst = self.chip.get_rssi_dbm();
-            freq = freq.saturating_add(step_hz);
+        if !self.applied.audio_muted {
+            self.chip.mute_audio(true);
+            self.applied.audio_muted = true;
         }
-        self.commit_rx();
+        self.applied.rx_gen = 0;
+        self.sweep_hold_ticks = 6; // 60 ms holdoff before automatic VFO convergence
+        self.chip.sweep_rssi_fast(start_hz, step_hz, &mut out[..count]);
         count
     }
 
@@ -146,6 +144,21 @@ impl<R: RadioService> Radio<R> {
         if self.is_tx() {
             self.chip.send_css_tail(mode);
         }
+    }
+
+    #[inline(always)]
+    pub fn set_scrambler_hz(&mut self, hz: u16) {
+        self.chip.set_scrambler_hz(hz);
+    }
+
+    #[inline(always)]
+    pub fn set_subdata_tx(&mut self, word24: u32, mode_24bit: bool) {
+        self.chip.set_subdata_tx(word24, mode_24bit);
+    }
+
+    #[inline(always)]
+    pub fn poll_subdata_rx(&mut self) -> Option<u32> {
+        self.chip.poll_subdata_rx()
     }
 
     #[inline(always)]

@@ -57,8 +57,8 @@ fn step_drawer(st: &mut State, delta: i8) {
     st.drawer_sel = next as u8;
     if st.drawer_sel < st.drawer_top {
         st.drawer_top = st.drawer_sel;
-    } else if st.drawer_sel >= st.drawer_top + 4 {
-        st.drawer_top = st.drawer_sel - 3;
+    } else if st.drawer_sel >= st.drawer_top + 5 {
+        st.drawer_top = st.drawer_sel - 4;
     }
 }
 

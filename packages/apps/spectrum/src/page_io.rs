@@ -23,7 +23,7 @@ const DEFAULT_CFG: SpecConfig = SpecConfig {
     wf_gamma: 1,    // Weak Boost (DX-friendly waterfall!)
     wf_up: 0,       // Scroll Down (newest at top)
     lcd_refresh: 3, // Ultra 83 Hz caller-scoped override for silky ghosting FRC!
-    sweep_spd: 1,   // Balanced 16 bins/tick (zero lag coexistence)
+    sweep_spd: 2,   // Fast 32 bins/tick (~20 ms/slice -> ~25 full sweeps/sec, 0 lag)
     auto_listen: 0,
     mod_mode: 0,
     agc_on: 1,

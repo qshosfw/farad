@@ -92,6 +92,18 @@ pub trait RadioService:
     /// Select an audio demodulator output path by ABI `RF_AF_MODE` index.
     fn set_af_mode_raw(&mut self, _mode: u8) {}
 
+    /// Fast hardware RSSI sweep over `out.len()` consecutive channels (`start_hz + i * step_hz`).
+    /// Transceivers with shadow-cached PLL fast-hop support override this to elide redundant
+    /// upper-word / filter-path / VCO-cal writes and insert exact PLL settle delays.
+    fn sweep_rssi_fast(&mut self, start_hz: u32, step_hz: u32, out: &mut [i16]) {
+        let mut freq = start_hz;
+        for dst in out.iter_mut() {
+            self.set_rx_frequency(utils::units::Frequency::new(freq));
+            *dst = self.get_rssi_dbm();
+            freq = freq.saturating_add(step_hz);
+        }
+    }
+
     /// Enable or disable receiver AGC tracking.
     fn set_agc_enabled(&mut self, _enabled: bool) {}
 

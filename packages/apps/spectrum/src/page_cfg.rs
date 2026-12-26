@@ -36,8 +36,9 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
     let dec = dir == 2;
     match st.menu_sel {
         0 => st.cfg.view_mode = cycle(st.cfg.view_mode, 4, dec),
-        1 => return 6, // Open Found Signals (Hits) browser!
-        2 => {
+        1 => st.cfg.auto_listen = cycle(st.cfg.auto_listen, 3, dec),
+        2 => return 6, // Open Found Signals (Hits) browser!
+        3 => {
             st.menu_open = 0;
             let khz = api.udivmod(st.center_hz, 1_000) as i32;
             api.prompt_number(
@@ -51,34 +52,34 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
                 0,
             );
         }
-        3 => {
+        4 => {
             st.menu_open = 0;
             api.show_sheet(MODAL_BAND, b"Band Preset", BAND_NAMES, 0, true);
         }
-        4 => {
+        5 => {
             st.cfg.span_idx = cycle(st.cfg.span_idx, SPANS_HZ.len() as u8, dec);
             st.sweep_pos = 0;
         }
-        5 => st.cfg.bw_idx = cycle(st.cfg.bw_idx, 4, dec),
-        6 => st.cfg.split_ratio = cycle(st.cfg.split_ratio, 5, dec),
-        7 => st.cfg.dither_mode = cycle(st.cfg.dither_mode, 5, dec),
-        8 => st.cfg.lcd_refresh = cycle(st.cfg.lcd_refresh, 4, dec),
-        9 => {
+        6 => st.cfg.bw_idx = cycle(st.cfg.bw_idx, 4, dec),
+        7 => st.cfg.split_ratio = cycle(st.cfg.split_ratio, 5, dec),
+        8 => st.cfg.dither_mode = cycle(st.cfg.dither_mode, 5, dec),
+        9 => st.cfg.lcd_refresh = cycle(st.cfg.lcd_refresh, 4, dec),
+        10 => {
             if st.ref_valid == 0 {
                 return 5; // Capture baseline now
             }
             st.cfg.ref_mode = cycle(st.cfg.ref_mode, 3, dec);
         }
-        10 => {
+        11 => {
             st.spur_mask ^= 1u64 << (st.cur_bin & 63);
             let on = ((st.spur_mask >> (st.cur_bin & 63)) & 1) != 0;
             api.show_toast(if on { b"Spur Masked" } else { b"Spur Unmasked" }, 700);
         }
-        11 => {
+        12 => {
             st.menu_open = 0;
             return 4;
         }
-        12 => {
+        13 => {
             let freq = bin_freq_hz(st, st.cur_bin);
             let mut h: VfoHandoff = unsafe { core::mem::zeroed() };
             h.ident = u32::from_le_bytes(*b"VFOH");
@@ -99,7 +100,7 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
             let _ = api.call_op(Op::RfTune, freq as usize, bw_code, 12_500);
             api.launch_pkg(b"/apps/vfo.pkg");
         }
-        13 => return 3, // Open Categorized Settings Hub
+        14 => return 3, // Open Categorized Settings Hub
         idx => {
             let pi = (idx - BASE_MENU_ITEMS) as usize;
             if pi < (st.plugin_cnt as usize) {

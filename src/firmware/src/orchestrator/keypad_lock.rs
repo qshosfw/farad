@@ -477,17 +477,6 @@ impl KeypadLockManager {
         }
         #[cfg(all(feature = "krx_native", not(test)))]
         {
-            #[repr(C)]
-            struct KrxLockView {
-                y_offset: i8,
-                icon_id: u8,
-                pct: u8,
-                flags: u8,
-                title_ptr: u32,
-                title_len: u16,
-                msg_len: u16,
-                msg_ptr: u32,
-            }
             let icon = if self.hold_ui_open {
                 HOLD_ICONS[(self.hold_kind as usize) & 3]
             } else if self.toast == LockToast::Unlocked {
@@ -495,7 +484,7 @@ impl KeypadLockManager {
             } else {
                 Icon::Lock
             };
-            let lv = KrxLockView {
+            let lv = super::compositor::KrxLockView {
                 y_offset,
                 icon_id: icon as u8,
                 pct: self.hold.percent(),
@@ -505,10 +494,16 @@ impl KeypadLockManager {
                 msg_len: msg.len() as u16,
                 msg_ptr: msg.as_ptr() as u32,
             };
+            let mode = if self.hold_ui_open {
+                self.hold_kind as u8
+            } else {
+                0xFF
+            };
+            let anim = u8::from(crate::master_config_ref().display.animations_enabled());
             if super::compositor::try_render_modal_hook_raw(
                 4,
-                0,
-                0,
+                mode,
+                anim,
                 &raw const lv as *const (),
             ) != 0
             {

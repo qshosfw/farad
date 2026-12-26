@@ -21,9 +21,24 @@ pub const SVC_MODAL: u16 = ::abi::hook_id(b"sys.modal.ui");
 /// Returns `0` (fallback), `1` (settled), `2` (animating).
 pub const MODAL_HOOK_OP_RENDER: u32 = 1;
 
+/// Shared zero-copy descriptor passed to `SVC_MODAL` `kind == 4` (Lock / Sleep / Force-Quit /
+/// Headless Exit Confirm overlays).
+#[cfg(all(feature = "krx_native", not(test)))]
+#[repr(C)]
+pub(crate) struct KrxLockView {
+    pub y_offset: i8,
+    pub icon_id: u8,
+    pub pct: u8,
+    pub flags: u8,
+    pub title_ptr: u32,
+    pub title_len: u16,
+    pub msg_len: u16,
+    pub msg_ptr: u32,
+}
+
 #[cfg(all(feature = "krx_native", not(test)))]
 #[inline(never)]
-pub(super) fn try_render_modal_hook_raw(kind: u8, arg0: u8, arg1: u8, ptr: *const ()) -> u32 {
+pub(crate) fn try_render_modal_hook_raw(kind: u8, arg0: u8, arg1: u8, ptr: *const ()) -> u32 {
     let op = MODAL_HOOK_OP_RENDER
         | ((kind as u32) << 8)
         | ((arg0 as u32) << 16)
@@ -179,19 +194,16 @@ impl LeanSheet {
 
     pub fn render(&self, canvas: &mut Canvas) {
         use gfx::Color;
-        use gfx::elements::{CAPSULE_FILL_ROUND, draw_scrollbar, draw_selection_capsule};
         let font = &gfx::fonts::tomthumb::FONT;
         draw_modal_frame(canvas, 6, 54, self.title_str(), "");
-        let has_sb = self.count > 4;
-        let row_w = if has_sb { 107u8 } else { 110u8 };
-        let max_x = 9 + row_w as i16 - 2;
         let vis = (self.count.saturating_sub(self.scroll)).min(4);
         for row in 0..vis {
             let idx = self.scroll + row;
             let y = 18 + (row as i16) * 10;
             let sel = idx == self.selected;
             let fg = if sel {
-                draw_selection_capsule(canvas, [9, y as u8, row_w, 9], CAPSULE_FILL_ROUND)
+                canvas.fill_rect(9, y as u8, 110, 9, Color::Fill);
+                Color::Clear
             } else {
                 Color::Fill
             };
@@ -205,10 +217,7 @@ impl LeanSheet {
             if !mark.is_empty() {
                 gfx::text::draw_str(canvas, 11, y + 7, mark, font, fg);
             }
-            gfx::text::draw_str_ellipsis(canvas, 17, y + 7, self.opt_at(idx), font, fg, max_x);
-        }
-        if has_sb {
-            draw_scrollbar(canvas, 118, 18, 39, self.scroll as usize, self.count as usize, 4);
+            gfx::text::draw_str_ellipsis(canvas, 17, y + 7, self.opt_at(idx), font, fg, 117);
         }
     }
 }
@@ -288,7 +297,6 @@ impl LeanDialog {
 
     pub fn render(&self, canvas: &mut Canvas) {
         use gfx::Color;
-        use gfx::elements::draw_key_badge_box;
         let font = &gfx::fonts::tomthumb::FONT;
         draw_modal_frame(canvas, 8, 50, self.title.as_str(), self.msg.as_str());
         canvas.draw_horizontal_line(9, 44, 110, Color::Fill);
@@ -301,13 +309,13 @@ impl LeanDialog {
         } else {
             let cancel = self.cancel.as_str();
             if !cancel.is_empty() {
-                let bw = draw_key_badge_box(canvas, 10, 47, "EX", false) as i16;
-                gfx::text::draw_str_ellipsis(canvas, 12 + bw, 53, cancel, font, Color::Fill, 65);
+                gfx::text::draw_str(canvas, 10, 53, "EX:", font, Color::Fill);
+                gfx::text::draw_str_ellipsis(canvas, 22, 53, cancel, font, Color::Fill, 65);
             }
             let ok = self.ok.as_str();
             if !ok.is_empty() {
-                let bw = draw_key_badge_box(canvas, 68, 47, "M", false) as i16;
-                gfx::text::draw_str_ellipsis(canvas, 70 + bw, 53, ok, font, Color::Fill, 119);
+                gfx::text::draw_str(canvas, 68, 53, "M:", font, Color::Fill);
+                gfx::text::draw_str_ellipsis(canvas, 77, 53, ok, font, Color::Fill, 119);
             }
         }
     }
@@ -912,7 +920,13 @@ impl OsCompositor {
                 } else {
                     0
                 };
-                render_f_shortcut_drawer(canvas, &cfg.keys, active_app_id, y_offset);
+                render_f_shortcut_drawer(
+                    canvas,
+                    &cfg.keys,
+                    active_app_id,
+                    y_offset,
+                    lock_mgr.f_key_remaining_ms,
+                );
             }
         }
 
@@ -941,21 +955,23 @@ fn render_f_shortcut_drawer(
     keys: &crate::config::keys::KeyConfig,
     active_app_id: usize,
     y_offset: i8,
+    f_rem_ms: u16,
 ) {
     #[cfg(all(feature = "krx_native", not(test)))]
     {
-        let cur_ctx = crate::apps::shortcut::active_context(active_app_id);
+        let cur_ctx = crate::apps::shortcut::active_context(active_app_id) & 0x0F;
+        let rem_nib = ((f_rem_ms >> 8) as u8).min(15);
         if try_render_modal_hook_raw(
             5,
             y_offset as u8,
-            cur_ctx,
+            cur_ctx | (rem_nib << 4),
             keys as *const crate::config::keys::KeyConfig as *const (),
         ) != 0
         {
             return;
         }
     }
-    let _ = (keys, active_app_id);
+    let _ = (keys, active_app_id, f_rem_ms);
     let top = 51i16 + y_offset as i16;
     if top < 64 {
         draw_modal_frame(canvas, top as u8, (64 - top) as u8, "F-Key", "");

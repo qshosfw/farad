@@ -262,6 +262,8 @@ pub(super) fn poll_headless_keypad(
 }
 
 /// Render the timed headless-exit confirmation overlay onto `canvas`.
+/// Routes through `modald.dmn` (`SVC_MODAL` `kind == 4`, `mode == 4`) when loaded,
+/// falling back seamlessly to the compact built-in `draw_modal_frame`.
 #[inline(never)]
 pub fn render_exit_confirm_overlay(canvas: &mut gfx::Canvas) {
     let secs = state().confirm_secs;
@@ -273,13 +275,32 @@ pub fn render_exit_confirm_overlay(canvas: &mut gfx::Canvas) {
         sub[5] = b' ';
         sub[6] = b'0' + secs;
     }
-    crate::orchestrator::compositor::draw_modal_frame(
-        canvas,
-        18,
-        28,
-        "Exit Headless?",
-        unsafe { core::str::from_utf8_unchecked(&sub) },
-    );
+    let title = "Exit Headless?";
+    let sub_str = unsafe { core::str::from_utf8_unchecked(&sub) };
+    #[cfg(all(feature = "krx_native", not(test)))]
+    {
+        let lv = crate::orchestrator::compositor::KrxLockView {
+            y_offset: 0,
+            icon_id: kernel::ui::Icon::Lock as u8,
+            pct: secs.saturating_mul(10).min(100),
+            flags: 1,
+            title_ptr: title.as_ptr() as u32,
+            title_len: title.len() as u16,
+            msg_len: sub_str.len() as u16,
+            msg_ptr: sub_str.as_ptr() as u32,
+        };
+        let anim = u8::from(crate::master_config_ref().display.animations_enabled());
+        if crate::orchestrator::compositor::try_render_modal_hook_raw(
+            4,
+            4,
+            anim,
+            &raw const lv as *const (),
+        ) != 0
+        {
+            return;
+        }
+    }
+    crate::orchestrator::compositor::draw_modal_frame(canvas, 18, 28, title, sub_str);
 }
 
 /// Swallow residual key events right after a physical escape chord until all keys are released,

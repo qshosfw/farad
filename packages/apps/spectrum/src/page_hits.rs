@@ -33,34 +33,35 @@ fn render_hits(api: &KrxApiTable, st: &State) {
             ALIGN_CENTER,
         );
     } else {
-        let mut row = 0usize;
-        while row < 4 {
-            let idx = (st.hit_top as usize) + row;
-            if idx >= cnt {
-                break;
+        let sy = st.set_scroll_y;
+        let mut idx = 0usize;
+        while idx < cnt {
+            let y = 10 + (idx as i16) * 11 - sy;
+            if y > -10 && y < 55 {
+                let is_sel = idx == (st.hit_sel as usize);
+                let fg = if is_sel {
+                    api.fill_rect(2, y, 121, 10, COLOR_FILL);
+                    api.clear_corners(2, y, 121, 10);
+                    COLOR_CLEAR
+                } else {
+                    COLOR_FILL
+                };
+
+                let h = &st.hits[idx];
+                let mut lbuf = [0u8; 16];
+                let lp = fmt_freq_mhz(api, h.freq_hz, &mut lbuf);
+                api.draw_text(5, y + 7, &lbuf[..lp], FONT_TOMTHUMB, fg, ALIGN_LEFT);
+
+                let mut rbuf = [0u8; 16];
+                let mut rp = push_i16(&mut rbuf, 0, h.peak_dbm);
+                rp = copy_bytes(&mut rbuf, rp, b"dB x");
+                rp = push_i16(&mut rbuf, rp, h.count.min(999) as i16);
+                api.draw_text(120, y + 7, &rbuf[..rp], FONT_TOMTHUMB, fg, ALIGN_RIGHT);
             }
-            let y = 10 + (row as i16) * 11;
-            let is_sel = idx == (st.hit_sel as usize);
-            let fg = if is_sel {
-                api.fill_rect(2, y, 121, 10, COLOR_FILL);
-                api.clear_corners(2, y, 121, 10);
-                COLOR_CLEAR
-            } else {
-                COLOR_FILL
-            };
-
-            let h = &st.hits[idx];
-            let mut lbuf = [0u8; 16];
-            let lp = fmt_freq_mhz(api, h.freq_hz, &mut lbuf);
-            api.draw_text(5, y + 7, &lbuf[..lp], FONT_TOMTHUMB, fg, ALIGN_LEFT);
-
-            let mut rbuf = [0u8; 16];
-            let mut rp = push_i16(&mut rbuf, 0, h.peak_dbm);
-            rp = copy_bytes(&mut rbuf, rp, b"dB x");
-            rp = push_i16(&mut rbuf, rp, h.count.min(999) as i16);
-            api.draw_text(120, y + 7, &rbuf[..rp], FONT_TOMTHUMB, fg, ALIGN_RIGHT);
-            row += 1;
+            idx += 1;
         }
+        api.fill_rect(0, 0, 128, 8, COLOR_CLEAR);
+        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
         if cnt > 4 {
             api.draw_scrollbar(125, 10, 44, st.hit_top as u16, cnt as u16, 4);
         }
@@ -93,6 +94,10 @@ fn handle_act(st: &mut State, dir: u32) -> u32 {
             } else if st.hit_sel >= st.hit_top + 4 {
                 st.hit_top = st.hit_sel - 3;
             }
+            st.set_target_y = (st.hit_top as i16) * 11;
+            if st.ui_anim == 0 {
+                st.set_scroll_y = st.set_target_y;
+            }
             0
         }
         3 => {
@@ -115,6 +120,8 @@ fn handle_act(st: &mut State, dir: u32) -> u32 {
             st.hit_cnt = 0;
             st.hit_sel = 0;
             st.hit_top = 0;
+            st.set_scroll_y = 0;
+            st.set_target_y = 0;
             0
         }
         _ => 0,

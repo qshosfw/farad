@@ -114,7 +114,7 @@ fn render_spectrum_area(api: &KrxApiTable, fb: *mut u8, st: &State, top: usize, 
     if st.cfg.sql_dbm > -128 {
         let sv = dbm_to_val(st.cfg.sql_dbm as i16);
         let sy = val_to_y(api, sv, nf, rng, top, h);
-        let phase = (frame >> 1) as usize & 3;
+        let phase = if st.frozen != 0 { 0usize } else { (frame >> 2) as usize & 3 };
         let mut sx = 0usize;
         while sx < 128 {
             if ((sx + phase) & 3) < 2 {

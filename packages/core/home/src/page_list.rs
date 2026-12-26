@@ -24,7 +24,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         st.list_scroll_y = st.list_target_y;
         st.page_slide_q4 = 0;
         st.drawer_y_q4 = if st.drawer_open != 0 { DRAWER_OPEN_Y } else { DRAWER_HIDDEN_Y };
-        st.drawer_pill_q4 = ((st.drawer_sel.saturating_sub(st.drawer_top) as i16) * 10) << 4;
+        st.drawer_pill_q4 = (st.drawer_top as i16) * 10;
         return 0;
     }
     let st = unsafe { &*(param as *const State) };

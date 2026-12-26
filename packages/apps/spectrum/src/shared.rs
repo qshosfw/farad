@@ -90,7 +90,7 @@ pub const PEAK_FAST: u8 = 1;
 pub const PEAK_SLOW: u8 = 2;
 pub const PEAK_MAX: u8 = 3;
 
-pub const BASE_MENU_ITEMS: u8 = 14;
+pub const BASE_MENU_ITEMS: u8 = 15;
 
 pub const MODAL_BAND: u8 = 1;
 pub const MODAL_VIEW: u8 = 2;
@@ -150,7 +150,7 @@ pub const WF_SPD_NAMES: &[u8] = b"Every Sweep\0Every 2nd\0Every 4th\0Slow (8x)\0
 pub const WF_GAMMA_NAMES: &[u8] = b"Linear\0Weak Boost\0High Contrast\0Thermal Edge\0";
 pub const REFRESH_NAMES: &[u8] = b"OS Default\0Std 55 Hz\0Turbo 66 Hz\0Ultra 83 Hz\0";
 pub const SWEEP_SPD_NAMES: &[u8] = b"Eco (8/tick)\0Balanced (16)\0Turbo (32)\0Ultra (64)\0";
-pub const LISTEN_NAMES: &[u8] = b"Off\0Strongest Peak\0At Cursor\0";
+pub const LISTEN_NAMES: &[u8] = b"Off\0Peak AutoRX\0Peak Track\0";
 pub const FLOOR_NAMES: &[u8] = b"Auto Track\0Manual -125\0Manual -115\0Manual -105\0Manual -95\0";
 pub const RANGE_NAMES: &[u8] = b"32 dB\044 dB\056 dB\068 dB\080 dB\0";
 pub const MOD_NAMES: &[u8] = b"FM\0AM\0USB\0";
@@ -240,6 +240,7 @@ pub struct State {
     pub sweep_cnt: u8,
     pub frozen: u8,
     pub monitoring: u8,
+    pub muted: u8,
     pub dma_active: u8,
     pub menu_open: u8,
     pub menu_sel: u8,
@@ -267,7 +268,8 @@ pub struct State {
     pub hit_sel: u8,
     pub hit_top: u8,
     pub ref_valid: u8,
-    pub _pad_s: u8,
+    pub held_key: u8,
+    pub repeat_ms: u16,
     pub spur_mask: u64,
     pub mon_ctcss: u16, // deci-Hz (e.g. 885 = 88.5 Hz)
     pub scope_vpp: u16,

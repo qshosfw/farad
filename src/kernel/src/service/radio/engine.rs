@@ -78,6 +78,7 @@ pub struct Radio<R> {
     ste_muted: bool,
     /// `0` = inactive; `1..=254` = owning `Actor::Proc(pid)`; `0xFF` = system/input actor.
     profile_owner: u8,
+    pub(super) sweep_hold_ticks: u8,
     pub tx_phase: TxPhase,
     pub watch_mode: WatchMode,
     ste: RxSteController,
@@ -135,6 +136,7 @@ impl<R> Radio<R> {
             tot_locked_out: false,
             tot_warned: false,
             tot_lead_s: 10,
+            sweep_hold_ticks: 0,
             thermal_folded: false,
             thermal_lockout: false,
             ste_muted: false,
@@ -650,6 +652,7 @@ impl<R: RadioService> Radio<R> {
         if self.is_tx() && enabled {
             return;
         }
+        self.sweep_hold_ticks = 0;
         self.monitor = enabled;
         self.reconcile();
     }
@@ -797,6 +800,16 @@ impl<R: RadioService> Radio<R> {
         let mut need_reconcile = self.claims.tick(10);
         if need_reconcile {
             self.watch.reset();
+        }
+
+        // 3b. Active RF sweep holdoff: keep the PLL in-band without VCO re-cal churn between
+        // consecutive sweep slices; converge back to VFO automatically once sweeping stops.
+        if self.sweep_hold_ticks > 0 {
+            self.sweep_hold_ticks -= 1;
+            if self.sweep_hold_ticks == 0 {
+                self.reconcile();
+            }
+            return RadioEvent::None;
         }
 
         // 4. RX telemetry & squelch / STE

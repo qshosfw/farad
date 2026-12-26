@@ -128,10 +128,14 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
         st.drawer_y_q4 = ndy;
         animating = true;
     }
-    let tgt_dp = ((st.drawer_sel.saturating_sub(st.drawer_top) as i16) * 10) << 4;
-    let ndp = ease_q4(st.drawer_pill_q4, tgt_dp, anim);
-    if ndp != st.drawer_pill_q4 {
-        st.drawer_pill_q4 = ndp;
+    let tgt_dp = (st.drawer_top as i16) * 10;
+    let dpd = tgt_dp - st.drawer_pill_q4;
+    if dpd != 0 {
+        st.drawer_pill_q4 = if anim == 0 {
+            tgt_dp
+        } else {
+            st.drawer_pill_q4 + if dpd > 0 { (dpd + 1) >> 1 } else { (dpd - 1) >> 1 }
+        };
         animating = true;
     }
 

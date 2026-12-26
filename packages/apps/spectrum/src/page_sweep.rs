@@ -14,7 +14,7 @@ fn update_monitor(api: &KrxApiTable, st: &mut State, enable: bool) {
         let _ = api.prop_set(prop::RF_MODULATION, st.cfg.mod_mode);
         let _ = api.prop_set(prop::RF_AGC, st.cfg.agc_on);
         let _ = api.call_op(Op::RfTune, freq as usize, bw_code, 12_500);
-        let _ = api.prop_set(prop::RF_MONITOR, 1);
+        let _ = api.prop_set(prop::RF_MONITOR, u8::from(st.muted == 0));
         st.monitoring = 1;
         st.mon_ctcss = 0;
     } else {
@@ -43,7 +43,12 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
         st.peak[idx] = v;
     }
 
-    if st.cfg.auto_listen != 0 && st.cfg.sql_dbm > -128 && rssi < (st.cfg.sql_dbm as i16) - 3 {
+    let sql_thr = if st.cfg.sql_dbm > -128 {
+        st.cfg.sql_dbm as i16
+    } else {
+        val_to_dbm(st.nf_val.saturating_add(10))
+    };
+    if st.cfg.auto_listen == 1 && rssi < sql_thr - 3 {
         update_monitor(api, st, false);
     }
 }
@@ -233,22 +238,23 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
 
     push_waterfall_row(api, st);
 
-    // Auto-Log & Auto-Listen when signal crosses Squelch line
-    if st.cfg.sql_dbm > -128 {
-        let pk_dbm = val_to_dbm(st.peak_val);
-        if st.cfg.auto_log != 0 && pk_dbm >= st.cfg.sql_dbm as i16 {
+    // Auto-Peak Focus (`Track` / `AutoRX`), Adaptive Auto-Squelch & Auto-Log Hits
+    let pk_dbm = val_to_dbm(st.peak_val);
+    let trig_dbm = if st.cfg.sql_dbm > -128 {
+        st.cfg.sql_dbm as i16
+    } else {
+        val_to_dbm(st.nf_val.saturating_add(10))
+    };
+    if st.cfg.auto_listen != 0 && st.peak_val >= st.nf_val.saturating_add(6) {
+        st.cur_bin = st.peak_bin;
+    }
+    if pk_dbm >= trig_dbm {
+        if st.cfg.auto_log != 0 {
             record_hit(st, bin_freq_hz(st, st.peak_bin), pk_dbm, 0);
         }
-        if st.cfg.auto_listen != 0 {
-            let chk_bin = if st.cfg.auto_listen == 1 {
-                st.peak_bin
-            } else {
-                st.cur_bin
-            };
-            if val_to_dbm(st.raw[chk_bin as usize]) >= st.cfg.sql_dbm as i16 {
-                st.cur_bin = chk_bin;
-                update_monitor(api, st, true);
-            }
+        if st.cfg.auto_listen == 1 {
+            st.cur_bin = st.peak_bin;
+            update_monitor(api, st, true);
         }
     }
 }
@@ -262,8 +268,18 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         CMD_SWEEP_SLICE => sweep_slice(api, st),
         CMD_MONITOR_TICK => tick_monitor(api, st),
         CMD_SET_MONITOR => {
-            let toggle = (cmd >> 8) != 0;
-            update_monitor(api, st, if toggle { st.monitoring == 0 } else { false });
+            let mode = cmd >> 8;
+            update_monitor(
+                api,
+                st,
+                if mode == 2 {
+                    true
+                } else if mode == 1 {
+                    st.monitoring == 0
+                } else {
+                    false
+                },
+            );
         }
         _ => {}
     }

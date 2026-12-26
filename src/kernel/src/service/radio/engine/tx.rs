@@ -94,6 +94,7 @@ impl<R: RadioService> Radio<R> {
         if !ref_code.is_granted() {
             return ref_code;
         }
+        self.sweep_hold_ticks = 0;
         if matches!(self.tx_phase, TxPhase::Tail { .. }) {
             self.tx_phase = TxPhase::Active { payload };
             self.chip.tx_unmute_source(payload != TxPayload::Voice);

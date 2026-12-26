@@ -19,15 +19,22 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
             self.set_af(AfType::Mute);
         }
         self.silent_pa = false;
-        self.write_reg(0x2B, 0x0000);
+        self.apply_reg_vals_packed(&[r3(0x2B, 0x0000), r3(REG_IF_COEFF, 0x2AAB)]);
         self.rmw_reg_bit(REG_AFC, 1 << 4, false);
-        self.write_reg(REG_IF_COEFF, 0x2AAB);
         self.set_rx_frequency(config.effective_rx_freq());
         <Self as kernel::service::radio::RfModulation>::set_bandwidth(self, config.bandwidth());
         <Self as kernel::service::radio::RfModulation>::set_modulation(
             self,
             config.modulation_mode(),
         );
+        <Self as kernel::service::radio::RfModulation>::set_compander(self, config.compander());
+        <Self as kernel::service::radio::RfModulation>::set_scrambler(self, config.scrambler());
+        if config.mic_gain > 0 {
+            <Self as kernel::service::radio::RfAudioPath>::set_mic_gain(
+                self,
+                config.mic_gain.min(31),
+            );
+        }
         self.set_power_level(config.power_level());
         <Self as kernel::service::radio::RfSubaudible>::set_rx_subaudible(
             self,
@@ -136,6 +143,15 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     fn set_if_mode(&mut self, zero_if: bool) {
         // BK4829 real IF/NCO register is REG_1D (0xE555 = 4232 Hz IF, 0x0000 = Zero-IF).
         self.write_reg(REG_IF_COEFF, if zero_if { 0x0000 } else { 0xE555 });
+    }
+
+    #[inline(never)]
+    fn apply_scrambler_reg(&mut self, reg_val: u16) {
+        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 1, reg_val != 0);
+        if reg_val != 0 {
+            self.write_reg(REG_TONE1_FREQ, reg_val);
+            self.rmw_reg_bit(REG_FILTERS, 1 << 0, true);
+        }
     }
 }
 
@@ -250,9 +266,11 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
             self.update_reg_bits(REG_MODULATION, 0x0FFF, p.deviation_hz / 100);
         }
         if p.squelch_mode == ::abi::RF_SQL_RSSI_ONLY {
-            self.write_reg(REG_SQL_GLITCH_CLOSE, 0x00FF);
-            self.write_reg(REG_SQL_GLITCH_OPEN, 0x00FF);
-            self.write_reg(REG_SQL_NOISE, 0x7F7F);
+            self.apply_reg_vals_packed(&[
+                r3(REG_SQL_GLITCH_CLOSE, 0x00FF),
+                r3(REG_SQL_GLITCH_OPEN, 0x00FF),
+                r3(REG_SQL_NOISE, 0x7F7F),
+            ]);
         }
         self.silent_pa = (p.flags & ::abi::RF_PROF_SILENT_PA) != 0;
         if self.silent_pa {
@@ -296,15 +314,21 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
 
     fn set_scrambler(&mut self, scrambler: kernel::service::radio::ScramblerMode) {
         match scrambler {
-            kernel::service::radio::ScramblerMode::Off => {
-                self.rmw_reg_bit(REG_MOD_CTRL, 1 << 1, false);
-            }
+            kernel::service::radio::ScramblerMode::Off => self.apply_scrambler_reg(0),
             kernel::service::radio::ScramblerMode::InvertFrequency(p) => {
-                self.rmw_reg_bit(REG_MOD_CTRL, 1 << 1, true);
-                self.write_reg(REG_TONE1_FREQ, 0x68DCu16.wrapping_add((p as u16) * 1032));
-                self.rmw_reg_bit(REG_FILTERS, 1 << 0, true);
+                self.apply_scrambler_reg(0x68DCu16.wrapping_add((p as u16) * 1032));
             }
         }
+    }
+
+    fn set_scrambler_hz(&mut self, hz: u16) {
+        let reg = if hz == 0 {
+            0
+        } else {
+            let clamped = hz.clamp(2400, 4000) as u32;
+            ((clamped * 676_594) >> 16) as u16
+        };
+        self.apply_scrambler_reg(reg);
     }
 }
 
@@ -380,6 +404,28 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfSubaudible for Bk4829<'a, B> {
 
     fn has_tail_burst_detected(&mut self) -> bool {
         self.has_tail_burst_detected()
+    }
+
+    fn set_subdata_tx(&mut self, word24: u32, mode_24bit: bool) {
+        if word24 == 0 {
+            self.write_reg(REG_CXCSS_CTRL, 0x0000);
+            return;
+        }
+        let ctrl = subaudible::CXCSS_CTRL_CDCSS_NORM | if mode_24bit { 1 << 11 } else { 0 };
+        self.write_reg(REG_CXCSS_FREQ, subaudible::CDCSS_134_4HZ_BAUD_REG);
+        self.write_reg(REG_CDCSS_CODE, (word24 & 0x0FFF) as u16);
+        self.write_reg(REG_CDCSS_CODE, 0x8000 | (((word24 >> 12) & 0x0FFF) as u16));
+        self.write_reg(REG_CXCSS_CTRL, ctrl);
+    }
+
+    fn poll_subdata_rx(&mut self) -> Option<u32> {
+        let hi = self.read_reg(REG_CDCSS_SCAN_HI);
+        let lo = self.read_reg(REG_CDCSS_SCAN_LO);
+        if (hi & 0x8000) == 0 {
+            Some((((hi as u32) & 0x0FFF) << 12) | ((lo as u32) & 0x0FFF))
+        } else {
+            None
+        }
     }
 
     fn send_css_tail(&mut self, mode: kernel::service::radio::CssTailMode) {
@@ -921,6 +967,21 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RadioService for Bk4829<'a, B> {
 
     fn set_internal_loopback(&mut self, enabled: bool) {
         self.set_internal_loopback(enabled);
+    }
+
+    fn sweep_rssi_fast(&mut self, start_hz: u32, step_hz: u32, out: &mut [i16]) {
+        if self.rx_demod_active {
+            self.begin_fast_sweep();
+        }
+        let mut freq = start_hz;
+        for dst in out.iter_mut() {
+            let vco_cal = self.tune_sweep_fast(Frequency::new(freq));
+            // True in-band fractional-N hops skip REG_30 reset -> 550 µs settle (~1,500 ch/s);
+            // VCO tank re-cal (>= 2 MHz jump or VHF<->UHF) gets 1,600 µs lock settle.
+            self.bus.delay_us(if vco_cal { 1_600 } else { 550 });
+            *dst = self.get_rssi_dbm();
+            freq = freq.saturating_add(step_hz);
+        }
     }
 
     fn is_internal_loopback(&self) -> bool {

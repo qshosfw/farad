@@ -39,8 +39,8 @@ pub const GRID_2X2: u8 = 2;
 
 pub const BASE_DRAWER_ITEMS: u8 = 7;
 pub const SETTINGS_ITEMS: u8 = 9;
-pub const DRAWER_HIDDEN_Y: i16 = 64 << 4;
-pub const DRAWER_OPEN_Y: i16 = 14 << 4;
+pub const DRAWER_HIDDEN_Y: i16 = 128 << 4;
+pub const DRAWER_OPEN_Y: i16 = 46 << 4;
 
 pub const MODAL_VIEW: u8 = 1;
 pub const MODAL_DENSITY: u8 = 2;

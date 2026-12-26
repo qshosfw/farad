@@ -34,7 +34,7 @@ const ANIM_MAX: i16 = 32;
 static SYS_STRS: &[u8] = b"\
 F:Global\0F:VFO\0F:Home\0F:Prefs\0F:App\0\
 Torch\0Prefs\0Lock\0Home\0Sleep\0TX Lck\0Color\0App\0\
-1234567890*MS1S2\0M\0EXIT\0#\0Hold unlock\0/apps/modald.dmn\0";
+1234567890*MS1S2\0M\0EXIT\0#\0HOLD\0TO UNLOCK\0/apps/modald.dmn\0";
 
 #[repr(C)]
 struct InlineBytes<const N: usize> {
@@ -110,13 +110,9 @@ struct ModalWidgetReq {
 struct State {
     last_seq: u8,
     phase: u8,
-    exp_seq: u8,
-    exp_ok: u8,
     open: i16,
     sel_fp: i16,
     last_ms: u32,
-    buf: [u8; 8],
-    exp: [u8; 96],
 }
 
 static mut ST: State = unsafe { core::mem::zeroed() };
@@ -196,19 +192,12 @@ fn draw_tt(api: &KrxApiTable, pos: u32, ptr: u32, len: usize) {
 
 #[inline(never)]
 fn capsule(api: &KrxApiTable, x: i16, y: i16, whc_v: u32) {
-    let w = (whc_v & 0xFF) as i16;
-    let h = ((whc_v >> 8) & 0xFF) as i16;
-    let inv = whc(1, 1, ((whc_v >> 16) as u8) ^ 1);
-    rect(api, x, y, whc_v);
-    let mut i = 0i16;
-    while i < 4 {
-        rect(
-            api,
-            x + if (i & 1) != 0 { w - 1 } else { 0 },
-            y + if (i & 2) != 0 { h - 1 } else { 0 },
-            inv,
-        );
-        i += 1;
+    let w = (whc_v & 0xFF) as u8;
+    let h = ((whc_v >> 8) & 0xFF) as u8;
+    let c = (whc_v >> 16) as u8;
+    api.fill_rect(x, y, w, h, c);
+    if c == COLOR_FILL {
+        api.clear_corners(x, y, w, h);
     }
 }
 
@@ -248,23 +237,32 @@ fn draw_sys_badge(api: &KrxApiTable, pos: u32, idx: u8) {
 }
 
 #[inline(never)]
-fn push_u8_dec(dst: *mut u8, mut n: usize, v: u8) -> usize {
-    let (q, r) = div_rem_10(v);
-    if q > 0 {
-        unsafe { *dst.add(n) = b'0' + q };
-        n += 1;
-    }
-    unsafe { *dst.add(n) = b'0' + r };
-    n + 1
-}
-
-#[inline(never)]
 fn draw_counter(api: &KrxApiTable, y: i16, a: u8, b: u8) {
-    let p = st().buf.as_mut_ptr();
-    let n = push_u8_dec(p, 0, a);
-    unsafe { *p.add(n) = b'/' };
-    let clen = push_u8_dec(p, n + 1, b);
-    draw_raw_text(api, xy(125, y), p as u32, lfca(clen, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT));
+    let mut buf = core::mem::MaybeUninit::<[u8; 8]>::uninit();
+    let p = buf.as_mut_ptr() as *mut u8;
+    let mut n = 0usize;
+    let mut v = a.min(99);
+    let mut done = false;
+    loop {
+        let (q, r) = div_rem_10(v);
+        if q != 0 {
+            unsafe { *p.add(n) = b'0' + q };
+            n += 1;
+        }
+        unsafe { *p.add(n) = b'0' + r };
+        n += 1;
+        if done {
+            break;
+        }
+        unsafe { *p.add(n) = if b == 0xFF { b'%' } else { b'/' } };
+        n += 1;
+        if b == 0xFF {
+            break;
+        }
+        v = b.min(99);
+        done = true;
+    }
+    draw_raw_text(api, xy(125, y), p as u32, lfca(n, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT));
 }
 
 #[inline(never)]
@@ -347,31 +345,27 @@ fn draw_control(api: &KrxApiTable, x: i16, y: i16, spec: u32) {
 #[inline(never)]
 fn draw_pct_bar(api: &KrxApiTable, x: i16, y: i16, w_p_fl: u32) {
     let w = (w_p_fl & 0xFF) as u8;
-    let p = ((w_p_fl >> 8) & 0xFF) as u8;
-    let p = if p > 100 { 100 } else { p };
+    let p = (((w_p_fl >> 8) & 0xFF) as u8).min(100);
     let fl = (w_p_fl >> 16) as u8;
     let fg = if (fl & 0x81) == 0x81 { COLOR_CLEAR } else { COLOR_FILL };
     let span = w - 2;
-    let mut fill = (((span as u32) * (p as u32) * 41) >> 12) as u8;
-    if fill > span {
-        fill = span;
-    }
-    rect(api, x, y, whc(w, 6, fg));
-    rect(api, x + 1, y + 1, whc(span, 4, fg ^ 1));
-    rect(api, x + 1, y + 1, whc(fill, 4, fg));
-    if fl & 0x80 != 0 {
-        rect(api, x + fill as i16, y - 1, whc(3, 8, fg));
+    let fill = ((((span as u32) * (p as u32) * 41) >> 12) as u8).min(span);
+    capsule(api, x, y, whc(w, 7, fg));
+    rect(api, x + 1, y + 1, whc(span, 5, fg ^ 1));
+    rect(api, x + 1, y + 1, whc(fill, 5, fg));
+    if (fl & 0x80) != 0 {
+        rect(api, x + fill as i16, y - 1, whc(3, 9, fg));
     }
 }
 
 #[inline(never)]
 fn read_self(api: &KrxApiTable, off: u32, dst: &mut [u8]) -> usize {
-    let (pp, pl) = sys_str(18);
+    let (pp, pl) = sys_str(19);
     api.read_file_at(unsafe { core::slice::from_raw_parts(pp as *const u8, pl) }, off, dst)
 }
 
 #[inline(never)]
-fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State, seq: u8) {
+fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State) {
     let is_hold = d.hold_ms > 0;
     let mlen = d.msg.len as usize;
     let mp = d.msg.buf.as_ptr();
@@ -387,20 +381,17 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State, seq: u8) {
         }
     }
     let is_flt = rec < 8;
-    if rec < 24 && s.exp_seq != seq {
-        s.exp_seq = seq;
-        let got = if read_self(api, 8, &mut s.exp) == 96 {
-            let p = s.exp.as_ptr();
-            let hdr_len = unsafe { *(p as *const u16) } as u32;
-            let psz = unsafe { *(p.add(92) as *const u32) };
-            let res_off = (hdr_len + psz + 3) & !3;
-            read_self(api, res_off + 16 + ((rec as u32) << 7), &mut s.exp)
-        } else {
-            0
-        };
-        s.exp_ok = u8::from(got > 0 && s.exp[0] != 0);
-    }
-    let has_exp = rec < 24 && s.exp_ok != 0;
+    let mut exp_uninit = core::mem::MaybeUninit::<[u8; 96]>::uninit();
+    let exp = unsafe { &mut *exp_uninit.as_mut_ptr() };
+    let has_exp = if rec < 24 && read_self(api, 8, exp) == 96 {
+        let p = exp.as_ptr();
+        let hdr_len = unsafe { *(p as *const u16) } as u32;
+        let psz = unsafe { *(p.add(92) as *const u32) };
+        let res_off = (hdr_len + psz + 3) & !3;
+        read_self(api, res_off + 16 + ((rec as u32) << 7), exp) > 0 && exp[0] != 0
+    } else {
+        false
+    };
 
     let sheet_h: u8 = if is_hold || has_exp || mlen > 26 { 46 } else { 34 };
     let sheet_y = slide_y(sheet_h, s.open);
@@ -409,7 +400,7 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State, seq: u8) {
     }
 
     let (tptr, tlen, body_off) = if has_exp && is_flt {
-        let (tp, tl) = nth_cstr(s.exp.as_ptr() as u32, 96, 0);
+        let (tp, tl) = nth_cstr(exp.as_ptr() as u32, 96, 0);
         (tp, tl, tl + 1)
     } else {
         (d.title.buf.as_ptr() as u32, d.title.len as usize, 0)
@@ -425,7 +416,7 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State, seq: u8) {
             draw_tt(api, xy(4, dy), unsafe { mp.add(3) as u32 }, mlen - 3);
             dy += 7;
         }
-        draw_lines(api, unsafe { s.exp.as_ptr().add(body_off) }, 96 - body_off, dy, if is_flt { 2 } else { 3 });
+        draw_lines(api, unsafe { exp.as_ptr().add(body_off) }, 96 - body_off, dy, if is_flt { 2 } else { 3 });
     } else {
         draw_lines(api, mp, mlen, dy, if is_hold { 2 } else { 3 });
     }
@@ -555,14 +546,17 @@ fn render_widget(api: &KrxApiTable, wkind: u8, req: &ModalWidgetReq) -> u32 {
 #[inline(never)]
 fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
     let y_off = (y_ctx & 0xFF) as i8;
-    let cur_ctx = (y_ctx >> 8) as u8;
+    let arg1 = (y_ctx >> 8) as u8;
+    let cur_ctx = arg1 & 0x0F;
+    let rem_nib = arg1 >> 4;
     let sy = (22 + y_off as i16).min(64);
     if sy >= 64 {
         return;
     }
     let (tp, tl) = sys_str(cur_ctx.min(4));
     draw_farad_sheet(api, xy(sy, 42), tp, tl);
-    rect(api, 63, sy + 10, whc(1, 30, COLOR_DARK_GRAY));
+    rect(api, 1, sy + 9, whc(rem_nib << 3, 1, COLOR_DARK_GRAY));
+    rect(api, 64, sy + 11, whc(1, 29, COLOR_DARK_GRAY));
 
     let (fkeys, _) = sys_str(13);
     let mut drawn = 0u8;
@@ -584,8 +578,8 @@ fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
         if id != 0 {
             total += 1;
             if drawn < 6 {
-                let cx: i16 = if (drawn & 1) == 0 { 3 } else { 66 };
-                let cy = sy + 11 + ((drawn >> 1) as i16) * 10;
+                let cx: i16 = if (drawn & 1) == 0 { 4 } else { 67 };
+                let cy = sy + 12 + ((drawn >> 1) as i16) * 10;
                 if cy < 58 {
                     let two = sl >= 17;
                     let klen = 1 + two as u32;
@@ -593,8 +587,8 @@ fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
                     draw_key_badge(api, xy(cx, cy), fkeys + koff as u32, klen | ((COLOR_FILL as u32) << 8));
                     let mut lx = cx + 5 + (klen as i16) * 4;
                     if ovr {
-                        rect(api, lx, cy + 2, whc(1, 3, COLOR_FILL));
-                        lx += 2;
+                        rect(api, lx, cy + 2, whc(2, 3, COLOR_FILL));
+                        lx += 3;
                     }
                     let (lp, ll) = sys_str(4 + if id <= 7 { id as u8 } else { 8 });
                     draw_tt(api, xy(lx, cy + 6), lp, ll);
@@ -605,6 +599,40 @@ fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
         sl += 1;
     }
     draw_counter(api, sy + 6, drawn, total);
+}
+
+#[inline(never)]
+fn render_lock_sheet(api: &KrxApiTable, lv: &KernelLockView, mode_anim: u16) {
+    let sy = (28 + lv.y_offset as i16).min(64);
+    if sy >= 64 {
+        return;
+    }
+    draw_farad_sheet(api, xy(sy, 36), lv.title_ptr, lv.title_len as usize);
+    if sy > 46 {
+        return;
+    }
+    let fl = lv.flags;
+    if (fl & 1) != 0 {
+        let bob = if (mode_anim & 0x100) != 0 && ((lv.pct >> 4) & 1) != 0 { 1i16 } else { 0 };
+        draw_counter(api, sy + 6, lv.pct, 0xFF);
+        api.draw_icon(6, sy + 11 + bob, lv.icon_id, COLOR_FILL);
+        draw_tt(api, xy(17, sy + 17), lv.msg_ptr, lv.msg_len as usize);
+        draw_pct_bar(api, 4, sy + 23, whc(120, lv.pct, 0));
+    } else if (fl & 2) != 0 {
+        // Iconic native centered "HOLD [#] TO UNLOCK"
+        let (hp, hl) = sys_str(17);
+        draw_raw_text(api, xy(46, sy + 23), hp, lfca(hl, FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT));
+        draw_sys_badge(api, xy(49, sy + 17), 16);
+        let (up, ul) = sys_str(18);
+        draw_tt(api, xy(59, sy + 23), up, ul);
+    } else {
+        // Mathematically centered icon + message for Locked / Unlocked status sheets
+        let mlen = lv.msg_len as usize;
+        let msg = unsafe { core::slice::from_raw_parts(lv.msg_ptr as *const u8, mlen) };
+        let sx = (64 - ((11 + api.measure_text(msg, FONT_TOMTHUMB)) >> 1)).max(4);
+        api.draw_icon(sx, sy + 17, lv.icon_id, COLOR_FILL);
+        draw_tt(api, xy(sx + 11, sy + 23), lv.msg_ptr, mlen);
+    }
 }
 
 unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ()) -> u32 {
@@ -627,25 +655,11 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
 
     match kind {
         4 => {
-            let lv = unsafe { &*(param as *const KernelLockView) };
-            let sy = (28 + lv.y_offset as i16).min(64);
-            if sy < 64 {
-                draw_farad_sheet(api, xy(sy, 36), lv.title_ptr, lv.title_len as usize);
-                if lv.flags & 2 != 0 {
-                    draw_sys_badge(api, xy(32, sy + 17), 16);
-                    let (hp, hl) = sys_str(17);
-                    draw_tt(api, xy(42, sy + 23), hp, hl);
-                } else {
-                    let is_bar = lv.flags & 1 != 0;
-                    let ix = if is_bar { 6 } else { 36 };
-                    let iy = sy + if is_bar { 11 } else { 17 };
-                    api.draw_icon(ix, iy, lv.icon_id, COLOR_FILL);
-                    draw_tt(api, xy(ix + 11, iy + 6), lv.msg_ptr, lv.msg_len as usize);
-                    if is_bar {
-                        draw_pct_bar(api, 4, sy + 23, whc(120, lv.pct, 0));
-                    }
-                }
-            }
+            render_lock_sheet(
+                api,
+                unsafe { &*(param as *const KernelLockView) },
+                (seq as u16) | (((arg1 & 1) as u16) << 8),
+            );
             1
         }
         5 => {
@@ -679,7 +693,7 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
             }
             let keep_anim = if kind == 1 {
                 let d = unsafe { &*(param as *const KernelDialog) };
-                render_dialog(api, d, s, seq);
+                render_dialog(api, d, s);
                 d.holding != 0 && d.hold_ms > 0
             } else {
                 render_sheet(api, unsafe { &*(param as *const KernelSheet) }, s) && anim_en
