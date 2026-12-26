@@ -395,15 +395,22 @@ impl KernelClock {
     }
 
     /// Current elapsed milliseconds since `base_uptime_ms` adjusted by `drift_p20`.
+    /// Uses pure 32-bit split multiplication (`|drift_p20| <= 52_428` guarantees zero overflow).
     #[inline]
     const fn adjusted_elapsed_ms(&self, uptime_ms: u32) -> u32 {
         let elapsed_ms = uptime_ms.wrapping_sub(self.base_uptime_ms);
         if self.drift_p20 == 0 {
             return elapsed_ms;
         }
-        let delta = ((elapsed_ms as i64) * (self.drift_p20 as i64)) >> 20;
-        let sum = (elapsed_ms as i64) + delta;
-        if sum > 0 { sum as u32 } else { 0 }
+        let d = self.drift_p20.unsigned_abs();
+        let p_hi = (elapsed_ms >> 16) * d;
+        let p_lo = (elapsed_ms & 0xFFFF) * d;
+        let mag = (p_hi >> 4) + ((((p_hi & 0xF) << 16) + p_lo) >> 20);
+        if self.drift_p20 >= 0 {
+            elapsed_ms.saturating_add(mag)
+        } else {
+            elapsed_ms.saturating_sub(mag)
+        }
     }
 
     /// Current Unix UTC seconds derived from drift-compensated monotonic `uptime_ms`.

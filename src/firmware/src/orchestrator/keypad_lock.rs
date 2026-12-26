@@ -19,7 +19,7 @@ static HOLD_ICONS: [Icon; 4] = [Icon::Moon, Icon::Keypad, Icon::Lock, Icon::Unlo
 utils::static_bytes!(
     static HOLD_STRINGS = b"\
 Deep Sleep\0Hold EXIT\0\
-Force Quit\0Hold EXIT\0\
+Force Quit\0\
 Locked\0Hold to unlock\0\
 Lock\0Hold to lock\0\
 Keypad\0Unlocked\0";
@@ -442,13 +442,14 @@ impl KeypadLockManager {
         }
 
         let (t_idx, m_idx, show_bar, show_hint) = if self.hold_ui_open {
-            let k = self.hold_kind as u8;
-            (k * 2, k * 2 + 1, true, false)
+            const HOLD_TM: [(u8, u8); 4] = [(0, 1), (2, 1), (3, 4), (5, 6)];
+            let (t, m) = HOLD_TM[(self.hold_kind as usize) & 3];
+            (t, m, true, false)
         } else {
             match self.toast {
-                LockToast::Unlocked => (8u8, 9u8, false, false),
-                LockToast::Locked => (8, 4, false, false),
-                LockToast::PromptUnlock => (4, 10, false, true),
+                LockToast::Unlocked => (7u8, 8u8, false, false),
+                LockToast::Locked => (7, 3, false, false),
+                LockToast::PromptUnlock => (3, 9, false, true),
                 LockToast::None => return,
             }
         };

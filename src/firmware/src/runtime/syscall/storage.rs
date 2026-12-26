@@ -145,8 +145,12 @@ unsafe fn fs_read_extents(
                 let roots = if dst.len() >= 32 { 12 } else { 8 };
                 dst[..4].copy_from_slice(&[depth, 0, 0, 0]);
                 dst[4..8].copy_from_slice(&sz.to_le_bytes());
-                for (out, root) in dst[8..8 + roots * 2].chunks_exact_mut(2).zip(l1) {
-                    out.copy_from_slice(&root.to_le_bytes());
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        l1.as_ptr() as *const u8,
+                        dst.as_mut_ptr().add(8),
+                        roots * 2,
+                    );
                 }
                 return 8 + roots * 2;
             }
@@ -163,19 +167,29 @@ fn fs_read_stats(
     if dst.len() < 16 {
         return 0;
     }
-    let s = st.stats();
-    let words = [
-        s.total_sectors,
-        s.used_sectors,
-        s.free_sectors,
-        s.deleted_sectors,
-        s.active_files,
-        0,
-    ];
-    for (out, w) in dst[..12].chunks_exact_mut(2).zip(words) {
-        out.copy_from_slice(&w.to_le_bytes());
+    #[repr(C)]
+    struct FsStatsOut {
+        total_sectors: u16,
+        used_sectors: u16,
+        free_sectors: u16,
+        deleted_sectors: u16,
+        active_files: u16,
+        pad: u16,
+        wear_cycles: u32,
     }
-    dst[12..16].copy_from_slice(&s.wear_cycles.to_le_bytes());
+    let s = st.stats();
+    let out = FsStatsOut {
+        total_sectors: s.total_sectors,
+        used_sectors: s.used_sectors,
+        free_sectors: s.free_sectors,
+        deleted_sectors: s.deleted_sectors,
+        active_files: s.active_files,
+        pad: 0,
+        wear_cycles: s.wear_cycles,
+    };
+    unsafe {
+        core::ptr::copy_nonoverlapping(&raw const out as *const u8, dst.as_mut_ptr(), 16);
+    }
     16
 }
 

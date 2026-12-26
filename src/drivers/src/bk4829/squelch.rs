@@ -11,18 +11,6 @@ use kernel::service::radio::squelch::SquelchThresholds;
 /// precomputed so Cortex-M0+ needs no divide.
 pub fn squelch_level_to_thresholds(level: u8) -> SquelchThresholds {
     const HYST: u16 = 4;
-    // (open_rssi, open_noise, open_glitch) for levels 1..=9
-    static TABLE: [(u16, u16, u16); 9] = [
-        (63, 59, 90),
-        (76, 54, 80),
-        (89, 49, 70),
-        (102, 44, 60),
-        (115, 38, 50),
-        (128, 33, 40),
-        (141, 28, 30),
-        (154, 23, 20),
-        (167, 18, 10),
-    ];
     if level == 0 {
         // Squelch off: always open.
         return SquelchThresholds {
@@ -34,7 +22,10 @@ pub fn squelch_level_to_thresholds(level: u8) -> SquelchThresholds {
             close_glitch: 255,
         };
     }
-    let (ro, no, go) = TABLE[(level.min(9) - 1) as usize];
+    let lvl = level.min(9) as u16;
+    let ro = 50 + lvl * 13;
+    let no = 64 - ((lvl * 41 + 3) >> 3);
+    let go = 100 - lvl * 10;
     SquelchThresholds {
         open_rssi: ro,
         close_rssi: ro - HYST,

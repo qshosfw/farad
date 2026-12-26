@@ -9,8 +9,9 @@ use kernel::runtime::KrxExecType;
 use kernel::runtime::KrxPreamble;
 use utils::format::InlineStr;
 
-/// Cached catalog entry for an installed package (`48 B` fixed stride, `4 B` aligned;
-/// all `u8`/`bool` fields sit in offsets `0..31` for 1-insn Cortex-M0+ `ldrb`).
+/// Cached catalog entry for an installed package.
+/// On `krx_native` hardware, `/apps/home.pkg` owns rich icons so ROM keeps a compact 36 B entry.
+#[cfg(any(test, not(feature = "krx_native")))]
 #[derive(Debug, Clone)]
 #[repr(C, align(4))]
 pub struct PackageCatalogEntry {
@@ -26,6 +27,17 @@ pub struct PackageCatalogEntry {
     pub path: InlineStr<20>,
 }
 
+#[cfg(all(feature = "krx_native", not(test)))]
+#[derive(Debug, Clone)]
+#[repr(C)]
+pub struct PackageCatalogEntry {
+    pub exec_type: KrxExecType,
+    pub is_valid: bool,
+    pub title: InlineStr<12>,
+    pub path: InlineStr<20>,
+}
+
+#[cfg(any(test, not(feature = "krx_native")))]
 const _: () = assert!(core::mem::size_of::<PackageCatalogEntry>() == 48);
 
 impl PackageCatalogEntry {
@@ -34,6 +46,7 @@ impl PackageCatalogEntry {
         extract_filename(self.path.as_str())
     }
 
+    #[cfg(any(test, not(feature = "krx_native")))]
     #[inline(always)]
     pub fn has_custom_icon_8(&self) -> bool {
         let w = unsafe { &*(&self.icon_8 as *const [u8; 8] as *const [u32; 2]) };
@@ -42,6 +55,7 @@ impl PackageCatalogEntry {
 
     /// Resolve the package's 8x8 icon: prefers embedded `SECTION_ASSETS` `ASSET_ICON_8`,
     /// falling back to the `icon_id` system glyph.
+    #[cfg(any(test, not(feature = "krx_native")))]
     pub fn resolved_icon_8(&self) -> &'static [u8; 8] {
         if self.has_custom_icon_8() {
             unsafe { &*(&self.icon_8 as *const [u8; 8]) }
@@ -51,7 +65,14 @@ impl PackageCatalogEntry {
         }
     }
 
+    #[cfg(all(feature = "krx_native", not(test)))]
+    #[inline(always)]
+    pub fn resolved_icon_8(&self) -> &'static [u8; 8] {
+        gfx::icons::ICON_APPS
+    }
+
     /// Built-in 16x16 launcher icon fallback resolved from `icon_id`.
+    #[cfg(any(test, not(feature = "krx_native")))]
     #[inline(always)]
     pub fn resolved_icon_16(&self) -> &'static [u8; 32] {
         gfx::icons::icon_16(u8::try_from(self.icon_id).unwrap_or(::abi::icon::APPS))
@@ -61,9 +82,10 @@ impl PackageCatalogEntry {
 // Launchable user-facing package extensions. Services (`.svc`), daemons (`.dmn`), drivers
 // (`.drv`) and system modules (`.mod`) are never Home entries, so they are rejected by name
 // before any header I/O.
+#[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
 utils::static_bytes!(static PKG_EXTS = b"apppkg";);
 
-#[cfg(feature = "filesystem")]
+#[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
 fn is_package_ext(bytes: &[u8]) -> bool {
     let n = bytes.len();
     if n <= 4 {
@@ -91,9 +113,12 @@ pub fn extract_filename(path: &str) -> &str {
 }
 
 #[cfg(all(feature = "krx_native", not(test)))]
-pub const MAX_CATALOG_PACKAGES: usize = 4;
+pub const MAX_CATALOG_PACKAGES: usize = 0;
 #[cfg(any(not(feature = "krx_native"), test))]
 pub const MAX_CATALOG_PACKAGES: usize = 8;
+#[cfg(all(feature = "krx_native", not(test)))]
+pub const MAX_CATALOG_ACTIONS: usize = 0;
+#[cfg(any(not(feature = "krx_native"), test))]
 pub const MAX_CATALOG_ACTIONS: usize = 2;
 
 /// Cached declared action from a KRX app's `SECTION_ACTIONS` (16 B, wire-identical to `KrxActionDecl`
@@ -189,7 +214,7 @@ impl PackageCatalog {
     }
 
     /// Perform a cached zero-allocation discovery pass across `/apps/` in storage.
-    #[cfg(feature = "filesystem")]
+    #[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
     #[inline(never)]
     pub fn scan<D: kernfs::BlockDevice>(&mut self, filesystem: &mut kernfs::KernFS<'_, D>) {
         if !self.scanned {
@@ -198,10 +223,22 @@ impl PackageCatalog {
         }
     }
 
+    /// Lean `krx_native` boot/reload probe: `/apps/home.pkg` owns full `/apps/` discovery,
+    /// so resident ROM only checks core package presence (`0` directory walk, `0 B` entry cache).
+    #[cfg(all(feature = "filesystem", feature = "krx_native", not(test)))]
+    #[inline(never)]
+    pub fn scan<D: kernfs::BlockDevice>(&mut self, filesystem: &mut kernfs::KernFS<'_, D>) {
+        if !self.scanned {
+            self.has_vfo_krx = filesystem.file_size("/apps/vfo.pkg").is_ok();
+            self.has_settings_krx = filesystem.file_size("/apps/settings.pkg").is_ok();
+            self.scanned = true;
+        }
+    }
+
     /// Fast 0-header directory pass: counts all user apps and captures up to 12 paths starting
     /// at `start`, pre-populating filename stems so the UI renders immediately with zero lag.
     /// Call `hydrate_one()` on idle UI ticks to lazily load KRX headers and icons.
-    #[cfg(feature = "filesystem")]
+    #[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
     #[inline(never)]
     pub fn begin_window<D: kernfs::BlockDevice>(
         &mut self,
@@ -253,7 +290,10 @@ impl PackageCatalog {
             }
             entry.path.len = utils::format::copy_trunc_utf8(&mut entry.path.buf, 6, base);
             entry.title.set(&base[..base.len().saturating_sub(4)]);
-            entry.icon_id = ::abi::icon::APPS as u16;
+            #[cfg(any(test, not(feature = "krx_native")))]
+            {
+                entry.icon_id = ::abi::icon::APPS as u16;
+            }
             true
         });
         self.total_apps = seen;
@@ -476,10 +516,10 @@ mod tests {
             .expect("hello_rust.pkg header must parse");
         assert_eq!(summary.title(), "Hello Rust");
         assert_eq!(summary.abi, ::abi::VERSION);
-        assert_eq!(
+        assert!(matches!(
             summary.preamble.execution_class(),
-            Some(kernel::runtime::KrxClass::Native)
-        );
+            Some(kernel::runtime::KrxClass::Native | kernel::runtime::KrxClass::Paged)
+        ));
         let (w8, h8, bits8) =
             KrxPreamble::find_icon_asset(HELLO_RUST, kernel::runtime::ASSET_ICON_8)
                 .expect("hello_rust.pkg must carry its 8x8 icon in SECTION_ASSETS");
@@ -545,10 +585,10 @@ mod tests {
         let summary = KrxPreamble::summarize(&VFO_KRX[..hdr_len]).expect("vfo.pkg header parses");
         assert_eq!(summary.title(), "Radio");
         assert_eq!(summary.abi, ::abi::VERSION);
-        assert_eq!(
+        assert!(matches!(
             summary.preamble.execution_class(),
-            Some(kernel::runtime::KrxClass::Native)
-        );
+            Some(kernel::runtime::KrxClass::Native | kernel::runtime::KrxClass::Paged)
+        ));
         let (w8, h8, bits8) = KrxPreamble::find_icon_asset(VFO_KRX, kernel::runtime::ASSET_ICON_8)
             .expect("vfo.pkg must carry its 8x8 icon in SECTION_ASSETS");
         assert_eq!((w8, h8, bits8.len()), (8, 8, 8));

@@ -145,33 +145,22 @@ fn on_handle_get(
     match handle.domain {
         DOMAIN_SYSTEM => match handle.facet {
             FACET_SYS_IDENTITY => {
-                #[repr(C, packed)]
-                struct SysIdentityWire {
-                    serial: u64,
-                    mac: [u8; 6],
-                    cf: [u8; 14],
-                    is_auth: u8,
-                    uid: [u8; 12],
-                }
                 let mut cf = [0u8; 15];
                 let mut mac = [0u8; 6];
                 let serial = bsp::uid::fill_device_identity(&mut mac, &mut cf);
                 let is_auth = hw.wire.session.is_authenticated;
-                let mut out = SysIdentityWire {
-                    serial,
-                    mac,
-                    cf: [0u8; 14],
-                    is_auth: is_auth as u8,
-                    uid: [0u8; 12],
-                };
-                out.cf.copy_from_slice(&cf[..14]);
+                c.put(&serial.to_le_bytes());
+                c.put(&mac);
+                c.put(&cf[..14]);
+                c.wr_u8(is_auth as u8);
                 if is_auth {
-                    out.uid = bsp::uid::read_mcu_uid();
+                    c.put(&bsp::uid::read_mcu_uid());
+                } else {
+                    c.zeroes(12);
                 }
-                put_packed(c, &out);
             }
             FACET_SYS_METRICS => {
-                #[repr(C, packed)]
+                #[repr(C)]
                 struct SysMetricsWire {
                     uptime_ms: u32,
                     sysclk_hz: u32,
@@ -275,18 +264,16 @@ fn on_handle_get(
                 _ => return Err(Status::Unsupported),
             }
         }
-        DOMAIN_UI => match handle.facet {
-            FACET_UI_SURFACE => c.put(&[128, 0, 64, 0, 1, 0, 4]),
-            FACET_UI_MODAL => {
+        DOMAIN_UI | DOMAIN_APP => match (handle.domain, handle.facet) {
+            (DOMAIN_UI, FACET_UI_SURFACE) => c.put(&[128, 0, 64, 0, 1, 0, 4]),
+            (DOMAIN_UI, FACET_UI_MODAL) => {
                 let modal = crate::orchestrator::compositor::active_modal_mut();
                 c.put(&[modal.is_active() as u8, modal.tag]);
             }
-            FACET_UI_VIEW => c.wr_u8(hw.orchestrator.active_app_id() as u8),
-            _ => return Err(Status::Unsupported),
-        },
-        DOMAIN_APP => match handle.facet {
-            FACET_APP_LIFECYCLE => c.wr_u8(hw.orchestrator.active_app_id() as u8),
-            FACET_APP_REGISTRY => c.wr_u8(crate::AppRegistry::app_count() as u8),
+            (DOMAIN_UI, FACET_UI_VIEW) | (DOMAIN_APP, FACET_APP_LIFECYCLE) => {
+                c.wr_u8(hw.orchestrator.active_app_id() as u8);
+            }
+            (DOMAIN_APP, FACET_APP_REGISTRY) => c.wr_u8(crate::AppRegistry::app_count() as u8),
             _ => return Err(Status::Unsupported),
         },
         DOMAIN_INPUT if handle.facet == FACET_INPUT_LOCK => {

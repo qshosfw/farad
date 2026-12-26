@@ -101,18 +101,19 @@ fn sample_ext_port_state() -> usize {
     } else {
         ext_port::USB_NONE
     };
-    let k1_state = match router.ports[kernel::service::PortId::Uart0 as usize].mode {
-        kernel::service::PortMode::RawLease => ext_port::K1_RAW_LEASE,
-        kernel::service::PortMode::Bridge => ext_port::K1_BRIDGE,
-        kernel::service::PortMode::RigWire => ext_port::K1_RIGWIRE,
-        kernel::service::PortMode::GnssFeed => ext_port::K1_RAW_LEASE,
-    };
-    let mut bits = (usb_state & ext_port::USB_MASK)
+    const K1_MAP: [u32; 4] = [
+        ext_port::K1_RIGWIRE,
+        ext_port::K1_RAW_LEASE,
+        ext_port::K1_RAW_LEASE,
+        ext_port::K1_BRIDGE,
+    ];
+    let k1_state = K1_MAP[(uart_mode as usize) & 3];
+    let bits = (usb_state & ext_port::USB_MASK)
         | ((k1_state & 0x0F) << ext_port::K1_SHIFT)
         | ((uart_mode & 3) << ext_port::UART_MODE_SHIFT)
-        | ((usb_mode & 3) << ext_port::USB_MODE_SHIFT);
-    if (paddle & 1) != 0 { bits |= ext_port::PADDLE_DIT; }
-    if (paddle & 2) != 0 { bits |= ext_port::PADDLE_DAH; }
+        | ((usb_mode & 3) << ext_port::USB_MODE_SHIFT)
+        | (if (paddle & 1) != 0 { ext_port::PADDLE_DIT } else { 0 })
+        | (if (paddle & 2) != 0 { ext_port::PADDLE_DAH } else { 0 });
     bits as usize
 }
 
@@ -177,35 +178,28 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
             let Some(slot) = router.ports.get_mut(port) else {
                 return ::abi::Status::InvalidArg.to_raw();
             };
-            match mode {
-                0 => {
-                    if slot.owner_pid == pid || pid == 0 {
-                        *slot = kernel::service::PortLeaseState::rigwire();
-                        0
-                    } else {
-                        ::abi::Status::Busy.to_raw()
-                    }
-                }
-                1 => router.acquire_raw(port, pid).to_raw(),
-                2 => {
-                    if slot.mode == PortMode::RawLease && slot.owner_pid != pid {
-                        return ::abi::Status::Busy.to_raw();
-                    }
-                    slot.mode = PortMode::GnssFeed;
-                    slot.owner_pid = pid;
-                    0
-                }
-                3 => {
-                    if slot.mode == PortMode::RawLease && slot.owner_pid != pid {
-                        return ::abi::Status::Busy.to_raw();
-                    }
-                    slot.mode = PortMode::Bridge;
-                    slot.owner_pid = pid;
-                    slot.peer_port = (port ^ 1) as u8;
-                    0
-                }
-                _ => ::abi::Status::InvalidArg.to_raw(),
+            if mode == 1 {
+                return router.acquire_raw(port, pid).to_raw();
             }
+            if mode == 0 {
+                return if slot.owner_pid == pid || pid == 0 {
+                    *slot = kernel::service::PortLeaseState::rigwire();
+                    0
+                } else {
+                    ::abi::Status::Busy.to_raw()
+                };
+            }
+            if slot.mode == PortMode::RawLease && slot.owner_pid != pid {
+                return ::abi::Status::Busy.to_raw();
+            }
+            slot.mode = if mode == 2 {
+                PortMode::GnssFeed
+            } else {
+                slot.peer_port = (port ^ 1) as u8;
+                PortMode::Bridge
+            };
+            slot.owner_pid = pid;
+            0
         }
         prop::RF_FREQ..=0xFE => super::super::radio::radio_prop_set(id, val),
         _ => ::abi::Status::Unsupported.to_raw(),

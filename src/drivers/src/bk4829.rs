@@ -441,15 +441,18 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     /// Begin tone teardown: mute tone frequency, route AF to Mute, disable PA before RX power
     /// transition (eliminates LN4898 teardown pop), and restore FSK/tone gain prior to settle window.
     pub fn prepare_tone_teardown(&mut self) {
-        self.write_reg(REG_TX_MUTE, 0xBB18);
-        self.write_reg(REG_TONE1_FREQ, 0x0000);
         // Preserve Tone2 / FSK subcarrier gain (bits [7:0]) if hardware FSK modem is active
-        let fsk_active = {
-            let fsk_ctrl = self.read_reg(REG_FSK_CTRL);
-            fsk_ctrl != 0xFFFF && (fsk_ctrl & 0x0001) != 0
+        let fsk_ctrl = self.read_reg(REG_FSK_CTRL);
+        let restored_tone_gain = if fsk_ctrl != 0xFFFF && (fsk_ctrl & 0x0001) != 0 {
+            0x00E0
+        } else {
+            0x0000
         };
-        let restored_tone_gain = if fsk_active { 0x00E0 } else { 0x0000 };
-        self.write_reg(REG_TONE_GAIN, restored_tone_gain);
+        self.apply_reg_vals_packed(&[
+            r3(REG_TX_MUTE, 0xBB18),
+            r3(REG_TONE1_FREQ, 0x0000),
+            r3(REG_TONE_GAIN, restored_tone_gain),
+        ]);
         self.set_af(AfType::Mute);
         self.restore_tone_mod_dev();
         self.bus.release(pa_owner::TONE);
@@ -485,8 +488,10 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.clamp_tone_mod_dev();
         self.set_af(AfType::Beep);
         let (dev, _) = Self::beep_gain_regs(self.tone_gain);
-        self.write_reg(REG_TONE_GAIN, 0x8000 | (dev << 8));
-        self.write_reg(REG_SYS_POWER, 0x0302);
+        self.apply_reg_vals_packed(&[
+            r3(REG_TONE_GAIN, 0x8000 | (dev << 8)),
+            r3(REG_SYS_POWER, 0x0302),
+        ]);
 
         let was_amp_active = self.bus.is_enabled();
         self.bus.claim(pa_owner::TONE);
@@ -747,8 +752,10 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub fn sleep(&mut self) {
-        self.write_reg(REG_SYS_POWER, 0x0000);
-        self.write_reg(REG_POWER_CTRL, POWER_CTRL_SLEEP);
+        self.apply_reg_vals_packed(&[
+            r3(REG_SYS_POWER, 0x0000),
+            r3(REG_POWER_CTRL, POWER_CTRL_SLEEP),
+        ]);
     }
 
     pub fn wake(&mut self) {
@@ -840,6 +847,17 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     ///
     /// Returns `true` if a VCO tank re-calibration was issued (caller should allow ~2 ms lock
     /// settle instead of the ~0.8 ms in-band PLL settle).
+    fn recal_vco(&mut self, full_reset: bool) {
+        let reg30 = self.read_reg(REG_SYS_POWER);
+        if reg30 != 0 && reg30 != 0xFFFF {
+            self.write_reg(
+                REG_SYS_POWER,
+                if full_reset { 0x0000 } else { reg30 & !0x8000 },
+            );
+            self.write_reg(REG_SYS_POWER, reg30 | 0x8000);
+        }
+    }
+
     pub fn tune_sweep_fast(&mut self, freq: Frequency<Hertz>) -> bool {
         let f = freq.raw();
         let prev = self.current_freq_hz;
@@ -855,14 +873,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
             self.update_gpio_reg(0x000C, if uhf_path { 0x0008 } else { 0x0004 });
         }
         if needs_vco_cal {
-            let reg30 = self.read_reg(REG_SYS_POWER);
-            if reg30 != 0 && reg30 != 0xFFFF {
-                self.write_reg(
-                    REG_SYS_POWER,
-                    if band_jump { 0x0000 } else { reg30 & !0x8000 },
-                );
-                self.write_reg(REG_SYS_POWER, reg30 | 0x8000);
-            }
+            self.recal_vco(band_jump);
         }
         needs_vco_cal
     }
@@ -875,11 +886,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
 
     /// Exit ultra-fast sweep mode, ensuring VCO lock, clean squelch profile, and AF routing.
     pub fn end_fast_sweep(&mut self) {
-        let reg30 = self.read_reg(REG_SYS_POWER);
-        if reg30 != 0 && reg30 != 0xFFFF {
-            self.write_reg(REG_SYS_POWER, reg30 & !0x8000);
-            self.write_reg(REG_SYS_POWER, reg30 | 0x8000);
-        }
+        self.recal_vco(false);
         if self.squelch_level > 0 {
             <Self as kernel::service::radio::RfSquelch>::set_squelch_level(
                 self,

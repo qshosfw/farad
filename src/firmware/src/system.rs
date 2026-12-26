@@ -190,30 +190,24 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
             let new_clk = match usb_ev {
                 kernel::event::UsbEvent::Connected | kernel::event::UsbEvent::Resumed => {
                     wake_and_notify_activity(hw);
+                    #[cfg(feature = "krx_native")]
+                    if !hw.usb.is_configured() {
+                        advance_usb_notify(1);
+                    }
                     // Index 3 = 48 MHz (HSI 16 MHz * PLL 3X, CTC SOF-locked).
                     (py32_hal::rcc::sysclk_hz() != 48_000_000).then_some(3)
                 }
-                kernel::event::UsbEvent::Disconnected if !tx_active => {
-                    Some(crate::master_config_ref().system.cpu_clock)
+                kernel::event::UsbEvent::Disconnected => {
+                    #[cfg(feature = "krx_native")]
+                    if unsafe { *core::ptr::addr_of!(USB_NOTIFY_STAGE) } != 0 {
+                        advance_usb_notify(0);
+                    }
+                    (!tx_active).then_some(crate::master_config_ref().system.cpu_clock)
                 }
                 _ => None,
             };
             if let Some(clk_idx) = new_clk {
                 py32_hal::rcc::set_sysclk_index(clk_idx);
-            }
-            #[cfg(feature = "krx_native")]
-            match usb_ev {
-                kernel::event::UsbEvent::Connected | kernel::event::UsbEvent::Resumed => {
-                    if !hw.usb.is_configured() {
-                        advance_usb_notify(1);
-                    }
-                }
-                kernel::event::UsbEvent::Disconnected => {
-                    if unsafe { *core::ptr::addr_of!(USB_NOTIFY_STAGE) } != 0 {
-                        advance_usb_notify(0);
-                    }
-                }
-                _ => {}
             }
             enqueue_event(Event::Usb(usb_ev));
         }
@@ -308,9 +302,9 @@ fn should_keep_awake_on_keypad(
 
 #[inline(never)]
 fn poll_keypad_tick(hw: &mut SystemHardware, dt: u16) {
-    hw.key_scanner.scan_with_dt(dt);
-    let admit = admits_physical_input();
     let raw_mask = hw.key_scanner.poll_raw_mask();
+    hw.key_scanner.scan_mask_with_dt(raw_mask, dt);
+    let admit = admits_physical_input();
     let release_guard =
         headless::waiting_escape_release(raw_mask != 0 || hw.key_scanner.is_any_key_down());
     let mut had_event = false;

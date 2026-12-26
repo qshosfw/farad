@@ -154,39 +154,9 @@ fn setup_paged_slot(
     Ok(pending)
 }
 
-/// Inspect `SEC_TYPE_LIFECYCLE (0x0009)` in the first 88 bytes of a KRX file on the stack
-/// so missing files and Zone A background services (regardless of filename extension)
-/// never tear down the running foreground app before validation.
-#[inline(never)]
-fn peek_krx_is_bg(
-    storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
-    path: &str,
-) -> Result<bool, KrxLaunchError> {
-    let mut peek = [0u8; 88];
-    let n = storage
-        .read_file_at(path, 0, &mut peek)
-        .map_err(|_| KrxLaunchError::FileNotFound)?;
-    if n < kernel::runtime::KrxPreamble::SIZE {
-        return Err(KrxLaunchError::InvalidPreamble);
-    }
-    let sec_cnt = u16::from_le_bytes([peek[6], peek[7]]) as usize;
-    let hdr_len = (u16::from_le_bytes([peek[8], peek[9]]) as usize).min(n);
-    let mut off = kernel::runtime::KrxPreamble::SIZE;
-    let mut s = 0usize;
-    while s < sec_cnt && off + 4 <= hdr_len {
-        let sid = u16::from_le_bytes([peek[off], peek[off + 1]]);
-        let slen = u16::from_le_bytes([peek[off + 2], peek[off + 3]]) as usize;
-        if slen < 4 || off + slen > hdr_len {
-            break;
-        }
-        if sid == 0x0009 && slen >= 5 {
-            return Ok(kernel::runtime::KrxExecType::from_u8(peek[off + 4])
-                .is_some_and(|t| t.is_service_or_daemon()));
-        }
-        off += (slen + 3) & !3;
-        s += 1;
-    }
-    Ok(false)
+#[inline(always)]
+fn is_bg_pkg_path(path: &str) -> bool {
+    path.ends_with(".dmn") || path.ends_with(".svc") || path.ends_with(".drv")
 }
 
 /// Shared header validation, capability/RAM check, and 3-Zone package loader.
@@ -205,8 +175,11 @@ fn load_krx_into_slot(
     // Tear down any running foreground app ONLY when launching a foreground package, and BEFORE
     // writing the new header into the arena's scratch tail (protecting >5 KiB apps during
     // KRX_EV_EXIT) and BEFORE sampling `zone_a_off`.
-    let is_bg_header = peek_krx_is_bg(storage, path)?;
-    if spawn && !is_bg_header {
+    let is_bg_path = is_bg_pkg_path(path);
+    if spawn && !is_bg_path {
+        if storage.file_size(path).is_err() {
+            return Err(KrxLaunchError::FileNotFound);
+        }
         crate::hardware::busy_begin();
         if super::native_runner::slot_ref().is_loaded {
             let old_pid = super::native_runner::slot_ref().pid;
@@ -217,7 +190,7 @@ fn load_krx_into_slot(
         }
     }
     let (hdr_buf, summary) = super::read_krx_summary_in_scratch(storage, path)?;
-    if spawn && !is_bg_header {
+    if spawn && !is_bg_path {
         crate::hardware::busy_step(30);
     }
     // Capture inode + file size right after summary read (0 extra path walks on flash).
@@ -250,24 +223,25 @@ fn load_krx_into_slot(
     };
 
     let pid = if spawn {
-        let mut spawned = crate::orchestrator::proc_table_mut().spawn_or_recycle(
-            app_name,
-            app_id,
-            prio,
-            kernel::proc::ExecType::RelocatableNative,
-            required_caps,
-        );
-        if spawned.is_err() && !is_bg && BgManager::reclaim_one_slot() {
-            zone_a_off = crate::data::arena::zone_a_used_bytes();
-            spawned = crate::orchestrator::proc_table_mut().spawn_or_recycle(
+        let mut res = Err(());
+        for attempt in 0..2u8 {
+            if let Ok(p) = crate::orchestrator::proc_table_mut().spawn_or_recycle(
                 app_name,
                 app_id,
                 prio,
                 kernel::proc::ExecType::RelocatableNative,
                 required_caps,
-            );
+            ) {
+                res = Ok(p);
+                break;
+            }
+            if attempt == 0 && !is_bg && BgManager::reclaim_one_slot() {
+                zone_a_off = crate::data::arena::zone_a_used_bytes();
+            } else {
+                break;
+            }
         }
-        spawned.map_err(|_| KrxLaunchError::InsufficientRam)?
+        res.map_err(|_| KrxLaunchError::InsufficientRam)?
     } else {
         kernel::proc::Pid(0)
     };
@@ -283,15 +257,17 @@ fn load_krx_into_slot(
         hdr_ptr >= arena_start && hdr_ptr < arena_start + crate::data::arena::TRANSIENT_ARENA_BYTES;
     (|| -> Result<LoadedSlot, KrxLaunchError> {
         let mut bg_slot_idx = 0usize;
+        let scratch_guard = if !is_bg && hdr_in_arena && (is_paged || has_svc_exports) {
+            crate::data::arena::TRANSIENT_ARENA_BYTES - HDR_RESERVE - SUMMARY_RESERVE
+        } else {
+            crate::data::arena::TRANSIENT_ARENA_BYTES
+        };
         let (dst_off, dst_cap) = if is_bg {
             let slot_bytes = pay_sz
                 .max((exec_copy.got_offset as usize).saturating_add(16))
                 .saturating_add(exec_copy.min_heap_bytes as usize);
-            let mut alloc =
-                BgManager::alloc_slot(pid, summary.exec_type, prio, required_caps, slot_bytes, 100);
-            #[cfg(feature = "filesystem")]
-            if alloc == Err(super::background::BgError::OutOfArena) && BgManager::is_fragmented() {
-                compact_zone_a();
+            let mut alloc = Err(super::background::BgError::OutOfArena);
+            for attempt in 0..2u8 {
                 alloc = BgManager::alloc_slot(
                     pid,
                     summary.exec_type,
@@ -300,6 +276,16 @@ fn load_krx_into_slot(
                     slot_bytes,
                     100,
                 );
+                #[cfg(feature = "filesystem")]
+                if attempt == 0
+                    && alloc == Err(super::background::BgError::OutOfArena)
+                    && BgManager::is_fragmented()
+                {
+                    compact_zone_a();
+                    continue;
+                }
+                let _ = attempt;
+                break;
             }
             let Ok((idx, off)) = alloc else {
                 return Err(KrxLaunchError::InsufficientRam);
@@ -311,12 +297,7 @@ fn load_krx_into_slot(
             // Dual-ended arena: Zone A grows UP from 0, Zone B foreground apps anchor at the TOP
             // of `TRANSIENT_ARENA` so Zone A ALWAYS gets the entire contiguous free span below
             // `fg.arena_off` — even when a large KRX header (`SEC_ASSETS` font/icons) falls back
-            // to the arena scratch tail, provided the root payload itself clears `scratch_start`.
-            let scratch_start = if hdr_in_arena && (is_paged || has_svc_exports) {
-                crate::data::arena::TRANSIENT_ARENA_BYTES - HDR_RESERVE - SUMMARY_RESERVE
-            } else {
-                crate::data::arena::TRANSIENT_ARENA_BYTES
-            };
+            // to the arena scratch tail, provided the root payload itself clears `scratch_guard`.
             let root_end = if is_paged {
                 ((exec_copy.got_offset as usize) + 7) & !7
             } else {
@@ -334,13 +315,13 @@ fn load_krx_into_slot(
             let cand_off = (crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(fg_need) & !7)
                 .max(zone_a_off);
             let load_len = if is_paged { root_end } else { pay_sz };
-            let fg_off = if cand_off.saturating_add(load_len) <= scratch_start {
+            let fg_off = if cand_off.saturating_add(load_len) <= scratch_guard {
                 cand_off
             } else {
                 zone_a_off
             };
             let cap_end = if !is_paged && hdr_in_arena && has_svc_exports {
-                scratch_start
+                scratch_guard
             } else {
                 crate::data::arena::TRANSIENT_ARENA_BYTES
             };
@@ -365,11 +346,6 @@ fn load_krx_into_slot(
             &mut arena_buf[dst_off..dst_off + to_read],
         ) else {
             return Err(KrxLaunchError::ReadFailed);
-        };
-        let scratch_guard = if !is_bg && hdr_in_arena && (is_paged || has_svc_exports) {
-            crate::data::arena::TRANSIENT_ARENA_BYTES - HDR_RESERVE - SUMMARY_RESERVE
-        } else {
-            arena_buf.len()
         };
         let zero_end = (dst_off + dst_cap).min(scratch_guard);
         if dst_off + payload_read < zero_end {

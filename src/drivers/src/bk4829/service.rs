@@ -263,7 +263,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
             );
         }
         if p.deviation_hz != 0 {
-            self.update_reg_bits(REG_MODULATION, 0x0FFF, p.deviation_hz / 100);
+            self.update_reg_bits(REG_MODULATION, 0x0FFF, utils::math::div100_u16(p.deviation_hz).0);
         }
         if p.squelch_mode == ::abi::RF_SQL_RSSI_ONLY {
             self.apply_reg_vals_packed(&[

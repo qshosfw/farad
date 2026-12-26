@@ -37,14 +37,14 @@ pub fn radio_env() -> RadioEnv {
 #[derive(Debug, Clone)]
 pub struct RadioState {
     pub tone_seq: crate::services::melody::ToneSequencer,
-    pub dac_seq: crate::services::melody::ToneSequencer,
+    pub dac_seq: crate::services::melody::DacTonePlayer,
 }
 
 impl RadioState {
     pub const fn new() -> Self {
         Self {
             tone_seq: crate::services::melody::ToneSequencer::new(),
-            dac_seq: crate::services::melody::ToneSequencer::new(),
+            dac_seq: crate::services::melody::DacTonePlayer::new(),
         }
     }
 

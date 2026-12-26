@@ -37,56 +37,56 @@ pub fn init() {
     enable_div();
 }
 
+#[inline(never)]
+fn rcc_set_bits(reg_off: u8, mask: u32) {
+    unsafe {
+        let reg = (rcc::RCC_BASE + reg_off as u32) as *mut u32;
+        reg.write_volatile(reg.read_volatile() | mask);
+    }
+}
+
+#[inline(never)]
+fn rcc_wait_bits(reg_off: u8, mask: u32, expect: u32) {
+    let reg = (rcc::RCC_BASE + reg_off as u32) as *const u32;
+    let mut t = 100_000u32;
+    while (unsafe { reg.read_volatile() } & mask) != expect && t > 0 {
+        t -= 1;
+        core::hint::spin_loop();
+    }
+}
+
 /// Enable the AHB hardware 32÷32 divider (`DIV` @ `0x4002_3800`).
 pub fn enable_div() {
-    unsafe {
-        let val = rcc::RCC_AHBENR.read_volatile();
-        rcc::RCC_AHBENR.write_volatile(val | rcc::AHBENR_DIV);
-    }
+    rcc_set_bits(0x38, rcc::AHBENR_DIV);
 }
 
 /// Enable clocks for all GPIO ports used on the K1 board.
 pub fn enable_gpio_clocks() {
-    unsafe {
-        let val = rcc::RCC_IOPENR.read_volatile();
-        rcc::RCC_IOPENR.write_volatile(
-            val | rcc::IOPENR_GPIOA | rcc::IOPENR_GPIOB | rcc::IOPENR_GPIOC | rcc::IOPENR_GPIOF,
-        );
-    }
+    rcc_set_bits(
+        0x34,
+        rcc::IOPENR_GPIOA | rcc::IOPENR_GPIOB | rcc::IOPENR_GPIOC | rcc::IOPENR_GPIOF,
+    );
 }
 
 /// Enable the SPI1 peripheral clock (APB2).
 pub fn enable_spi1() {
-    unsafe {
-        let val = rcc::RCC_APB2ENR.read_volatile();
-        rcc::RCC_APB2ENR.write_volatile(val | rcc::APB2ENR_SPI1);
-    }
+    rcc_set_bits(0x40, rcc::APB2ENR_SPI1);
 }
 
 /// Enable the USART1 peripheral clock (APB2).
 pub fn enable_usart1() {
-    unsafe {
-        let val = rcc::RCC_APB2ENR.read_volatile();
-        rcc::RCC_APB2ENR.write_volatile(val | rcc::APB2ENR_USART1);
-    }
+    rcc_set_bits(0x40, rcc::APB2ENR_USART1);
 }
 
 /// Enable the USART3 peripheral clock (APB1).
 pub fn enable_usart3() {
-    unsafe {
-        let val = rcc::RCC_APB1ENR.read_volatile();
-        rcc::RCC_APB1ENR.write_volatile(val | rcc::APB1ENR_USART3);
-    }
+    rcc_set_bits(0x3C, rcc::APB1ENR_USART3);
 }
 
 /// Enable the ADC1 peripheral clock (APB2) and set a clock-safe prescaler (`ADCCLK <= 12 MHz`).
 pub fn enable_adc1() {
     resync_adc_prescaler(sysclk_hz());
-    unsafe {
-        // Enable ADC1 peripheral clock on APB2
-        let val = rcc::RCC_APB2ENR.read_volatile();
-        rcc::RCC_APB2ENR.write_volatile(val | rcc::APB2ENR_ADC1);
-    }
+    rcc_set_bits(0x40, rcc::APB2ENR_ADC1);
 }
 
 /// Keep `ADCCLK <= 12 MHz` across all system clock speeds (`PCLK/4` for <=48 MHz, `PCLK/6` at 72 MHz).
@@ -100,88 +100,53 @@ pub fn resync_adc_prescaler(sysclk_hz: u32) {
 
 /// Enable the TIM1 peripheral clock (APB2).
 pub fn enable_tim1() {
-    unsafe {
-        let val = rcc::RCC_APB2ENR.read_volatile();
-        rcc::RCC_APB2ENR.write_volatile(val | rcc::APB2ENR_TIM1);
-    }
+    rcc_set_bits(0x40, rcc::APB2ENR_TIM1);
 }
 
 /// Enable the TIM2 peripheral clock (APB1).
 pub fn enable_tim2() {
-    unsafe {
-        let val = rcc::RCC_APB1ENR.read_volatile();
-        rcc::RCC_APB1ENR.write_volatile(val | rcc::APB1ENR_TIM2);
-    }
+    rcc_set_bits(0x3C, rcc::APB1ENR_TIM2);
 }
 
 /// Enable the TIM3 peripheral clock (APB1).
 pub fn enable_tim3() {
-    unsafe {
-        let val = rcc::RCC_APB1ENR.read_volatile();
-        rcc::RCC_APB1ENR.write_volatile(val | rcc::APB1ENR_TIM3);
-    }
+    rcc_set_bits(0x3C, rcc::APB1ENR_TIM3);
 }
 
 /// Enable the TIM16 peripheral clock (APB2).
 pub fn enable_tim16() {
-    unsafe {
-        let val = rcc::RCC_APB2ENR.read_volatile();
-        rcc::RCC_APB2ENR.write_volatile(val | rcc::APB2ENR_TIM16);
-    }
+    rcc_set_bits(0x40, rcc::APB2ENR_TIM16);
 }
 
 /// Enable the DMA1 peripheral clock (AHB1).
 pub fn enable_dma1() {
-    unsafe {
-        let val = rcc::RCC_AHBENR.read_volatile();
-        rcc::RCC_AHBENR.write_volatile(val | rcc::AHBENR_DMA1);
-    }
+    rcc_set_bits(0x38, rcc::AHBENR_DMA1);
 }
 
 /// Enable the I2C1 peripheral clock (APB1).
 pub fn enable_i2c1() {
-    unsafe {
-        let val = rcc::RCC_APB1ENR.read_volatile();
-        rcc::RCC_APB1ENR.write_volatile(val | rcc::APB1ENR_I2C1);
-    }
+    rcc_set_bits(0x3C, rcc::APB1ENR_I2C1);
 }
 
 /// Enable the SYSCFG peripheral clock (APB2).
 pub fn enable_syscfg() {
-    unsafe {
-        let val = rcc::RCC_APB2ENR.read_volatile();
-        rcc::RCC_APB2ENR.write_volatile(val | rcc::APB2ENR_SYSCFG);
-    }
+    rcc_set_bits(0x40, rcc::APB2ENR_SYSCFG);
 }
 
 /// Enable the CRC peripheral clock (AHB1).
 pub fn enable_crc() {
-    unsafe {
-        let val = rcc::RCC_AHBENR.read_volatile();
-        rcc::RCC_AHBENR.write_volatile(val | rcc::AHBENR_CRC);
-    }
+    rcc_set_bits(0x38, rcc::AHBENR_CRC);
 }
 
 /// Enable the PWR peripheral clock (APB1).
 pub fn enable_pwr() {
-    unsafe {
-        let val = rcc::RCC_APB1ENR.read_volatile();
-        rcc::RCC_APB1ENR.write_volatile(val | rcc::APB1ENR_PWR);
-    }
+    rcc_set_bits(0x3C, rcc::APB1ENR_PWR);
 }
 
 /// Ensure the internal 32.768 kHz LSI oscillator is enabled and ready.
 pub fn enable_lsi() {
-    unsafe {
-        let csr = rcc::RCC_CSR.read_volatile();
-        if (csr & rcc::CSR_LSION) == 0 {
-            rcc::RCC_CSR.write_volatile(csr | rcc::CSR_LSION);
-        }
-        let mut timeout = 50_000u32;
-        while (rcc::RCC_CSR.read_volatile() & rcc::CSR_LSIRDY) == 0 && timeout > 0 {
-            timeout -= 1;
-        }
-    }
+    rcc_set_bits(0x60, rcc::CSR_LSION);
+    rcc_wait_bits(0x60, rcc::CSR_LSIRDY, rcc::CSR_LSIRDY);
 }
 
 /// Enable LPTIM1 clock gated on LSI (~32.768 kHz).
@@ -447,27 +412,15 @@ unsafe fn switch_to_hsi_disable_pll() {
         if (cr0 & rcc::CR_HSION) == 0 || (cr0 & (0b111 << 11)) != 0 {
             rcc::RCC_CR.write_volatile((cr0 & !(0b111 << 11)) | rcc::CR_HSION);
         }
-        let mut t = 100_000u32;
-        while (rcc::RCC_CR.read_volatile() & rcc::CR_HSIRDY) == 0 && t > 0 {
-            t -= 1;
-            core::hint::spin_loop();
-        }
+        rcc_wait_bits(0x00, rcc::CR_HSIRDY, rcc::CR_HSIRDY);
 
         let cfgr = rcc::RCC_CFGR.read_volatile();
         rcc::RCC_CFGR.write_volatile((cfgr & !rcc::CFGR_SW_MASK) | rcc::CFGR_SW_HSI);
-        let mut t = 100_000u32;
-        while (rcc::RCC_CFGR.read_volatile() & rcc::CFGR_SWS_MASK) != rcc::CFGR_SWS_HSI && t > 0 {
-            t -= 1;
-            core::hint::spin_loop();
-        }
+        rcc_wait_bits(0x08, rcc::CFGR_SWS_MASK, rcc::CFGR_SWS_HSI);
 
         let cr = rcc::RCC_CR.read_volatile();
         rcc::RCC_CR.write_volatile(cr & !rcc::CR_PLLON);
-        let mut t = 100_000u32;
-        while (rcc::RCC_CR.read_volatile() & rcc::CR_PLLRDY) != 0 && t > 0 {
-            t -= 1;
-            core::hint::spin_loop();
-        }
+        rcc_wait_bits(0x00, rcc::CR_PLLRDY, 0);
     }
 }
 
@@ -482,12 +435,12 @@ unsafe fn enable_pll_and_switch(pll_mul: u32, ws: u32) {
             | pll_mul;
         rcc::RCC_PLLCFGR.write_volatile(new_pllcfgr);
 
-        rcc::RCC_CR.write_volatile(rcc::RCC_CR.read_volatile() | rcc::CR_PLLON);
-        while (rcc::RCC_CR.read_volatile() & rcc::CR_PLLRDY) == 0 {}
+        rcc_set_bits(0x00, rcc::CR_PLLON);
+        rcc_wait_bits(0x00, rcc::CR_PLLRDY, rcc::CR_PLLRDY);
 
         let cfgr = rcc::RCC_CFGR.read_volatile();
         rcc::RCC_CFGR.write_volatile((cfgr & !rcc::CFGR_SW_MASK) | rcc::CFGR_SW_PLL);
-        while (rcc::RCC_CFGR.read_volatile() & rcc::CFGR_SWS_MASK) != rcc::CFGR_SWS_PLL {}
+        rcc_wait_bits(0x08, rcc::CFGR_SWS_MASK, rcc::CFGR_SWS_PLL);
     }
 }
 
@@ -582,6 +535,7 @@ pub fn set_sysclk_index(idx: u8) {
     crate::delay::update_systick_freq(hz);
     crate::spi::resync_clock(hz);
     crate::uart::resync_clock(hz);
+    crate::audio_dma::resync_clock(hz);
     #[cfg(feature = "target_k10pro")]
     crate::uart::resync_usart3_clock(hz);
 }

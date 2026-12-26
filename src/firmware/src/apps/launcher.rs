@@ -9,6 +9,7 @@ use kernel::event::{Event, KeyCode, KeyState};
 
 pub mod catalog;
 
+#[cfg(any(test, not(feature = "krx_native")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LauncherTarget {
     App(u8),
@@ -34,6 +35,7 @@ const ENC_MAX_STEPS: i32 = 8;
 #[unsafe(link_section = ".uninit")]
 static mut LAUNCHER_ICONS_16: [[u8; 32]; MAX_CUSTOM_ICONS_16] = [[0u8; 32]; MAX_CUSTOM_ICONS_16];
 
+#[cfg(any(test, not(feature = "krx_native")))]
 #[inline(always)]
 fn catalog_entry(idx: u16) -> Option<&'static catalog::PackageCatalogEntry> {
     catalog::get_catalog().entry_at_global(idx)
@@ -43,6 +45,7 @@ utils::static_bytes!(
     static BUILTIN_TITLES = b"Radio\0Settings\0Torch\0";
 );
 
+#[cfg(any(test, not(feature = "krx_native")))]
 static BUILTIN_ICONS_8: [&[u8; 8]; 3] = [
     gfx::icons::ICON_APP_RADIO,
     gfx::icons::ICON_APP_SETTINGS,
@@ -56,6 +59,7 @@ static BUILTIN_ICONS_16: [&[u8; 32]; 3] = [
     gfx::icons::ICON_16_FLASHLIGHT,
 ];
 
+#[cfg(any(test, not(feature = "krx_native")))]
 impl LauncherTarget {
     #[inline(always)]
     fn builtin_idx(self) -> usize {
@@ -74,6 +78,7 @@ impl LauncherTarget {
         }
     }
 
+    #[cfg(any(test, not(feature = "krx_native")))]
     pub fn icon_8(self) -> &'static [u8; 8] {
         if let Self::Package(idx) = self {
             catalog_entry(idx).map_or(gfx::icons::ICON_FOLDER, |e| e.resolved_icon_8())
@@ -142,17 +147,13 @@ fn is_torch_on() -> bool {
 #[cfg(all(feature = "krx_native", not(test)))]
 #[repr(C)]
 pub struct LauncherApp {
-    selected_idx: u16,
-    scroll_top: u16,
+    selected_idx: u8,
 }
 
 #[cfg(all(feature = "krx_native", not(test)))]
 impl LauncherApp {
     pub unsafe fn init_at(ptr: *mut Self) {
-        unsafe {
-            (*ptr).selected_idx = 0;
-            (*ptr).scroll_top = 0;
-        }
+        unsafe { (*ptr).selected_idx = 0 };
     }
 
     #[inline(always)]
@@ -162,96 +163,43 @@ impl LauncherApp {
 
     #[inline(always)]
     fn total_len(&self) -> usize {
-        2 + (catalog::get_catalog().total_apps as usize)
-            + usize::from(crate::hardware::HAS_FLASHLIGHT)
-    }
-
-    fn target_at(&self, idx: usize) -> Option<LauncherTarget> {
-        if idx == 0 {
-            return Some(LauncherTarget::App(APP_ID_VFO as u8));
-        }
-        if idx == 1 {
-            return Some(LauncherTarget::App(APP_ID_SETTINGS as u8));
-        }
-        let user_apps = catalog::get_catalog().total_apps as usize;
-        let user_rel = idx - 2;
-        if user_rel < user_apps {
-            return Some(LauncherTarget::Package(user_rel as u16));
-        }
-        if crate::hardware::HAS_FLASHLIGHT && user_rel == user_apps {
-            return Some(LauncherTarget::Shortcut(Shortcut::Flashlight));
-        }
-        None
-    }
-
-    fn sync_window(&mut self) {
-        #[cfg(feature = "filesystem")]
-        {
-            let cat = catalog::get_catalog();
-            let app_lo = self.scroll_top.saturating_sub(2);
-            let win_end = cat.win_start.saturating_add(cat.entries.len() as u16);
-            if cat.total_apps as usize > catalog::MAX_CATALOG_PACKAGES
-                && (app_lo < cat.win_start
-                    || app_lo.saturating_add(4).min(cat.total_apps) > win_end)
-            {
-                cat.begin_window(crate::services::storage_mut(), app_lo);
-            }
-        }
+        2 + usize::from(crate::hardware::HAS_FLASHLIGHT)
     }
 
     fn refresh_after_reload(&mut self) {
-        let total = self.total_len();
-        if (self.selected_idx as usize) >= total {
-            self.selected_idx = total.saturating_sub(1) as u16;
+        if (self.selected_idx as usize) >= self.total_len() {
+            self.selected_idx = 0;
         }
-        self.sync_window();
     }
 
     pub fn on_start(&mut self) {
         self.refresh_after_reload();
     }
 
-    fn step(&mut self, delta: i32) {
-        let total = self.total_len() as i32;
-        if total == 0 {
-            return;
-        }
-        let mut next = self.selected_idx as i32 + delta;
-        while next < 0 {
+    fn step(&mut self, delta: i8) {
+        let total = self.total_len() as i8;
+        let mut next = self.selected_idx as i8 + delta;
+        if next < 0 {
             next += total;
-        }
-        while next >= total {
+        } else if next >= total {
             next -= total;
         }
-        self.selected_idx = next as u16;
-        if self.selected_idx < self.scroll_top {
-            self.scroll_top = self.selected_idx;
-        } else if self.selected_idx >= self.scroll_top + 4 {
-            self.scroll_top = self.selected_idx - 3;
-        }
-        self.sync_window();
+        self.selected_idx = next as u8;
     }
 
-    fn execute_target(&self, target: LauncherTarget) {
-        match target {
-            LauncherTarget::App(id) => {
-                crate::services::post_event(Shortcut::LaunchApp(id).into());
-            }
-            LauncherTarget::Shortcut(sc) => {
-                crate::services::post_event(sc.into());
-            }
-            LauncherTarget::Package(idx) => {
-                if let Some(app) = catalog_entry(idx) {
-                    let _ = crate::orchestrator::launch_krx_shortcut(app.path.as_str());
-                }
-            }
-        }
+    fn execute_idx(&self, idx: u8) {
+        let sc = match idx {
+            0 => Shortcut::LaunchApp(APP_ID_VFO as u8),
+            1 => Shortcut::LaunchApp(APP_ID_SETTINGS as u8),
+            _ => Shortcut::Flashlight,
+        };
+        crate::services::post_event(sc.into());
     }
 
     pub fn on_event(&mut self, event: &Event) -> EventResult {
         match *event {
             Event::Encoder(d) if d != 0 => {
-                self.step(d.clamp(-4, 4) as i32);
+                self.step(if d > 0 { 1 } else { -1 });
                 EventResult::Consumed
             }
             Event::Key {
@@ -261,14 +209,8 @@ impl LauncherApp {
                 match code {
                     KeyCode::Up | KeyCode::Key2 => self.step(-1),
                     KeyCode::Down | KeyCode::Key8 => self.step(1),
-                    KeyCode::Menu | KeyCode::Key5 => {
-                        if let Some(t) = self.target_at(self.selected_idx as usize) {
-                            self.execute_target(t);
-                        }
-                    }
-                    KeyCode::Key0 if crate::hardware::HAS_FLASHLIGHT => {
-                        self.execute_target(LauncherTarget::Shortcut(Shortcut::Flashlight));
-                    }
+                    KeyCode::Menu | KeyCode::Key5 => self.execute_idx(self.selected_idx),
+                    KeyCode::Key0 if crate::hardware::HAS_FLASHLIGHT => self.execute_idx(2),
                     _ => return EventResult::Ignored,
                 }
                 EventResult::Consumed
@@ -282,23 +224,26 @@ impl LauncherApp {
     }
 
     pub fn render_with_status(&self, canvas: &mut Canvas, sb_cfg: &mut StatusBarConfig<'_>) {
-        let total = self.total_len();
-        let start = self.scroll_top as usize;
-        let end = (start + 4).min(total);
-        for i in start..end {
-            let Some(item) = self.target_at(i) else {
-                continue;
+        for i in 0..self.total_len() {
+            let y = 12 + (i as i16) * 12;
+            let sel = i == self.selected_idx as usize;
+            let fg = if sel {
+                canvas.fill_rect(2, y as u8, 124, 10, gfx::Color::Fill);
+                gfx::Color::Clear
+            } else {
+                gfx::Color::Fill
             };
-            let y = 9 + ((i - start) as i16) * 13;
-            let mut spec = gfx::elements::ListRowSpec::new(2, y, 120, 13, item.title());
-            spec.icon = Some(item.icon_8());
-            if matches!(item, LauncherTarget::Shortcut(Shortcut::Flashlight)) && is_torch_on() {
-                spec.value = "ON";
+            gfx::text::draw_str(
+                canvas,
+                6,
+                y + 8,
+                utils::format::nth_cstr(&BUILTIN_TITLES, i as u8),
+                &gfx::fonts::tomthumb::FONT,
+                fg,
+            );
+            if i == 2 && is_torch_on() {
+                gfx::text::draw_str(canvas, 110, y + 8, "ON", &gfx::fonts::tomthumb::FONT, fg);
             }
-            if i == self.selected_idx as usize {
-                spec.flags = gfx::elements::ROW_SELECTED | gfx::elements::ROW_CHEVRON;
-            }
-            gfx::elements::draw_list_row(canvas, &spec);
         }
         sb_cfg.visible = true;
         sb_cfg.context = ::abi::StatusBarContext::IconicHome;
@@ -465,8 +410,8 @@ impl LauncherApp {
         let prev = self.scroll_top;
         if self.selected_idx < self.scroll_top {
             self.scroll_top = self.selected_idx;
-        } else if self.selected_idx >= self.scroll_top + 4 {
-            self.scroll_top = self.selected_idx - 3;
+        } else if self.selected_idx >= self.scroll_top + 5 {
+            self.scroll_top = self.selected_idx - 4;
         }
         let target_y = (self.scroll_top as i16) * 13;
         if !animated {

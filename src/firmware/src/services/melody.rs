@@ -102,35 +102,108 @@ impl<D, P> DacVoice<D, P> {
     }
 }
 
-impl<D: DacToneOut, P: AudioPa> ToneHardware for DacVoice<D, P> {
-    fn tone_gain(&self) -> u8 {
-        u8::from(!self.capture_busy)
-    }
-    fn capture_rx_pwr(&mut self) -> u16 {
-        0
-    }
-    fn begin_tone_sequence(&mut self) -> bool {
-        let warm = self.pa.is_enabled();
-        self.pa.claim(pa_owner::DAC);
-        warm
-    }
-    fn step_tone_note(&mut self, freq_hz: u16) {
-        if freq_hz == 0 {
-            self.dac.park();
-        } else {
-            self.dac.start_tone(freq_hz);
+/// Lightweight single-note deadline player for the MCU `DAC1` tone voice (`12 B` SRAM vs
+/// `44 B` `ToneSequencer`, eliminating duplicate generic monomorphization in Flash).
+#[derive(Debug, Clone, Copy)]
+#[repr(C)]
+pub struct DacTonePlayer {
+    phase: TonePhase,
+    _pad: u8,
+    freq_hz: u16,
+    dur_ms: u16,
+    _pad2: u16,
+    deadline_ms: u32,
+}
+
+impl DacTonePlayer {
+    pub const fn new() -> Self {
+        Self {
+            phase: TonePhase::Idle,
+            _pad: 0,
+            freq_hz: 0,
+            dur_ms: 0,
+            _pad2: 0,
+            deadline_ms: 0,
         }
-        (self.led)(Self::pitch_led(freq_hz));
     }
-    fn mute_tone_note(&mut self) {
-        self.dac.park();
-        (self.led)(kern_platform_traits::display::StatusLed::Off);
+
+    #[inline(always)]
+    pub fn is_active(&self) -> bool {
+        self.phase != TonePhase::Idle
     }
-    fn prepare_tone_teardown(&mut self) {
-        self.dac.stop();
+
+    fn start_note<D: DacToneOut, P: AudioPa>(&mut self, v: &mut DacVoice<D, P>, now_ms: u32) {
+        v.dac.start_tone(self.freq_hz);
+        (v.led)(DacVoice::<D, P>::pitch_led(self.freq_hz));
+        self.phase = TonePhase::NoteOn;
+        self.deadline_ms = now_ms.wrapping_add(self.dur_ms as u32);
     }
-    fn finish_tone_teardown(&mut self, _rx_pwr: u16) {
-        self.pa.release(pa_owner::DAC);
+
+    pub fn play<D: DacToneOut, P: AudioPa>(
+        &mut self,
+        v: &mut DacVoice<D, P>,
+        freq_hz: u16,
+        dur_ms: u16,
+        now_ms: u32,
+    ) {
+        if freq_hz == 0 || dur_ms == 0 || v.capture_busy {
+            return;
+        }
+        if crate::system::is_headless() {
+            crate::system::push_headless_notes(&[ToneNote::new(freq_hz, dur_ms)]);
+            return;
+        }
+        self.freq_hz = freq_hz;
+        self.dur_ms = dur_ms;
+        match self.phase {
+            TonePhase::PaWarmup => {}
+            TonePhase::NoteOn | TonePhase::PaHold => self.start_note(v, now_ms),
+            TonePhase::Idle | TonePhase::Teardown => {
+                let warm = v.pa.is_enabled();
+                v.pa.claim(pa_owner::DAC);
+                if warm {
+                    self.start_note(v, now_ms);
+                } else {
+                    self.phase = TonePhase::PaWarmup;
+                    self.deadline_ms = now_ms.wrapping_add(50);
+                }
+            }
+        }
+    }
+
+    pub fn tick<D: DacToneOut, P: AudioPa>(&mut self, v: &mut DacVoice<D, P>, now_ms: u32) {
+        if self.phase == TonePhase::Idle || (now_ms.wrapping_sub(self.deadline_ms) as i32) < 0 {
+            return;
+        }
+        match self.phase {
+            TonePhase::Idle => {}
+            TonePhase::PaWarmup => self.start_note(v, now_ms),
+            TonePhase::NoteOn => {
+                v.dac.park();
+                (v.led)(kern_platform_traits::display::StatusLed::Off);
+                self.phase = TonePhase::PaHold;
+                self.deadline_ms = now_ms.wrapping_add(PA_HOLD_MS);
+            }
+            TonePhase::PaHold => {
+                v.dac.stop();
+                self.phase = TonePhase::Teardown;
+                self.deadline_ms = now_ms.wrapping_add(TEARDOWN_SETTLE_MS);
+            }
+            TonePhase::Teardown => {
+                v.pa.release(pa_owner::DAC);
+                self.phase = TonePhase::Idle;
+            }
+        }
+    }
+
+    pub fn abort<D: DacToneOut, P: AudioPa>(&mut self, v: &mut DacVoice<D, P>) {
+        if self.phase != TonePhase::Idle {
+            v.dac.park();
+            (v.led)(kern_platform_traits::display::StatusLed::Off);
+            v.dac.stop();
+            v.pa.release(pa_owner::DAC);
+            self.phase = TonePhase::Idle;
+        }
     }
 }
 
@@ -698,7 +771,7 @@ mod tests {
 
     #[test]
     fn dac_voice_releases_only_its_pa_claim() {
-        let mut seq = ToneSequencer::new();
+        let mut seq = DacTonePlayer::new();
         let mut pa = MockPa::default();
         pa.claim(pa_owner::RX);
         let mut voice = DacVoice {
@@ -707,12 +780,7 @@ mod tests {
             led: no_led,
             capture_busy: false,
         };
-        seq.enqueue_at(
-            &mut voice,
-            AudioPriority::UiTone,
-            &[ToneNote::new(1200, 100)],
-            0,
-        );
+        seq.play(&mut voice, 1200, 100, 0);
         assert_eq!(
             voice.dac.freq, 1200,
             "warm PA (RX claim) starts the note immediately"
@@ -735,19 +803,14 @@ mod tests {
 
     #[test]
     fn dac_voice_refused_while_capture_owns_pa4() {
-        let mut seq = ToneSequencer::new();
+        let mut seq = DacTonePlayer::new();
         let mut voice = DacVoice {
             dac: MockDac::default(),
             pa: MockPa::default(),
             led: no_led,
             capture_busy: true,
         };
-        seq.enqueue_at(
-            &mut voice,
-            AudioPriority::UiTone,
-            &[ToneNote::new(800, 50)],
-            0,
-        );
+        seq.play(&mut voice, 800, 50, 0);
         assert!(!seq.is_active());
         assert_eq!(voice.pa.claims(), 0);
         assert_eq!(voice.dac.freq, 0);

@@ -217,7 +217,7 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
     t.is_calib = is_calib;
     t.path.set(path);
 
-    #[repr(C, packed)]
+    #[repr(C)]
     struct OpenReply {
         tid: u16,
         chunk_size: u16,
@@ -291,7 +291,7 @@ fn op_transfer_chunk<D: kernfs::BlockDevice, H: WireDataHost>(
         if !t.is_calib && t.total_size > 0 {
             host.on_write_progress(t.path_str(), t.current_len, t.total_size);
         }
-        #[repr(C, packed)]
+        #[repr(C)]
         struct WriteChunkReply {
             tid: u16,
             len: u16,
@@ -423,6 +423,17 @@ fn op_transfer_list<D: kernfs::BlockDevice>(
     Ok(())
 }
 
+#[inline(never)]
+fn remove_and_notify<D: kernfs::BlockDevice, H: WireDataHost>(
+    fs: &mut kernfs::KernFS<'_, D>,
+    host: &mut H,
+    path: &str,
+) -> Result<(), Status> {
+    fs.remove(path).map_err(map_fs_err)?;
+    host.on_path_mutated(path);
+    Ok(())
+}
+
 /// Dispatch a `CH_DATA` (0x03) opcode directly against `KernFS`.
 #[inline(never)]
 pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
@@ -449,8 +460,7 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
                 t.stage_len = 0;
                 let path = t.path_str();
                 if t.mode == TRANSFER_MODE_WRITE && !t.is_calib {
-                    let _ = fs.remove(path);
-                    host.on_path_mutated(path);
+                    let _ = remove_and_notify(fs, host, path);
                 }
             }
             c.wr_u16(tid);
@@ -494,9 +504,7 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             host.require_write_auth()?;
             let path = c.rd_path()?;
             validate_regular_file(fs, path, true, false)?;
-            fs.remove(path).map_err(map_fs_err)?;
-            host.on_path_mutated(path);
-            Ok(())
+            remove_and_notify(fs, host, path)
         }
         OP_TRANSFER_SECTOR_HASH => {
             let start_page = c.rd_u16()? as usize;

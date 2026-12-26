@@ -128,7 +128,6 @@ fn draw_row_title(
     0
 }
 
-#[inline(never)]
 pub fn draw_list_row(canvas: &mut Canvas, s: &ListRowSpec<'_>) -> u8 {
     let is_sel = (s.flags & ROW_SELECTED) != 0;
     let is_outline = (s.flags & ROW_OUTLINE) != 0;
@@ -175,10 +174,15 @@ pub fn draw_list_row(canvas: &mut Canvas, s: &ListRowSpec<'_>) -> u8 {
         }
     }
 
-    let sw = if s.value.is_empty() {
+    let val_str = if s.value.is_empty() {
+        ""
+    } else {
+        text::localize_scratch(s.value, true)
+    };
+    let sw = if val_str.is_empty() {
         0
     } else {
-        text::str_width(text::localize_scratch(s.value, true), &TOMTHUMB)
+        text::str_width(val_str, &TOMTHUMB)
     };
     let title_max = if is_toggle {
         right_edge - 19
@@ -239,14 +243,7 @@ pub fn draw_list_row(canvas: &mut Canvas, s: &ListRowSpec<'_>) -> u8 {
             tc,
         );
     } else if sw > 0 {
-        draw_row_right_value(
-            canvas,
-            s,
-            text::localize_scratch(s.value, true),
-            right_edge,
-            sw,
-            tc,
-        );
+        draw_row_right_value(canvas, s, val_str, right_edge, sw, tc);
     }
 
     overflow

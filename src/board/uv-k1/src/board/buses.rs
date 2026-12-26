@@ -207,6 +207,16 @@ impl kern_platform_traits::audio::AudioPa for RadioBus {
     fn set_claims(&mut self, mask: u8) {
         crate::board::pa_set_claims(mask);
     }
+
+    #[inline(always)]
+    fn claim(&mut self, owner: u8) {
+        crate::board::pa_claim(owner);
+    }
+
+    #[inline(always)]
+    fn release(&mut self, owners: u8) {
+        crate::board::pa_release(owners);
+    }
 }
 
 impl kern_platform_traits::time::Delay for RadioBus {

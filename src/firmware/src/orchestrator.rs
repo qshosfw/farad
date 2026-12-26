@@ -1112,13 +1112,7 @@ impl Orchestrator {
                 }
             }
             Shortcut::Flashlight => {
-                if bsp::pins::HAS_FLASHLIGHT {
-                    if bsp::pins::FLASHLIGHT.is_high() {
-                        bsp::pins::FLASHLIGHT.set_low();
-                    } else {
-                        bsp::pins::FLASHLIGHT.set_high();
-                    }
-                }
+                let _ = crate::runtime::syscall::service::live_prop_set(::abi::prop::FLASHLIGHT, 2);
             }
             Shortcut::LockKeypad => self.toggle_keypad_lock(),
             Shortcut::Sleep => {

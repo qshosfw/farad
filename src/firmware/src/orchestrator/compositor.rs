@@ -822,52 +822,64 @@ impl OsCompositor {
                 }
             }
         }
-        if !sb_cfg.partial
-            && sb_cfg.context == ::abi::StatusBarContext::TitledApp
-            && sb_cfg.title.is_none()
-        {
-            if let Some(meta) = crate::AppRegistry::descriptor(active_app_id) {
+        if !sb_cfg.partial {
+            if sb_cfg.context != ::abi::StatusBarContext::TitledApp {
+                sb_cfg.title = None;
+            } else if sb_cfg.title.is_none()
+                && let Some(meta) = crate::AppRegistry::descriptor(active_app_id)
+            {
                 sb_cfg.title = Some(meta.name);
             }
         }
-        let mut ind = kernel::shell::status_bar::SystemIndicators::default();
-        if crate::hardware::is_torch_on() {
-            ind.hw_flags |= kernel::shell::status_bar::SystemIndicators::HW_TORCH_ON;
-        }
-        #[cfg(feature = "radio")]
-        {
-            let rv = crate::services::radio::radio_view();
-            let rf = rv.flags;
-            let mut rflags = u8::from(rv.active_freq_hz != 0);
-            if (rf & kernel::service::radio::RADIO_FLAG_TX) != 0 {
-                rflags |= kernel::shell::status_bar::SystemIndicators::RF_TX_ACTIVE;
-            }
-            if (rf & kernel::service::radio::RADIO_FLAG_RX_OPEN) != 0 {
-                rflags |= kernel::shell::status_bar::SystemIndicators::RF_RX_OPEN;
-                ind.rssi_bars =
-                    kernel::shell::status_bar::RssiBarFilter::dbm_to_bars(rv.rssi_dbm, true);
-            }
-            if (rf & kernel::service::radio::RADIO_FLAG_DUAL_WATCH) != 0 {
-                rflags |= kernel::shell::status_bar::SystemIndicators::RF_DUAL_WATCH;
-            }
-            if crate::master_config_ref().system.tx_lock != 0
-                && crate::orchestrator::tx_lock_icon_active()
-            {
-                rflags |= kernel::shell::status_bar::SystemIndicators::RF_TX_LOCKED;
-            }
-            ind.rf_flags = rflags;
-        }
-        let plan = kernel::shell::status_bar::ResolvedStatusPlan::resolve(sb_cfg.context, &ind);
-        if !plan.show_title {
-            sb_cfg.title = None;
-        }
-        if sb_cfg.signal_level.is_none() {
-            sb_cfg.signal_level = plan.signal_level;
-        }
-        for &ic in plan.icons() {
+        let mut push_icon = |ic: kernel::ui::Icon| {
             if n < merged.len() {
                 merged[n] = kernel::ui::StatusGlyph::Builtin(ic);
                 n += 1;
+            }
+        };
+        if sb_cfg.context != ::abi::StatusBarContext::BareFullscreen {
+            #[cfg(feature = "radio")]
+            let (tx, rx, dw, tx_lock, rssi_dbm) = {
+                let rv = crate::services::radio::radio_view();
+                let rf = rv.flags;
+                (
+                    (rf & kernel::service::radio::RADIO_FLAG_TX) != 0,
+                    (rf & kernel::service::radio::RADIO_FLAG_RX_OPEN) != 0,
+                    (rf & kernel::service::radio::RADIO_FLAG_DUAL_WATCH) != 0,
+                    crate::master_config_ref().system.tx_lock != 0
+                        && crate::orchestrator::tx_lock_icon_active(),
+                    rv.rssi_dbm,
+                )
+            };
+            #[cfg(feature = "radio")]
+            if tx {
+                push_icon(kernel::ui::Icon::Tx);
+                if rx {
+                    push_icon(kernel::ui::Icon::Rx);
+                }
+            } else if !matches!(
+                sb_cfg.context,
+                ::abi::StatusBarContext::IconicRadio | ::abi::StatusBarContext::MinimalOverlay
+            ) {
+                if rx {
+                    if sb_cfg.signal_level.is_none() {
+                        sb_cfg.signal_level = Some(
+                            kernel::shell::status_bar::RssiBarFilter::dbm_to_bars(rssi_dbm, true)
+                                .clamp(1, 4),
+                        );
+                    }
+                    push_icon(kernel::ui::Icon::Rx);
+                }
+                if dw {
+                    push_icon(kernel::ui::Icon::DualWatch);
+                }
+            }
+            if crate::hardware::is_torch_on() {
+                push_icon(kernel::ui::Icon::Flashlight);
+            }
+            #[cfg(feature = "radio")]
+            if tx_lock {
+                push_icon(kernel::ui::Icon::Shield);
             }
         }
         sb_cfg.left_icons = unsafe { core::slice::from_raw_parts(merged.as_ptr(), n) };

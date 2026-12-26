@@ -415,13 +415,12 @@ impl<'a> SystemHardware<'a> {
     }
 }
 
-/// Zero-overhead animated loading pill (`0` cycles when idle, debounced by 25 ms so fast
+/// Zero-overhead loading bar (`0` cycles when idle, debounced by 25 ms so fast
 /// loads never flicker, and throttled to `>= 25 ms` per frame over tile-diff SPI DMA).
 #[cfg(not(test))]
 struct BusyIndicator {
     start_ms: u32,
     last_draw_ms: u32,
-    frame: u8,
     shown: bool,
 }
 
@@ -429,7 +428,6 @@ struct BusyIndicator {
 static mut BUSY: BusyIndicator = BusyIndicator {
     start_ms: 0,
     last_draw_ms: 0,
-    frame: 0,
     shown: false,
 };
 
@@ -446,9 +444,9 @@ pub fn busy_begin() {
     }
 }
 
-/// Advance the animated loading circle and progress bar (`bar_px`: `0..=80`).
+/// Advance the loading progress bar (`bar_px`: `0..=104`).
 /// Skipped when headless, during the first 25 ms (zero flicker on fast loads),
-/// or when `< 25 ms` has elapsed since the previous spinner frame.
+/// or when `< 25 ms` has elapsed since the previous frame.
 #[inline(never)]
 pub fn busy_step(bar_px: u8) {
     #[cfg(not(test))]
@@ -463,17 +461,9 @@ pub fn busy_step(bar_px: u8) {
         }
         b.shown = true;
         b.last_draw_ms = now;
-        let frame = b.frame;
-        b.frame = (frame + 1) & 7;
 
-        // Nibble-packed `(dx << 4) | dy` 8-point circular spinner offsets (8 B `.rodata`).
-        const RING: [u8; 8] = [0x30, 0x51, 0x63, 0x55, 0x36, 0x15, 0x03, 0x11];
         let canvas = crate::system_canvas();
         crate::orchestrator::compositor::draw_modal_frame(canvas, 18, 28, "Loading...", "");
-        for k in 0..5u8 {
-            let p = RING[((frame + k) & 7) as usize];
-            canvas.fill_rect(109 + (p >> 4), 20 + (p & 0x0F), 2, 2, gfx::Color::Clear);
-        }
         canvas.draw_rect(11, 35, 106, 5, gfx::Color::Fill);
         canvas.fill_rect(12, 36, bar_px.min(104), 3, gfx::Color::Fill);
         crate::kern_hw().lcd.blit(canvas);

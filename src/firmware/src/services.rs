@@ -180,27 +180,27 @@ const DAC_NOTE_MAX_MS: u16 = 500;
 
 /// `DAC1` tone voice bound to the board backend, the shared speaker PA and the status LED.
 fn dac_voice() -> melody::DacVoice<bsp::BspDacTone, bsp::BspAudioPa> {
+    #[cfg(feature = "audio_dma")]
+    let capture_busy = py32_hal::audio_dma::is_dac_busy();
+    #[cfg(not(feature = "audio_dma"))]
+    let capture_busy = crate::audio_capture_mut().is_capturing();
     melody::DacVoice {
         dac: bsp::BspDacTone,
         pa: bsp::BspAudioPa,
         led: bsp::set_status_led,
-        capture_busy: crate::audio_capture_mut().is_capturing(),
+        capture_busy,
     }
 }
 
 /// Play a non-blocking `DAC1` (`PA4` + `TIM7`) tone completely decoupled from the transceiver.
 /// Keeps RF reception, RSSI and squelch undisturbed; refused while voice capture owns `PA4`.
 pub fn play_dac_tone(freq_hz: u16, duration_ms: u16) {
-    if freq_hz == 0 || duration_ms == 0 {
-        return;
-    }
-    let note = [melody::ToneNote::new(
+    crate::radio_state().dac_seq.play(
+        &mut dac_voice(),
         freq_hz,
         duration_ms.min(DAC_NOTE_MAX_MS),
-    )];
-    crate::radio_state()
-        .dac_seq
-        .enqueue(&mut dac_voice(), &note);
+        py32_hal::delay::millis(),
+    );
 }
 
 /// Advance the `DAC1` tone voice sequencer.
@@ -426,7 +426,7 @@ pub const fn system_caps() -> ::abi::CapabilitySet {
     {
         c = c.with(::abi::Cap::StorageAdmin);
     }
-    #[cfg(feature = "fm_radio")]
+    #[cfg(feature = "krx_native")]
     {
         c = c.with(::abi::Cap::BroadcastFm);
     }

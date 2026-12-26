@@ -294,10 +294,10 @@ pub fn park_for_stop(uart_rx_wake: bool) -> [u32; 6] {
     );
     py32_hal::gpio::set_pins_analog(g::GPIOF_BASE, g::PIN_5 | g::PIN_6 | g::PIN_8);
 
-    // Arm Exit column + Row 0 (PB15 pull-up) for wake.
+    // Arm Exit column (keeping open-drain OTYPER intact) + Row 0 (PB15 pull-up) for wake.
     #[cfg(not(feature = "swd_debug"))]
     {
-        KB_COLS[3].configure_output(g::SPEED_LOW);
+        KB_COLS[3].configure_output_od(g::SPEED_LOW);
         KB_COLS[3].set_low();
     }
     KB_ROWS[0].configure_input(g::PULL_UP);
@@ -314,7 +314,7 @@ pub fn is_exit_held_parked() -> bool {
 
     #[cfg(not(feature = "swd_debug"))]
     {
-        KB_COLS[3].configure_output(g::SPEED_LOW);
+        KB_COLS[3].configure_output_od(g::SPEED_LOW);
         KB_COLS[3].set_low();
         cortex_m::asm::delay(160);
         if KB_ROWS[0].is_high() {
@@ -323,7 +323,7 @@ pub fn is_exit_held_parked() -> bool {
         KB_COLS[3].configure_input(g::PULL_NONE);
         cortex_m::asm::delay(800);
         let released_high = KB_ROWS[0].is_high();
-        KB_COLS[3].configure_output(g::SPEED_LOW);
+        KB_COLS[3].configure_output_od(g::SPEED_LOW);
         KB_COLS[3].set_low();
         cortex_m::asm::delay(32);
         released_high

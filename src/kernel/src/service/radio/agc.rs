@@ -21,52 +21,21 @@ pub enum AgcSpeed {
 /// Standard AGC tables from GoguFW and Fagci-K1.
 pub const AGC_DEFAULT_TABLE: [u16; 5] = [0x0000, 0x1020, 0x2040, 0x3060, 0x4080];
 
-/// 43-entry calibrated front-end gain table `(reg_13_val, gain_db)` for linearizing
+/// 43-entry calibrated front-end gain register values (`REG_13`) for linearizing
 /// high-modulation-depth AM signals (`-93 dB` down to `0 dB`).
-pub static AM_LINEARITY_GAIN_TABLE: [(u16, i8); 43] = [
-    (0x03BE, -7),  // 0: original base reference
-    (0x0000, -93), // 1
-    (0x0008, -91), // 2
-    (0x0010, -88), // 3
-    (0x0001, -87), // 4
-    (0x0009, -85), // 5
-    (0x0011, -82), // 6
-    (0x0002, -81), // 7
-    (0x000A, -79), // 8
-    (0x0012, -76), // 9
-    (0x0003, -75), // 10
-    (0x000B, -73), // 11
-    (0x0013, -70), // 12
-    (0x0004, -69), // 13
-    (0x000C, -67), // 14
-    (0x0014, -64), // 15
-    (0x0084, -63), // 16
-    (0x008C, -61), // 17
-    (0x0094, -58), // 18
-    (0x0104, -57), // 19
-    (0x010C, -55), // 20
-    (0x0114, -52), // 21
-    (0x0184, -50), // 22
-    (0x018C, -48), // 23
-    (0x0194, -45), // 24
-    (0x0204, -44), // 25
-    (0x020C, -42), // 26
-    (0x0214, -39), // 27
-    (0x0284, -36), // 28
-    (0x028C, -34), // 29
-    (0x0294, -31), // 30
-    (0x0304, -29), // 31
-    (0x030C, -27), // 32
-    (0x0314, -24), // 33
-    (0x0384, -21), // 34
-    (0x038C, -19), // 35
-    (0x0394, -16), // 36
-    (0x038D, -13), // 37
-    (0x0395, -10), // 38
-    (0x038E, -7),  // 39
-    (0x0396, -4),  // 40
-    (0x038F, -1),  // 41
-    (0x0397, 0),   // 42: max gain
+pub static AM_GAIN_REG13: [u16; 43] = [
+    0x03BE, 0x0000, 0x0008, 0x0010, 0x0001, 0x0009, 0x0011, 0x0002, 0x000A, 0x0012, 0x0003,
+    0x000B, 0x0013, 0x0004, 0x000C, 0x0014, 0x0084, 0x008C, 0x0094, 0x0104, 0x010C, 0x0114,
+    0x0184, 0x018C, 0x0194, 0x0204, 0x020C, 0x0214, 0x0284, 0x028C, 0x0294, 0x0304, 0x030C,
+    0x0314, 0x0384, 0x038C, 0x0394, 0x038D, 0x0395, 0x038E, 0x0396, 0x038F, 0x0397,
+];
+
+/// Calibrated gain in dB corresponding 1:1 with [`AM_GAIN_REG13`] (split arrays eliminate 43 B
+/// of `(u16, i8)` alignment padding in `.rodata`).
+pub static AM_GAIN_DB: [i8; 43] = [
+    -7, -93, -91, -88, -87, -85, -82, -81, -79, -76, -75, -73, -70, -69, -67, -64, -63, -61, -58,
+    -57, -55, -52, -50, -48, -45, -44, -42, -39, -36, -34, -31, -29, -27, -24, -21, -19, -16, -13,
+    -10, -7, -4, -1, 0,
 ];
 
 /// Dynamic AM Linearity Tracker.
@@ -127,9 +96,9 @@ impl AmLinearityTracker {
             let mut idx = self.gain_idx;
             if diff_db >= 10 {
                 // Fast attack on strong carrier spike (+8 dB headroom margin for AM peaks)
-                let desired_gain_db = (AM_LINEARITY_GAIN_TABLE[idx].1 as i16) - diff_db - 8;
-                idx = (1..AM_LINEARITY_GAIN_TABLE.len())
-                    .find(|&i| (AM_LINEARITY_GAIN_TABLE[i].1 as i16) >= desired_gain_db)
+                let desired_gain_db = (AM_GAIN_DB[idx] as i16) - diff_db - 8;
+                idx = (1..AM_GAIN_DB.len())
+                    .find(|&i| (AM_GAIN_DB[i] as i16) >= desired_gain_db)
                     .unwrap_or(1);
             } else if idx > 1 {
                 idx -= 1;
@@ -137,15 +106,11 @@ impl AmLinearityTracker {
             self.gain_idx = idx;
             self.hold_ticks_10ms = 30; // 300ms hold before stepping gain up
         } else if diff_db <= -6 && self.hold_ticks_10ms == 0 {
-            self.gain_idx = if self.gain_idx >= AM_LINEARITY_GAIN_TABLE.len() - 1 {
-                AM_LINEARITY_GAIN_TABLE.len() - 1
-            } else {
-                self.gain_idx + 1
-            };
+            self.gain_idx = (self.gain_idx + 1).min(AM_GAIN_DB.len() - 1);
         }
 
         if self.gain_idx != prev_idx {
-            Some(AM_LINEARITY_GAIN_TABLE[self.gain_idx].0)
+            Some(AM_GAIN_REG13[self.gain_idx])
         } else {
             None
         }
@@ -181,7 +146,7 @@ mod tests {
         // Strong -50 dBm AM signal (39 dB above -89 dBm target) triggers immediate attenuation
         let reg13 = tracker.update_10ms(-50);
         assert!(reg13.is_some());
-        assert!(AM_LINEARITY_GAIN_TABLE[tracker.gain_idx].1 < -30);
+        assert!(AM_GAIN_DB[tracker.gain_idx] < -30);
         assert_eq!(tracker.hold_ticks_10ms, 30);
     }
 }

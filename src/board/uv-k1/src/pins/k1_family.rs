@@ -81,7 +81,7 @@ pub fn init() {
     const CFG_OUT_L_HI: u8 = CFG_OUT_L | (1 << 4);
     const CFG_OUT_M_HI: u8 = (pac::gpio::SPEED_MEDIUM as u8) | (1 << 4);
     const CFG_OUT_H_HI: u8 = (pac::gpio::SPEED_HIGH as u8) | (1 << 4);
-    const CFG_OD_H_HI: u8 = CFG_OUT_H_HI | (1 << 3);
+    const CFG_OD_H_PU_HI: u8 = CFG_OUT_H_HI | (1 << 3) | (1 << 5);
     const CFG_OD_L_HI: u8 = CFG_OUT_L | (1 << 3) | (1 << 4);
 
     static INIT_PINS: [(Pin, u8); 20] = [
@@ -90,12 +90,12 @@ pub fn init() {
         (KB_ROWS[2], CFG_IN_PU),
         (KB_ROWS[3], CFG_IN_PU),
         (PTT, CFG_IN_PU),
-        // Open-drain columns prevent push-pull shorting across Row 0..3 when two keys
+        // Open-drain + pull-up columns prevent push-pull shorting across Row 0..3 when two keys
         // on the same row (e.g. MENU + EXIT) are held simultaneously on a diode-less matrix.
-        (KB_COLS[0], CFG_OD_H_HI),
-        (KB_COLS[1], CFG_OD_H_HI),
-        (KB_COLS[2], CFG_OD_H_HI),
-        (KB_COLS[3], CFG_OD_H_HI),
+        (KB_COLS[0], CFG_OD_H_PU_HI),
+        (KB_COLS[1], CFG_OD_H_PU_HI),
+        (KB_COLS[2], CFG_OD_H_PU_HI),
+        (KB_COLS[3], CFG_OD_H_PU_HI),
         (AUDIO_PA, CFG_OUT_L),
         (FLASHLIGHT, CFG_OUT_L),
         (BACKLIGHT, CFG_OUT_L),
@@ -113,14 +113,17 @@ pub fn init() {
         if (cfg & CFG_IN_PU) != 0 {
             pin.configure_input(pac::gpio::PULL_UP);
         } else {
+            if (cfg & (1 << 4)) != 0 {
+                pin.set_high();
+            }
+            if (cfg & (1 << 5)) != 0 {
+                pin.set_pull(pac::gpio::PULL_UP);
+            }
             let speed = (cfg & 0x03) as u32;
             if (cfg & (1 << 3)) != 0 {
                 pin.configure_output_od(speed);
             } else {
                 pin.configure_output(speed);
-            }
-            if (cfg & (1 << 4)) != 0 {
-                pin.set_high();
             }
         }
     }
@@ -255,8 +258,8 @@ pub fn park_for_stop(uart_rx_wake: bool) -> [u32; 6] {
 
     py32_hal::gpio::set_pins_analog(g::GPIOF_BASE, g::PIN_5 | g::PIN_6);
 
-    // Arm ONLY Exit key column (PB3 low) and Row 0 (PB15 pull-up) for EXTI15 falling-edge wake.
-    KB_COLS[3].configure_output(g::SPEED_LOW);
+    // Arm ONLY Exit key column (PB3 low, keeping open-drain OTYPER intact) and Row 0 (PB15 pull-up).
+    KB_COLS[3].configure_output_od(g::SPEED_LOW);
     KB_COLS[3].set_low();
     KB_ROWS[0].configure_input(g::PULL_UP);
 
@@ -267,7 +270,7 @@ pub fn park_for_stop(uart_rx_wake: bool) -> [u32; 6] {
 pub fn is_exit_held_parked() -> bool {
     use py32_pac::gpio as g;
 
-    KB_COLS[3].configure_output(g::SPEED_LOW);
+    KB_COLS[3].configure_output_od(g::SPEED_LOW);
     KB_COLS[3].set_low();
     cortex_m::asm::delay(160);
     if KB_ROWS[0].is_high() {
@@ -276,7 +279,7 @@ pub fn is_exit_held_parked() -> bool {
     KB_COLS[3].configure_input(g::PULL_NONE);
     cortex_m::asm::delay(800);
     let released_high = KB_ROWS[0].is_high();
-    KB_COLS[3].configure_output(g::SPEED_LOW);
+    KB_COLS[3].configure_output_od(g::SPEED_LOW);
     KB_COLS[3].set_low();
     cortex_m::asm::delay(32);
     released_high

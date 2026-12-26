@@ -476,12 +476,27 @@ pub(crate) fn pa_set_claims(mask: u8) {
     PA_CLAIMS.store(mask, core::sync::atomic::Ordering::Relaxed);
 }
 
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn pa_set_power(on: bool) {
     if on {
         board_pins::AUDIO_PA.set_high();
     } else {
         board_pins::AUDIO_PA.set_low();
+    }
+}
+
+#[inline(never)]
+pub(crate) fn pa_claim(owner: u8) {
+    pa_set_claims(pa_claims() | owner);
+    pa_set_power(true);
+}
+
+#[inline(never)]
+pub(crate) fn pa_release(owners: u8) {
+    let mask = pa_claims() & !owners;
+    pa_set_claims(mask);
+    if mask == 0 {
+        pa_set_power(false);
     }
 }
 
@@ -507,5 +522,15 @@ impl kern_platform_traits::audio::AudioPa for BspAudioPa {
     #[inline(always)]
     fn set_claims(&mut self, mask: u8) {
         pa_set_claims(mask);
+    }
+
+    #[inline(always)]
+    fn claim(&mut self, owner: u8) {
+        pa_claim(owner);
+    }
+
+    #[inline(always)]
+    fn release(&mut self, owners: u8) {
+        pa_release(owners);
     }
 }

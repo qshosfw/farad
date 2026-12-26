@@ -11,6 +11,7 @@ use crate::config::keys::KeyConfig;
 use gfx::views::OptionSheet;
 use gfx::views::ShortString;
 use kernel::ipc::SysEvent;
+#[cfg(any(test, not(feature = "krx_native")))]
 use kernel::runtime::KrxExecType;
 
 pub const KEY_SHORTCUT_COUNT: usize = 19;
@@ -46,7 +47,7 @@ pub const CTX_HOME: u8 = 2;
 pub const CTX_SETTINGS: u8 = 3;
 pub const CTX_APP: u8 = 4;
 
-#[inline(always)]
+#[inline(never)]
 pub fn active_context(app_id: usize) -> u8 {
     match app_id {
         APP_ID_VFO => CTX_VFO,
@@ -268,19 +269,27 @@ fn find_dynamic<'a>(
     id: u16,
     cat: &'a PackageCatalog,
 ) -> Option<(&'a PackageCatalogEntry, u16, &'a str)> {
-    for e in cat.entries.as_slice() {
-        if e.is_valid && e.exec_type == KrxExecType::App && hash_app(e.path.as_str()) == id {
-            return Some((e, 0, ""));
-        }
+    #[cfg(all(feature = "krx_native", not(test)))]
+    {
+        let _ = (id, cat);
+        return None;
     }
-    for act in cat.actions.as_slice() {
-        if let Some(e) = cat.entries.get(act.pkg_idx as usize) {
-            if e.is_valid && hash_app_action(e.path.as_str(), act.action_id) == id {
-                return Some((e, act.action_id, act.label_str()));
+    #[cfg(any(test, not(feature = "krx_native")))]
+    {
+        for e in cat.entries.as_slice() {
+            if e.is_valid && e.exec_type == KrxExecType::App && hash_app(e.path.as_str()) == id {
+                return Some((e, 0, ""));
             }
         }
+        for act in cat.actions.as_slice() {
+            if let Some(e) = cat.entries.get(act.pkg_idx as usize) {
+                if e.is_valid && hash_app_action(e.path.as_str(), act.action_id) == id {
+                    return Some((e, act.action_id, act.label_str()));
+                }
+            }
+        }
+        None
     }
-    None
 }
 
 pub fn resolve<'a>(id: u16, cat: &'a PackageCatalog) -> ResolvedShortcut<'a> {

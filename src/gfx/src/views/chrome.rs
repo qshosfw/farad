@@ -294,30 +294,19 @@ impl<'a> StatusRightConfig<'a> {
 
         let mut nbuf_uninit = core::mem::MaybeUninit::<[u8; 12]>::uninit();
         let nbuf = unsafe { &mut *nbuf_uninit.as_mut_ptr() };
-        let mut val = 0i32;
-        let mut dec = 0u8;
-        let suf = match self.battery_format {
-            1 | 4 => {
-                val = utils::math::div10_u16(self.voltage_mv).0 as i32;
-                dec = 2;
-                "v"
-            }
-            6 => {
-                val = utils::math::div10_u16(utils::math::div10_u16(self.voltage_mv).0).0 as i32;
-                dec = 1;
-                "v"
-            }
-            2 | 5 | 7 => {
-                val = self.percentage as i32;
-                "%"
-            }
-            8 => {
-                val = utils::math::div10_u16(self.temp_deci_c.max(0) as u16).0 as i32;
-                "C"
-            }
-            _ => "",
+        let (raw, divs, dec, suf) = match self.battery_format {
+            1 | 4 => (self.voltage_mv, 1u8, 2u8, "v"),
+            6 => (self.voltage_mv, 2, 1, "v"),
+            2 | 5 | 7 => (self.percentage as u16, 0, 0, "%"),
+            8 => (self.temp_deci_c.max(0) as u16, 1, 0, "C"),
+            _ => (0, 0, 0, ""),
         };
         if !suf.is_empty() {
+            let mut v = raw;
+            for _ in 0..divs {
+                v = utils::math::div10_u16(v).0;
+            }
+            let val = v as i32;
             let bat_str = text::format_int_fixed(val, dec, "", suf, nbuf);
             right_limit = draw_status_text(canvas, right_limit, y_text, bat_str, &TOMTHUMB, fg);
         }

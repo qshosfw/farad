@@ -23,13 +23,24 @@ impl BspKeyMatrix {
         Self::PIN_MASK_ROWS
     };
 
-    #[inline(always)]
+    #[inline(never)]
     fn set_cols_high() {
         #[cfg(not(feature = "target_k10pro"))]
         {
             let bsrr = (Self::GPIOB_BASE + Self::BSRR_OFFSET) as *mut u32;
+            let otyper = (Self::GPIOB_BASE + py32_pac::gpio::OTYPER_OFFSET) as *mut u32;
             unsafe {
+                // Drive ODR=1 first, then briefly pulse push-pull HIGH to actively pre-charge
+                // column and keypad trace capacitance to VDD before returning to open-drain
+                // (with internal pull-up) so same-row chords never short outputs and inactive
+                // columns never float low across scan steps.
                 bsrr.write_volatile(Self::PIN_MASK_COLS);
+                cortex_m::interrupt::free(|_| {
+                    let ot = otyper.read_volatile();
+                    otyper.write_volatile(ot & !Self::PIN_MASK_COLS);
+                    cortex_m::asm::delay(16);
+                    otyper.write_volatile(ot | Self::PIN_MASK_COLS);
+                });
             }
         }
         #[cfg(feature = "target_k10pro")]
@@ -41,6 +52,16 @@ impl BspKeyMatrix {
                 }
                 let _ = idx;
                 col.set_high();
+                col.configure_output(py32_pac::gpio::SPEED_HIGH);
+            }
+            cortex_m::asm::delay(16);
+            for (idx, col) in board_pins::KB_COLS.iter().enumerate() {
+                #[cfg(feature = "swd_debug")]
+                if idx == 3 {
+                    continue;
+                }
+                let _ = idx;
+                col.configure_output_od(py32_pac::gpio::SPEED_HIGH);
             }
         }
     }
@@ -195,9 +216,15 @@ impl BspKeyMatrix {
     }
 
     pub fn reset_gpio_pins() {
-        for col in &board_pins::KB_COLS {
-            col.configure_output_od(py32_pac::gpio::SPEED_HIGH);
+        for (idx, col) in board_pins::KB_COLS.iter().enumerate() {
+            #[cfg(all(feature = "target_k10pro", feature = "swd_debug"))]
+            if idx == 3 {
+                continue;
+            }
+            let _ = idx;
             col.set_high();
+            col.set_pull(py32_pac::gpio::PULL_UP);
+            col.configure_output_od(py32_pac::gpio::SPEED_HIGH);
         }
         for row in &board_pins::KB_ROWS {
             row.configure_input(py32_pac::gpio::PULL_UP);
