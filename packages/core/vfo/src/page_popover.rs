@@ -61,12 +61,12 @@ fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
 /// Inverted-round ("flared") upside-down hanging tab fused organically into top divider `y0`.
 #[inline(never)]
 fn hang_tab(api: &KrxApiTable, y0: i16, title: &[u8]) {
-    let tw = (measure(api, title) + 7) as i16;
+    let tw = (measure(api, title) + 5) as i16;
     rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
     // Concave top fillets fusing tab into y0 divider + convex rounded bottom corners.
     dots(api, 4, 5 + tw, y0 + 1, tw + 1, COLOR_FILL);
     dots(api, 5, 4 + tw, y0 + 8, tw - 1, COLOR_CLEAR);
-    txt(api, 9, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
+    txt(api, 8, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
 }
 
 /// Crisp 2px-thick animated Farad navigation chevrons `<` / `>`.

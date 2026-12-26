@@ -7,7 +7,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    div_rem_10, div_rem_10_u16, key, krx_entry, nth_packed_slice,
+    div_rem_10_u16, key, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -78,7 +78,6 @@ fn load_from_ch(st: &mut VfoState) {
     }
 }
 
-#[inline(never)]
 fn encode_current(st: &VfoState) -> u16 {
     match st.tone_kind {
         1 => CTCSS_50[(st.tone_idx as usize).min(49)],
@@ -89,17 +88,19 @@ fn encode_current(st: &VfoState) -> u16 {
 }
 
 #[inline(never)]
+fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
+    while x <= end { rect(api, x, y, 1, 1, col); x += step; }
+}
+
+#[inline(never)]
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
-    let dy = (st.menu_x_q4 >> 4).clamp(0, 30);
-    let y0 = 34 + dy;
+    let y0 = 34 + (st.menu_x_q4 >> 4);
     rect(api, 0, y0, 128, 1, COLOR_FILL);
     rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
     // Flared upside-down hanging tab fused organically into y0 divider.
-    rect(api, 5, y0 + 1, 44, 8, COLOR_FILL);
-    rect(api, 4, y0 + 1, 1, 1, COLOR_FILL);
-    rect(api, 49, y0 + 1, 1, 1, COLOR_FILL);
-    rect(api, 5, y0 + 8, 1, 1, COLOR_CLEAR);
-    rect(api, 48, y0 + 8, 1, 1, COLOR_CLEAR);
+    rect(api, 4, y0 + 1, 46, 1, COLOR_FILL);
+    rect(api, 5, y0 + 2, 44, 7, COLOR_FILL);
+    dots(api, 5, 48, y0 + 8, 43, COLOR_CLEAR);
     txt(api, 27, y0 + 6, b"TONE / DCS", COLOR_CLEAR, ALIGN_CENTER);
     txt(api, 124, y0 + 7, nth_packed_slice(TARGET_NAMES, st.tone_target.min(2)), COLOR_FILL, ALIGN_RIGHT);
     let n = ((st.tick_div >> 4) & 1) as i16;
@@ -117,10 +118,10 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
         let hz = CTCSS_50[(st.tone_idx as usize).min(49)];
         let (q, r) = div_rem_10_u16(hz);
         let (q2, d1) = div_rem_10_u16(q);
-        let (d3, d2) = div_rem_10(q2 as u8);
+        let (d3, d2) = div_rem_10_u16(q2);
         let tb = [
             b'C', b'T', b' ',
-            if d3 > 0 { b'0' + d3 } else { b' ' },
+            if d3 > 0 { b'0' + d3 as u8 } else { b' ' },
             b'0' + d2, b'0' + d1, b'.', b'0' + r, b'H', b'z',
         ];
         txt(api, 64, y0 + 17, &tb, COLOR_FILL, ALIGN_CENTER);
@@ -147,16 +148,15 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
 fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state == key::STATE_RELEASED { return 1; }
-    if state == key::STATE_HELD {
-        if k == key::EXIT { return 0; }
-        if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
+    if state != key::STATE_PRESSED {
+        if state == key::STATE_HELD
+            && (k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6)
+        {
             st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
             st.hold_key = k;
         }
-        return 1;
+        return u32::from(state != key::STATE_HELD || k != key::EXIT);
     }
-    if state != key::STATE_PRESSED { return 1; }
     match k {
         key::UP | key::KEY6 => {
             if st.tone_kind == 0 { st.tone_kind = 1; st.tone_idx = 0; }

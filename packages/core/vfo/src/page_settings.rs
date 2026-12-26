@@ -23,9 +23,14 @@ const ICONS: [u8; 12] = [
 const TX_BAR_NAMES: &[u8] = b"Mic dB\0Mic+TOT\0TX Pwr\0Pwr+mA\0";
 const PIN_NAMES: &[u8] = b"Pin VFO\0Follow\0";
 
-#[inline(always)]
+#[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
     nth_packed_slice(tbl, i)
+}
+
+#[inline(never)]
+fn tog_flags(cfg_flags: u16, mask: u16) -> u8 {
+    ROW_TOGGLE | if (cfg_flags & mask) != 0 { ROW_TOGGLE_ON } else { 0 }
 }
 
 #[inline(never)]
@@ -44,12 +49,12 @@ fn render_settings(api: &KrxApiTable, st: &VfoState) {
             3 => nth(METER_NAMES, st.cfg.meter_style),
             4 => nth(TX_STYLE_NAMES, st.cfg.tx_style),
             5 => nth(RX_STYLE_NAMES, st.cfg.rx_style),
-            6 => { flags |= ROW_TOGGLE | if (st.cfg.flags & CFG_FLAG_HALO) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
-            7 => { flags |= ROW_TOGGLE | if (st.cfg.flags & CFG_FLAG_SQL_CARET) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
+            6 => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_HALO); b"" }
+            7 => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_SQL_CARET); b"" }
             8 => nth(TX_BAR_NAMES, st.cfg.tx_bar_mode),
             9 => nth(WATCH_NAMES, st.cfg.watch_mode),
             10 => nth(PIN_NAMES, st.cfg.dw_tx_policy),
-            _ => { flags |= ROW_TOGGLE | if (st.cfg.flags & CFG_FLAG_AUTO_DX) != 0 { ROW_TOGGLE_ON } else { 0 }; b"" }
+            _ => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_AUTO_DX); b"" }
         };
         api.draw_menu_item(y, nth(ITEM_LABELS, idx), val, ICONS[idx as usize], flags);
         row += 1;
@@ -99,21 +104,16 @@ fn adjust_setting(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
 fn on_settings_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state == key::STATE_RELEASED {
-        return u32::from(k != key::EXIT || st.return_to_settings == 0);
-    }
-    if state == key::STATE_HELD {
-        if k == key::EXIT {
-            return 0;
-        }
-        if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
+    if state != key::STATE_PRESSED {
+        if state == key::STATE_HELD
+            && (k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6)
+        {
             st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
             st.hold_key = k;
         }
-        return 1;
-    }
-    if state != key::STATE_PRESSED {
-        return 1;
+        return u32::from(
+            k != key::EXIT || (state == key::STATE_RELEASED && st.return_to_settings == 0),
+        );
     }
     match k {
         key::UP | key::KEY2 | key::DOWN | key::KEY8 => {
