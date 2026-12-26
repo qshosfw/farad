@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, div_rem_10, icon, key, krx_entry, nth_packed_slice, prop};
+use kern_sdk::{KrxApiTable, div_rem_10, key, krx_entry, nth_packed_slice, prop};
 use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
@@ -20,10 +20,6 @@ const SCRAM_NAMES: &[u8] =
 const COMP_NAMES: &[u8] = b"Off\0TX Only\0RX Only\0RX+TX\0";
 const STE_NAMES: &[u8] = b"Off\055 Hz\0120 deg\0180 deg\0240 deg\0";
 const ROGER_NAMES: &[u8] = b"Off\0Classic\0Chirp\0Dual\0";
-const ICONS: [u8; 8] = [
-    icon::SECURITY, icon::AUDIO, icon::APP_RADIO, icon::SYSTEM, icon::AUDIO, icon::DEVICE,
-    icon::SECURITY, icon::SECURITY,
-];
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
@@ -67,7 +63,8 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
             3 => nth(STE_NAMES, ch.ste.min(4)),
             4 => nth(ROGER_NAMES, ch.roger & 3),
             5 => {
-                let (d1, d0) = div_rem_10(ch.mic_gain.min(31));
+                let mg = (api.prop_get32(prop::MIC_GAIN) as u8).min(31);
+                let (d1, d0) = div_rem_10(mg);
                 mg_buf[0] = if d1 > 0 { b'0' + d1 } else { b' ' };
                 mg_buf[1] = b'0' + d0;
                 &mg_buf
@@ -81,7 +78,7 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
                 b""
             }
         };
-        api.draw_menu_item(y, nth(LABELS, idx), val, ICONS[idx as usize], flags);
+        api.draw_menu_item(y, nth(LABELS, idx), val, 0xFF, flags);
         row += 1;
     }
     api.draw_scrollbar(125, 10, 52, st.dsp_top as u16, ITEM_COUNT as u16, 4);
@@ -110,7 +107,7 @@ fn adjust_dsp(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
         3 => ch.ste = wrap(ch.ste.min(4), dir, 5),
         4 => ch.roger = wrap(ch.roger & 3, dir, 4),
         5 => {
-            ch.mic_gain = (ch.mic_gain as i8 + dir).clamp(0, 31) as u8;
+            ch.mic_gain = wrap(ch.mic_gain.min(31), dir, 32);
             let _ = api.prop_set(prop::MIC_GAIN, ch.mic_gain);
         }
         6 => ch.flags ^= CH_FLAG_BCLO,
@@ -142,8 +139,20 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             if st.dsp_sel < st.dsp_top { st.dsp_top = st.dsp_sel; }
             else if st.dsp_sel >= st.dsp_top + 4 { st.dsp_top = st.dsp_sel - 3; }
         }
-        key::KEY4 => adjust_dsp(api, st, -1),
-        key::KEY6 | key::MENU | key::STAR => adjust_dsp(api, st, 1),
+        key::KEY4 | key::STAR => adjust_dsp(api, st, -1),
+        key::KEY6 => adjust_dsp(api, st, 1),
+        key::MENU => {
+            if st.dsp_sel == 5 {
+                st.nav_prev = UI_DSP;
+                st.ui_mode = UI_POPOVER;
+                st.pop_kind = POP_MIC_GAIN;
+                st.pop_val = (api.prop_get32(prop::MIC_GAIN) as i32).clamp(0, 31);
+                st.sel_y_q4 = 0;
+                st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+            } else {
+                adjust_dsp(api, st, 1);
+            }
+        }
         key::EXIT => {
             st.ui_mode = st.nav_prev;
             st.exit_swallow = 1;

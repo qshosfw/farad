@@ -33,7 +33,7 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
             let _ = api.prop_set(prop::RF_TX_POWER, next);
         }
         1 => {
-            let next = (st.channels[s].squelch_level as i8 + dir).clamp(0, 9) as u8;
+            let next = wrap(st.channels[s].squelch_level.min(9), dir, 10);
             st.channels[s].squelch_level = next;
             let _ = api.prop_set(prop::RF_SQUELCH, next);
         }
@@ -50,25 +50,39 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
         5 => {
             st.cfg.watch_mode = wrap(st.cfg.watch_mode, dir, 5);
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
-            queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
         }
         12 => {
             st.cfg.layout_id = wrap(st.cfg.layout_id, dir, LAYOUT_COUNT);
-            queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
         }
         13 => {
             st.cfg.digit_font_id = wrap(st.cfg.digit_font_id, dir, FONT_COUNT);
-            queue_blk(st, PAGE_FONTS, 0, 0);
-            queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+            q(st, PAGE_FONTS, 0);
+            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
         }
         14 => {
             st.cfg.meter_style = wrap(st.cfg.meter_style, dir, METER_COUNT);
-            queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
         }
         15 => st.scanning ^= 1,
         _ => {}
     }
     st.dirty_vfo_ticks = 60;
+}
+
+#[inline(never)]
+fn q(st: &mut VfoState, p: u8, c: u8) {
+    queue_blk(st, p, c, 0);
+}
+
+#[inline(never)]
+fn open_pop(st: &mut VfoState, kind: u8, val: i32) {
+    st.ui_mode = UI_POPOVER;
+    st.pop_kind = kind;
+    st.pop_val = val;
+    st.sel_y_q4 = 0;
+    st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -117,7 +131,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             if st.anim_speed == 0 { st.menu_x_q4 = tx; }
         }
         key::KEY4 | key::KEY6 | key::STAR => {
-            let dir: i8 = if k == key::KEY4 { -1 } else { 1 };
+            let dir: i8 = if k == key::KEY4 || k == key::STAR { -1 } else { 1 };
             if st.menu_sel < BASE_ITEMS { adjust_base(api, st, st.menu_sel, dir); }
             else if st.menu_sel < BASE_ITEMS + st.plugin_menu_count {
                 let a = ((st.menu_sel - BASE_ITEMS) as usize) | ((u8::from(dir > 0) as usize) << 16);
@@ -126,38 +140,28 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         key::MENU => {
             st.nav_prev = UI_FLOAT_MENU;
-            let slide = if st.anim_speed == 0 { 0 } else { 30 << 4 };
-            if st.menu_sel == 6 {
-                st.ui_mode = UI_TONE_DCS;
-                st.menu_x_q4 = slide;
-                queue_blk(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0);
-            } else if st.menu_sel == 7 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_OFFSET; st.pop_val = 0; st.menu_x_q4 = slide;
-            } else if st.menu_sel == 8 {
-                st.ui_mode = UI_DSP;
-                queue_blk(st, PAGE_DSP, CMD_SET_OPEN, 0);
-            } else if st.menu_sel == 9 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_SAVE_CH; st.menu_x_q4 = slide;
-                st.save_slot = st.ch_total.min(254);
-            } else if st.menu_sel == 10 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_ZONE; st.menu_x_q4 = slide;
-                st.pop_val = st.active_zone as i32;
-            } else if st.menu_sel == 11 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_CONTACT; st.menu_x_q4 = slide;
-                st.pop_val = 0;
-            } else if st.menu_sel == 13 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT; st.menu_x_q4 = slide;
-                st.pop_val = st.cfg.digit_font_id as i32;
-            } else if st.menu_sel == 16 {
-                st.ui_mode = UI_SETTINGS;
-                queue_blk(st, PAGE_SETTINGS, CMD_SET_OPEN, 0);
-            } else if st.menu_sel < BASE_ITEMS {
-                adjust_base(api, st, st.menu_sel, 1);
-            } else if st.menu_sel < BASE_ITEMS + st.plugin_menu_count {
-                let _ = SVC_MENU.call(api, VFO_MENU_OP_OPEN, (st.menu_sel - BASE_ITEMS) as usize as *const ());
-            } else {
-                let hi = (st.menu_sel - BASE_ITEMS - st.plugin_menu_count) as usize;
-                if hi < st.hook_count as usize { let _ = st.hooks[hi].invoke(api); }
+            match st.menu_sel {
+                1 => open_pop(st, POP_SLIDER, active_ch(st).squelch_level as i32),
+                6 => {
+                    st.ui_mode = UI_TONE_DCS;
+                    st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+                    q(st, PAGE_TONE_DCS, CMD_MENU_OPEN);
+                }
+                7 => open_pop(st, POP_OFFSET, 0),
+                8 => { st.ui_mode = UI_DSP; q(st, PAGE_DSP, CMD_SET_OPEN); }
+                9 => { st.save_slot = st.ch_total.min(254); open_pop(st, POP_SAVE_CH, 0); }
+                10 => open_pop(st, POP_ZONE, st.active_zone as i32),
+                11 => open_pop(st, POP_CONTACT, 0),
+                13 => open_pop(st, POP_FONT, st.cfg.digit_font_id as i32),
+                16 => { st.ui_mode = UI_SETTINGS; q(st, PAGE_SETTINGS, CMD_SET_OPEN); }
+                m if m < BASE_ITEMS => adjust_base(api, st, m, 1),
+                m if m < BASE_ITEMS + st.plugin_menu_count => {
+                    let _ = SVC_MENU.call(api, VFO_MENU_OP_OPEN, (m - BASE_ITEMS) as usize as *const ());
+                }
+                m => {
+                    let hi = (m - BASE_ITEMS - st.plugin_menu_count) as usize;
+                    if hi < st.hook_count as usize { let _ = st.hooks[hi].invoke(api); }
+                }
             }
         }
         key::EXIT => {

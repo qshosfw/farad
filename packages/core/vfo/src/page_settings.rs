@@ -6,7 +6,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, icon, key, krx_entry, nth_packed_slice};
+use kern_sdk::{KrxApiTable, key, krx_entry, nth_packed_slice};
 use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
@@ -16,10 +16,6 @@ const ROW_TOGGLE_ON: u8 = 1 << 4;
 const ITEM_COUNT: u8 = 12;
 const ITEM_LABELS: &[u8] =
     b"Layout\0Digit Font\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0TX Bar\0Watch\0TX Pin\0Auto DX\0";
-const ICONS: [u8; 12] = [
-    icon::DISPLAY, icon::DISPLAY, icon::GEAR, icon::APP_DIAG, icon::BATTERY, icon::APP_RADIO,
-    icon::DISPLAY, icon::AUDIO, icon::DEVICE, icon::VFO, icon::SECURITY, icon::SYSTEM,
-];
 const TX_BAR_NAMES: &[u8] = b"Mic dB\0Mic+TOT\0TX Pwr\0Pwr+mA\0";
 const PIN_NAMES: &[u8] = b"Pin VFO\0Follow\0";
 
@@ -56,7 +52,7 @@ fn render_settings(api: &KrxApiTable, st: &VfoState) {
             10 => nth(PIN_NAMES, st.cfg.dw_tx_policy),
             _ => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_AUTO_DX); b"" }
         };
-        api.draw_menu_item(y, nth(ITEM_LABELS, idx), val, ICONS[idx as usize], flags);
+        api.draw_menu_item(y, nth(ITEM_LABELS, idx), val, 0xFF, flags);
         row += 1;
     }
     api.draw_scrollbar(125, 10, 52, st.set_top as u16, ITEM_COUNT as u16, 4);
@@ -122,8 +118,8 @@ fn on_settings_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             if st.set_sel < st.set_top { st.set_top = st.set_sel; }
             else if st.set_sel >= st.set_top + 4 { st.set_top = st.set_sel - 3; }
         }
-        key::KEY4 => adjust_setting(api, st, -1),
-        key::KEY6 | key::MENU | key::STAR => adjust_setting(api, st, 1),
+        key::KEY4 | key::STAR => adjust_setting(api, st, -1),
+        key::KEY6 | key::MENU => adjust_setting(api, st, 1),
         key::EXIT => {
             if st.return_to_settings != 0 {
                 return 0; // Pop NavFrame cleanly back to OS Settings!
