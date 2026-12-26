@@ -16,7 +16,7 @@ const ITEM_COUNT: u8 = 8;
 const LABELS: &[u8] =
     b"Scrambler\0Compander\0Bandwidth\0Tail Elim\0Roger Beep\0Mic Gain\0Busy Lock\0TX Inhibit\0";
 const SCRAM_NAMES: &[u8] =
-    b"Off\02600Hz\02700Hz\02800Hz\02900Hz\03000Hz\03100Hz\03200Hz\03300Hz\03400Hz\03500Hz\0";
+    b"Off\02600Hz\02700Hz\02800Hz\02900Hz\03000Hz\03100Hz\03200Hz\03300Hz\03400Hz\03500Hz\0Hop (Ext)\0";
 const COMP_NAMES: &[u8] = b"Off\0TX Only\0RX Only\0RX+TX\0";
 const STE_NAMES: &[u8] = b"Off\055 Hz\0120 deg\0180 deg\0240 deg\0";
 const ROGER_NAMES: &[u8] = b"Off\0Classic\0Chirp\0Dual\0";
@@ -61,7 +61,7 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
         let y = 10 + (row as i16) * 13;
         let mut flags = if idx == st.dsp_sel { ROW_SELECTED } else { 0 };
         let val: &[u8] = match idx {
-            0 => nth(SCRAM_NAMES, if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) }),
+            0 => nth(SCRAM_NAMES, if ch.scram_mode == 0 { 0 } else if ch.scram_mode >= 2 { 11 } else { ch.scram_param.clamp(1, 10) }),
             1 => nth(COMP_NAMES, ch.compand & 3),
             2 => nth(BW_NAMES, bw_idx(ch)),
             3 => nth(STE_NAMES, ch.ste.min(4)),
@@ -94,10 +94,11 @@ fn adjust_dsp(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
     let ch = active_ch_mut(st);
     match sel {
         0 => {
-            let cur = if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) };
-            let next = wrap(cur, dir, 11);
-            ch.scram_mode = u8::from(next != 0);
-            ch.scram_param = next;
+            let cur = if ch.scram_mode == 0 { 0 } else if ch.scram_mode >= 2 { 11 } else { ch.scram_param.clamp(1, 10) };
+            let next = wrap(cur, dir, 12);
+            ch.scram_mode = if next == 0 { 0 } else if next == 11 { 2 } else { 1 };
+            ch.scram_hop = u8::from(next == 11);
+            ch.scram_param = if next == 11 { 1 } else { next };
         }
         1 => ch.compand = wrap(ch.compand & 3, dir, 4),
         2 => {

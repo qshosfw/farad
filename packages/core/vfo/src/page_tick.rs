@@ -31,7 +31,7 @@ fn dispatch_pipe(api: &KrxApiTable, st: &VfoState, svc: kern_sdk::svc::Service, 
         event_kind: kind,
         step_dir: st.hold_dir,
         flags: st.radio.squelch_open | (st.radio.ptt_active << 1),
-        aux: [0; 6],
+        aux: [ch.scram_mode, ch.scram_param, ch.scram_hop, 0, 0, 0],
     };
     let _ = svc.call_with(api, kind as u32, &ctx);
 }
