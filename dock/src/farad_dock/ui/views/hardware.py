@@ -244,9 +244,116 @@ class HardwareView:
         grp_raw.add(self.uart_rx_exp)
 
         page.add(grp_raw)
+
+        # === 4. EMULATOR DSP, MODELS & VIRTUAL AIRWAVES ===
+        self.grp_emu = Adw.PreferencesGroup(
+            title="Emulator DSP &amp; Virtual Air",
+            description="Hardware model, sampling level, simulated RF traffic &amp; baseband injection",
+        )
+        emu_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh DSP & coprocessor stats")
+        emu_refresh.add_css_class("flat")
+        emu_refresh.connect("clicked", lambda _b: self._refresh_emu_dsp())
+        self.grp_emu.set_header_suffix(emu_refresh)
+
+        self._emu_models = [("uv-k1", "UV-K1"), ("uv-k5v3", "UV-K5v3"), ("uv-k10pro", "UV-K10 Pro")]
+        self.emu_model_row = Adw.ComboRow(title="Hardware Model", model=Gtk.StringList.new([lbl for _, lbl in self._emu_models]))
+        self.emu_model_row.connect("notify::selected", lambda _r, _p: self._on_emu_model_changed())
+        self.grp_emu.add(self.emu_model_row)
+
+        self._emu_levels = [("fast", "Fast (Registers)"), ("functional", "Functional (RF Air)"), ("sampled", "Sampled (DSP Audio)"), ("silicon", "Silicon (ADC/DAC DMA)")]
+        self.emu_level_row = Adw.ComboRow(title="Simulation Level", model=Gtk.StringList.new([lbl for _, lbl in self._emu_levels]))
+        self.emu_level_row.set_selected(1)
+        self.emu_level_row.connect("notify::selected", lambda _r, _p: self._on_emu_level_changed())
+        self.grp_emu.add(self.emu_level_row)
+
+        self._emu_traffic = [("off", "Off"), ("default", "Default Mix"), ("repeater", "Repeater"), ("aprs", "APRS / FSK"), ("cw", "CW Beacons"), ("pileup", "Contest Pileup")]
+        self.emu_traffic_row = Adw.ComboRow(title="Simulated Traffic", model=Gtk.StringList.new([lbl for _, lbl in self._emu_traffic]))
+        self.emu_traffic_row.connect("notify::selected", lambda _r, _p: self._on_emu_traffic_changed())
+        self.grp_emu.add(self.emu_traffic_row)
+
+        inj_row = Adw.ActionRow(title="Airwave Injection", subtitle="Transmit synthetic CW, AFSK, or DTMF into RX DSP")
+        ibox = wrap_actions()
+        for lbl, fn in (
+            ("CW CQ", lambda: self._emu_inject("cw")),
+            ("AFSK APRS", lambda: self._emu_inject("afsk")),
+            ("DTMF 73#", lambda: self._emu_inject("dtmf")),
+        ):
+            b = Gtk.Button(label=lbl)
+            b.connect("clicked", lambda _b, f=fn: f())
+            ibox.append(b)
+        inj_row.add_suffix(ibox)
+        self.grp_emu.add(inj_row)
+
+        self.emu_stats_row = Adw.ActionRow(title="DSP &amp; Coprocessors", subtitle="Connect to farad-emu for live telemetry")
+        self.grp_emu.add(self.emu_stats_row)
+        self._syncing_emu = False
+        page.add(self.grp_emu)
+
         root.append(page)
         self._sync_uart_controls()
         return root
+
+    def _on_emu_model_changed(self) -> None:
+        if self._syncing_emu or not self.runtime.link.emu_ctl_port:
+            return
+        key, lbl = self._emu_models[int(self.emu_model_row.get_selected())]
+        res = self.runtime.link.emu_set_model(key)
+        self._on_toast(f"Model → {lbl}" if res and res.get("ok") else "Emulator model switch failed")
+        self._refresh_emu_dsp()
+
+    def _on_emu_level_changed(self) -> None:
+        if self._syncing_emu or not self.runtime.link.emu_ctl_port:
+            return
+        key, lbl = self._emu_levels[int(self.emu_level_row.get_selected())]
+        res = self.runtime.link.emu_set_sim_level(key)
+        self._on_toast(f"Sim level → {lbl}" if res and res.get("ok") else "Emulator sim level failed")
+        self._refresh_emu_dsp()
+
+    def _on_emu_traffic_changed(self) -> None:
+        if self._syncing_emu or not self.runtime.link.emu_ctl_port:
+            return
+        key, lbl = self._emu_traffic[int(self.emu_traffic_row.get_selected())]
+        res = self.runtime.link.emu_set_traffic(key)
+        self._on_toast(f"Traffic → {lbl}" if res and res.get("ok") else "Emulator traffic switch failed")
+        self._refresh_emu_dsp()
+
+    def _emu_inject(self, kind: str) -> None:
+        link = self.runtime.link
+        if not link.emu_ctl_port:
+            self._on_toast("Connect to a farad-emu instance first")
+            return
+        if kind == "cw":
+            res = link.emu_tx_cw("CQ DE K1EMU", wpm=18, tone_hz=700)
+            msg = "Injected CW CQ (18 WPM @ 700 Hz)"
+        elif kind == "afsk":
+            res = link.emu_tx_afsk("K1EMU>APRS:Farad Dock!", baud=1200)
+            msg = "Injected Bell 202 AFSK packet"
+        else:
+            res = link.emu_tx_dtmf("73#")
+            msg = "Injected DTMF 73#"
+        self._on_toast(msg if res and res.get("ok") else "Injection failed")
+        self._refresh_emu_dsp()
+
+    def _refresh_emu_dsp(self) -> None:
+        has_emu = bool(self.runtime.link.emu_ctl_port)
+        self.grp_emu.set_sensitive(has_emu)
+        if not has_emu:
+            self.emu_stats_row.set_subtitle("Connect to farad-emu for live telemetry")
+            return
+        st = self.runtime.link.emu_audio_stats()
+        if not st or not st.get("ok"):
+            self.emu_stats_row.set_subtitle("Audio stats unavailable")
+            return
+        si = st.get("si4732", {})
+        bl = st.get("ble", {})
+        g = st.get("gnss", {})
+        sub = (
+            f"{st.get('model')} · {st.get('sim_level')} · {st.get('active_source')} · "
+            f"{st.get('rx_rms_dbfs', -96):.1f} dBFS · "
+            f"Si4732 {si.get('mode', 'OFF')} · BLE {'ON' if bl.get('powered') else 'OFF'} · "
+            f"GNSS {g.get('sats', 0)}s"
+        )
+        self.emu_stats_row.set_subtitle(GLib.markup_escape_text(sub))
 
     def refresh_devices(self) -> None:
         tools = available_hw_tools()
@@ -332,6 +439,7 @@ class HardwareView:
         self.uart_port_row.set_model(Gtk.StringList.new(port_labels or ["No serial port"]))
         self.uart_open_btn.set_sensitive(bool(ports) or self._raw_uart.is_open)
         self.uart_probe_bl_btn.set_sensitive(bool(ports) and not self._raw_uart.is_open)
+        self._refresh_emu_dsp()
 
     def _selected_target(self) -> str:
         idx = int(self.swd_target_row.get_selected())

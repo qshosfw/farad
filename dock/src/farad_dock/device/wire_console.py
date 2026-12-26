@@ -18,7 +18,7 @@ def run_wire_command(link: Any, cmd_line: str, reboot_modes: dict[int, tuple[str
         return (
             "Commands: ping, info, hello, ls [dir], stat <path>, key <name> [press|hold|release], "
             "reboot [firmware|bootloader|recovery], vfo, freq <MHz>, mode <FM|AM|USB|…>, "
-            "sql <0-9>, torch <0|1>, lock <0|1>, headless <0|1>, emu <status|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>, audit, clear"
+            "sql <0-9>, torch <0|1>, lock <0|1>, headless <0|1>, emu <status|level|model|traffic|cw|afsk|dtmf|audio|gnss|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>, audit, clear"
         )
     if op == "emu":
         return run_emu_command(link, parts[1:])
@@ -245,7 +245,67 @@ def run_emu_command(link: Any, args: list[str]) -> str:
     if sub == "poke" and len(args) > 2:
         res = link.emu_ctl("poke", addr=args[1], hex=args[2])
         return f"Wrote {res.get('written', 0)} byte(s) to SRAM" if res and res.get("ok") else "Failed"
+    if sub == "level" and len(args) > 1:
+        res = link.emu_set_sim_level(args[1].lower())
+        return f"Simulation level set to {res.get('sim_level')}" if res and res.get("ok") else f"Failed: {(res or {}).get('error', '')}"
+    if sub == "model" and len(args) > 1:
+        res = link.emu_set_model(args[1].lower())
+        if res and res.get("ok"):
+            return f"Model set to {res.get('model')} (si4732={res.get('has_si4732')}, ble={res.get('has_ble')})"
+        return f"Failed: {(res or {}).get('error', '')}"
+    if sub == "traffic" and len(args) > 1:
+        res = link.emu_set_traffic(args[1].lower())
+        return f"RF traffic preset set to {res.get('traffic')}" if res and res.get("ok") else f"Failed: {(res or {}).get('error', '')}"
+    if sub == "cw" and len(args) > 1:
+        text = args[1]
+        wpm = int(args[2]) if len(args) > 2 and args[2].isdigit() else 18
+        tone = int(args[3]) if len(args) > 3 and args[3].isdigit() else 700
+        freq = int(args[4]) if len(args) > 4 and args[4].isdigit() else None
+        res = link.emu_tx_cw(text, wpm=wpm, tone_hz=tone, freq_hz=freq)
+        return f"TX CW '{text}' ({wpm} WPM @ {tone} Hz)" if res and res.get("ok") else "Failed"
+    if sub == "afsk" and len(args) > 1:
+        text = args[1]
+        baud = int(args[2]) if len(args) > 2 and args[2].isdigit() else 1200
+        freq = int(args[3]) if len(args) > 3 and args[3].isdigit() else None
+        res = link.emu_tx_afsk(text, baud=baud, freq_hz=freq)
+        return f"TX AFSK '{text}' ({baud} baud, {res.get('fsk_words', 0)} FSK words)" if res and res.get("ok") else "Failed"
+    if sub == "dtmf" and len(args) > 1:
+        res = link.emu_tx_dtmf(args[1])
+        return f"TX DTMF '{args[1]}' ({res.get('sent', 0)} tone(s))" if res and res.get("ok") else "Failed"
+    if sub == "audio":
+        if len(args) > 1 and args[1].lower() == "capture":
+            n = int(args[2]) if len(args) > 2 and args[2].isdigit() else 256
+            cap = link.emu_capture_audio(n)
+            if not cap or not cap.get("ok"):
+                return "Audio capture failed."
+            return (
+                f"Captured {len(cap.get('samples', []))} samp @ {cap.get('rate_hz')} Hz · "
+                f"src={cap.get('active_source')} · RMS {cap.get('rms_dbfs', -96):.1f} dBFS · peak={cap.get('peak', 0)}"
+            )
+        st = link.emu_audio_stats()
+        if not st or not st.get("ok"):
+            return "Audio stats unavailable."
+        si = st.get("si4732", {})
+        bl = st.get("ble", {})
+        return (
+            f"DSP [{st.get('model')} / {st.get('sim_level')}] {st.get('rate_hz')} Hz · "
+            f"src={st.get('active_source')} · traffic={st.get('traffic')} · sink={st.get('sink')}\n"
+            f"  RX RMS {st.get('rx_rms_dbfs', -96):.1f} dBFS · peak={st.get('rx_peak', 0)} · "
+            f"ADC={st.get('last_adc_u12', 2048)} · gen={st.get('samples_generated', 0)} · tx={st.get('tx_samples_captured', 0)}\n"
+            f"  Si4732: {si.get('mode', 'OFF')} {si.get('freq_khz', 0)} kHz ({si.get('rssi_dbuv', 0)} dBuV) · "
+            f"BLE: {'ON' if bl.get('powered') else 'OFF'} ({bl.get('rx_bytes', 0)} rx / {bl.get('tx_bytes', 0)} tx)"
+        )
+    if sub == "gnss":
+        st = link.emu_audio_stats()
+        if not st or not st.get("ok"):
+            return "GNSS stats unavailable."
+        g = st.get("gnss", {})
+        return (
+            f"ATGM336H GNSS: {'ON' if g.get('powered') else 'OFF'} · "
+            f"fix={'3D' if g.get('fix_valid') else 'NO'} · sats={g.get('sats', 0)} · "
+            f"pos={g.get('lat_deg', 0):.5f}, {g.get('lon_deg', 0):.5f}"
+        )
     if sub == "load" and len(args) > 1:
         res = link.emu_ctl("load_firmware", path=" ".join(args[1:]))
         return f"Loaded firmware ({res.get('size', 0)} B, VTOR=0x{int(res.get('vtor', 0)):08X})" if res and res.get("ok") else f"Failed: {(res or {}).get('error', '')}"
-    return "Usage: emu <status|boot <fw|bl|rec>|halt|resume|step [N]|regs|bp <add|del|clear|list>|peek|poke|load <path>|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>"
+    return "Usage: emu <status|level|model|traffic|cw|afsk|dtmf|audio|gnss|boot <fw|bl|rec>|halt|resume|step [N]|regs|bp <add|del|clear|list>|peek|poke|load <path>|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>"

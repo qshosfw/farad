@@ -1335,7 +1335,7 @@ fn main() {
                 CtlReq::AudioStats => {
                     let st = rf_engine.stats();
                     format!(
-                        "{{\"ok\":true,\"sim_level\":\"{}\",\"model\":\"{}\",\"rate_hz\":{},\"samples_generated\":{},\"tx_samples_captured\":{},\"rx_rms_dbfs\":{:.1},\"rx_peak\":{},\"last_adc_u12\":{},\"active_source\":\"{}\",\"traffic\":\"{}\",\"sink\":\"{}\",\"cw_active\":{},\"afsk_active\":{},\"dtmf_active\":{},\"si4732\":{{\"powered\":{},\"mode\":\"{}\",\"freq_khz\":{},\"rssi_dbuv\":{},\"gpo2_am_en\":{}}},\"ble\":{{\"powered\":{},\"connected\":{},\"rx_bytes\":{},\"tx_bytes\":{}}}}}",
+                        "{{\"ok\":true,\"sim_level\":\"{}\",\"model\":\"{}\",\"rate_hz\":{},\"samples_generated\":{},\"tx_samples_captured\":{},\"rx_rms_dbfs\":{:.1},\"rx_peak\":{},\"last_adc_u12\":{},\"active_source\":\"{}\",\"traffic\":\"{}\",\"sink\":\"{}\",\"cw_active\":{},\"afsk_active\":{},\"dtmf_active\":{},\"si4732\":{{\"powered\":{},\"mode\":\"{}\",\"freq_khz\":{},\"rssi_dbuv\":{},\"gpo2_am_en\":{}}},\"ble\":{{\"powered\":{},\"connected\":{},\"rx_bytes\":{},\"tx_bytes\":{}}},\"gnss\":{{\"powered\":{},\"lat_deg\":{:.5},\"lon_deg\":{:.5},\"sats\":{},\"fix_valid\":{}}}}}",
                         st.sim_level,
                         soc.model.as_str(),
                         st.sample_rate_hz,
@@ -1358,7 +1358,12 @@ fn main() {
                         soc.ble.powered,
                         soc.ble.connected,
                         soc.ble.rx_bytes,
-                        soc.ble.tx_bytes
+                        soc.ble.tx_bytes,
+                        soc.gnss.powered,
+                        soc.gnss.lat_deg,
+                        soc.gnss.lon_deg,
+                        soc.gnss.sats,
+                        soc.gnss.fix_valid
                     )
                 }
                 CtlReq::Bk4829Reg { reg, val } => {

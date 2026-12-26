@@ -1203,6 +1203,79 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
             self.assertEqual(len(cached_b), 1)
             self.assertEqual(cached_b[0].name, "APRS & Field Pack")
 
+    def test_new_formats_icn_and_emu_dsp_console(self) -> None:
+        import struct
+
+        from farad_dock.device.wire_console import run_emu_command
+        from farad_dock.ui.widgets.app_icon import load_icn_pack, resolve_pixel_bitmap
+        from farad_dock.ui.widgets.hex_view import detect_binary_format
+
+        # New Farad binary formats
+        icn_hdr = b"ICN1\x00\x01" + struct.pack("<HBBH", 2, 16, 16, 32) + b"\x00\x00\x00\x00"
+        self.assertIn("Farad Icon Pack (ICN1)", detect_binary_format(icn_hdr + b"\x00" * 64, "sys_icons.icn"))
+        anm_hdr = b"ANIM\x01\x02" + struct.pack("<HHBB", 4, 80, 128, 64) + b"\x00\x00\x00\x00"
+        self.assertIn("ANIM v1", detect_binary_format(anm_hdr, "boot.anm"))
+        self.assertIn("KT v1", detect_binary_format(b"KT\x01\x03" + b"\x00" * 12, "chime.ton"))
+        self.assertIn("RIFF/WAVE", detect_binary_format(b"RIFF\x24\x00\x00\x00WAVE" + b"\x00" * 16, "rx.wav"))
+        self.assertIn("Bitmap Font", detect_binary_format(b"\x00" * 64, "tiny5.fnt"))
+        self.assertIn("Language Pack", detect_binary_format(b"\x00" * 64, "en.lang"))
+
+        # Load real workspace .icn pack if present
+        icn_path = Path(__file__).resolve().parents[2] / "assets" / "media" / "kern_apps_16.icn"
+        if icn_path.is_file():
+            w, h, items = load_icn_pack(icn_path)
+            self.assertEqual((w, h, len(items)), (16, 16, 16))
+        self.assertIsNotNone(resolve_pixel_bitmap("iconpicker.pkg"))
+        self.assertIsNotNone(resolve_pixel_bitmap("cw_suite.mod"))
+        self.assertIsNotNone(resolve_pixel_bitmap("liveseek.mod"))
+
+        # Console command routing for new emu DSP/RF/model/GNSS subcommands
+        class _FakeLink:
+            emu_ctl_port = 14445
+
+            def emu_set_sim_level(self, level: str) -> dict[str, Any]:
+                return {"ok": True, "sim_level": level}
+
+            def emu_set_model(self, model: str) -> dict[str, Any]:
+                return {"ok": True, "model": model, "has_si4732": model == "uv-k10pro", "has_ble": model == "uv-k10pro"}
+
+            def emu_set_traffic(self, preset: str) -> dict[str, Any]:
+                return {"ok": True, "traffic": preset}
+
+            def emu_tx_cw(self, text: str, **kw: Any) -> dict[str, Any]:
+                return {"ok": True}
+
+            def emu_tx_afsk(self, text: str, **kw: Any) -> dict[str, Any]:
+                return {"ok": True, "fsk_words": 6}
+
+            def emu_tx_dtmf(self, code: str) -> dict[str, Any]:
+                return {"ok": True, "sent": len(code)}
+
+            def emu_audio_stats(self) -> dict[str, Any]:
+                return {
+                    "ok": True, "model": "UV-K10Pro", "sim_level": "silicon",
+                    "rate_hz": 12000, "active_source": "rx_cw", "traffic": "repeater",
+                    "sink": "none", "rx_rms_dbfs": -24.5, "rx_peak": 4096,
+                    "last_adc_u12": 2200, "samples_generated": 1200, "tx_samples_captured": 0,
+                    "si4732": {"mode": "AM", "freq_khz": 7074, "rssi_dbuv": 62},
+                    "ble": {"powered": True, "rx_bytes": 10, "tx_bytes": 24},
+                    "gnss": {"powered": True, "fix_valid": True, "sats": 9, "lat_deg": 37.77, "lon_deg": -122.41},
+                }
+
+            def emu_capture_audio(self, samples: int = 256) -> dict[str, Any]:
+                return {"ok": True, "rate_hz": 12000, "active_source": "rx_cw", "rms_dbfs": -24.5, "peak": 4096, "samples": [0] * samples}
+
+        fl = _FakeLink()
+        self.assertIn("silicon", run_emu_command(fl, ["level", "silicon"]))
+        self.assertIn("uv-k10pro", run_emu_command(fl, ["model", "uv-k10pro"]))
+        self.assertIn("repeater", run_emu_command(fl, ["traffic", "repeater"]))
+        self.assertIn("TX CW", run_emu_command(fl, ["cw", "CQ", "20", "700"]))
+        self.assertIn("TX AFSK", run_emu_command(fl, ["afsk", "K1EMU>APRS:HI", "1200"]))
+        self.assertIn("TX DTMF", run_emu_command(fl, ["dtmf", "73#"]))
+        self.assertIn("Si4732: AM 7074 kHz", run_emu_command(fl, ["audio"]))
+        self.assertIn("Captured 64 samp", run_emu_command(fl, ["audio", "capture", "64"]))
+        self.assertIn("sats=9", run_emu_command(fl, ["gnss"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -140,6 +140,22 @@ def _find_krx_icon_asset(data: bytes, hdr_len: int) -> tuple[int, int, bytes] | 
     return best_small
 
 
+def load_icn_pack(path: Path | str) -> tuple[int, int, list[bytes]]:
+    """Decode a Farad `ICN1` binary icon pack (`.icn`) into `(w, h, [bitmap_bytes, ...])`."""
+    raw = Path(path).read_bytes()
+    if len(raw) < 16 or raw[:4] != b"ICN1":
+        raise ValueError(f"Invalid ICN1 header in {path}")
+    count, w, h, stride = struct.unpack_from("<HBBH", raw, 6)
+    out: list[bytes] = []
+    pos = 16
+    for _ in range(count):
+        if pos + stride > len(raw):
+            break
+        out.append(raw[pos : pos + stride])
+        pos += stride
+    return w, h, out
+
+
 def resolve_pixel_bitmap(
     name: str,
     *,
@@ -155,24 +171,25 @@ def resolve_pixel_bitmap(
     low = name.lower()
     for key, aliases in (
         ("spectrum", ("spectrum", "waterfall", "liveseek")),
-        ("fm_radio", ("fm_radio", "fm radio", "broadcast")),
+        ("fm_radio", ("fm_radio", "fm radio", "broadcast", "bk1080")),
         ("scanner", ("scanner",)),
         ("contacts", ("contacts", "callsign", "pttid", "ptt-id")),
-        ("packet_aprs", ("aprs", "packet", "kiss", "ax25")),
+        ("packet_aprs", ("aprs", "packet", "kiss", "ax25", "bt")),
         ("morse_cw", ("morse", "cw", "cw_suite")),
         ("gps_nav", ("gps", "gnss")),
-        ("terminal", ("terminal", "console")),
+        ("terminal", ("terminal", "console", "modald", "notifyd", "recovery")),
         ("audio_rec", ("audio_rec", "recorder")),
         ("weather", ("noaa", "weather")),
         ("calculator", ("calc", "calculator")),
-        ("games", ("snake", "tetris", "pong", "game")),
-        ("clock", ("clock", "timer")),
+        ("games", ("snake", "tetris", "pong", "game", "iconpicker", "icons")),
+        ("clock", ("clock", "timer", "rtc")),
         ("satellite", ("satellite", "amsat")),
-        ("upload", ("dfu", "flash", "update")),
-        ("settings", ("settings",)),
-        ("folder", ("files", "explorer")),
+        ("upload", ("dfu", "flash", "update", "multiboot")),
+        ("power", ("dfu", "power", "battery", "multiboot", "swap", "passcode")),
+        ("settings", ("settings", "lang")),
+        ("folder", ("files", "explorer", "storage", "pkgman")),
         ("flashlight", ("flashlight", "torch")),
-        ("diagnostics", ("sysinfo", "diag", "bench", "calib")),
+        ("diagnostics", ("sysinfo", "diag", "bench", "calib", "panic")),
         ("radio", ("radio", "vfo")),
     ):
         if key in by_name and any(a in low for a in aliases):

@@ -48,6 +48,21 @@ def detect_binary_format(data: bytes, name: str = "") -> str:
         stride = _TABLE_STRIDES[fourcc]
         recs = max(0, (len(data) - 16) // stride)
         return f"Farad Table ({fourcc.decode('ascii')}) · {recs} rec × {stride} B"
+    if data[:4] == b"ICN1" and len(data) >= 16:
+        count, w, h, stride = struct.unpack_from("<HBBH", data, 6)
+        return f"Farad Icon Pack (ICN1) · {count} icon(s) {w}×{h} ({stride} B)"
+    if data[:4] == b"ANIM" and len(data) >= 16 and data[4] == 1:
+        count, frame_ms, w, h = struct.unpack_from("<HHBB", data, 6)
+        return f"Farad Animation (ANIM v1) · {count}f {w}×{h} @ {frame_ms} ms"
+    if data[:2] == b"KT" and len(data) >= 4 and data[2] == 1:
+        return f"Farad Melody (KT v1) · {data[3]} note(s)"
+    if data[:4] == b"RIFF" and len(data) >= 12 and data[8:12] == b"WAVE":
+        rate = struct.unpack_from("<I", data, 24)[0] if len(data) >= 28 else 0
+        return f"RIFF/WAVE Audio ({rate} Hz)" if rate else "RIFF/WAVE Audio"
+    if name.lower().endswith(".fnt"):
+        return f"Farad Bitmap Font ({len(data)} B)"
+    if name.lower().endswith(".lang"):
+        return f"Farad Language Pack ({len(data)} B)"
     if data[:2] == b"PK":
         return "ZIP Archive"
     if len(data) == 512 and ("calib" in name.lower() or name.endswith(".dat")):

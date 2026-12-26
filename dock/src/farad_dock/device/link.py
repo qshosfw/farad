@@ -184,6 +184,38 @@ class DockLink:
                 self.emu_halted = bool(res["halted"])
         return res
 
+    # ── Typed `farad-emu` RF / DSP / Model / Audio Helpers ─────────────────
+
+    def emu_set_sim_level(self, level: str) -> dict[str, Any] | None:
+        return self.emu_ctl("set_sim_level", level=level)
+
+    def emu_set_model(self, model: str) -> dict[str, Any] | None:
+        return self.emu_ctl("set_model", model=model)
+
+    def emu_set_traffic(self, preset: str) -> dict[str, Any] | None:
+        return self.emu_ctl("set_traffic", preset=preset)
+
+    def emu_tx_cw(self, text: str, *, wpm: int = 18, tone_hz: int = 700, freq_hz: int | None = None) -> dict[str, Any] | None:
+        params: dict[str, Any] = {"text": text, "wpm": int(wpm), "tone_hz": int(tone_hz)}
+        if freq_hz is not None:
+            params["freq_hz"] = int(freq_hz)
+        return self.emu_ctl("tx_cw", **params)
+
+    def emu_tx_afsk(self, text: str, *, baud: int = 1200, freq_hz: int | None = None) -> dict[str, Any] | None:
+        params: dict[str, Any] = {"text": text, "baud": int(baud)}
+        if freq_hz is not None:
+            params["freq_hz"] = int(freq_hz)
+        return self.emu_ctl("tx_afsk", **params)
+
+    def emu_tx_dtmf(self, code: str) -> dict[str, Any] | None:
+        return self.emu_ctl("tx_dtmf_air", code=code)
+
+    def emu_audio_stats(self) -> dict[str, Any] | None:
+        return self.emu_ctl("audio_stats")
+
+    def emu_capture_audio(self, samples: int = 256) -> dict[str, Any] | None:
+        return self.emu_ctl("rx_audio_capture", samples=int(samples))
+
     def _stop_rigwire_transport_keep_emu(self) -> None:
         """Stop the RigWire polling thread and close the TCP serial socket while keeping `emu_ctl_port` live."""
         self._stop.set()
