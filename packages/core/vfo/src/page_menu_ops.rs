@@ -74,7 +74,7 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
-    if cmd == 1 {
+    if cmd as u8 == CMD_MENU_APPLY_SHIFT {
         let s = (st.active_slot & 3).min(2) as usize;
         let ch = &mut st.channels[s];
         let f = ch.rx_frequency_hz;
@@ -139,7 +139,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 st.ui_mode = UI_POPOVER; st.pop_kind = POP_SAVE_CH; st.menu_x_q4 = slide;
                 st.save_slot = st.ch_total.min(254);
             } else if st.menu_sel == 11 {
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT;
+                st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT; st.menu_x_q4 = slide;
                 st.pop_val = st.cfg.digit_font_id as i32;
             } else if st.menu_sel == 14 {
                 st.ui_mode = UI_SETTINGS;

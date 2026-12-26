@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, div_rem_10, icon, key, krx_entry, nth_packed_slice};
+use kern_sdk::{KrxApiTable, div_rem_10, icon, key, krx_entry, nth_packed_slice, prop};
 use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
@@ -20,13 +20,17 @@ const SCRAM_NAMES: &[u8] =
 const COMP_NAMES: &[u8] = b"Off\0TX Only\0RX Only\0RX+TX\0";
 const STE_NAMES: &[u8] = b"Off\055 Hz\0120 deg\0180 deg\0240 deg\0";
 const ROGER_NAMES: &[u8] = b"Off\0Classic\0Chirp\0Dual\0";
+const ICONS: [u8; 8] = [
+    icon::SECURITY, icon::AUDIO, icon::APP_RADIO, icon::SYSTEM, icon::AUDIO, icon::DEVICE,
+    icon::SECURITY, icon::SECURITY,
+];
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
     nth_packed_slice(tbl, i)
 }
 
-#[inline(always)]
+#[inline(never)]
 fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
     if dir < 0 {
         if cur == 0 { max - 1 } else { cur - 1 }
@@ -56,31 +60,28 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
         if idx >= ITEM_COUNT { break; }
         let y = 10 + (row as i16) * 13;
         let mut flags = if idx == st.dsp_sel { ROW_SELECTED } else { 0 };
-        let (val, ic): (&[u8], u8) = match idx {
-            0 => {
-                let sc = if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) };
-                (nth(SCRAM_NAMES, sc), icon::LOCK)
-            }
-            1 => (nth(COMP_NAMES, ch.compand & 3), icon::AUDIO),
-            2 => (nth(BW_NAMES, bw_idx(ch)), icon::SIGNAL),
-            3 => (nth(STE_NAMES, ch.ste.min(4)), icon::LEVELS),
-            4 => (nth(ROGER_NAMES, ch.roger & 3), icon::BELL),
+        let val: &[u8] = match idx {
+            0 => nth(SCRAM_NAMES, if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) }),
+            1 => nth(COMP_NAMES, ch.compand & 3),
+            2 => nth(BW_NAMES, bw_idx(ch)),
+            3 => nth(STE_NAMES, ch.ste.min(4)),
+            4 => nth(ROGER_NAMES, ch.roger & 3),
             5 => {
                 let (d1, d0) = div_rem_10(ch.mic_gain.min(31));
                 mg_buf[0] = if d1 > 0 { b'0' + d1 } else { b' ' };
                 mg_buf[1] = b'0' + d0;
-                (&mg_buf, icon::MIC)
+                &mg_buf
             }
             6 => {
                 flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_BCLO) != 0 { ROW_TOGGLE_ON } else { 0 };
-                (b"", icon::SIGNAL)
+                b""
             }
             _ => {
                 flags |= ROW_TOGGLE | if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 { ROW_TOGGLE_ON } else { 0 };
-                (b"", icon::LOCK)
+                b""
             }
         };
-        api.draw_menu_item(y, nth(LABELS, idx), val, ic, flags);
+        api.draw_menu_item(y, nth(LABELS, idx), val, ICONS[idx as usize], flags);
         row += 1;
     }
     api.draw_scrollbar(125, 10, 52, st.dsp_top as u16, ITEM_COUNT as u16, 4);
@@ -107,7 +108,10 @@ fn adjust_dsp(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
         }
         3 => ch.ste = wrap(ch.ste.min(4), dir, 5),
         4 => ch.roger = wrap(ch.roger & 3, dir, 4),
-        5 => ch.mic_gain = (ch.mic_gain as i8 + dir).clamp(0, 31) as u8,
+        5 => {
+            ch.mic_gain = (ch.mic_gain as i8 + dir).clamp(0, 31) as u8;
+            let _ = api.prop_set(prop::MIC_GAIN, ch.mic_gain);
+        }
         6 => ch.flags ^= CH_FLAG_BCLO,
         7 => ch.flags ^= CH_FLAG_TX_INHIBIT,
         _ => {}
@@ -130,13 +134,9 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     }
     if state != key::STATE_PRESSED { return 1; }
     match k {
-        key::UP | key::KEY2 => {
-            st.dsp_sel = wrap(st.dsp_sel, -1, ITEM_COUNT);
-            if st.dsp_sel < st.dsp_top { st.dsp_top = st.dsp_sel; }
-            else if st.dsp_sel >= st.dsp_top + 4 { st.dsp_top = st.dsp_sel - 3; }
-        }
-        key::DOWN | key::KEY8 => {
-            st.dsp_sel = wrap(st.dsp_sel, 1, ITEM_COUNT);
+        key::UP | key::KEY2 | key::DOWN | key::KEY8 => {
+            let d: i8 = if k == key::UP || k == key::KEY2 { -1 } else { 1 };
+            st.dsp_sel = wrap(st.dsp_sel, d, ITEM_COUNT);
             if st.dsp_sel < st.dsp_top { st.dsp_top = st.dsp_sel; }
             else if st.dsp_sel >= st.dsp_top + 4 { st.dsp_top = st.dsp_sel - 3; }
         }

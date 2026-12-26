@@ -150,6 +150,7 @@ pub const CMD_OPS_APPLY_PROF: u8 = 7;
 pub const CMD_MENU_RENDER: u8 = 0;
 pub const CMD_MENU_KEY: u8 = 1;
 pub const CMD_MENU_OPEN: u8 = 2;
+pub const CMD_MENU_APPLY_SHIFT: u8 = 9;
 
 pub const CMD_SET_RENDER: u8 = 0;
 pub const CMD_SET_KEY: u8 = 1;

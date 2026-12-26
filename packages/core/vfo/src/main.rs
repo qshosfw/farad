@@ -73,8 +73,13 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         let list_mode =
                             st.ui_mode != UI_VFO && st.ui_mode != UI_POPOVER && st.ui_mode != UI_TONE_DCS;
                         st.dirty_mask |= if st.ui_mode == UI_VFO { DIRTY_HUD } else { DIRTY_ALL };
-                        let k = if (d > 0) ^ list_mode { key::UP } else { key::DOWN };
-                        run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k & 0x3F)
+                        let k = (if (d > 0) ^ list_mode { key::UP } else { key::DOWN }) & 0x3F;
+                        let mut n = d.unsigned_abs().min(8);
+                        while n > 0 {
+                            let _ = run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k);
+                            n -= 1;
+                        }
+                        1
                     }
                 }
                 KRX_EV_KEY => {
@@ -102,7 +107,9 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 // Compositor clears canvas before KRX_OP_RENDER, so always render the full
                 // visible VFO frame (zero blank-band ghosting!) then overlay any active sheet.
                 st.dirty_mask = 0;
-                let full_menu = st.ui_mode == UI_FLOAT_MENU && (st.menu_x_q4 >> 4) <= 4;
+                let full_menu = st.ui_mode == UI_FLOAT_MENU
+                    && st.menu_expanded != 0
+                    && (st.menu_x_q4 >> 4) <= 4;
                 if !full_menu {
                     if st.cfg.layout_id == LAYOUT_PRO_DUAL {
                         run_root(api, st, PAGE_HUD, 0, 0);

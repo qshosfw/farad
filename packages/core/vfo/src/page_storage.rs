@@ -161,7 +161,7 @@ fn on_popover_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 queue_blk(st, PAGE_FONTS, 0, 0);
                 save_cfg(api, st);
             } else {
-                queue_blk(st, PAGE_MENU_OPS, 1, 0);
+                queue_blk(st, PAGE_MENU_OPS, CMD_MENU_APPLY_SHIFT, 0);
             }
         }
     } else if k == key::STAR {

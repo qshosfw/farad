@@ -17,8 +17,8 @@ const ITEM_COUNT: u8 = 12;
 const ITEM_LABELS: &[u8] =
     b"Layout\0Digit Font\0Digit Anim\0Meter\0TX Style\0RX Style\0Halo\0SQL Caret\0TX Bar\0Watch\0TX Pin\0Auto DX\0";
 const ICONS: [u8; 12] = [
-    icon::DISPLAY, icon::FONT, icon::DISPLAY, icon::SIGNAL, icon::VFO, icon::SIGNAL,
-    icon::BRIGHTNESS, icon::LEVELS, icon::MIC, icon::VFO, icon::LOCK, icon::SIGNAL,
+    icon::DISPLAY, icon::DISPLAY, icon::GEAR, icon::APP_DIAG, icon::BATTERY, icon::APP_RADIO,
+    icon::APP_TORCH, icon::AUDIO, icon::DEVICE, icon::VFO, icon::SECURITY, icon::SYSTEM,
 ];
 const TX_BAR_NAMES: &[u8] = b"Mic dB\0Mic+TOT\0TX Pwr\0Pwr+mA\0";
 const PIN_NAMES: &[u8] = b"Pin VFO\0Follow\0";

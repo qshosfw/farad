@@ -222,9 +222,16 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     apply_half_fx(api, st, on_top);
     if st.f_mod != 0 && st.radio.ptt_active == 0 && st.sniffing_tone == 0 {
         api.fill_rect(0, 32, 128, 7, COLOR_CLEAR);
-        api.fill_rect(2, 32, 7, 7, COLOR_FILL);
-        api.draw_text(4, 37, b"F", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
-        api.draw_text(11, 37, b"1:BND 2:AB 3:VM 6:PWR #:TON", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        const FK: [u8; 5] = [b'1', b'2', b'3', b'6', b'#'];
+        const FL: &[u8] = b"Bnd\0A/B\0V/M\0Pwr\0Ton\0";
+        let mut i = 0usize;
+        while i < 5 {
+            let x = 3 + (i as i16) * 25;
+            api.fill_rect(x, 32, 7, 7, COLOR_FILL);
+            api.draw_text(x + 2, 37, &FK[i..i + 1], FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+            api.draw_text(x + 9, 37, nth_packed_slice(FL, i as u8), FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+            i += 1;
+        }
     }
     1
 }

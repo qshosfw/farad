@@ -12,13 +12,14 @@ use kern_sdk::{
 use shared::*;
 
 const BASE_ITEMS: u8 = 15;
+const ROW_SUBMENU: u8 = 1 << 2;
 const LABELS: &[u8] =
-    b"Power\0Squelch\0Mode\0Step\0Width\0Watch\0Tone\0Shift\0DSP\0Save\0Layout\0Font\0Meter\0Scan\0Settings\0";
-const VALS: &[u8] = b">\0Off\0ON\0CT\0DN\0DI\0SMP\0SPL\0REV\0TLK\0";
+    b"Power\0Squelch\0Mode\0Step\0Bandwidth\0Watch\0Tone\0Shift\0Audio & DSP\0Save Ch\0Layout\0Font\0Meter\0Scan\0Settings\0";
+const VALS: &[u8] = b"Off\0ON\0CT\0DN\0DI\0SMP\0SPL\0REV\0TLK\0";
 const ICONS: [u8; 15] = [
-    icon::SIGNAL, icon::LEVELS, icon::VFO, icon::LEVELS, icon::SIGNAL, icon::VFO, icon::BELL,
-    icon::VFO, icon::AUDIO, icon::LOCK, icon::DISPLAY, icon::FONT, icon::SIGNAL, icon::SIGNAL,
-    icon::APPS,
+    icon::BATTERY, icon::AUDIO, icon::APP_RADIO, icon::GEAR, icon::VFO, icon::DEVICE, icon::AUDIO,
+    icon::SYSTEM, icon::AUDIO, icon::CH, icon::DISPLAY, icon::DISPLAY, icon::APP_DIAG, icon::VFO,
+    icon::GEAR,
 ];
 
 #[inline(never)]
@@ -56,17 +57,17 @@ fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
         5 => nth(WATCH_NAMES, st.cfg.watch_mode),
         6 => {
             let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
-            nth(VALS, if sub == 0 { 1 } else if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 3 }
-                else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 5 } else { 4 })
+            nth(VALS, if sub == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 2 }
+                else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 4 } else { 3 })
         }
-        7 => nth(VALS, if (ch.flags & CH_FLAG_REVERSE) != 0 { 8 }
-            else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { 9 }
-            else if ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz { 7 }
-            else { 6 }),
+        7 => nth(VALS, if (ch.flags & CH_FLAG_REVERSE) != 0 { 7 }
+            else if (ch.flags & CH_FLAG_TALKAROUND) != 0 { 8 }
+            else if ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz { 6 }
+            else { 5 }),
         10 => nth(LAYOUT_NAMES, st.cfg.layout_id),
         12 => nth(METER_NAMES, st.cfg.meter_style),
-        13 => nth(VALS, 1 + u8::from(st.scanning != 0)),
-        _ => nth(VALS, 0),
+        13 => nth(VALS, u8::from(st.scanning != 0)),
+        _ => b"",
     }
 }
 
@@ -109,11 +110,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             } else { (b"", b"", icon::APPS) }
         } else {
             let hi = (idx - BASE_ITEMS - st.plugin_menu_count) as usize;
-            (cstr(&st.hooks[hi].label), nth(VALS, 0), icon::APPS)
+            (cstr(&st.hooks[hi].label), b"", icon::APPS)
         };
         let sel = idx == st.menu_sel;
         if full {
-            api.draw_menu_item(10 + (row as i16) * 13, lbl, val, ic, u8::from(sel));
+            let fl = u8::from(sel) | if val.is_empty() { ROW_SUBMENU } else { 0 };
+            api.draw_menu_item(10 + (row as i16) * 13, lbl, val, ic, fl);
         } else {
             let ry = 11 + (row as i16) * 10;
             if sel {
@@ -122,15 +124,22 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
             let col = if sel { COLOR_CLEAR } else { COLOR_FILL };
             txt(api, sx + 6, ry + 6, lbl, col, ALIGN_LEFT);
-            txt(api, 117, ry + 6, val, col, ALIGN_RIGHT);
+            if val.is_empty() {
+                api.draw_icon(112, ry + 1, icon::ARROW_RIGHT, col);
+            } else {
+                txt(api, 117, ry + 6, val, col, ALIGN_RIGHT);
+            }
         }
         row += 1;
     }
-    if full {
-        api.draw_scrollbar(125, 10, 52, st.menu_top as u16, total as u16, 4);
-    } else {
-        api.draw_scrollbar(122, 11, 49, st.menu_top as u16, total as u16, 5);
-    }
+    api.draw_scrollbar(
+        if full { 125 } else { 122 },
+        if full { 10 } else { 11 },
+        if full { 52 } else { 49 },
+        st.menu_top as u16,
+        total as u16,
+        vis as u16,
+    );
     1
 }
 

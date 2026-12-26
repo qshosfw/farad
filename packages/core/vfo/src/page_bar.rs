@@ -47,14 +47,17 @@ fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
     if st.sniffing_tone != 0 {
         rect(api, 0, 32, 128, 7, COLOR_FILL);
         if st.sniffed_ctcss > 0 {
-            let mut tb = [b' '; 18];
+            let mut tb = [b' '; 13];
             let (q, r) = div_rem_10_u16(st.sniffed_ctcss);
             let _ = copy_bytes(&mut tb, 0, b"CTCSS ");
             fmt3(q, &mut tb[6..9], true);
             tb[9] = b'.';
             tb[10] = b'0' + r;
-            let _ = copy_bytes(&mut tb, 11, b"Hz [M] ");
-            txt(api, 4, 38, &tb, COLOR_CLEAR, ALIGN_LEFT);
+            tb[11] = b'H';
+            tb[12] = b'z';
+            txt(api, 4, 37, &tb, COLOR_CLEAR, ALIGN_LEFT);
+            rect(api, 114, 32, 9, 7, COLOR_CLEAR);
+            txt(api, 116, 37, b"M", COLOR_FILL, ALIGN_LEFT);
         } else {
             txt(api, 4, 37, b"SNIFFING...", COLOR_CLEAR, ALIGN_LEFT);
         }
