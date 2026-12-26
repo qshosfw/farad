@@ -104,19 +104,19 @@ fn recall_selected(api: &KrxApiTable, st: &mut ChState) {
     let _ = api.launch_pkg(VFO_PKG);
 }
 
-#[inline(never)]
 fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state != key::STATE_PRESSED { return 1; }
+    if state != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
+    let cnt = st.band_count;
     match k {
-        key::UP | key::KEY2 if st.band_count > 0 => {
-            st.band_sel = if st.band_sel == 0 { st.band_count - 1 } else { st.band_sel - 1 };
+        key::UP | key::KEY2 if cnt > 0 => {
+            st.band_sel = if st.band_sel == 0 { cnt - 1 } else { st.band_sel - 1 };
         }
-        key::DOWN | key::KEY8 if st.band_count > 0 => {
-            st.band_sel = if st.band_sel + 1 >= st.band_count { 0 } else { st.band_sel + 1 };
+        key::DOWN | key::KEY8 if cnt > 0 => {
+            st.band_sel = if st.band_sel + 1 >= cnt { 0 } else { st.band_sel + 1 };
         }
-        key::MENU if st.band_count > 0 => recall_selected(api, st),
+        key::MENU if cnt > 0 => recall_selected(api, st),
         key::KEY5 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_BAND_VFO, 0),
         key::STAR => {
             st.view = VIEW_HITS;

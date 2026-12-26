@@ -81,7 +81,7 @@ fn render_zones(api: &KrxApiTable, st: &ChState) {
 #[inline(never)]
 fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let k = packed & 0x3F;
-    if ((packed >> 6) as u32) != key::STATE_PRESSED { return 1; }
+    if ((packed >> 6) as u32) != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
     let total = FILTER_ZONE_BASE + st.zone_count;
     match k {
         key::UP | key::KEY2 => st.zone_sel = if st.zone_sel == 0 { total - 1 } else { st.zone_sel - 1 },

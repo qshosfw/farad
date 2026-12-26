@@ -376,7 +376,22 @@ pub unsafe fn op_rf_bulk(a0: usize, a1: usize, a2: usize) -> usize {
             let slice = unsafe {
                 core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut i16, req.count as usize)
             };
-            r.sweep_rssi(req.start_hz, req.step_hz, slice)
+            let mut done = 0usize;
+            let total = slice.len();
+            while done < total {
+                let chunk = (total - done).min(8);
+                let n = r.sweep_rssi(
+                    req.start_hz
+                        .saturating_add((done as u32).saturating_mul(req.step_hz)),
+                    req.step_hz,
+                    &mut slice[done..done + chunk],
+                );
+                done += n;
+                if n < chunk || crate::system::should_yield_sweep() {
+                    break;
+                }
+            }
+            done
         }
         rf_bulk::SYMBOLS => {
             if !has_tx_cap() || !r.is_tx() {

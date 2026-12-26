@@ -52,10 +52,19 @@ fn render_hits(api: &KrxApiTable, st: &State) {
                 let lp = fmt_freq_mhz(api, h.freq_hz, &mut lbuf);
                 api.draw_text(5, y + 7, &lbuf[..lp], FONT_TOMTHUMB, fg, ALIGN_LEFT);
 
-                let mut rbuf = [0u8; 16];
+                let mut rbuf = [0u8; 18];
                 let mut rp = push_i16(&mut rbuf, 0, h.peak_dbm);
-                rp = copy_bytes(&mut rbuf, rp, b"dB x");
-                rp = push_i16(&mut rbuf, rp, h.count.min(999) as i16);
+                if h.ctcss >= 600 {
+                    rp = copy_bytes(&mut rbuf, rp, b" ");
+                    let ct_i = api.udivmod(h.ctcss as u32, 10) as i16;
+                    let ct_f = (h.ctcss as i16) - ct_i * 10;
+                    rp = push_i16(&mut rbuf, rp, ct_i);
+                    rp = copy_bytes(&mut rbuf, rp, b".");
+                    rp = push_i16(&mut rbuf, rp, ct_f);
+                } else {
+                    rp = copy_bytes(&mut rbuf, rp, b"dB x");
+                    rp = push_i16(&mut rbuf, rp, h.count.min(999) as i16);
+                }
                 api.draw_text(120, y + 7, &rbuf[..rp], FONT_TOMTHUMB, fg, ALIGN_RIGHT);
             }
             idx += 1;
@@ -68,12 +77,13 @@ fn render_hits(api: &KrxApiTable, st: &State) {
     }
 
     api.fill_rect(0, 55, 128, 1, COLOR_FILL);
-    api.draw_key_badge(2, 57, b"OK", b"Tune");
-    api.draw_key_badge(46, 57, b"0", b"Clear");
-    api.draw_key_badge(88, 57, b"EX", b"Back");
+    api.draw_key_badge(2, 57, b"OK", b"RX");
+    api.draw_key_badge(32, 57, b"7", b"Del");
+    api.draw_key_badge(64, 57, b"0", b"Clr");
+    api.draw_key_badge(96, 57, b"EX", b"Back");
 }
 
-fn handle_act(st: &mut State, dir: u32) -> u32 {
+fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
     let cnt = (st.hit_cnt as usize).min(MAX_HITS);
     match dir {
         1 | 2 => {
@@ -124,6 +134,41 @@ fn handle_act(st: &mut State, dir: u32) -> u32 {
             st.set_target_y = 0;
             0
         }
+        5 => {
+            // Delete single selected hit
+            let idx = st.hit_sel as usize;
+            if idx < cnt {
+                let mut k = idx;
+                while k + 1 < cnt {
+                    st.hits[k] = st.hits[k + 1];
+                    k += 1;
+                }
+                st.hit_cnt = (cnt - 1) as u8;
+                if st.hit_sel >= st.hit_cnt && st.hit_cnt > 0 {
+                    st.hit_sel = st.hit_cnt - 1;
+                }
+                if st.hit_sel < st.hit_top {
+                    st.hit_top = st.hit_sel;
+                }
+                st.set_target_y = (st.hit_top as i16) * 11;
+                st.set_scroll_y = st.set_target_y;
+            }
+            0
+        }
+        6 => {
+            let mut i = 0;
+            while i < NUM_BINS {
+                st.peak[i] = 0;
+                i += 1;
+            }
+            api.show_toast(b"Peak Reset", 650);
+            0
+        }
+        7 => {
+            st.spur_mask = 0;
+            api.show_toast(b"Masks Cleared", 650);
+            0
+        }
         _ => 0,
     }
 }
@@ -134,7 +179,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(param as *mut State) };
     if (cmd & 0xFF) == CMD_HITS_ACT {
-        handle_act(st, cmd >> 8)
+        handle_act(api, st, cmd >> 8)
     } else {
         render_hits(api, st);
         0

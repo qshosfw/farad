@@ -20,7 +20,7 @@ pub use headless::{
 pub use power::WAKE_EXTI_FLAGS;
 #[cfg(feature = "target_k10pro")]
 pub use power::on_systick_k10pro_power_sense;
-pub use remote::{SleepBlock, note_wire_activity, set_wire_tx, sleep_block_now};
+pub use remote::{SleepBlock, note_wire_activity, set_wire_tx, should_yield_sweep, sleep_block_now};
 
 use crate::hardware::SystemHardware;
 use crate::services::power::PowerService;

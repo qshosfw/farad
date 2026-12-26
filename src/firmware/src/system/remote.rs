@@ -19,6 +19,29 @@ pub fn note_wire_activity(now: u32) {
     LAST_WIRE_ACTIVITY_MS.store(now.max(1), Ordering::Relaxed);
 }
 
+/// `true` when RigWire, USB, or UART has recent or pending traffic so blocking RF sweeps
+/// yield after a short sub-chunk (`<= 5 ms`) and keep video streaming & serial I/O glitch-free.
+#[inline(always)]
+pub fn should_yield_sweep() -> bool {
+    #[cfg(not(test))]
+    {
+        #[cfg(feature = "uart")]
+        if py32_hal::uart::is_readable() {
+            return true;
+        }
+        #[cfg(feature = "usb")]
+        if crate::kern_hw().usb.has_pending_transfer() {
+            return true;
+        }
+        let last = LAST_WIRE_ACTIVITY_MS.load(Ordering::Relaxed);
+        last != 0 && py32_hal::delay::millis().wrapping_sub(last) < 2_000
+    }
+    #[cfg(test)]
+    {
+        false
+    }
+}
+
 /// Mark whether the transmitter is currently keyed by the wire link (not by PTT).
 #[inline(always)]
 pub fn set_wire_tx(active: bool) {

@@ -20,24 +20,19 @@ fn toggle_mute(api: &KrxApiTable, st: &mut State) {
     }
 }
 
-#[inline(always)]
-fn mask_has(lo: u32, hi: u32, b: usize) -> bool {
-    if b < 32 {
-        ((lo >> b) & 1) != 0
-    } else {
-        ((hi >> (b - 32)) & 1) != 0
-    }
+#[inline(never)]
+fn nav_action(k: u8, up: u32, dn: u32, lt: u32, ok: u32) -> u32 {
+    let a = match k {
+        key::UP | key::KEY2 => up,
+        key::DOWN | key::KEY8 => dn,
+        key::KEY4 => lt,
+        key::MENU | key::KEY5 | key::KEY6 => ok,
+        _ => return 0,
+    };
+    if a == 0 { 0 } else { 1 | (a << 8) }
 }
 
-#[inline(always)]
-fn mask_set(lo: &mut u32, hi: &mut u32, b: usize) {
-    if b < 32 {
-        *lo |= 1u32 << b;
-    } else {
-        *hi |= 1u32 << (b - 32);
-    }
-}
-
+#[inline(never)]
 fn step_cursor(st: &mut State, delta: i16) {
     let raw = st.cur_bin as i16 + delta;
     if raw < 0 || raw >= NUM_BINS as i16 {
@@ -53,60 +48,43 @@ fn step_cursor(st: &mut State, delta: i16) {
     } else {
         st.cur_bin = raw as u8;
     }
-    if st.ui_anim == 0 {
-        st.cur_x_q4 = ((st.cur_bin as i16) * 2 + 1) << 4;
-    }
 }
 
 fn cycle_next_peak(st: &mut State) {
     let mut best_bins = [st.peak_bin; 4];
-    let mut u_lo = st.spur_mask as u32;
-    let mut u_hi = (st.spur_mask >> 32) as u32;
+    let mut u = [st.spur_mask as u32, (st.spur_mask >> 32) as u32];
     let mut found = 0usize;
+    let thr = st.nf_val.saturating_add(4);
     while found < 4 {
         let mut bv = 0u8;
         let mut bi = 0u8;
-        let mut any = false;
         let mut b = 0usize;
         while b < NUM_BINS {
-            if !mask_has(u_lo, u_hi, b) && st.raw[b] > bv {
+            if ((u[(b >> 5) & 1] >> (b & 31)) & 1) == 0 && st.raw[b] > bv {
                 bv = st.raw[b];
                 bi = b as u8;
-                any = true;
             }
             b += 1;
         }
-        if !any || bv <= st.nf_val.saturating_add(4) {
+        if bv <= thr {
             break;
         }
         best_bins[found] = bi;
         found += 1;
-        let lo = bi.saturating_sub(2) as usize;
+        let mut m = bi.saturating_sub(2) as usize;
         let hi = (bi as usize + 2).min(NUM_BINS - 1);
-        let mut m = lo;
         while m <= hi {
-            mask_set(&mut u_lo, &mut u_hi, m);
+            u[(m >> 5) & 1] |= 1u32 << (m & 31);
             m += 1;
         }
     }
-    if found == 0 {
-        st.cur_bin = st.peak_bin;
+    let rank = if (st.peak_rank as usize) < found {
+        st.peak_rank as usize
     } else {
-        let rank = if (st.peak_rank as usize) >= found {
-            0
-        } else {
-            st.peak_rank as usize
-        };
-        st.cur_bin = best_bins[rank];
-        st.peak_rank = if rank + 1 >= found {
-            0
-        } else {
-            (rank + 1) as u8
-        };
-    }
-    if st.ui_anim == 0 {
-        st.cur_x_q4 = ((st.cur_bin as i16) * 2 + 1) << 4;
-    }
+        0
+    };
+    st.cur_bin = best_bins[rank & 3];
+    st.peak_rank = (rank + 1) as u8;
 }
 
 fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
@@ -123,26 +101,32 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let is_repeat = (cmd & (1 << 24)) != 0;
 
     if state == key::STATE_RELEASED {
-        if st.held_key == k + 1 {
-            st.held_key = 0;
+        st.held_key = 0;
+        if k == key::EXIT && st.exit_arm != 0 {
+            st.exit_arm = 0;
+            return 1;
         }
-        return u32::from(k == key::EXIT);
+        return 0;
     }
     if state == key::STATE_HELD {
-        st.held_key = 0;
         if (k == key::MENU || k == key::KEY5) && st.active_view != VIEW_SETTINGS {
+            st.held_key = 0;
             st.menu_open = u8::from(st.menu_open == 0);
             st.exit_arm = 0;
-            if st.ui_anim == 0 {
-                st.menu_x_q4 = if st.menu_open != 0 { 46 << 4 } else { 128 << 4 };
-            }
             return 1;
         }
         if st.active_view < VIEW_SETTINGS && st.menu_open == 0 {
             if k == key::KEY1 {
+                st.held_key = 0;
                 let khz = api.udivmod(st.center_hz, 1_000) as i32;
                 api.prompt_number(MODAL_FREQ, b"Center Freq", b"kHz", khz, 18_000, 1_299_000, 25, 0);
                 return 1;
+            }
+            if k == key::KEY3 {
+                return 1 | (24 << 8);
+            }
+            if k == key::KEY7 {
+                return 1 | (25 << 8);
             }
             if k == key::KEY9 {
                 st.cfg.auto_listen = if st.cfg.auto_listen >= 2 { 0 } else { st.cfg.auto_listen + 1 };
@@ -154,84 +138,84 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 return 1;
             }
         }
-        return u32::from(k == key::EXIT);
+        return u32::from(k == key::EXIT && st.exit_arm != 0);
     }
     if state != key::STATE_PRESSED {
-        return u32::from(k == key::EXIT);
+        return 0;
     }
     if !is_repeat {
-        if matches!(
-            k,
-            key::UP | key::DOWN | key::KEY2 | key::KEY8 | key::KEY4 | key::KEY6
-        ) {
+        const MENU_REP: u32 =
+            (1 << key::UP) | (1 << key::DOWN) | (1 << key::KEY2) | (1 << key::KEY8);
+        let mask = if st.menu_open != 0 || st.active_view >= VIEW_SETTINGS {
+            MENU_REP
+        } else {
+            MENU_REP | (1 << key::KEY4) | (1 << key::KEY6)
+        };
+        if (mask & (1u32 << (k & 31))) != 0 {
             st.held_key = k + 1;
-            st.repeat_ms = 220;
+            st.repeat_ms = 250 + (((api.prop_get(kern_sdk::prop::HOLD_DELAY) & 3) as u16) << 7);
         } else {
             st.held_key = 0;
         }
     }
-    if k != key::EXIT {
-        st.exit_arm = 0;
+    st.exit_arm = 0;
+    let rc = handle_pressed(api, st, k, is_repeat);
+    if k == key::EXIT && rc != 0 {
+        st.exit_arm = 1;
     }
+    rc
+}
 
+fn handle_pressed(api: &KrxApiTable, st: &mut State, k: u8, is_repeat: bool) -> u32 {
     // Live Found Signals (Hits) Browser View
     if st.active_view == VIEW_HITS {
-        return match k {
-            key::EXIT => 1 | (2 << 8),
-            key::UP | key::KEY2 => 1 | (18 << 8),
-            key::DOWN | key::KEY8 => 1 | (19 << 8),
-            key::MENU | key::KEY5 => 1 | (20 << 8),
-            key::KEY0 => 1 | (21 << 8),
-            _ => 0,
+        if k == key::EXIT {
+            return 1 | (2 << 8);
+        }
+        if k == key::KEY0 {
+            return 1 | (21 << 8);
+        }
+        if k == key::KEY7 {
+            return 1 | (23 << 8);
+        }
+        return if k == key::KEY6 {
+            0
+        } else {
+            nav_action(k, 18, 19, 0, 20)
         };
     }
 
     // Categorized Full-Screen Settings View
     if st.active_view == VIEW_SETTINGS {
-        return match k {
-            key::EXIT => {
-                if st.set_cat != CAT_HUB {
-                    st.set_cat = CAT_HUB;
-                    st.set_sel = 0;
-                    st.set_scroll_y = 0;
-                    st.set_target_y = 0;
-                    1
-                } else if st.launched_from_hook != 0 {
-                    0
-                } else {
-                    1 | (2 << 8)
-                }
-            }
-            key::UP | key::KEY2 => 1 | (12 << 8),
-            key::DOWN | key::KEY8 => 1 | (13 << 8),
-            key::KEY4 => 1 | (17 << 8),
-            key::MENU | key::KEY5 | key::KEY6 => 1 | (16 << 8),
-            _ => 0,
-        };
+        if k == key::EXIT {
+            return if st.set_cat != CAT_HUB {
+                st.set_cat = CAT_HUB;
+                st.set_sel = 0;
+                st.set_scroll_y = 0;
+                st.set_target_y = 0;
+                1
+            } else if st.launched_from_hook != 0 {
+                0
+            } else {
+                1 | (2 << 8)
+            };
+        }
+        return nav_action(k, 12, 13, 17, 16);
     }
 
     // Slide-In Quick Action Menu
     if st.menu_open != 0 {
-        return match k {
-            key::EXIT | key::F | key::HASH => {
-                st.menu_open = 0;
-                1
-            }
-            key::UP | key::KEY2 => 1 | (10 << 8),
-            key::DOWN | key::KEY8 => 1 | (11 << 8),
-            key::KEY4 => 1 | (15 << 8),
-            key::MENU | key::KEY5 | key::KEY6 => 1 | (14 << 8),
-            _ => 0,
-        };
+        if k == key::EXIT || k == key::F || k == key::HASH {
+            st.menu_open = 0;
+            return 1;
+        }
+        return nav_action(k, 10, 11, 15, 14);
     }
 
     match k {
-        key::KEY4 => {
-            step_cursor(st, if is_repeat { -2 } else { -1 });
-            1
-        }
-        key::KEY6 => {
-            step_cursor(st, if is_repeat { 2 } else { 1 });
+        key::KEY4 | key::KEY6 => {
+            let d = if is_repeat { 2 } else { 1 };
+            step_cursor(st, if k == key::KEY4 { -d } else { d });
             1
         }
         key::SIDE1 => {
@@ -287,9 +271,6 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         key::STAR => 1 | (1 << 8),
         key::F | key::HASH => {
             st.menu_open = 1;
-            if st.ui_anim == 0 {
-                st.menu_x_q4 = 46 << 4;
-            }
             1
         }
         key::KEY1 => {
@@ -317,10 +298,9 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         key::KEY7 => {
             if st.monitoring != 0 {
                 // Falcon-style instant blacklist/skip of active frequency & resume scan!
-                let mut lo = st.spur_mask as u32;
-                let mut hi = (st.spur_mask >> 32) as u32;
-                mask_set(&mut lo, &mut hi, (st.cur_bin & 63) as usize);
-                st.spur_mask = (lo as u64) | ((hi as u64) << 32);
+                let b = (st.cur_bin & 63) as usize;
+                let p = (&raw mut st.spur_mask) as *mut u32;
+                unsafe { *p.add(b >> 5) |= 1u32 << (b & 31); }
                 1 | (5 << 8)
             } else if st.marker_on != 0 && st.marker_bin == st.cur_bin {
                 st.marker_on = 0;
@@ -328,7 +308,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             } else {
                 st.marker_on = 1;
                 st.marker_bin = st.cur_bin;
-                st.marker_val = st.raw[st.cur_bin as usize];
+                st.marker_val = st.raw[(st.cur_bin & 63) as usize];
                 1
             }
         }
@@ -350,12 +330,8 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             } else if st.marker_on != 0 {
                 st.marker_on = 0;
                 1
-            } else if st.exit_arm > 0 {
-                0 // Deliberate second tap exits cleanly
             } else {
-                st.exit_arm = 45;
-                api.show_toast(b"Press EXIT again", 900);
-                1
+                0
             }
         }
         _ => 0,

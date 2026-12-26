@@ -83,7 +83,7 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
 fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state != key::STATE_PRESSED { return 1; }
+    if state != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
     match k {
         key::UP | key::KEY2 if st.hit_count > 0 => {
             st.hit_sel = if st.hit_sel == 0 { st.hit_count - 1 } else { st.hit_sel - 1 };

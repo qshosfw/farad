@@ -135,7 +135,9 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 KRX_EV_KEY => {
                     let k = ev.key;
                     let state = ev.payload;
-                    if k == key::EXIT && st.exit_swallow != 0 {
+                    if state == key::STATE_PRESSED {
+                        st.exit_swallow = 0;
+                    } else if k == key::EXIT && st.exit_swallow != 0 {
                         if state == key::STATE_RELEASED { st.exit_swallow = 0; }
                         return 1;
                     }

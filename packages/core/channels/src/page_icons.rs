@@ -55,7 +55,7 @@ fn render_picker(api: &KrxApiTable, st: &ChState) {
 fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state != key::STATE_PRESSED { return 1; }
+    if state != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
     match k {
         key::UP | key::KEY2 => st.icon_sel = (st.icon_sel + 12) & 15,
         key::DOWN | key::KEY8 => st.icon_sel = (st.icon_sel + 4) & 15,

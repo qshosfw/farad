@@ -201,8 +201,15 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         } else {
             0
         };
-        q = push_i16(&mut pbuf, q, val_to_dbm(cv));
-        copy_bytes(&mut pbuf, q, b" dBm")
+        let dbm = val_to_dbm(cv);
+        q = push_i16(&mut pbuf, q, dbm);
+        let snr = (cv as i16) - (st.nf_val as i16);
+        if snr >= 6 {
+            q = copy_bytes(&mut pbuf, q, b" +");
+            push_i16(&mut pbuf, q, snr)
+        } else {
+            copy_bytes(&mut pbuf, q, b" dBm")
+        }
     };
     if p > 18 {
         p = 18;

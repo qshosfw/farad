@@ -32,6 +32,9 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
         let ct = api.prop_get32(prop::RF_CTCSS_SCAN) as u16;
         if ct >= 600 && ct <= 2600 {
             st.mon_ctcss = ct;
+            if st.cfg.auto_log != 0 {
+                record_hit(st, bin_freq_hz(st, st.cur_bin), rssi, ct);
+            }
         }
     }
 
@@ -79,6 +82,7 @@ fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
     }
 }
 
+#[inline(never)]
 fn record_hit(st: &mut State, freq_hz: u32, dbm: i16, ctcss: u16) {
     let tol = bin_step_hz(st).max(10_000);
     let mut i = 0usize;
@@ -121,29 +125,35 @@ fn record_hit(st: &mut State, freq_hz: u32, dbm: i16, ctcss: u16) {
 
 fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     let slice = SLICE_TABLE[(st.cfg.sweep_spd as usize).min(3)];
-    let pos = (st.sweep_pos as usize).min(NUM_BINS - slice);
+    let pos = (st.sweep_pos as usize).min(NUM_BINS - 1);
+    let count = slice.min(NUM_BINS - pos);
     let mut rssi_buf = [-130i16; 64];
     let step = bin_step_hz(st);
     let req = KrxSweepReq {
         start_hz: start_hz(st).saturating_add((pos as u32) * step),
         step_hz: step,
-        count: slice as u16,
+        count: count as u16,
         _pad: 0,
         out_rssi: rssi_buf.as_mut_ptr(),
     };
-    let got = api.call_op(
-        Op::RfBulk,
-        sub::rf_bulk::SWEEP as usize,
-        &req as *const KrxSweepReq as usize,
-        0,
-    );
+    let got = api
+        .call_op(
+            Op::RfBulk,
+            sub::rf_bulk::SWEEP as usize,
+            &req as *const KrxSweepReq as usize,
+            0,
+        )
+        .min(count);
+    if got == 0 {
+        return;
+    }
 
     let sm = st.cfg.smooth_lvl.min(4);
     let sub_ref = st.ref_valid != 0 && st.cfg.ref_mode == REF_SUBTRACT;
     let mut i = 0usize;
-    while i < slice {
+    while i < got {
         let bin = pos + i;
-        let dbm = if i < got { rssi_buf[i] } else { -135 };
+        let dbm = rssi_buf[i];
         let mut v = dbm_to_val(dbm);
         if sub_ref {
             // Baseline subtraction: suppresses static QRM/birdies so only new signals spike!
@@ -169,32 +179,20 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
             cur - ((cur - tgt + ((1 << rel) - 1)) >> rel)
         };
 
-        match st.cfg.peak_mode {
-            PEAK_MAX => {
-                if v > st.peak[bin] {
-                    st.peak[bin] = v;
-                }
+        if st.cfg.peak_mode == PEAK_OFF {
+            st.peak[bin] = v;
+        } else if v >= st.peak[bin] {
+            st.peak[bin] = v;
+        } else if st.cfg.peak_mode != PEAK_MAX {
+            let decay_mask = if st.cfg.peak_mode == PEAK_FAST { 1 } else { 7 };
+            if (st.frame & decay_mask) == 0 && st.peak[bin] > 0 {
+                st.peak[bin] -= 1;
             }
-            PEAK_FAST => {
-                if v >= st.peak[bin] {
-                    st.peak[bin] = v;
-                } else if (st.frame & 1) == 0 && st.peak[bin] > 0 {
-                    st.peak[bin] -= 1;
-                }
-            }
-            PEAK_SLOW => {
-                if v >= st.peak[bin] {
-                    st.peak[bin] = v;
-                } else if (st.frame & 7) == 0 && st.peak[bin] > 0 {
-                    st.peak[bin] -= 1;
-                }
-            }
-            _ => st.peak[bin] = v,
         }
         i += 1;
     }
 
-    let next_pos = pos + slice;
+    let next_pos = pos + got;
     if next_pos < NUM_BINS {
         st.sweep_pos = next_pos as u8;
         return;
@@ -205,6 +203,8 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     let mut min_v = 255u8;
     let mut pk_v = 0u8;
     let mut pk_b = 0u8;
+    let mut m_lo = st.spur_mask as u32;
+    let mut m_hi = (st.spur_mask >> 32) as u32;
     let mut b = 0usize;
     while b < NUM_BINS {
         let v = st.raw[b];
@@ -212,7 +212,15 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
         if v < min_v {
             min_v = v;
         }
-        let masked = ((st.spur_mask >> b) & 1) != 0;
+        let masked = if b < 32 {
+            let r = (m_lo & 1) != 0;
+            m_lo >>= 1;
+            r
+        } else {
+            let r = (m_hi & 1) != 0;
+            m_hi >>= 1;
+            r
+        };
         if !masked && v > pk_v {
             pk_v = v;
             pk_b = b as u8;

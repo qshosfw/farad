@@ -83,6 +83,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let k = st.op_arg & 0x3F;
     let state = (st.op_arg >> 6) as u32;
     if state == key::STATE_HELD {
+        if k == key::EXIT { return 0; }
         if k == key::UP || k == key::DOWN {
             st.hold_dir = if k == key::UP { -1 } else { 1 };
             st.hold_key = k;

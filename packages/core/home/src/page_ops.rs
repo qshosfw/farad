@@ -116,6 +116,9 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool)
         if st.held_key == k + 1 {
             st.held_key = 0;
         }
+        if st.active_view == VIEW_SETTINGS && st.launched_from_hook != 0 {
+            return 0;
+        }
         if st.active_view == VIEW_SETTINGS || st.drawer_open != 0 {
             return u32::from(k == key::EXIT);
         }
@@ -137,7 +140,7 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool)
 
     if st.active_view == VIEW_SETTINGS {
         if state != key::STATE_PRESSED {
-            return u32::from(k == key::EXIT);
+            return 0;
         }
         return match k {
             key::EXIT => {
@@ -164,7 +167,7 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool)
 
     if st.drawer_open != 0 {
         if state != key::STATE_PRESSED {
-            return u32::from(k == key::EXIT);
+            return 0;
         }
         return match k {
             key::EXIT | key::HASH | key::F => {
@@ -213,7 +216,7 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool)
         return 1;
     }
     if state != key::STATE_PRESSED {
-        return u32::from(k == key::EXIT);
+        return 0;
     }
     st.pressed = 0;
     let cols = grid_cols(st.cfg.grid_density) as i16;
