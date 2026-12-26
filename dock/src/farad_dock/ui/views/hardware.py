@@ -344,6 +344,25 @@ class HardwareView:
         if not st or not st.get("ok"):
             self.emu_stats_row.set_subtitle("Audio stats unavailable")
             return
+        self._syncing_emu = True
+        try:
+            cur_model = str(st.get("model", "")).lower().replace("-", "").replace("_", "")
+            for idx, (key, _lbl) in enumerate(self._emu_models):
+                if key.replace("-", "") == cur_model:
+                    self.emu_model_row.set_selected(idx)
+                    break
+            cur_level = str(st.get("sim_level", "")).lower()
+            for idx, (key, _lbl) in enumerate(self._emu_levels):
+                if key == cur_level:
+                    self.emu_level_row.set_selected(idx)
+                    break
+            cur_traffic = str(st.get("traffic", "")).lower()
+            for idx, (key, _lbl) in enumerate(self._emu_traffic):
+                if key == cur_traffic:
+                    self.emu_traffic_row.set_selected(idx)
+                    break
+        finally:
+            self._syncing_emu = False
         si = st.get("si4732", {})
         bl = st.get("ble", {})
         g = st.get("gnss", {})

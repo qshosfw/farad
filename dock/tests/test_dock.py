@@ -1276,6 +1276,44 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         self.assertIn("Captured 64 samp", run_emu_command(fl, ["audio", "capture", "64"]))
         self.assertIn("sats=9", run_emu_command(fl, ["gnss"]))
 
+    def test_single_flight_flash_guard_and_bootloader_target_match(self) -> None:
+        from farad_dock.device import firmware as fw_mod
+
+        # Target mismatch detection between UV-K10 Pro (8.0x) and UV-K1/K5 (7.0x)
+        ok, warn = fw_mod.check_bootloader_target_match(
+            {"version": "8.02.05", "protocol": "k10-8.0x"},
+            {"targets": ["uv-k1"]},
+        )
+        self.assertFalse(ok)
+        self.assertIn("Target mismatch", warn)
+
+        ok2, warn2 = fw_mod.check_bootloader_target_match(
+            {"version": "7.02.02", "protocol": "qs-v7"},
+            {"targets": ["uv-k10pro"]},
+        )
+        self.assertFalse(ok2)
+        self.assertIn("Target mismatch", warn2)
+
+        ok3, warn3 = fw_mod.check_bootloader_target_match(
+            {"version": "8.02.05", "protocol": "k10-8.0x"},
+            {"targets": ["uv-k10pro"]},
+        )
+        self.assertTrue(ok3)
+        self.assertEqual(warn3, "")
+
+        # Single-flight lock prevents concurrent double-flash
+        self.assertFalse(fw_mod.is_flash_in_flight())
+        self.assertTrue(fw_mod._FLASH_IN_FLIGHT_LOCK.acquire(blocking=False))
+        try:
+            self.assertTrue(fw_mod.is_flash_in_flight())
+            with self.assertRaisesRegex(RuntimeError, "already in progress"):
+                fw_mod.flash_via_stock_bootloader("tcp://127.0.0.1:1", b"\x00" * 256)
+            with self.assertRaisesRegex(RuntimeError, "already in progress"):
+                fw_mod.k8_cps_backup_flash("tcp://127.0.0.1:1")
+        finally:
+            fw_mod._FLASH_IN_FLIGHT_LOCK.release()
+        self.assertFalse(fw_mod.is_flash_in_flight())
+
 
 if __name__ == "__main__":
     unittest.main()

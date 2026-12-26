@@ -19,11 +19,13 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 from ... import REPO_ROOT
 from ...device.firmware import (
     FLASH_TOTAL_BYTES,
+    check_bootloader_target_match,
     discover_local_firmware,
     download_firmware_url,
     fetch_github_releases,
     flash_via_stock_bootloader,
     inspect_firmware_file,
+    is_flash_in_flight,
     k8_cps_backup_flash,
     parse_github_repo_slug,
     send_bootloader_reboot,
@@ -61,6 +63,8 @@ class FirmwareView:
         self.selected_fw: dict[str, Any] | None = None
         self._flash_t0: float = 0.0
         self._last_flash_summary: str = ""
+        self._last_flashed_key: tuple[str, str, float] | None = None
+        self._flash_pending: bool = False
         self._local_rows: list[Gtk.Widget] = []
         self._remote_rows: list[Gtk.Widget] = []
         self._remote_busy: bool = False
@@ -76,6 +80,12 @@ class FirmwareView:
 
     def _build(self) -> Gtk.Box:
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+        # GNOME HIG Adw.Banner for high-visibility bootloader / mismatch status (no surprise popups)
+        self.status_banner = Adw.Banner(revealed=False)
+        self.status_banner.connect("button-clicked", lambda _b: self._exit_bootloader())
+        root.append(self.status_banner)
+
         page = Adw.PreferencesPage()
 
         # === DEVICE / BOOTLOADER ===
@@ -158,9 +168,9 @@ class FirmwareView:
         self.clear_btn.connect("clicked", lambda _b: self._clear_firmware())
         self.img_row.add_suffix(self.clear_btn)
 
-        pick_btn = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
-        pick_btn.connect("clicked", lambda _b: self.open_firmware_picker())
-        self.img_row.add_suffix(pick_btn)
+        self.pick_btn = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+        self.pick_btn.connect("clicked", lambda _b: self.open_firmware_picker())
+        self.img_row.add_suffix(self.pick_btn)
         grp_img.add(self.img_row)
 
         # Native Libadwaita property rows for pre-flight details (only shown when an image is loaded)
@@ -258,6 +268,9 @@ class FirmwareView:
         return False
 
     def _exit_bootloader(self) -> None:
+        if self._is_flash_busy():
+            self._on_toast("Cannot exit bootloader while flashing is active")
+            return
         lk = self.runtime.link
         if lk.emu_ctl_port:
             res = lk.emu_switch_boot_mode("firmware")
@@ -288,6 +301,9 @@ class FirmwareView:
             self._on_toast("Copied bootloader UID")
 
     def _reprobe_bootloader(self) -> None:
+        if self._is_flash_busy():
+            self._on_toast("Wait for active flash to finish before probing")
+            return
         lk = self.runtime.link
         if not (lk.connected and lk.link_mode == "stock_bl" and lk.port):
             return
@@ -530,12 +546,21 @@ class FirmwareView:
 
         threading.Thread(target=_w, daemon=True).start()
 
+    def _is_flash_busy(self) -> bool:
+        return bool(
+            self._flash_pending
+            or self.runtime.flashing_active
+            or self.runtime.link.flashing_active
+            or is_flash_in_flight()
+        )
+
     def refresh(self) -> None:
         lk = self.runtime.link
         hard = self.runtime.security.hardened
+        busy = self._is_flash_busy()
         in_bl = lk.connected and lk.link_mode == "stock_bl"
         in_rw = lk.connected and lk.link_mode == "rigwire"
-        can_enter = in_rw and not hard
+        can_enter = in_rw and not hard and not busy
 
         if in_bl:
             ver = lk.bootloader_info.get("version", "")
@@ -563,6 +588,10 @@ class FirmwareView:
         )
         self.backup_btn.set_visible(bool(in_rw and self._on_open_tab))
         self.leave_bl_btn.set_visible(bool(in_bl))
+        self.leave_bl_btn.set_sensitive(not busy)
+        self.bl_probe_btn.set_sensitive(not busy)
+        self.bl_k8_bak_btn.set_sensitive(not busy)
+        self.pick_btn.set_sensitive(not busy)
 
         uid_full = lk.bootloader_info.get("uid", "") if in_bl else ""
         self.bl_uid_row.set_visible(bool(in_bl and uid_full))
@@ -629,7 +658,22 @@ class FirmwareView:
         self.img_icon.set_from_icon_name("object-select-symbolic" if has_fw else "package-x-generic-symbolic")
         self.img_icon.set_css_classes(["success"] if has_fw else ["dim-label"])
 
-        can_flash = bool((in_bl or in_rw) and has_fw and not self.runtime.flashing_active and not hard)
+        can_flash = bool((in_bl or in_rw) and has_fw and not busy and not hard)
+        target_ok, target_warn = check_bootloader_target_match(lk.bootloader_info, fw) if (in_bl and fw is not None) else (True, "")
+        if busy:
+            self.status_banner.set_title("Flashing in progress — keep the radio connected and powered")
+            self.status_banner.set_button_label("")
+            self.status_banner.set_revealed(True)
+        elif in_bl and not target_ok:
+            self.status_banner.set_title(target_warn)
+            self.status_banner.set_button_label("Exit Bootloader")
+            self.status_banner.set_revealed(True)
+        elif in_bl:
+            self.status_banner.set_title("Bootloader active — review image integrity below, then click Flash Firmware")
+            self.status_banner.set_button_label("Exit Bootloader")
+            self.status_banner.set_revealed(True)
+        else:
+            self.status_banner.set_revealed(False)
         self.flash_row.set_title("Flash Firmware" if in_bl else ("Reboot &amp; Flash Firmware" if in_rw else "Flash Firmware"))
         self.flash_row.set_sensitive(can_flash)
         self.flash_row.set_tooltip_text(
@@ -659,7 +703,10 @@ class FirmwareView:
             self.inline_prog.set_fraction(1.0)
         self._refresh_local_builds()
 
-    def load_firmware_path(self, fpath: Path, *, auto_prompt: bool = True) -> None:
+    def load_firmware_path(self, fpath: Path, *, auto_prompt: bool = False) -> None:
+        if self._is_flash_busy():
+            self._on_toast("Wait for the active flash to complete before loading another image")
+            return
         try:
             info = inspect_firmware_file(fpath)
         except Exception as exc:
@@ -670,10 +717,10 @@ class FirmwareView:
         self._last_flash_summary = ""
         self.prog_row.set_visible(False)
         self.refresh()
-        if auto_prompt and self.runtime.link.connected and self.runtime.link.link_mode == "stock_bl":
-            self.confirm_flash()
-        else:
-            self._on_toast(f"Loaded {fpath.name} ({fmt_size(info['size'])})")
+        # GNOME HIG: never auto-pop a destructive/flash modal on file load or bootloader detection;
+        # let the user verify pre-flight target & integrity cards before explicitly clicking Flash.
+        _ = auto_prompt
+        self._on_toast(f"Loaded {fpath.name} ({fmt_size(info['size'])})")
 
     def open_firmware_picker(self) -> None:
         dlg = Gtk.FileDialog(title="Select Firmware Image (.xfw or .bin)")
@@ -689,6 +736,9 @@ class FirmwareView:
         dlg.open(self.win, None, _picked)
 
     def confirm_flash(self) -> None:
+        if self._is_flash_busy():
+            self._on_toast("A firmware flash is already in progress")
+            return
         fw = self.selected_fw
         if fw is None:
             self.open_firmware_picker()
@@ -702,12 +752,21 @@ class FirmwareView:
         if not (lk.connected and lk.link_mode in ("stock_bl", "rigwire")):
             self._on_toast("Connect a radio or enter bootloader first")
             return
+        # Guard against accidental double-flash of the exact same image within 6 s
+        port = lk.port or ""
+        sha = str(fw.get("sha256_short") or "")
+        if self._last_flashed_key is not None:
+            lp, lsha, lts = self._last_flashed_key
+            if lp == port and lsha == sha and (time.monotonic() - lts) < 6.0:
+                self._on_toast("Image was just flashed — wait for radio to reboot before flashing again")
+                return
         auto_bl = lk.link_mode == "rigwire"
+        target_ok, target_warn = check_bootloader_target_match(lk.bootloader_info, fw) if not auto_bl else (True, "")
         heading = f"Reboot & Flash {fw['version']}?" if auto_bl else f"Flash {fw['version']}?"
         extra = (
             "The radio will automatically restart into bootloader mode, flash, and reconnect.\n\n"
             if auto_bl
-            else ""
+            else (f"WARNING: {target_warn}\n\n" if not target_ok else "")
         )
         self._on_confirm(
             heading,
@@ -724,11 +783,15 @@ class FirmwareView:
         self.inline_prog.set_fraction(max(0.0, min(1.0, frac)))
 
     def _start_flash(self, info: dict[str, Any], *, auto_enter_bootloader: bool = False) -> None:
+        if self._is_flash_busy():
+            self._on_toast("A firmware flash is already in progress")
+            return
         lk = self.runtime.link
         fw_bytes = info["fw_bytes"]
         total_pages = max(1, math.ceil(len(fw_bytes) / 256.0))
         port = lk.port or ""
 
+        self._flash_pending = True
         self.runtime.flashing_active = True
         lk.flashing_active = True
         self._flash_t0 = time.monotonic()
@@ -789,12 +852,14 @@ class FirmwareView:
                 GLib.idle_add(self._on_toast, f"Flash failed: {exc}")
             finally:
                 def _finish() -> bool:
+                    self._flash_pending = False
                     self.runtime.flashing_active = False
                     lk.flashing_active = False
                     lk.torch_on = False
                     self._on_progress(False, 0.0, "")
                     if flashed_ok:
                         self._last_flash_summary = result_summary
+                        self._last_flashed_key = (port, str(info.get("sha256_short") or ""), time.monotonic())
                     else:
                         self.prog_row.set_visible(False)
                     if flashed_ok and port:

@@ -7,6 +7,7 @@ import json
 import math
 import re
 import struct
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -25,6 +26,34 @@ except Exception:
 FLASH_TOTAL_BYTES = 128 * 1024
 _GH_REPO_RE = re.compile(r"^(?:https?://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git|/releases.*|/)?$")
 _INSPECT_CACHE: dict[tuple[str, int, int, bool], dict[str, Any]] = {}
+_FLASH_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def is_flash_in_flight() -> bool:
+    """Return True if a stock-bootloader flash or K8 CPS backup operation is currently running."""
+    return _FLASH_IN_FLIGHT_LOCK.locked()
+
+
+def check_bootloader_target_match(bl_info: dict[str, Any], fw_info: dict[str, Any]) -> tuple[bool, str]:
+    """
+    Verify whether a loaded firmware image matches the connected bootloader architecture.
+    Returns `(ok, warning_message)` where `warning_message` is empty when compatible or indeterminate.
+    """
+    ver = str(bl_info.get("version", "") or "")
+    proto = str(bl_info.get("protocol", "") or "")
+    if not ver and not proto:
+        return True, ""
+    is_k10_bl = proto == "k10-8.0x" or ver.startswith(("8.01", "8.02"))
+    targets = [str(t).lower() for t in (fw_info.get("targets") or []) if t and str(t).lower() != "raw"]
+    if not targets:
+        return True, ""
+    has_k10_fw = any("k10" in t for t in targets)
+    has_k1_fw = any(("k1" in t or "k5" in t or "k6" in t) and "k10" not in t for t in targets)
+    if is_k10_bl and has_k1_fw and not has_k10_fw:
+        return False, f"Target mismatch: UV-K10 Pro bootloader ({ver or '8.0x'}) vs image for {', '.join(targets)}"
+    if (not is_k10_bl) and has_k10_fw and not has_k1_fw:
+        return False, f"Target mismatch: UV-K1/K5 bootloader ({ver or '7.0x'}) vs UV-K10 Pro image"
+    return True, ""
 
 
 def parse_github_repo_slug(repo_or_url: str) -> str | None:
@@ -337,10 +366,13 @@ def flash_via_stock_bootloader(
     """Flashes raw firmware bytes via the unified high-speed `tools/flash` engine (qs-v7 / qs-v8 / dfu.mod)."""
     if _flasher is None:
         raise RuntimeError("tools/flasher.py unavailable")
+    if not _FLASH_IN_FLIGHT_LOCK.acquire(blocking=False):
+        raise RuntimeError("A firmware flash or backup is already in progress")
 
-    ser = _flasher.open_port(port, baudrate=_flasher.BAUDRATE, timeout=0.0, write_timeout=2.0)
-    wire = _flasher.QuanshengFraming(ser=ser, port=port, use_x25=False, verbose=False)
+    ser = None
     try:
+        ser = _flasher.open_port(port, baudrate=_flasher.BAUDRATE, timeout=0.0, write_timeout=2.0)
+        wire = _flasher.QuanshengFraming(ser=ser, port=port, use_x25=False, verbose=False)
         ser.reset_input_buffer()
         if progress_cb:
             progress_cb(0.02, "Waiting for bootloader beacon…")
@@ -372,10 +404,12 @@ def flash_via_stock_bootloader(
             "retries_used": res.retries_used,
         }
     finally:
-        try:
-            ser.close()
-        except Exception:
-            pass
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        _FLASH_IN_FLIGHT_LOCK.release()
 
 
 def send_bootloader_reboot(port: str) -> None:
@@ -389,10 +423,12 @@ def send_bootloader_reboot(port: str) -> None:
         proto.send(_flasher.MSG_REBOOT)
         time.sleep(0.06)
     finally:
-        try:
-            ser.close()
-        except Exception:
-            pass
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        _FLASH_IN_FLIGHT_LOCK.release()
 
 
 def k8_cps_backup_flash(
@@ -408,11 +444,14 @@ def k8_cps_backup_flash(
     """
     if _flasher is None:
         raise RuntimeError("tools/flasher.py unavailable")
-    ser = _flasher.open_port(port, baudrate=_flasher.BAUDRATE, timeout=0.0, write_timeout=2.0)
-    proto = _flasher.Protocol(port)
-    proto.ser = ser
-    proto.use_x25 = True
+    if not _FLASH_IN_FLIGHT_LOCK.acquire(blocking=False):
+        raise RuntimeError("A firmware flash or backup is already in progress")
+    ser = None
     try:
+        ser = _flasher.open_port(port, baudrate=_flasher.BAUDRATE, timeout=0.0, write_timeout=2.0)
+        proto = _flasher.Protocol(port)
+        proto.ser = ser
+        proto.use_x25 = True
         ser.reset_input_buffer()
         if progress_cb:
             progress_cb(0.01, "Handshaking K8 CPS (0x02BC)…")
@@ -474,10 +513,12 @@ def k8_cps_backup_flash(
             "elapsed_s": time.monotonic() - t0,
         }
     finally:
-        try:
-            ser.close()
-        except Exception:
-            pass
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        _FLASH_IN_FLIGHT_LOCK.release()
 
 
 def build_xfw_backup_from_backend(
