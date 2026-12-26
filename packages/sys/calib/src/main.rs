@@ -361,6 +361,10 @@ fn on_event(api: &KrxApiTable, st: &mut CalibState, ev: &KrxEvent) -> u32 {
             on_star(api, st);
             return 1;
         }
+        if k == key::HASH && st.view == VIEW_TXPA {
+            let _ = call_page(api, PAGE_TXPA, st, 2);
+            return 1;
+        }
         if k == key::MENU || k == key::KEY5 {
             on_confirm(api, st);
             return 1;

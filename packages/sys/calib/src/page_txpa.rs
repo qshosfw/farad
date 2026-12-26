@@ -29,8 +29,13 @@ fn render(api: &KrxApiTable, st: &mut CalibState) {
     api.draw_text(4, 16, bname, FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
 
     let mut pr = copy_bytes(&mut st.fmt_buf, 0, nth_packed_slice(PWR_NAMES, pwr));
-    pr = copy_bytes(&mut st.fmt_buf, pr, b" /175");
-    api.draw_text(124, 16, subslice(&st.fmt_buf, 0, pr), FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
+    pr = copy_bytes(&mut st.fmt_buf, pr, b" ");
+    let vc = udiv32(api, st.batt_mv as u32, 100) as u16;
+    pr = push_u16_dec(&mut st.fmt_buf, pr, vc / 10, 1);
+    set_byte(&mut st.fmt_buf, pr, b'.');
+    pr = push_u16_dec(&mut st.fmt_buf, pr + 1, vc % 10, 1);
+    set_byte(&mut st.fmt_buf, pr, b'V');
+    api.draw_text(124, 16, subslice(&st.fmt_buf, 0, pr + 1), FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
 
     // Graphical 3-point vertical bar chart (Lo / Mid / Hi freq across band)
     let mut i = 0u8;
@@ -71,8 +76,35 @@ fn render(api: &KrxApiTable, st: &mut CalibState) {
     }
 
     draw_key_badge(api, 2, 56, b"*", b"Pwr");
-    draw_key_badge(api, 40, 56, b"<>", b"Band");
+    draw_key_badge(api, 40, 56, b"#", b"Fit");
     draw_key_badge_right(api, 126, 56, b"M", if st.editing != 0 { b"Done" } else { b"Edit" });
+}
+
+/// Auto-smooth & enforce physical monotonicity (`LOW <= MID <= HIGH <= SAFE_PA_MAX`)
+/// and linear Mid-frequency interpolation across the active band.
+fn auto_fit_band(api: &KrxApiTable, st: &mut CalibState) {
+    let band = st.band_idx.min(6);
+    let mut p = 0u8;
+    while p < 3 {
+        let lo = byte_at(&st.raw, pa_offset(band, p, 0)).clamp(1, SAFE_PA_MAX);
+        let hi = byte_at(&st.raw, pa_offset(band, p, 2)).clamp(1, SAFE_PA_MAX);
+        let mid = (((lo as u16) + (hi as u16) + 1) >> 1) as u8;
+        set_byte(&mut st.raw, pa_offset(band, p, 0), lo);
+        set_byte(&mut st.raw, pa_offset(band, p, 1), mid);
+        set_byte(&mut st.raw, pa_offset(band, p, 2), hi);
+        p += 1;
+    }
+    let mut pt = 0u8;
+    while pt < 3 {
+        let l = byte_at(&st.raw, pa_offset(band, 0, pt));
+        let m = byte_at(&st.raw, pa_offset(band, 1, pt)).max(l).min(SAFE_PA_MAX);
+        let h = byte_at(&st.raw, pa_offset(band, 2, pt)).max(m).min(SAFE_PA_MAX);
+        set_byte(&mut st.raw, pa_offset(band, 1, pt), m);
+        set_byte(&mut st.raw, pa_offset(band, 2, pt), h);
+        pt += 1;
+    }
+    st.dirty_fac = 1;
+    api.show_toast(b"PA Curve Fitted", 1000);
 }
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -86,6 +118,8 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let next = clamp_i16(cur + st.adj_dir as i16, 1, SAFE_PA_MAX as i16) as u8;
         set_byte(&mut st.raw, off, next);
         st.dirty_fac = 1;
+    } else if cmd == 2 {
+        auto_fit_band(api, st);
     } else {
         render(api, st);
     }

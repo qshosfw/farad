@@ -154,7 +154,7 @@ fn render(api: &KrxApiTable, st: &mut CalibState) {
     }
 
     draw_key_badge(api, 2, 56, b"*", if is_uhf { b"VHF" } else { b"UHF" });
-    draw_key_badge(api, 40, 56, b"<>", b"Trim");
+    draw_key_badge(api, 40, 56, b"4/6", b"Trim");
     draw_key_badge(api, 95, 56, b"M", b"Auto");
 }
 

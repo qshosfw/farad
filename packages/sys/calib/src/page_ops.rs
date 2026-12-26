@@ -60,6 +60,23 @@ fn audit_or_fix(raw: &mut [u8; 512], fix: bool) -> u8 {
             }
             k += 1;
         }
+        // Enforce physical power-tier monotonicity: LOW <= MID <= HIGH across Lo/Mid/Hi pts
+        let mut pt = 0usize;
+        while pt < 3 {
+            let b0 = 0x0D0 + band * 16 + pt;
+            let l = byte_at(raw, b0);
+            let m = byte_at(raw, b0 + 3);
+            let h = byte_at(raw, b0 + 6);
+            if m < l || h < m {
+                mask |= 1 << 2;
+                if fix {
+                    let nm = m.max(l);
+                    set_byte(raw, b0 + 3, nm);
+                    set_byte(raw, b0 + 6, h.max(nm));
+                }
+            }
+            pt += 1;
+        }
         band += 1;
     }
     // Bit 3: Battery 6-point ADC monotonicity

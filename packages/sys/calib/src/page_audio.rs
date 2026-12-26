@@ -163,7 +163,7 @@ fn render(api: &KrxApiTable, st: &mut CalibState) {
             w: 120,
             h: 13,
             a: flags,
-            b: 0,
+            b: 0xFF,
             _pad: [0; 2],
         };
         let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, &raw const w as usize, 0);

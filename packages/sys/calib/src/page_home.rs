@@ -26,9 +26,9 @@ Thermal & VREF\0\
 Battery Curve\0\
 Save & Backup\0";
     const ICONS: [u8; 7] = [
-        icon::SPECTRUM,
+        icon::VFO,
         icon::APP_RADIO,
-        icon::UPLOAD,
+        icon::DEVICE,
         icon::AUDIO,
         icon::APP_DIAG,
         icon::BATTERY,

@@ -81,7 +81,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             w: 120,
             h: 11,
             a: u8::from(is_sel) | FLAG_CHEVRON,
-            b: 0,
+            b: 0xFF,
             _pad: [0; 2],
         };
         let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, &raw const w as usize, 0);
