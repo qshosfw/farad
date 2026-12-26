@@ -104,6 +104,15 @@ pub trait RfSubaudible {
     fn has_tail_burst_detected(&mut self) -> bool {
         false
     }
+
+    /// Transmit a continuous sub-audible 23-bit Golay or 24-bit raw codeword underneath live voice
+    /// (`word24 == 0` disables sub-audible data TX without touching voice audio or PLL).
+    fn set_subdata_tx(&mut self, _word24: u32, _mode_24bit: bool) {}
+
+    /// Poll the hardware sub-audible CDCSS decoder for a locked 23/24-bit codeword.
+    fn poll_subdata_rx(&mut self) -> Option<u32> {
+        None
+    }
 }
 
 /// Receiver Squelch Tail Elimination (STE) operational state.

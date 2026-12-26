@@ -504,6 +504,9 @@
 #define KRX_PROP_FM_VOLUME         247u
 #define KRX_PROP_FM_MUTE           248u
 #define KRX_PROP_RF_CHIP_ID        249u
+#define KRX_PROP_RF_SCRAMBLER      250u
+#define KRX_PROP_RF_SUBDATA_TX     251u
+#define KRX_PROP_RF_SUBDATA_RX     252u
 
 /* Declared-action scopes (abi::scope) */
 #define KRX_SCOPE_SHORTCUT         1u

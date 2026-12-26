@@ -390,6 +390,15 @@ pub trait RfModulation {
     fn set_deviation(&mut self, dev: DeviationLimit);
     fn set_compander(&mut self, compander: CompanderMode);
     fn set_scrambler(&mut self, scrambler: ScramblerMode);
+    /// Glitch-free live voice-inversion carrier retune (`0 = Off`, `2600..=3800 Hz`).
+    fn set_scrambler_hz(&mut self, hz: u16) {
+        if hz == 0 {
+            self.set_scrambler(ScramblerMode::Off);
+        } else {
+            let step = hz.saturating_sub(2600) / 100;
+            self.set_scrambler(ScramblerMode::InvertFrequency((step.min(10) as u8).saturating_add(1)));
+        }
+    }
     /// Apply a declarative chip-agnostic physical RF profile override (`Op::RfTune(PROFILE)`).
     fn apply_rf_profile(&mut self, _profile: &::abi::KrxRfProfile) {}
 }

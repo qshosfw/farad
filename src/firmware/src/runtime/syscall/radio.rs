@@ -108,6 +108,9 @@ pub fn radio_prop_get(id: u8) -> usize {
                 raw as usize
             }
         }
+        prop::RF_SUBDATA_RX => r
+            .poll_subdata_rx()
+            .map_or(0, |w| 0x8000_0000usize | ((w as usize) & 0x00FF_FFFF)),
         prop::FM_RSSI..=prop::FM_MUTE => {
             #[cfg(feature = "krx_native")]
             {
@@ -181,6 +184,17 @@ pub fn radio_prop_set(id: u8, val: usize) -> usize {
         }
         prop::RF_UNLOCK_VFO => {
             r.revoke_actor(caller_actor());
+            0
+        }
+        prop::RF_SCRAMBLER => {
+            r.set_scrambler_hz(val as u16);
+            0
+        }
+        prop::RF_SUBDATA_TX => {
+            if val != 0 && !has_tx_cap() {
+                return RF_TX_DENIED;
+            }
+            r.set_subdata_tx((val as u32) & 0x00FF_FFFF, (val & (1 << 24)) != 0);
             0
         }
         #[cfg(feature = "krx_native")]

@@ -204,6 +204,10 @@ props! {
         FM_VOLUME            = 0xF7,
         FM_MUTE              = 0xF8,
         RF_CHIP_ID           = 0xF9,
+        // Live voice-inversion scrambler Hz (0 = Off, 2600..=3800) & sub-audible CDCSS data stream
+        RF_SCRAMBLER         = 0xFA,
+        RF_SUBDATA_TX        = 0xFB,
+        RF_SUBDATA_RX        = 0xFC,
     }
 }
 
