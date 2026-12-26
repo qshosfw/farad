@@ -33,8 +33,11 @@ fn q(st: &mut VfoState, b: u8, c: u8, a: u8) {
     queue_blk(st, b, c, a);
 }
 
-const SL_PID: [u8; 3] = [prop::RF_SQUELCH, prop::MIC_GAIN, prop::RF_AFC];
-const SL_MAX: [u8; 3] = [9, 31, 8];
+const SL_TBL: [[u8; 3]; 3] = [
+    [POP_SLIDER, prop::RF_SQUELCH, 9],
+    [POP_MIC_GAIN, prop::MIC_GAIN, 31],
+    [POP_RF_AFC, prop::RF_AFC, 8],
+];
 
 #[inline(never)]
 fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
@@ -102,7 +105,7 @@ fn render_zone_contact(api: &KrxApiTable, st: &VfoState) {
     if !hdr.is_empty() { txt(api, 124, y0 + 7, hdr, COLOR_FILL, ALIGN_RIGHT); }
     let ico_spec = if !is_ct { (3 << 3) | 5 } else if !ok { 0 } else if rec[12] == 0 { 3 } else { (3 << 3) | 5 };
     let (tx, al) = if ico_spec != 0 {
-        let x0 = (64 - ((10 + (val.len() as i16) * 4) >> 1)).max(16);
+        let x0 = (59 - ((val.len() as i16) << 1)).max(16);
         draw_ico(api, x0, y0 + 11, ico_spec);
         (x0 + 10, ALIGN_LEFT)
     } else {
@@ -146,14 +149,15 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if state != key::STATE_PRESSED { return 1; }
     let s = (st.active_slot as usize) & 3;
     let pk = st.pop_kind;
-    let is_sl = pk >= POP_SLIDER && pk <= POP_RF_AFC;
+    let mut si = 0usize;
+    while si < 3 && unsafe { SL_TBL.get_unchecked(si)[0] } != pk { si += 1; }
     if d != 0 {
         st.pop_val += d;
-        if is_sl {
-            let si = (pk - POP_SLIDER) as usize;
-            st.pop_val = st.pop_val.clamp(0, SL_MAX[si] as i32);
-            if pk == POP_SLIDER { st.channels[s].squelch_level = st.pop_val as u8; }
-            let _ = api.prop_set(SL_PID[si], st.pop_val as u8);
+        if si < 3 {
+            let row = unsafe { SL_TBL.get_unchecked(si) };
+            st.pop_val = st.pop_val.clamp(0, row[2] as i32);
+            if si == 0 { st.channels[s].squelch_level = st.pop_val as u8; }
+            let _ = api.prop_set(row[1], st.pop_val as u8);
         } else if pk == POP_SAVE_CH {
             st.save_slot = (st.save_slot as i32 + d).clamp(0, 254) as u16;
         } else {
@@ -170,15 +174,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 q(st, PAGE_MENU_OPS, CMD_MENU_APPLY_SHIFT, 0);
             }
         }
-    } else if k == key::STAR {
-        if pk == POP_FONT {
-            st.cfg.flags ^= CFG_FLAG_HALO;
-            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
-        } else if is_sl {
-            let ni = if pk == POP_RF_AFC { 0 } else { (pk - POP_SLIDER + 1) as usize };
-            st.pop_kind = POP_SLIDER + ni as u8;
-            st.pop_val = (api.prop_get32(SL_PID[ni]) as i32).clamp(0, SL_MAX[ni] as i32);
-        }
+    } else if k == key::STAR && si < 3 {
+        let row = unsafe { SL_TBL.get_unchecked(if si == 2 { 0 } else { si + 1 }) };
+        st.pop_kind = row[0];
+        st.pop_val = (api.prop_get32(row[1]) as i32).clamp(0, row[2] as i32);
     } else if k == key::MENU || k == key::EXIT {
         if k == key::MENU {
             if pk == POP_SAVE_CH { q(st, PAGE_MEMORY, CMD_STO_SAVE_CH, 0); }

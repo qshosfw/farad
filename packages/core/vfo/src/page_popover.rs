@@ -15,7 +15,7 @@ const TEXT_MEASURE: u8 = 1;
 const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CH\0MIC GAIN\0RF AFC\0";
 const SHIFT_LBLS: &[u8] =
     b"SIMPLEX\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0REVERSE\0TALKAROUND\0";
-const KEY_TXT: &[u8] = b"Set\0Shift\0Halo\0Slot\0";
+const KEY_TXT: &[u8] = b"Set\0Shift\0Font\0Slot\0";
 const SQ_LBLS: &[u8] = b"0 OPEN\01 LOW\02 LOW\03 LOW\04 MID\05 MID\06 MID\07 HI\08 HI\09 MAX\0";
 const VFO_LBLS: &[u8] = b"VFO A\0VFO B\0VFO C\0";
 
@@ -153,11 +153,9 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
         let (q, r) = div_rem_10((st.save_slot + 1) as u8);
         let (d2, d1) = div_rem_10(q);
         let sb = [b'C', b'H', b' ', b'0' + d2, b'0' + d1, b'0' + r];
+        let fb_idx = [b'1' + st.cfg.digit_font_id.min(FONT_COUNT - 1), b'/', b'0' + FONT_COUNT];
         let (hdr, val): (&[u8], &[u8]) = if pk == POP_FONT {
-            (
-                if (st.cfg.flags & CFG_FLAG_HALO) != 0 { b"Halo:ON" } else { b"Halo:OFF" },
-                nth(FONT_NAMES, st.cfg.digit_font_id),
-            )
+            (&fb_idx, nth(FONT_NAMES, st.cfg.digit_font_id))
         } else if pk == POP_SAVE_CH {
             (nth(VFO_LBLS, (st.active_slot & 3).min(2)), &sb)
         } else {
@@ -170,7 +168,7 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     dots(api, 0, 127, y0 + 20, 2, COLOR_FILL);
     let (lk, ki): (u8, u8) = match pk {
         POP_OFFSET => (0, 1),
-        POP_FONT => (b'*', 2),
+        POP_FONT => (0, 2),
         POP_SAVE_CH => (0, 3),
         _ => (0, 0),
     };

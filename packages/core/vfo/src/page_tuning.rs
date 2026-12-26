@@ -27,17 +27,20 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
         let f10k = api.udivmod(next_hz, 10_000) as usize;
         let _ = SVC_TUNER.call(api, TUNER_OP_TUNE, f10k as *const ());
     } else {
-        let old_hz = st.channels[s].rx_frequency_hz;
         let hz = next_hz.clamp(MIN_FREQ_HZ, MAX_FREQ_HZ);
-        if old_hz != hz && st.anim_speed != 0 && st.cfg.anim_style == ANIM_ROLL {
-            const DIVS: [u32; 6] = [100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000];
-            st.digit_roll_dir = if hz > old_hz { 1 } else { -1 };
-            let mut k = 0usize;
-            while k < 6 {
-                if api.udivmod(old_hz, DIVS[k]) != api.udivmod(hz, DIVS[k]) {
-                    st.digit_roll[k] = 6;
+        if cur != hz && st.anim_speed != 0 {
+            if st.cfg.anim_style == ANIM_ROLL {
+                const DIVS: [u32; 6] = [100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000];
+                st.digit_roll_dir = if hz > cur { 1 } else { -1 };
+                let mut k = 0usize;
+                while k < 6 {
+                    if api.udivmod(cur, DIVS[k]) != api.udivmod(hz, DIVS[k]) {
+                        st.digit_roll[k] = 6;
+                    }
+                    k += 1;
                 }
-                k += 1;
+            } else if st.cfg.anim_style == ANIM_SLIDE {
+                st.vfo_slide_q4 = if hz > cur { 6 << 4 } else { -(6 << 4) };
             }
         }
         st.channels[s].rx_frequency_hz = hz;

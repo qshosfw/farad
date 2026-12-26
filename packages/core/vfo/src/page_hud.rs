@@ -80,13 +80,15 @@ fn blit_big(fb: *mut u8, x: i16, y: i16, dy: u8, g: u8, st: &VfoState) {
     let w = st.hero_w.min(13) as usize;
     let p0 = (y as usize) >> 3;
     let base_sh = (y as u32) & 7;
-    let clip = 0xFFFFu32 << base_sh;
-    let sh = base_sh + (dy as u32);
+    let hh = st.hero_h.clamp(11, 16) as u32;
+    let clip = ((1u32 << hh) - 1) << base_sh;
+    let neg = st.digit_roll_dir < 0;
     let mut c = 0usize;
     while c < w {
         let cx = (x + c as i16) as usize;
         let raw = unsafe { (*p.add(off + c) as u32) | ((*p.add(off + w + c) as u32) << 8) };
-        let bits = (raw << sh) & clip;
+        let sh_raw = if neg { raw >> (dy as u32) } else { raw << (dy as u32) };
+        let bits = (sh_raw << base_sh) & clip;
         unsafe {
             *fb.add((p0 << 7) + cx) |= bits as u8;
             *fb.add(((p0 + 1) << 7) + cx) |= (bits >> 8) as u8;
