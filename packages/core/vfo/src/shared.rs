@@ -140,8 +140,8 @@ pub const CMD_STO_START: u8 = 3;
 pub const CMD_STO_LOAD_FONT: u8 = 3;
 pub const CMD_STO_STEP_CH: u8 = 4;
 pub const CMD_STO_SAVE_CH: u8 = 5;
-pub const CMD_STO_CALL_CT: u8 = 6;
 pub const CMD_STO_TOGGLE_VM: u8 = 6;
+pub const CMD_STO_CALL_CT: u8 = 7;
 
 pub const CMD_OPS_SCAN_TICK: u8 = 0;
 pub const CMD_OPS_SNIFF_TONE: u8 = 1;

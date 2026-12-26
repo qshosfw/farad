@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, krx_entry, prop, util::copy_bytes};
+use kern_sdk::{KrxApiTable, Op, krx_entry, prop, sub, util::copy_bytes};
 use shared::*;
 
 #[inline(never)]
@@ -127,6 +127,44 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     queue_blk(st, PAGE_FONTS, 0, 0);
 }
 
+#[inline(never)]
+fn call_contact(api: &KrxApiTable, st: &VfoState) {
+    if st.ct_total == 0 {
+        api.show_toast(b"No Contacts", 900);
+        return;
+    }
+    let idx = (st.pop_val as u16).min(st.ct_total - 1);
+    let mut raw = [0u8; 32];
+    if api.read_file_at(CONTACT_PATH, 16u32 + ((idx as u32) << 5), &mut raw) != 32 {
+        return;
+    }
+    // Protocol-agnostic dispatch: delegate full 32 B ContactRecord to any registered Zone A
+    // signaling plugin (MDC-1200, FleetSync, 5-Tone ZVEI/CCIR/EEA, APRS, DMR, M17, etc.) first.
+    let handled = SVC_PTT.available(api)
+        && matches!(SVC_PTT.call_with(api, 9, &raw), Some(v) if v != 0);
+    // Fallback to native BK4829 DTMF digits for Any(0) / ToneSignaling(1) contacts.
+    if !handled && raw[14] <= 1 {
+        let mut i = 0usize;
+        while i < 8 && raw[i] != 0 {
+            let ch = raw[i];
+            let code: u8 = match ch {
+                b'0'..=b'9' => ch - b'0',
+                b'A'..=b'D' => 10 + (ch - b'A'),
+                b'*' => 14,
+                b'#' => 15,
+                _ => 0xFF,
+            };
+            if code < 16 {
+                let _ = api.call_op(Op::RfTune, sub::rf_tune::DTMF as usize, code as usize, 80);
+            }
+            i += 1;
+        }
+    }
+    let mut n = 0usize;
+    while n < 14 && raw[18 + n] != 0 { n += 1; }
+    api.show_toast(if n > 0 { &raw[18..18 + n] } else { b"Calling..." }, 1000);
+}
+
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
@@ -134,6 +172,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_STO_BOOT => boot_load(api, st),
         CMD_STO_FLUSH_VFO => flush_vfo_files(api, st),
         CMD_STO_SAVE_CFG => save_cfg(api, st),
+        CMD_STO_CALL_CT => call_contact(api, st),
         _ => {}
     }
     1

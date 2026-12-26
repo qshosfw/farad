@@ -25,11 +25,20 @@ fn set_font(st: &mut VfoState, data: &[u8], w: u8, h: u8, fid: u8) {
     st.loaded_font_id = fid;
 }
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
+    if cmd == 1 {
+        st.cfg.flags ^= CFG_FLAG_HALO;
+        queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+        return 1;
+    }
+    if cmd == 2 {
+        st.cfg.digit_font_id = st.op_arg;
+        queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+    }
     let fid = st.cfg.digit_font_id;
     if st.loaded_font_id == fid && st.hero_w > 0 {
         return 1;

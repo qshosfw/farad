@@ -162,9 +162,40 @@ fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
     txt(api, 126, 37, &rbuf[..rp + 2], COLOR_FILL, ALIGN_RIGHT);
 }
 
+#[inline(never)]
+fn apply_outline(fb: *mut u8, x0: usize, p0: usize) {
+    if fb.is_null() { return; }
+    unsafe {
+        let up = fb.add(p0 << 7);
+        let lo = fb.add((p0 + 1) << 7);
+        let (mut l2, mut l1, mut cur, mut r1) = (0u32, 0u32, 0u32, 0u32);
+        let mut x = x0;
+        while x < 112 {
+            let mut r2 = 0u32;
+            if x + 2 < 112 {
+                let ink = (*up.add(x + 2) as u32) | ((*lo.add(x + 2) as u32) << 8);
+                if ink != 0 {
+                    let mut b = ink & ink.wrapping_neg();
+                    while b != 0 && b <= ink { r2 |= b; b <<= 1; }
+                }
+            }
+            let mut m = l1 | cur | r1;
+            m |= (m << 1) | (m >> 1) | l2 | r2;
+            *up.add(x) ^= m as u8;
+            *lo.add(x) ^= (m >> 8) as u8;
+            l2 = l1; l1 = cur; cur = r1; r1 = r2;
+            x += 1;
+        }
+    }
+}
+
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &*(arg as *const VfoState) };
+    if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && st.vfo_slide_q4 == 0 {
+        let p0 = if st.active_slot == 0 { 1usize } else { 5usize };
+        apply_outline(api.framebuffer_ptr(), 104 - (st.hero_w.min(13) as usize) * 6, p0);
+    }
     let ch = active_ch(st);
     let sp = st.has_slot_plugin != 0;
     let mic_db = if st.radio.ptt_active != 0 || sp {

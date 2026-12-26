@@ -72,8 +72,8 @@ fn render_zone_contact(api: &KrxApiTable, st: &VfoState) {
 
     let is_ct = st.pop_kind == POP_CONTACT;
     let (title, tw): (&[u8], i16) = if is_ct { (b"CONTACTS", 39) } else { (b"ZONE", 23) };
-    rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
-    dots(api, 4, 5 + tw, y0 + 1, tw + 1, COLOR_FILL);
+    rect(api, 4, y0 + 1, (tw + 2) as u8, 1, COLOR_FILL);
+    rect(api, 5, y0 + 2, tw as u8, 7, COLOR_FILL);
     dots(api, 5, 4 + tw, y0 + 8, tw - 1, COLOR_CLEAR);
     txt(api, 8, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
 
@@ -167,17 +167,19 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 else { 8 };
             if st.pop_val < 0 { st.pop_val = lim; } else if st.pop_val > lim { st.pop_val = 0; }
             if pk == POP_FONT {
-                st.cfg.digit_font_id = st.pop_val as u8;
-                q(st, PAGE_FONTS, 0, 0);
-                q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
+                q(st, PAGE_FONTS, 2, st.pop_val as u8);
             } else if pk == POP_OFFSET {
                 q(st, PAGE_MENU_OPS, CMD_MENU_APPLY_SHIFT, 0);
             }
         }
-    } else if k == key::STAR && si < 3 {
-        let row = unsafe { SL_TBL.get_unchecked(if si == 2 { 0 } else { si + 1 }) };
-        st.pop_kind = row[0];
-        st.pop_val = (api.prop_get32(row[1]) as i32).clamp(0, row[2] as i32);
+    } else if k == key::STAR {
+        if pk == POP_FONT {
+            q(st, PAGE_FONTS, 1, 0);
+        } else if si < 3 {
+            let row = unsafe { SL_TBL.get_unchecked(if si == 2 { 0 } else { si + 1 }) };
+            st.pop_kind = row[0];
+            st.pop_val = (api.prop_get32(row[1]) as i32).clamp(0, row[2] as i32);
+        }
     } else if k == key::MENU || k == key::EXIT {
         if k == key::MENU {
             if pk == POP_SAVE_CH { q(st, PAGE_MEMORY, CMD_STO_SAVE_CH, 0); }
@@ -185,7 +187,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 st.active_zone = st.pop_val as u8;
                 if st.op_modes[s] != 0 { q(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1); }
             } else if pk == POP_CONTACT {
-                q(st, PAGE_MEMORY, CMD_STO_CALL_CT, 0);
+                q(st, PAGE_STORAGE, CMD_STO_CALL_CT, 0);
             }
             st.dirty_vfo_ticks = 60;
         } else {

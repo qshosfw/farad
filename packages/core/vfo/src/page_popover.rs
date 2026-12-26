@@ -101,8 +101,7 @@ fn soft_key(api: &KrxApiTable, x: i16, y0: i16, k: u8, lbl: &[u8]) {
 
 #[inline(never)]
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
-    let dy = (st.menu_x_q4 >> 4).clamp(0, 30);
-    let y0 = 34 + dy;
+    let y0 = 34 + (st.menu_x_q4 >> 4);
     rect(api, 0, y0, 128, 1, COLOR_FILL);
     rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
 
@@ -175,6 +174,13 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     soft_key(api, 3, y0, lk, nth(KEY_TXT, ki));
     if is_slider {
         soft_key(api, 44, y0, b'*', b"Mode");
+    } else if pk == POP_FONT {
+        soft_key(api, 46, y0, b'*', b"");
+        let by = y0 + 22;
+        api.draw_rect(56, by, 7, 7, COLOR_FILL);
+        if (st.cfg.flags & CFG_FLAG_HALO) != 0 {
+            rect(api, 58, by + 2, 3, 3, COLOR_FILL);
+        }
     }
     soft_key(api, 98, y0, b'M', if pk == POP_SAVE_CH { b"Save" } else { b"Done" });
 }

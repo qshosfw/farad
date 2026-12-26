@@ -13,12 +13,12 @@ const ROW_SELECTED: u8 = 1 << 0;
 const ROW_TOGGLE: u8 = 1 << 3;
 const ROW_TOGGLE_ON: u8 = 1 << 4;
 
-const ITEM_COUNT: u8 = 11;
+const ITEM_COUNT: u8 = 12;
 const ITEM_LABELS: &[u8] =
-    b"Layout\0Digit Font\0Digit Anim\0Meter\0TX Style\0RX Style\0SQL Caret\0TX Bar\0Watch\0TX Pin\0Auto DX\0";
-const ICONS: [u8; 11] = [
+    b"Layout\0Digit Font\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0TX Bar\0Watch\0TX Pin\0Auto DX\0";
+const ICONS: [u8; 12] = [
     icon::DISPLAY, icon::DISPLAY, icon::GEAR, icon::APP_DIAG, icon::BATTERY, icon::APP_RADIO,
-    icon::AUDIO, icon::DEVICE, icon::VFO, icon::SECURITY, icon::SYSTEM,
+    icon::DISPLAY, icon::AUDIO, icon::DEVICE, icon::VFO, icon::SECURITY, icon::SYSTEM,
 ];
 const TX_BAR_NAMES: &[u8] = b"Mic dB\0Mic+TOT\0TX Pwr\0Pwr+mA\0";
 const PIN_NAMES: &[u8] = b"Pin VFO\0Follow\0";
@@ -49,10 +49,11 @@ fn render_settings(api: &KrxApiTable, st: &VfoState) {
             3 => nth(METER_NAMES, st.cfg.meter_style),
             4 => nth(TX_STYLE_NAMES, st.cfg.tx_style),
             5 => nth(RX_STYLE_NAMES, st.cfg.rx_style),
-            6 => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_SQL_CARET); b"" }
-            7 => nth(TX_BAR_NAMES, st.cfg.tx_bar_mode),
-            8 => nth(WATCH_NAMES, st.cfg.watch_mode),
-            9 => nth(PIN_NAMES, st.cfg.dw_tx_policy),
+            6 => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_HALO); b"" }
+            7 => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_SQL_CARET); b"" }
+            8 => nth(TX_BAR_NAMES, st.cfg.tx_bar_mode),
+            9 => nth(WATCH_NAMES, st.cfg.watch_mode),
+            10 => nth(PIN_NAMES, st.cfg.dw_tx_policy),
             _ => { flags |= tog_flags(st.cfg.flags, CFG_FLAG_AUTO_DX); b"" }
         };
         api.draw_menu_item(y, nth(ITEM_LABELS, idx), val, ICONS[idx as usize], flags);
@@ -85,14 +86,15 @@ fn adjust_setting(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
         3 => st.cfg.meter_style = wrap(st.cfg.meter_style, dir, METER_COUNT),
         4 => st.cfg.tx_style = wrap(st.cfg.tx_style, dir, TX_STYLE_COUNT),
         5 => st.cfg.rx_style = wrap(st.cfg.rx_style, dir, RX_STYLE_COUNT),
-        6 => st.cfg.flags ^= CFG_FLAG_SQL_CARET,
-        7 => st.cfg.tx_bar_mode = wrap(st.cfg.tx_bar_mode, dir, 4),
-        8 => {
+        6 => st.cfg.flags ^= CFG_FLAG_HALO,
+        7 => st.cfg.flags ^= CFG_FLAG_SQL_CARET,
+        8 => st.cfg.tx_bar_mode = wrap(st.cfg.tx_bar_mode, dir, 4),
+        9 => {
             st.cfg.watch_mode = wrap(st.cfg.watch_mode, dir, 5);
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
         }
-        9 => st.cfg.dw_tx_policy ^= 1,
-        10 => st.cfg.flags ^= CFG_FLAG_AUTO_DX,
+        10 => st.cfg.dw_tx_policy ^= 1,
+        11 => st.cfg.flags ^= CFG_FLAG_AUTO_DX,
         _ => {}
     }
     queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
