@@ -1,6 +1,29 @@
-# `src/` — Farad Rust workspace
+<div align="center">
 
-<sub><a href="../README.md">← Back to Farad</a></sub>
+<img src="../dock/assets/icons/org.farad.Dock.svg" alt="Farad Kernel" width="72" height="72" />
+
+# `src/` — Farad Microkernel Workspace
+
+**A layered `#![no_std]`, zero-heap Rust workspace targeting 128 KB Flash / 16 KB SRAM handheld transceivers.**
+
+[![Rust](https://img.shields.io/badge/Rust-no__std%20%C2%B7%20zero%20heap-dea584?logo=rust&logoColor=black)](#crates)
+[![ABI](https://img.shields.io/badge/Syscall%20ABI-v5%20%7C%2022%20Ops-0091bd)](abi/)
+[![MCU](https://img.shields.io/badge/MCU-PY32F071xB%20128K%2F16K-1f6feb)](#on-board-hardware-uv-k1-family)
+[![RigWire](https://img.shields.io/badge/Host%20Link-RigWire%20v2-22c55e)](#host-link-rigwire)
+
+<sub>
+  <a href="../README.md">← Back to Farad</a> ·
+  <a href="#crates">Crates</a> ·
+  <a href="#memory-budget">Memory Budget</a> ·
+  <a href="#on-board-hardware-uv-k1-family">Hardware</a> ·
+  <a href="#storage-kernfs-and-record-geometry">KernFS</a> ·
+  <a href="#host-link-rigwire">RigWire</a> ·
+  <a href="#headless-node-mode">Headless Mode</a>
+</sub>
+
+</div>
+
+---
 
 The resident firmware is a layered `#![no_std]`, zero-heap Rust workspace. Each layer depends only on the layers below it; userland packages see nothing but the ABI.
 
@@ -39,7 +62,7 @@ flowchart TB
 | Crate | Path | Responsibility |
 |---|---|---|
 | **`abi`** | [`src/abi/`](abi/) | Single source of truth for the 22 orthogonal ABI v5 syscall opcodes (`ops.rs`), capabilities (`cap.rs`), unified `0x00..=0xFE` durable &amp; live properties (`prop.rs`), typed `Status` (`status.rs`), package headers (`pkg.rs`), C-ABI types (`types.rs`), and `abigen` (`./farad abi`) |
-| **`kernel`** | [`src/kernel/`](kernel/) | Pure `#![no_std]` microkernel contracts: `app`, `boot`, `caps`, `dev`, `event` (`Key`, `Char`, `Encoder`, `Bus`, `Usb`, `Tick`), lock-free `EventRing` `ipc`, `mem`, `nav`, `power`, `32 B` `Pcb` `proc`, `runtime` (`resident`/`paged`), `sched`, `security`, `service` (radio coordinator, tone gen, vernier, VOX, power, storage, `SerialRouter`), `store`, `tag`, `ui`, and `wire` (`WireEngine` + RigWire v2) |
+| **`kernel`** | [`src/kernel/`](kernel/) | Pure `#![no_std]` microkernel contracts: `app`, `boot`, `caps`, `coproc`, `dev`, `event` (`Key`, `Char`, `Encoder`, `Bus`, `Usb`, `Tick`), lock-free `EventRing` `ipc`, `mem`, `nav`, `power`, `32 B` `Pcb` `proc`, `runtime` (`resident`/`paged`), `sched`, `security`, `service` (radio coordinator, tone gen, vernier, VOX, power, storage, `SerialRouter`), `shell`, `store`, `tag`, `ui`, and `wire` (`WireEngine` + RigWire v2) |
 | **`kernfs`** | [`src/fs/`](fs/) | Power-loss-safe copy-on-write 256-byte page SPI Flash filesystem v2.1 (`64 B` 12-root `Inode` up to `384 KiB`/file, `device`, `format`, `fs`, `gc`) with host test suite |
 | **`drivers`** | [`src/drivers/`](drivers/) | Peripheral drivers implementing `Driver` (`descriptor`, `bus`, `init`): `bk4829` (`af`, `agc`, `fsk`, `registers`, `squelch`, `subaudible`, `tuning`), `bk1080`, `audio` (LN4898 PA + hangover), `backlight`, `battery`, `keyboard` (19-key debounced matrix), `st7565` (dirty-span DMA), `py25q16`, `filesystem`, `usb` (`cdc`, `descriptors`, `msc`, `fat`), `gnss`, and `registry` |
 | **`gfx`** | [`src/gfx/`](gfx/) | 4-layer 2D graphics stack: `canvas` (`1,024 B` 1-bit VRAM + `dirty_x0/x1` DMA spans), `assets` (`FNT1` fonts &amp; `8×8`/`16×16` icons), `elements` (`frame`, `badge`, `row`, `tab_bar`, `meter`), and `views` (`dialog`, `list`, `grid`, `sheet`, `input`, `status_bar`, `toast`) |
@@ -47,20 +70,13 @@ flowchart TB
 | **`calib`** | [`src/calib/`](calib/) | 512-byte factory calibration parsing, TX power bias tables, squelch thresholds, crystal trim, and battery curves |
 | **`util`** | [`src/util/`](util/) | Cortex-M0+ integer `math`, unified `codec` (`PackBits`, `LZSS`, `BPE`), `dsp`, fixed-point `units` (`Frequency`), `bytes`, `format`, `gsm7`, `path`, and packed `serde` helpers |
 | **`hal-traits`** | [`src/hal-traits/`](hal-traits/) | Hardware-agnostic trait boundaries decoupling drivers from MCU silicon |
-| **`py32f071-pac` / `hal`** | [`src/mcu/py32f071/`](mcu/py32f071/) | Register PAC and bare-metal HAL for `PY32F071xB`: `rcc`, `div` (`32÷32` hardware divider), `dma` (7-channel `DMA1`), `gpio`, `spi` (DMA bursts), `i2c`, `uart` (circular `DMA1_Ch6` RX), `usbd`, `adc` (injected `JSQR` telemetry), `tim`, `lptim`, `exti`, `pwr`, `rtc`, `flash`, `crc`, `comp`, `wdt`, `uid`, `delay` |
-| **`bsp`** | [`src/board/uv-k1/`](board/uv-k1/) | Board support package (`board`, `hw`, `pins/k1_family`, `pins/k10_pro`, `entropy`, `uid`) with static dispatch |
-| **`firmware`** | [`src/firmware/`](firmware/) | Resident OS composition root: `boot` (crash-loop strike recovery, backup domain, security, non-blocking splash), `config` (6 modular `/pref/*.cfg` domains), `data` (`TRANSIENT_ARENA` &amp; `KERNEL_IO_SCRATCH`), `orchestrator` (app stack, compositor, modals, keypad lock), `runtime` (single-stage KRX loader &amp; ABI v5 syscalls), `services` (radio coordinator, `ToneSequencer` melody engine, calibration, power, telemetry, RigWire v2 dispatcher), `system` (main loop, `headless`, `remote` TX failsafe, `power` STOP sleep/APO), and `panic` |
+| **`py32f071-pac`** | [`src/mcu/py32f071/pac/`](mcu/py32f071/pac/) | Register access layer (PAC) for `PY32F071xB` |
+| **`py32-hal`** | [`src/mcu/py32f071/hal/`](mcu/py32f071/hal/) | Bare-metal HAL for `PY32F071xB`: `rcc`, `div` (`32÷32` hardware divider), `dma` (7-channel `DMA1`), `gpio`, `spi` (DMA bursts), `i2c`, `uart` (circular `DMA1_Ch6` RX), `usbd`, `adc` (injected `JSQR` telemetry), `tim`, `lptim`, `exti`, `pwr`, `rtc`, `flash`, `crc`, `comp`, `wdt`, `uid`, `delay` |
+| **`bsp`** | [`src/board/uv-k1/`](board/uv-k1/) | UV-K1 / UV-K5 v3 family board support package (`board`, `hw`, `pins/k1_family`, `entropy`, `uid`) with static dispatch |
+| **`bsp-uv-k10pro`** | [`src/board/uv-k10pro/`](board/uv-k10pro/) | UV-K10 Pro board support package |
+| *(descriptor)* | [`src/board/tk11/`](board/tk11/) | Declarative board descriptor only (`board.toml`) |
+| **`firmware`** | [`src/firmware/`](firmware/) | Resident OS composition root: `apps`, `boot` (crash-loop strike recovery, backup domain, security, non-blocking splash), `config` (6 modular `/pref/*.cfg` domains), `data` (`TRANSIENT_ARENA` &amp; `KERNEL_IO_SCRATCH`), `orchestrator` (app stack, compositor, modals, keypad lock), `runtime` (single-stage KRX loader &amp; ABI v5 syscalls), `security`, `services` (radio coordinator, `ToneSequencer` melody engine, calibration, power, telemetry, RigWire v2 dispatcher), `system` (main loop, `headless`, `remote` TX failsafe, `power` STOP sleep/APO), and `panic` |
 | **`kern-sdk`** | [`sdk/rust/`](../sdk/rust/) | Rust `#![no_std]` PIC package author SDK wrapping ABI v5 `kern_call` (alongside `sdk/c`, `sdk/zig`, `sdk/luau`, and `sdk/host`) |
-
-Board crates and the MCU layer:
-
-| Path | Crate | Role |
-|---|---|---|
-| [`board/uv-k1/`](board/uv-k1/) | `bsp` | UV-K1 / UV-K5 v3 family board support (static dispatch) |
-| [`board/uv-k10pro/`](board/uv-k10pro/) | `bsp-uv-k10pro` | UV-K10 Pro board support |
-| [`board/tk11/`](board/tk11/) | — | Declarative board descriptor only (`board.toml`) |
-| [`mcu/py32f071/pac`](mcu/py32f071/pac/) | `py32f071-pac` | Register access layer |
-| [`mcu/py32f071/hal`](mcu/py32f071/hal/) | `py32-hal` | Bare-metal HAL |
 
 ## Memory budget
 
@@ -132,3 +148,9 @@ Built for unattended remote sites, mast/junction-box nodes, digital packet/APRS 
 | Hold `F` / `#` | Anywhere | Lock or unlock the keypad |
 | Hold `EXIT` | Launcher | Enter Deep Sleep (STOP mode); inhibited while USB, RigWire, or headless is active |
 | Hold `EXIT` | Inside an App | Force-close active application and return to Launcher |
+
+---
+
+<div align="center">
+  <sub>Part of the <a href="../README.md">Farad</a> / <b>Lattice Initiative</b> ecosystem · <a href="../specs/README.md">Specs</a> · See also <a href="../packages/README.md">Packages</a> · <a href="../sdk/README.md">SDK</a> · <a href="../dock/README.md">Farad Dock</a> · <a href="../emu/README.md">farad-emu</a> · <a href="../tools/README.md">Tools</a></sub>
+</div>

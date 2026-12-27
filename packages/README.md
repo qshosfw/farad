@@ -59,59 +59,76 @@ Instead of baking every radio UI, maintenance utility, and diagnostic screen int
 
 ### Core OS Applications (`packages/core/`)
 
-| Package | Artifact | Description |
-|---|---|---|
-| [`core/vfo/`](core/vfo/krx.toml) | `vfo.pkg` | External Dual-VFO transceiver HUD, channel/step tuning, squelch & S-meter |
-| [`core/settings/`](core/settings/krx.toml) | `settings.pkg` | Full System Settings (`Device`, `Audio`, `Buttons` shortcuts, `System Modules`, and 16×16 `App Detail` manager) |
+| Package | Artifact | Runtime | Description |
+|---|---|---|---|
+| [`core/home/`](core/home/krx.toml) | `home.pkg` | `paged` | Optional external override for the dual-mode Home launcher |
+| [`core/vfo/`](core/vfo/krx.toml) | `vfo.pkg` | `paged` | External Dual-VFO transceiver HUD, channel/step tuning, squelch &amp; S-meter |
+| [`core/channels/`](core/channels/krx.toml) | `channels.pkg` | `paged` | Memory channel, zone, band-plan &amp; scan-hit editor (`/user/channels.ch`) |
+| [`core/settings/`](core/settings/krx.toml) | `settings.pkg` | `paged` | Full System Settings (`Device`, `Audio`, `Buttons` shortcuts, `System Modules`, and 16×16 `App Detail` manager) |
 
-### System & Maintenance Modules (`packages/sys/`)
+### System &amp; Maintenance Modules (`packages/sys/`)
 
-| Package | Artifact | Description |
-|---|---|---|
-| [`sys/calib/`](sys/calib/krx.toml) | `calib.mod` | Factory RF, XTAL, TX PA, audio & Auto-SQL calibration inspector (`/sys/calib.dat`) |
-| [`sys/dfu/`](sys/dfu/README.md) | `dfu.mod` | Visual USB-C / UART DFU updater with hardware quiescing and SRAM flash hook |
-| [`sys/recovery/`](sys/recovery/README.md) | `recovery.mod` | On-device recovery shell and failsafe SRAM flasher |
-| [`sys/multiboot/`](sys/multiboot/README.md) | `multiboot.mod` | Multi-slot firmware & bootloader manager |
-| [`sys/sysinfo/`](sys/sysinfo/README.md) | `sysinfo.pkg` | Hardware revision, OTP identity, clocks, battery/thermal telemetry & regulatory marks |
-| `sys/panic/` | `panic.mod` | Post-fault crash forensics, Safe Mode recovery menu, register/stack view & serial dump |
-| `sys/passcode/` | `passcode.mod` | Device lock screen & PIN verification module |
-| `sys/pkgman/` | `pkgman.mod` | On-device package installer, manager & permission inspector |
-| `sys/power/` | `power.mod` | Power management, sleep & battery diagnostics module |
-| `sys/storage/` | `storage.mod` | KernFS v2.1 storage usage, GC & integrity module |
-| `sys/textinput/` | `textinput.mod` | Shared on-device T9 / multi-tap text input module |
+| Package | Artifact | Runtime | Description |
+|---|---|---|---|
+| [`sys/bk1080/`](sys/bk1080/krx.toml) | `bk1080.drv` | `resident` | BK1080 broadcast FM receiver driver |
+| [`sys/bt/`](sys/bt/krx.toml) | `bt.mod` | `resident` | Bluetooth serial &amp; companion module |
+| [`sys/calib/`](sys/calib/krx.toml) | `calib.mod` | `paged` | Factory RF, XTAL, TX PA, audio &amp; Auto-SQL calibration inspector (`/sys/calib.dat`) |
+| [`sys/cw_suite/`](sys/cw_suite/krx.toml) | `cw_suite.mod` | `resident` | CW keyer, training &amp; decoder suite |
+| [`sys/dfu/`](sys/dfu/README.md) | `dfu.mod` | `paged` | Visual USB-C / UART DFU updater with hardware quiescing and SRAM flash hook |
+| [`sys/iconpicker/`](sys/iconpicker/krx.toml) | `iconpicker.mod` | `paged` | Shared on-device symbol / icon picker |
+| [`sys/lang/`](sys/lang/krx.toml) | `lang.mod` | `resident` | Localization &amp; language pack loader |
+| [`sys/liveseek/`](sys/liveseek/krx.toml) | `liveseek.mod` | `resident` | Live frequency seek &amp; activity scanner module |
+| [`sys/modald/`](sys/modald/krx.toml) | `modald.dmn` | `resident` | System modal dialog daemon |
+| [`sys/multiboot/`](sys/multiboot/README.md) | `multiboot.mod` | `paged` | Multi-slot firmware &amp; Golden OS backup manager |
+| [`sys/notifyd/`](sys/notifyd/krx.toml) | `notifyd.dmn` | `resident` | System notification &amp; toast daemon |
+| [`sys/panic/`](sys/panic/krx.toml) | `panic.mod` | `paged` | Post-fault crash forensics, Safe Mode recovery menu, register/stack view &amp; serial dump |
+| [`sys/passcode/`](sys/passcode/krx.toml) | `passcode.mod` | `paged` | Device lock screen &amp; PIN verification module |
+| [`sys/pkgman/`](sys/pkgman/krx.toml) | `pkgman.mod` | `paged` | On-device package installer, manager &amp; permission inspector |
+| [`sys/power/`](sys/power/krx.toml) | `power.mod` | `paged` | Power management, sleep &amp; battery diagnostics module |
+| [`sys/pttid/`](sys/pttid/krx.toml) | `pttid.mod` | `resident` | PTT-ID / ANI signaling module |
+| [`sys/recovery/`](sys/recovery/README.md) | `recovery.mod` | `paged` | On-device recovery suite and failsafe SRAM flasher |
+| [`sys/rtc/`](sys/rtc/krx.toml) | `rtc.mod` | `paged` | Date, time &amp; RTC clock settings module |
+| [`sys/splash/`](sys/splash/krx.toml) | `splash.mod` | `resident` | Boot splash &amp; animation module |
+| [`sys/storage/`](sys/storage/krx.toml) | `storage.mod` | `paged` | KernFS v2.1 storage usage, GC &amp; integrity module |
+| [`sys/swap/`](sys/swap/krx.toml) | `swap.dmn` | `resident` | Background swap daemon |
+| [`sys/sysinfo/`](sys/sysinfo/README.md) | `sysinfo.mod` | `paged` | Hardware revision, OTP identity, clocks, battery/thermal telemetry &amp; regulatory marks |
+| [`sys/textinput/`](sys/textinput/krx.toml) | `textinput.mod` | `paged` | Shared on-device T9 / multi-tap text input module |
 
-### USB 2.0 & Hardware Link Modules (`packages/usb/`)
+### USB 2.0 &amp; Hardware Link Modules (`packages/usb/`)
 
-| Package | Artifact | Description |
-|---|---|---|
-| [`usb/msc/`](usb/msc/krx.toml) | `usb_msc.mod` | Composite USB 2.0 (`CDC RigWire + FAT16 Mass Storage`) exposing the entire KernFS hierarchy (`/user`, `/pref`, `/apps`, `/sys`, `STATUS.TXT`) with full R/W |
-| [`usb/hid/`](usb/hid/krx.toml) | `usb_hid.mod` | Composite USB 2.0 (`CDC RigWire + Multi-Report HID`): Keyboard, Mouse/Trackpad, Consumer Media, `/user/hid_macros.txt` macro deck & app/script hooks |
-| [`usb/midi/`](usb/midi/krx.toml) | `usb_midi.mod` | Composite USB 2.0 (`CDC RigWire + Class-Compliant USB MIDI 1.0`) keypad/encoder synth controller & script hook |
-| [`usb/cat/`](usb/cat/krx.toml) | `usb_cat.mod` | Dual-CDC USB 2.0 (`RigWire CDC + Dedicated Hamlib/Kenwood CAT & KISS TNC Serial Port`) for WSJT-X, FLRig, Hamlib, Gpredict & APRS |
-| [`usb/webusb/`](usb/webusb/krx.toml) | `usb_webusb.mod` | Composite USB 2.0 (`CDC RigWire + Driverless Vendor 0xFF High-Speed Bulk Pipe`) for WebUSB / `libusb` live 60 Hz RF & battery telemetry |
-| [`usb/link/`](usb/link/krx.toml) | `usb_link.mod` | High-speed C-to-C synchronous peer link (`PA11`/`PA12`): live peer telemetry, bidirectional file browser & sync, live remote screen/control & peer chat |
+| Package | Artifact | Runtime | Description |
+|---|---|---|---|
+| [`usb/msc/`](usb/msc/krx.toml) | `usb_msc.mod` | `paged` | Composite USB 2.0 (`CDC RigWire + FAT16 Mass Storage`) exposing KernFS (`/user`, `/pref`, `/apps`, `/sys`, `STATUS.TXT`) |
+| [`usb/hid/`](usb/hid/krx.toml) | `usb_hid.mod` | `paged` | Composite USB 2.0 (`CDC RigWire + Multi-Report HID`): Keyboard, Mouse/Trackpad, Media, macro deck &amp; script hooks |
+| [`usb/midi/`](usb/midi/krx.toml) | `usb_midi.mod` | `resident` | Composite USB 2.0 (`CDC RigWire + Class-Compliant USB MIDI 1.0`) keypad/encoder synth controller |
+| [`usb/cat/`](usb/cat/krx.toml) | `usb_cat.mod` | `resident` | Dual-CDC USB 2.0 (`RigWire CDC + Hamlib/Kenwood CAT &amp; KISS TNC`) for WSJT-X, FLRig, Hamlib, Gpredict &amp; APRS |
+| [`usb/webusb/`](usb/webusb/krx.toml) | `usb_webusb.mod` | `resident` | Composite USB 2.0 (`CDC RigWire + Vendor 0xFF Bulk Pipe`) for WebUSB / `libusb` live RF &amp; battery telemetry |
+| [`usb/link/`](usb/link/krx.toml) | `usb_link.mod` | `paged` | High-speed C-to-C synchronous peer link (`PA11`/`PA12`): telemetry, file sync, remote screen/control &amp; peer chat |
 
-### Optional Apps & Starter Templates (`packages/apps/`, `packages/examples/`)
+### Optional Apps &amp; Starter Templates (`packages/apps/`, `packages/examples/`)
 
-| Package | Artifact | Description |
-|---|---|---|
-| `apps/beacon/` | `beacon.pkg` | RF / display beacon utility |
-| `apps/bench/` | `bench.pkg` | C-ABI v5 and capability enforcement validation suite |
-| `apps/buddy/` | `buddy.pkg` | Interactive radio companion |
-| `apps/explorer/` | `explorer.pkg` | Full KernFS v2.1 file browser |
-| [`apps/foxhunt/`](apps/foxhunt/krx.toml) | `foxhunt.pkg` | Advanced ARDF Fox Hunt: Matoz S/dBm hero, Peak/Null bar, Geiger audio, Sweep chart, 360° Polar Radar & `/user/foxhunt.csv` bearing log |
-| `apps/gallery/` | `gallery.pkg` | Image viewer & multi-select gallery |
-| `apps/hexview/` | `hexview.pkg` | Binary hex inspector |
-| [`apps/scripts/`](apps/scripts/krx.toml) | `scripts.pkg` | Real Lua compiler & sandboxed bytecode VM (console + graphics + editor + permissions) |
-| [`apps/thermo/`](apps/thermo/krx.toml) | `thermo.pkg` | Ambient thermometer, dual-tau self-heating & warm-start model, 112-pt scrubbable graph, alarms & `/user/thermo.csv` logger |
-| [`examples/`](examples/README.md) | `hello_rust`, `hello_c` | Minimal contributor starter templates in Rust (`sdk/rust`) and C (`krx.h`) |
+| Package | Artifact | Runtime | Description |
+|---|---|---|---|
+| [`apps/beacon/`](apps/beacon/krx.toml) | `beacon.pkg` | `resident` | RF / display beacon utility |
+| [`apps/bench/`](apps/bench/krx.toml) | `bench.pkg` | `paged` | C-ABI v5 and capability enforcement validation suite |
+| [`apps/buddy/`](apps/buddy/krx.toml) | `buddy.pkg` | `paged` | Interactive radio companion |
+| [`apps/clock/`](apps/clock/krx.toml) | `clock.pkg` | `paged` | Clock, timer &amp; timekeeping app |
+| [`apps/explorer/`](apps/explorer/krx.toml) | `explorer.pkg` | `paged` | Full KernFS v2.1 file browser |
+| [`apps/fmradio/`](apps/fmradio/krx.toml) | `fmradio.pkg` | `paged` | Broadcast FM radio UI (pairs with `bk1080.drv`) |
+| [`apps/foxhunt/`](apps/foxhunt/krx.toml) | `foxhunt.pkg` | `paged` | ARDF Fox Hunt: S/dBm hero, Peak/Null bar, Geiger audio, Sweep chart, Polar Radar &amp; `/user/foxhunt.csv` log |
+| [`apps/gallery/`](apps/gallery/krx.toml) | `gallery.pkg` | `paged` | Image viewer &amp; multi-select gallery |
+| [`apps/hexview/`](apps/hexview/krx.toml) | `hexview.pkg` | `paged` | Binary hex inspector |
+| [`apps/scripts/`](apps/scripts/krx.toml) | `scripts.pkg` | `paged` | Lua compiler &amp; sandboxed bytecode VM (console, graphics, editor &amp; permissions) |
+| [`apps/spectrum/`](apps/spectrum/krx.toml) | `spectrum.pkg` | `paged` | RF spectrum analyzer &amp; waterfall |
+| [`apps/thermo/`](apps/thermo/krx.toml) | `thermo.pkg` | `paged` | Ambient thermometer, dual-tau self-heating model, scrubbable graph &amp; `/user/thermo.csv` logger |
+| [`examples/`](examples/README.md) | `hello_rust.pkg`, `hello_c.pkg` | `resident` | Minimal starter templates in Rust (`sdk/rust`) and C (`sdk/c/krx.h`) |
 
 ---
 
 ## Building & Sideloading
 
 ```bash
-# List all discovered packages across core/, sys/, apps/, and examples/
+# List all discovered packages across core/, sys/, usb/, apps/, and examples/
 ./farad pkg --list
 
 # Build and verify all packages (intermediate artifacts -> target/packages/)

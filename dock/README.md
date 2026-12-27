@@ -30,7 +30,7 @@
 
 ## Overview
 
-**Farad Dock** (`./farad dock`, alias `./farad dock`) is a standalone PEP 621 Python package (`dock/src/farad_dock/`) designed to make flashing, configuring, migrating, and developing on handheld transceivers effortless. It is **firmware-agnostic**: it speaks **RigWire v2**, the **Quansheng 7.0x Stock Bootloader**, and the **UV-K10 Pro 8.0x / K8 CPS** protocol, resolving device identity dynamically at connection time.
+**Farad Dock** (`./farad dock`) is a standalone PEP 621 Python package (`dock/src/farad_dock/`) designed to make flashing, configuring, migrating, and developing on handheld transceivers effortless. It is **firmware-agnostic**: it speaks **RigWire v2**, the **Quansheng 7.0x Stock Bootloader**, and the **UV-K10 Pro 8.0x / K8 CPS** protocol, resolving device identity dynamically at connection time.
 
 <div align="center">
 <table>
@@ -65,6 +65,8 @@
 | **Backups** | [`ui/views/backups.py`](src/farad_dock/ui/views/backups.py) | Managed local backup vault (`.xfw` Ascon-Hash256, `.zip`, raw `.dat`), live diff & selective `/sys`-shielded restore, **CHIRP CSV Import/Export**, and **Stock Calibration Forensic Inspector** |
 | **Terminal** | [`ui/views/terminal.py`](src/farad_dock/ui/views/terminal.py) | Lazy-spawned `Vte-3.91` shell preloaded with `KERN_PORT` / `KERN_MOUNT_PATH`, plus interactive RigWire & `farad-emu` fault-injection command console |
 | **Capture** | [`ui/views/capture.py`](src/farad_dock/ui/views/capture.py) | Instant PNG snapshots (LCD-only or full handset body) and non-destructive GIF timeline recorder with trim, cut, and splice |
+
+Additional helper views under `src/farad_dock/ui/views/` cover radio settings (`radio_settings.py`, `radio.py`), scripting (`scripts.py`), languages (`languages.py`), extensions (`extensions.py`), and first-run onboarding (`setup_wizard.py`).
 
 ---
 

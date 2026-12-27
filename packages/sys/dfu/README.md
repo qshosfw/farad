@@ -1,17 +1,20 @@
 # DFU Update Module (`/apps/dfu.mod`)
 
-A lean, relocatable, zero-firmware-bloat **P0 Structured Paged (`FLAG_SYSTEM_ACTION`)** KRX system module providing USB-C / UART DFU handoff, multi-bootloader fingerprinting, hardware quiescing, the open **KBHP v1.0** firmware-to-bootloader handoff protocol, and a 30 Hz bare-metal SRAM SysTick telemetry & anti-brick runtime on Quansheng UV-K1 / UV-K5 v3 (`PY32F071xB`).
+<sub><a href="../../README.md">← Back to Packages</a> · <a href="../../../README.md">Farad</a></sub>
 
-DFU is **presence-aware** and cooperates cleanly with the standalone [`packages/recovery/`](../recovery/README.md) (`/apps/recovery.mod`) module:
+A lean, relocatable, zero-firmware-bloat **`paged` (`SYSTEM_ACTION`)** KRX system module providing USB-C / UART DFU handoff, multi-bootloader fingerprinting, hardware quiescing, the open **KBHP v1.0** firmware-to-bootloader handoff protocol, and a 30 Hz bare-metal SRAM SysTick telemetry &amp; anti-brick runtime on Quansheng UV-K1 / UV-K5 v3 (`PY32F071xB`).
+
+DFU is **presence-aware** and cooperates cleanly with the standalone [`packages/sys/recovery/`](../recovery/README.md) (`/apps/recovery.mod`) module:
 
 - **When `/apps/recovery.mod` is installed:** Shows `[MENU] Tools` on the bottom soft bar and enables the instant, zero-flash Cortex-M0+ `EXC_RETURN` jump directly into Farad Recovery while idle.
 - **When `/apps/recovery.mod` is NOT installed:** Automatically hides `[MENU] Tools` (showing only `[EXIT] Reboot`) and sets `HOOK_FLAG_HAS_RECOVERY = 0` so `hook_main.S` ignores `MENU` completely.
 
-> 🛡️ **Zero-SWD-Brick Guarantee:** `/apps/dfu.mod` **never** erases or writes below `0x0800_2800`, never modifies `0x0800_2700` (factory provisioning), never touches Option Bytes (`RDP`/`WRP`), and never reconfigures `PA13`/`PA14` (`SWDIO`/`SWCLK`).
+> [!IMPORTANT]
+> **Zero-SWD-Brick Guarantee:** `/apps/dfu.mod` **never** erases or writes below `0x0800_2800`, never modifies `0x0800_2700` (factory provisioning), never touches Option Bytes (`RDP`/`WRP`), and never reconfigures `PA13`/`PA14` (`SWDIO`/`SWCLK`).
 
 ---
 
-## 🎨 DFU Interface & Controls
+## Interface & Controls
 
 The 128×64 ST7565 DFU screen is vertically balanced with strict page-aligned zones and zero visual clutter:
 
@@ -30,25 +33,25 @@ The 128×64 ST7565 DFU screen is vertically balanced with strict page-aligned zo
 
 ---
 
-## 🏗️ Modular Layout (4 Leaves, `7,349 B`)
+## Modular Layout (4 Leaves)
 
 ```text
-packages/dfu/
+packages/sys/dfu/
 ├── README.md                    # Module documentation & install guide
 ├── krx.toml                     # Package manifest: units, size windows, capabilities, icon, Settings placement
-├── dfu.mod                      # Verified P0 Structured Paged module (7,349 B -> /apps/dfu.mod)
+├── dfu.mod                      # Verified paged KRX module (-> /apps/dfu.mod)
 ├── screenshots/                 # Rendered ST7565 128x64 UI screenshots
 └── src/
     ├── dfu_abi.h                # SRAM map, RTC_ALR tag, HOOK_FLAG_HAS_RECOVERY & KBHP v1.0
     ├── dfu_shared.h             # DfuSharedState & TRANSIENT_ARENA staging scratch
     ├── dfu_quiesce.h            # Hardware quiescing, GPIO LCKR hardening, PF8 latch & USB detach
-    ├── dfu.c                    # Resident root (3,832 B): /apps/recovery.mod probe, P0 chain & handoff
-    ├── leaf1_splash.c           # Leaf 1  (875 B): UV-K1 + USB-C PackBits RLE splash art
-    ├── leaf2_modal.c            # Leaf 2  (411 B): Settings hold-confirm modal + low-battery warning
-    ├── leaf3_stage.c            # Leaf 3 (1,020 B): Key-release guard, presence-aware soft bar & strip staging
-    ├── leaf4_probe.c            # Leaf 4 (1,013 B): Multi-BL ROM fingerprint, 0x0800_2750 check & KBHP prep
+    ├── dfu.c                    # Resident root: /apps/recovery.mod probe, paged chain & handoff
+    ├── leaf1_splash.c           # Leaf 1: UV-K1 + USB-C PackBits RLE splash art
+    ├── leaf2_modal.c            # Leaf 2: Settings hold-confirm modal + low-battery warning
+    ├── leaf3_stage.c            # Leaf 3: Key-release guard, presence-aware soft bar & strip staging
+    ├── leaf4_probe.c            # Leaf 4: Multi-BL ROM fingerprint, 0x0800_2750 check & KBHP prep
     └── hook/
-        ├── dfu_hook.S           # Top-level modular bare-metal SysTick hook assembler unit (2,304 B)
+        ├── dfu_hook.S           # Top-level modular bare-metal SysTick hook assembler unit
         ├── hook_defs.inc        # Symbolic SRAM/MMIO/struct offsets (verified against dfu_abi.h)
         ├── hook_main.S          # 30 Hz SysTick ISR: safety lock, gated MENU/EXIT, arrow/bar & KBHP
         └── hook_drivers.S       # Bare-metal drivers: EXC_RETURN tools jump, ST7565 SPI1, BK4829 LED & glyphs
@@ -56,19 +59,25 @@ packages/dfu/
 
 ---
 
-## 🔧 Build & Sideload
+## Build & Sideload
 
 ```bash
 ./farad pkg dfu
-./farad wire sideload packages/dfu/dfu.mod --force
+./farad wire sideload packages/sys/dfu/dfu.mod --force
 ```
 
 ---
 
-## 📚 Companion Modules & Specifications
+## Companion Modules & Specifications
 
-- [`packages/recovery/README.md`](../recovery/README.md) — Standalone on-device Recovery suite & anti-brick SRAM flasher (`/apps/recovery.mod`)
-- [`packages/multiboot/README.md`](../multiboot/README.md) — Golden backup & multiboot slot manager (`/apps/multiboot.mod`)
-- [`packages/calib/README.md`](../calib/README.md) — Standalone calibration editor & multimeter battery wizard (`/apps/calib.mod`)
-- [`docs/bootloader-protocol.md`](../../docs/bootloader-protocol.md) — Normative **KBHP v1.0** open handoff standard
-- [`docs/xfw-spec.md`](../../docs/xfw-spec.md) — `.xfw` v1.0 firmware & backup container specification
+- [`packages/sys/recovery/README.md`](../recovery/README.md) — Standalone on-device Recovery suite &amp; anti-brick SRAM flasher (`/apps/recovery.mod`)
+- [`packages/sys/multiboot/README.md`](../multiboot/README.md) — Golden backup &amp; multiboot slot manager (`/apps/multiboot.mod`)
+- [`packages/sys/calib/`](../calib/krx.toml) — Standalone calibration editor &amp; battery wizard (`/apps/calib.mod`)
+- [`specs/BOOT.md`](../../../specs/BOOT.md) — Open boot validation &amp; handoff specification
+- [`specs/BACKPLANE.md`](../../../specs/BACKPLANE.md) — `.xfw` release &amp; backup container specification
+
+---
+
+<div align="center">
+  <sub>Part of the <a href="../../../README.md">Farad</a> / <b>Lattice Initiative</b> ecosystem · <a href="../../README.md">Packages</a> · <a href="../../../specs/README.md">Specs</a></sub>
+</div>

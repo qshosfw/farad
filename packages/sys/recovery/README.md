@@ -1,6 +1,8 @@
 # Recovery Suite (`/apps/recovery.mod`)
 
-A standalone, borderless **P0 Structured Paged (`FLAG_SYSTEM_ACTION`)** KRX recovery module for Quansheng UV-K1 / UV-K5 v3 (`PY32F071xB` + `PY25Q16` 2 MB SPI Flash).
+<sub><a href="../../README.md">← Back to Packages</a> · <a href="../../../README.md">Farad</a></sub>
+
+A standalone, borderless **`paged` (`SYSTEM_PAGE`)** KRX recovery module for Quansheng UV-K1 / UV-K5 v3 (`PY32F071xB` + `PY25Q16` 2 MB SPI Flash).
 
 `/apps/recovery.mod` works both **independently** (launched from Farad) and **cooperatively** with:
 - `/apps/dfu.mod` — instant zero-flash `EXC_RETURN` jump from DFU `[MENU] Tools`, and `[EXIT] DFU` handoff back to DFU.
@@ -9,7 +11,7 @@ A standalone, borderless **P0 Structured Paged (`FLAG_SYSTEM_ACTION`)** KRX reco
 
 ---
 
-## ✨ Features
+## Features
 
 - **Borderless Full-Screen UI:** Zero wasted top title bars; Settings-style outline selection at rest and solid inverted fill while holding `MENU`. Scrollable lists right-align values at `x = 121` clear of the `x = 125` scrollbar.
 - **On-Device Firmware Flashing (`Flash Image`):** Flat borderless 5-row browser across `/boot`, `/apps`, and `/` supporting:
@@ -27,33 +29,39 @@ A standalone, borderless **P0 Structured Paged (`FLAG_SYSTEM_ACTION`)** KRX reco
 
 ---
 
-## 🏗️ Modular Layout (10 Leaves, `10,344 B`)
+## Modular Layout (10 Leaves)
 
 ```text
-packages/recovery/
+packages/sys/recovery/
 ├── README.md
 ├── krx.toml                     # Package manifest: units, size windows, capabilities, icon, Settings placement
-├── recovery.mod                 # Verified P0 Structured Paged module (10,344 B -> /apps/recovery.mod)
+├── recovery.mod                 # Verified paged KRX module (-> /apps/recovery.mod)
 └── src/
     ├── rec_shared.h             # RecState, RecScratch, RecFlashJob & resident RecUiOps
-    ├── recovery.c               # Resident root (1,916 B): UI ops, SRAM SPI2/LCD/BL helpers & dispatcher
-    ├── leaf1_menu.c             # Leaf 1  (804 B): Dynamic borderless Recovery menu (detects multiboot/calib/dfu)
-    ├── leaf2_info.c             # Leaf 2  (954 B): 12-row live scrollable hardware/firmware diagnostics
-    ├── leaf3_peer.c             # Leaf 3  (843 B): Spacious DFU-matched TX -> RX Peer Flash hub
-    ├── leaf4_scan.c             # Leaf 4  (491 B): Flat KernFS scanner (/boot, /apps, /)
-    ├── leaf5_files.c            # Leaf 5  (894 B): Borderless 5-row Compact 10 px browser
-    ├── leaf6_inspect.c          # Leaf 6  (978 B): Pre-flight XFW v1.0 / UF2 / Raw ARM validator
-    ├── leaf7_console.c          # Leaf 7  (937 B): Borderless 8-row scrollable live applet console
-    ├── leaf8_flash_chk.c        # Leaf 8  (712 B): Battery guard, KernFS extents & 4-point Page-0 vector check
-    ├── leaf9_flash_ui.c         # Leaf 9  (634 B): Error notice & 1.0 s Hold-MENU progress confirmation
-    └── leaf10_flash_sram.c      # Leaf 10 (876 B): 100% SRAM-resident SPI2 Page-0-Last flasher & reboot
+    ├── recovery.c               # Resident root: UI ops, SRAM SPI2/LCD/BL helpers & dispatcher
+    ├── leaf1_menu.c             # Leaf 1: Dynamic borderless Recovery menu (detects multiboot/calib/dfu)
+    ├── leaf2_info.c             # Leaf 2: 12-row live scrollable hardware/firmware diagnostics
+    ├── leaf3_peer.c             # Leaf 3: Spacious DFU-matched TX -> RX Peer Flash hub
+    ├── leaf4_scan.c             # Leaf 4: Flat KernFS scanner (/boot, /apps, /)
+    ├── leaf5_files.c            # Leaf 5: Borderless 5-row Compact 10 px browser
+    ├── leaf6_inspect.c          # Leaf 6: Pre-flight XFW v1.0 / UF2 / Raw ARM validator
+    ├── leaf7_console.c          # Leaf 7: Borderless 8-row scrollable live applet console
+    ├── leaf8_flash_chk.c        # Leaf 8: Battery guard, KernFS extents & 4-point Page-0 vector check
+    ├── leaf9_flash_ui.c         # Leaf 9: Error notice & 1.0 s Hold-MENU progress confirmation
+    └── leaf10_flash_sram.c      # Leaf 10: 100% SRAM-resident SPI2 Page-0-Last flasher & reboot
 ```
 
 ---
 
-## 🔧 Build & Sideload
+## Build & Sideload
 
 ```bash
 ./farad pkg recovery
-./farad wire sideload packages/recovery/recovery.mod --force
+./farad wire sideload packages/sys/recovery/recovery.mod --force
 ```
+
+---
+
+<div align="center">
+  <sub>Part of the <a href="../../../README.md">Farad</a> / <b>Lattice Initiative</b> ecosystem · <a href="../../README.md">Packages</a> · <a href="../../../specs/README.md">Specs</a></sub>
+</div>

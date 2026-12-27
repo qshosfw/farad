@@ -1,6 +1,8 @@
 # Hello C (`hello_c.pkg`)
 
-Minimal C `N1` position-independent `.pkg` starter app built with `sdk/c/krx.h`.
+<sub><a href="../README.md">← Back to Examples</a> · <a href="../../README.md">Packages</a></sub>
+
+Minimal C `resident` position-independent `.pkg` starter app built with [`sdk/c/krx.h`](../../../sdk/c/krx.h).
 
 - Manifest: [`krx.toml`](krx.toml)
 - Source: [`src/hello_c.c`](src/hello_c.c)
@@ -9,3 +11,9 @@ Minimal C `N1` position-independent `.pkg` starter app built with `sdk/c/krx.h`.
 ```bash
 ./farad pkg hello_c
 ```
+
+---
+
+<div align="center">
+  <sub>Part of the <a href="../../../README.md">Farad</a> / <b>Lattice Initiative</b> ecosystem · <a href="../README.md">Examples</a> · <a href="../../../sdk/README.md">SDK</a></sub>
+</div>

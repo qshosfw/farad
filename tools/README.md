@@ -48,7 +48,9 @@ Every developer workflow in Farad is unified behind the cross-platform `./farad`
 | `./farad info` | `dry-run` | Show target MCU, active feature gates, and resolved memory budgets |
 | `./farad flash` | | Build and flash firmware over serial bootloader |
 | `./farad clean` / `distclean` | | Clean Cargo target (`distclean` also cleans package &amp; Dock build caches) |
+| `./farad verify` | | Run standardized modular verification suite (`--all`, `--suite`, `--json`) |
 | `./farad test` | | Run native host unit tests across all workspace crates |
+| `./farad stack` | | Run Cortex-M0+ static worst-case &amp; nested-IRQ stack analyzer |
 | `./farad fmt` | `format` | Format all Rust code with `rustfmt` |
 | `./farad lint` | | Run heuristic architectural linter (`tools/archlint.py`) |
 | `./farad bloat` | | Run ELF symbol, stack, rodata, and monomorphization analyzer (`tools/bloat.py`) |
@@ -58,10 +60,12 @@ Every developer workflow in Farad is unified behind the cross-platform `./farad`
 | `./farad provision` | | Provision `.pkg` / `.mod` package bundles over RigWire |
 | `./farad mount` | | Mount radio KernFS natively on Linux, macOS, and Windows via WebDAV |
 | `./farad ports` | `devices` | List active USB and serial radio ports (`--all`, `--json`) |
-| `./farad emu` | | Launch QEMU hardware emulator and Web UI |
+| `./farad emu` | | Launch `farad-emu`, the native Rust ARMv6-M + PY32F071 silicon twin |
 | `./farad pkg` | `packages` | Build or list KRX packages (`--list`, `--json`) |
 | `./farad abi` | | Regenerate or verify `sdk/c/krx_ops.h` from `src/abi` (`--check`) |
 | `./farad xfw` | | Pack, inspect, verify, sign, or extract `.xfw` v1.0 containers |
+| `./farad release` | | Build, sign, verify, and publish multi-target release bundles |
+| `./farad upgrade` | | Safe 2-phase radio upgrade &amp; signed `.xfw` update checker |
 | `./farad media` | | Compile and inspect `.icn`, `.fnt`, and `.lng` binary packs |
 | `./farad doctor` | | Check Rust, ARM GCC, Python, GTK4, and OS mount prerequisites (`--json`) |
 

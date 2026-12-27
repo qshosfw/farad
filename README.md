@@ -45,6 +45,16 @@ Farad replaces the monolithic ROM of low-cost handheld radios with a layered sys
 | **Emulator** | [`emu/`](emu/README.md) | `farad-emu`, an ARMv6-M + PY32F071 silicon twin for running firmware and tests without hardware. |
 | **Open standards** | [`specs/`](specs/README.md) | Firmware-neutral formats and protocols (codeplugs, release containers, boot, host link, packages) that any project may implement. |
 
+```mermaid
+flowchart LR
+    Dock["Farad Dock (dock/)"] -->|RigWire v2| Kernel["Microkernel (src/)"]
+    Emu["farad-emu (emu/)"] -.->|TCP / Silicon Twin| Dock
+    Packages["Packages (packages/)"] -->|ABI v5 kern_call| Kernel
+    SDK["SDKs (sdk/)"] -->|build / host| Packages
+    Specs["Open Specs (specs/)"] -.->|normative formats| Kernel
+    Specs -.->|normative formats| Dock
+```
+
 Rules that hold across the codebase:
 
 - **No heap.** Every buffer is static, arena-backed, or bounded with `heapless`.
@@ -121,21 +131,33 @@ No radio? Run everything against the emulator:
 
 ## Repository Layout
 
+The repo is organized by **runtime layer** so you can work on the firmware, a package, the desktop app, or an open specification without wading through everything else:
+
 ```text
 farad/
-├── farad, farad.cmd   Developer CLI (Linux/macOS, Windows)
-├── farad.toml         Build targets, flash/SRAM budgets, feature gates
-├── src/               Rust workspace: ABI, kernel, drivers, filesystem, graphics, BSPs, firmware
-├── packages/          Installable apps (.pkg) and system modules (.mod)
-├── sdk/               Package SDKs (Rust, C, Zig, Luau), host-link SDKs, open C headers
-├── specs/             Open standards and their reference implementations
-├── dock/              Farad Dock desktop companion (Python, GTK4)
-├── emu/               farad-emu hardware emulator
-├── tools/             CLI backends, packers, analyzers, verification suites
-├── assets/            Fonts, icons and localization sources
-├── media/             Screenshots and project imagery
-└── keys/              Release-signing trust store (public keys only)
+├── src/                  Resident Rust workspace (ABI, kernel, drivers, KernFS, GFX, BSPs, firmware)
+├── packages/             External apps (.pkg) and system modules (.mod / .drv / .dmn) on SPI flash
+│   ├── core/             Core OS UI (home, vfo, channels, settings)
+│   ├── sys/              System & recovery modules (dfu, recovery, multiboot, sysinfo, calib, …)
+│   ├── usb/              Composite USB 2.0 modules (msc, hid, midi, cat, webusb, link)
+│   ├── apps/             Optional user applications (explorer, foxhunt, scripts, thermo, …)
+│   └── examples/         Minimal starter templates (hello_rust, hello_c)
+├── sdk/                  On-device SDKs (Rust, C, Zig, Luau), host RigWire SDKs, open C headers
+├── specs/                Open, firmware-neutral specifications & reference codecs (MIT OR Apache-2.0)
+├── dock/                 Farad Dock desktop companion (Python, GTK4 + Libadwaita)
+├── emu/                  farad-emu — native Rust ARMv6-M + PY32F071 silicon twin
+├── tools/                CLI backends, packers, static analyzers, WebDAV mounter & test suites
+├── assets/               Source fonts, icons, and 12 localization catalogs (+ compiled packs)
+├── media/                Screenshots and project imagery
+├── keys/                 Release-signing trust store (public LMS-Ascon keys only)
+├── farad, farad.cmd      Developer CLI entrypoints (Linux/macOS, Windows)
+├── farad.toml            Build targets, feature gates, and flash/SRAM ceilings
+├── Cargo.toml            Rust workspace manifest (edition 2024, zero-heap #![no_std])
+├── Makefile              Thin wrapper around ./farad for Make-based workflows
+└── rust-toolchain.toml   Pinned nightly toolchain for reproducible firmware builds
 ```
+
+Policy and community files: [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SAFETY.md`](SAFETY.md), [`SECURITY.md`](SECURITY.md), [`AGENTS.md`](AGENTS.md), [`COPYING`](COPYING), and [`LICENSE`](LICENSE).
 
 ---
 
@@ -163,7 +185,9 @@ Farad is one implementation of a set of open, firmware-neutral specifications. T
 | CLI and host tools | [`tools/README.md`](tools/README.md) |
 | Desktop companion | [`dock/README.md`](dock/README.md) |
 | Emulator | [`emu/README.md`](emu/README.md) |
+| Open standards | [`specs/README.md`](specs/README.md) |
 | Fonts, icons, localization | [`assets/README.md`](assets/README.md) |
+| Screenshots and media | [`media/README.md`](media/README.md) |
 | Release signing | [`keys/README.md`](keys/README.md) |
 | Engineering rules for contributors and agents | [`AGENTS.md`](AGENTS.md) |
 

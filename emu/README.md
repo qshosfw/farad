@@ -99,7 +99,7 @@ cargo test --manifest-path emu/Cargo.toml --target x86_64-unknown-linux-gnu
 ./farad emu --help
 
 # Run end-to-end boot, keypad, and RigWire-over-emulator integration suites
-python3 tools/test_farad_emulator.py
+python3 tools/test_emulator.py
 python3 tools/test_wire_emu.py
 ```
 

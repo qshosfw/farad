@@ -1,6 +1,8 @@
-# System Information Module (`/apps/sysinfo.pkg`)
+# System Information Module (`/apps/sysinfo.mod`)
 
-A relocatable **P0 Structured Paged (`FLAG_SYSTEM_MENU`)** KRX system module that renders full firmware, hardware identity, live power/thermal telemetry, hardware `QS-1` AES-128-CBC validation, and K1 / K5 V3 regulatory documentation via shared `gfx` widgets (`TabbedSheet`, `ui_draw_menu_item`, `ui_draw_scrollbar`) without bloating the main firmware image.
+<sub><a href="../../README.md">← Back to Packages</a> · <a href="../../../README.md">Farad</a></sub>
+
+A relocatable `#![no_std]` Rust **`paged` (`SYSTEM_PAGE`)** KRX system module that renders full firmware, hardware identity, live power/thermal telemetry, hardware `QS-1` AES-128-CBC validation, and K1 / K5 V3 regulatory documentation via shared `gfx` widgets (`TabbedSheet`, `ui_draw_menu_item`, `ui_draw_scrollbar`) without bloating the main firmware image.
 
 ---
 
@@ -31,9 +33,12 @@ A relocatable **P0 Structured Paged (`FLAG_SYSTEM_MENU`)** KRX system module tha
 
 ## Architecture & Zero Firmware Bloat
 
-- **Resident Root (`sysinfo.c`, 3,649 B)**: Handles KRX event/render lifecycle (`KRX_OP_START`, `KRX_OP_EVENT`, `KRX_OP_RENDER`, `KRX_OP_EXIT`), queries typed `ServiceApi::sys_info(&KrxSysInfo)` (`128 B`), formats static/live rows, and draws the integrated `86 px` `TabbedSheet` alongside the partial status bar.
-- **`leaf1.c` (1,015 B)**: Flash-paged P0 overlay (`< 1 KB`) for the 4-page `Legal` tab with `FCC_BMP` / `CE_BMP` bitmaps and manual statements (with a compact built-in fallback in `sysinfo.c` if `leaf_call` returns non-zero).
-- **`leaf2.c` (988 B)**: Flash-paged P0 overlay (`< 1 KB`) invoked once at `KRX_OP_START` to run the stock Quansheng FIPS-197 AES-128-CBC folded-MAC check against `0x0800_2700..0x0800_2767` and the 16-byte MCU UID (`0x1FFF_3000..0x1FFF_300F`) using an algebraic GF(2^8) S-box — keeping **0 bytes** of AES code or lookup tables in main firmware Flash and **0 bytes** in resident `sysinfo` SRAM.
+- **Resident Root (`src/main.rs`, `src/shared.rs`)**: Handles the KRX event/render lifecycle, queries typed `sys_info`, manages tab navigation, and draws the integrated `TabbedSheet` alongside the partial status bar.
+- **Paged Blocks (`page_size = 2048`)**:
+  - `src/page_top.rs` — Top-level system summary &amp; build info.
+  - `src/page_hw.rs` — Live power, battery, thermal &amp; clock telemetry.
+  - `src/page_id.rs` — Hardware identity &amp; `QS-1` provisioning verification.
+  - `src/page_reg.rs` — 4-page `Legal` tab with `FCC` / `CE` marks and regulatory safety notices.
 
 ---
 
@@ -48,16 +53,19 @@ A relocatable **P0 Structured Paged (`FLAG_SYSTEM_MENU`)** KRX system module tha
 
 ## Package Structure
 
-```
-packages/sysinfo/
+```text
+packages/sys/sysinfo/
 ├── README.md                 # Module documentation and screenshots
-├── krx.toml                  # Package manifest: units, size windows, capabilities, icon, Settings placement
-├── leaf1.c                   # Leaf 1: Flash-paged Legal & Regulatory renderer (< 1 KB)
-├── leaf2.c                   # Leaf 2: Flash-paged AES-128-CBC QS-1 verifier (< 1 KB)
+├── krx.toml                  # Package manifest: paged blocks, capabilities, icon, Settings placement
+├── sysinfo.mod               # Packed paged KRX module (-> /apps/sysinfo.mod)
 ├── screenshots/              # Rendered ST7565 128x64 UI screenshots
-├── sysinfo.c                 # Resident root app & tab views
-├── sysinfo.pkg               # Packed P0 Structured Paged module (5,816 B, icon ID 30)
-└── sysinfo_shared.h          # Shared minimal C helpers (no libc)
+└── src/
+    ├── main.rs               # Resident root app & tab dispatch
+    ├── shared.rs             # Shared formatting & layout helpers
+    ├── page_top.rs           # System / build info page
+    ├── page_hw.rs            # Live hardware & power telemetry page
+    ├── page_id.rs            # Device identity & QS-1 page
+    └── page_reg.rs           # Legal & regulatory marks page
 ```
 
 ---
@@ -66,5 +74,11 @@ packages/sysinfo/
 
 ```bash
 ./farad pkg sysinfo
-./farad wire sideload ./packages/sysinfo/sysinfo.pkg --force
+./farad wire sideload packages/sys/sysinfo/sysinfo.mod --force
 ```
+
+---
+
+<div align="center">
+  <sub>Part of the <a href="../../../README.md">Farad</a> / <b>Lattice Initiative</b> ecosystem · <a href="../../README.md">Packages</a> · <a href="../../../specs/README.md">Specs</a></sub>
+</div>
