@@ -3,7 +3,9 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use crate::board::{Bk1080Chip, Bk4829Chip, FlashInitMode, KeypadMatrix, Py25q16Flash, St7565Panel};
+use crate::board::{
+    Bk1080Chip, Bk4829Chip, FlashInitMode, KeypadMatrix, Py25q16Flash, St7565Panel,
+};
 use crate::chips::{Atgm336hGnss, Phy6235Ble, Si4732Chip};
 use crate::models::{BoardModel, ModelId};
 
@@ -433,7 +435,13 @@ impl Py32Soc {
         ephemeral_flash: bool,
         flash_mode: FlashInitMode,
     ) -> std::io::Result<Self> {
-        Self::new_with_bootloader(firmware_image, None, flash_path, ephemeral_flash, flash_mode)
+        Self::new_with_bootloader(
+            firmware_image,
+            None,
+            flash_path,
+            ephemeral_flash,
+            flash_mode,
+        )
     }
 
     pub fn new_with_bootloader(
@@ -447,7 +455,11 @@ impl Py32Soc {
         let mut boot_vector_base = load_firmware_into_flash(&mut flash, firmware_image)?;
         let is_k10pro = boot_vector_base == FLASH_BASE + K10PRO_APP_FLASH_OFFSET as u32;
         let (has_external_bootloader, bl_profile) = if let Some(bl) = bootloader_image {
-            let max_bl = if is_k10pro { K10PRO_APP_FLASH_OFFSET } else { APP_FLASH_OFFSET };
+            let max_bl = if is_k10pro {
+                K10PRO_APP_FLASH_OFFSET
+            } else {
+                APP_FLASH_OFFSET
+            };
             let n = bl.len().min(max_bl);
             flash[..n].copy_from_slice(&bl[..n]);
             boot_vector_base = FLASH_BASE;
@@ -631,7 +643,11 @@ impl Py32Soc {
             ble: Phy6235Ble::new(),
             gnss: Atgm336hGnss::new(),
             keypad: KeypadMatrix::new(),
-            model: if is_k10pro { ModelId::UvK10Pro } else { ModelId::UvK1 },
+            model: if is_k10pro {
+                ModelId::UvK10Pro
+            } else {
+                ModelId::UvK1
+            },
             boot_vector_base,
             is_k10pro,
             watchpoints: Vec::new(),
@@ -712,7 +728,8 @@ impl Py32Soc {
         let mask = self.keypad.held_mask;
         let ptt_only = (mask & (1 << 18)) != 0 && (mask & 0b11) == 0;
         // RebootMode::Bootloader = 1 stored in RTC backup register low nibble
-        let rtc_bl = (self.rtc_bkp[10] & 0xFFFF_0000) == 0x4B52_0000 && (self.rtc_bkp[10] & 0xFF) == 1;
+        let rtc_bl =
+            (self.rtc_bkp[10] & 0xFFFF_0000) == 0x4B52_0000 && (self.rtc_bkp[10] & 0xFF) == 1;
         if ptt_only || rtc_bl {
             // Consume one-shot RTC bootloader tag so subsequent resets do not stay trapped in DFU!
             if rtc_bl {
@@ -754,17 +771,20 @@ impl Py32Soc {
                     self.lcd.gram[4 * 128 + x] = 0x01;
                 }
                 self.lcd.frame_seq = self.lcd.frame_seq.wrapping_add(1);
-                self.serial_lines.push_back("[BL] Quansheng UV-K10 Pro Bootloader 8.02.05 DFU Mode".to_string());
+                self.serial_lines
+                    .push_back("[BL] Quansheng UV-K10 Pro Bootloader 8.02.05 DFU Mode".to_string());
             }
             BootloaderProfile::MotoUf2 => {
                 self.lcd.reset();
-                self.serial_lines.push_back("[BL] Moto UF2 MSC Bootloader DFU Mode".to_string());
+                self.serial_lines
+                    .push_back("[BL] Moto UF2 MSC Bootloader DFU Mode".to_string());
             }
             _ => {
                 // Turn on flashlight LED (PC13) just like stock UV-K1 bootloader
                 self.gpio[2].odr |= 1 << 13;
                 self.lcd.reset();
-                self.serial_lines.push_back("[BL] Quansheng Stock Bootloader 7.02.02 DFU Mode".to_string());
+                self.serial_lines
+                    .push_back("[BL] Quansheng Stock Bootloader 7.02.02 DFU Mode".to_string());
             }
         }
     }
@@ -868,13 +888,15 @@ impl Py32Soc {
                 self.rtc_bkp[8] = 0xA500;
                 self.rtc_bkp[9] = 0x0800;
                 self.scb_vtor = self.boot_vector_base;
-                self.serial_lines.push_back("[EMU] Cold boot into Farad DFU (/apps/dfu.mod)".to_string());
+                self.serial_lines
+                    .push_back("[EMU] Cold boot into Farad DFU (/apps/dfu.mod)".to_string());
             }
             _ => {
                 self.stock_dfu_active = false;
                 self.gpio[2].odr &= !(1 << 13);
                 self.scb_vtor = self.boot_vector_base;
-                self.serial_lines.push_back("[EMU] Cold boot into Application Firmware".to_string());
+                self.serial_lines
+                    .push_back("[EMU] Cold boot into Application Firmware".to_string());
             }
         }
     }
@@ -883,21 +905,22 @@ impl Py32Soc {
     /// and reset cleanly into application firmware.
     pub fn load_firmware_bytes(&mut self, img: &[u8]) -> std::io::Result<u32> {
         let mut unpacked: Vec<u8>;
-        let src: &[u8] = if img.len() >= 8 && &img[0..4] != b"\x7FELF" && !is_valid_armv6m_vectors(img) {
-            let mut probe = [0u8; 16];
-            let n = img.len().min(16);
-            probe[..n].copy_from_slice(&img[..n]);
-            qs_bl_obfuscate(&mut probe[..n]);
-            if is_valid_armv6m_vectors(&probe[..n]) {
-                unpacked = img.to_vec();
-                qs_bl_obfuscate(&mut unpacked);
-                &unpacked
+        let src: &[u8] =
+            if img.len() >= 8 && &img[0..4] != b"\x7FELF" && !is_valid_armv6m_vectors(img) {
+                let mut probe = [0u8; 16];
+                let n = img.len().min(16);
+                probe[..n].copy_from_slice(&img[..n]);
+                qs_bl_obfuscate(&mut probe[..n]);
+                if is_valid_armv6m_vectors(&probe[..n]) {
+                    unpacked = img.to_vec();
+                    qs_bl_obfuscate(&mut unpacked);
+                    &unpacked
+                } else {
+                    img
+                }
             } else {
                 img
-            }
-        } else {
-            img
-        };
+            };
 
         self.flash[0x2000..FLASH_LEN].fill(0xFF);
         let vtor = load_firmware_into_flash(&mut self.flash, src)?;
@@ -925,7 +948,8 @@ impl Py32Soc {
     }
 
     pub fn boot_mode_str(&self) -> &'static str {
-        if self.stock_dfu_active || (!self.has_external_bootloader && self.scb_vtor == 0x2000_3400) {
+        if self.stock_dfu_active || (!self.has_external_bootloader && self.scb_vtor == 0x2000_3400)
+        {
             "bootloader_dfu"
         } else if self.has_external_bootloader {
             "external_bootloader"
@@ -974,7 +998,10 @@ impl Py32Soc {
 
         // Emit periodic ready beacon every 200 ms virtual time
         if self.stock_dfu_last_beacon_us == 0
-            || self.virtual_us.saturating_sub(self.stock_dfu_last_beacon_us) >= 200_000
+            || self
+                .virtual_us
+                .saturating_sub(self.stock_dfu_last_beacon_us)
+                >= 200_000
         {
             self.stock_dfu_last_beacon_us = self.virtual_us.max(1);
             if is_k10 {
@@ -1033,7 +1060,8 @@ impl Py32Soc {
             // Support both authentic XOR-obfuscated Quansheng frames and raw unobfuscated test frames
             let mut body = pkt[4..4 + plen].to_vec();
             let raw_cmd = u16::from_le_bytes([body[0], body[1]]);
-            let is_known_raw = matches!(raw_cmd, 0x0514 | 0x0519 | 0x0530 | 0x05DD | 0x02D8 | 0x02C1);
+            let is_known_raw =
+                matches!(raw_cmd, 0x0514 | 0x0519 | 0x0530 | 0x05DD | 0x02D8 | 0x02C1);
             if !is_known_raw {
                 qs_bl_obfuscate(&mut body);
             }
@@ -1096,7 +1124,8 @@ impl Py32Soc {
                         self.sram[0x26..0x28].copy_from_slice(&total_pages.to_le_bytes());
                         // Authentic K10 Pro stock BL Page-3 progress stripe (0x0800044A..0x0800046A)
                         if total_pages > 0 {
-                            let col = ((((page_idx as u32 + 1) * 119) / total_pages as u32) + 4).min(123) as u8;
+                            let col = ((((page_idx as u32 + 1) * 119) / total_pages as u32) + 4)
+                                .min(123) as u8;
                             if col != self.sram[0x21] {
                                 self.lcd.gram[3 * 128 + col as usize] = 0xFF;
                                 self.lcd.frame_seq = self.lcd.frame_seq.wrapping_add(1);
@@ -1105,9 +1134,8 @@ impl Py32Soc {
                         }
                         // Authentic K10 Pro 0x02C2 ACK (<IHB = timestamp, page_idx, err=0)
                         let rep = [
-                            0xC2, 0x02, 0x07, 0x00,
-                            body[4], body[5], body[6], body[7],
-                            body[8], body[9], 0x00,
+                            0xC2, 0x02, 0x07, 0x00, body[4], body[5], body[6], body[7], body[8],
+                            body[9], 0x00,
                         ];
                         self.emit_qs_bl_frame(&rep);
                     } else {
@@ -1119,9 +1147,8 @@ impl Py32Soc {
                         }
                         // Authentic 0x051A MSG_PROG_FW_RESP
                         let rep = [
-                            0x1A, 0x05, 0x08, 0x00,
-                            body[4], body[5], body[6], body[7],
-                            body[8], body[9], 0x00, 0x00,
+                            0x1A, 0x05, 0x08, 0x00, body[4], body[5], body[6], body[7], body[8],
+                            body[9], 0x00, 0x00,
                         ];
                         self.emit_qs_bl_frame(&rep);
                     }
@@ -1129,7 +1156,8 @@ impl Py32Soc {
                 0x05DD => {
                     // Clean reboot out of stock DFU into newly flashed application firmware
                     self.force_boot_mode("firmware");
-                    self.serial_lines.push_back("[BL] Rebooting into application firmware".to_string());
+                    self.serial_lines
+                        .push_back("[BL] Rebooting into application firmware".to_string());
                     return true;
                 }
                 _ => {}
@@ -1225,9 +1253,21 @@ impl Py32Soc {
             let af_pb6 = ((self.gpio[1].moder >> 12) & 3) == 2;
             let af_pa15 = ((self.gpio[0].moder >> 30) & 3) == 2;
             let af_pb5 = ((self.gpio[1].moder >> 10) & 3) == 2;
-            let r = if af_pb6 { self.tim1_ccr3 > 0 } else { (self.gpio[1].odr & (1 << 6)) != 0 };
-            let g = if af_pa15 { self.tim2_ccr1 > 0 } else { (self.gpio[0].odr & (1 << 15)) != 0 };
-            let b = if af_pb5 { self.tim3_ccr[1] > 0 } else { (self.gpio[1].odr & (1 << 5)) != 0 };
+            let r = if af_pb6 {
+                self.tim1_ccr3 > 0
+            } else {
+                (self.gpio[1].odr & (1 << 6)) != 0
+            };
+            let g = if af_pa15 {
+                self.tim2_ccr1 > 0
+            } else {
+                (self.gpio[0].odr & (1 << 15)) != 0
+            };
+            let b = if af_pb5 {
+                self.tim3_ccr[1] > 0
+            } else {
+                (self.gpio[1].odr & (1 << 5)) != 0
+            };
             (r, g, b)
         } else {
             let on = self.backlight_on();
@@ -1241,7 +1281,8 @@ impl Py32Soc {
             let (r, g, b) = self.rgb_backlight();
             r || g || b
         } else if let Some(p) = spec.mono_backlight {
-            self.gpio[p.port].pin_out_high(p.pin) || ((self.tim16_cr1 & 1) != 0 && self.tim16_ccr1 > 0)
+            self.gpio[p.port].pin_out_high(p.pin)
+                || ((self.tim16_cr1 & 1) != 0 && self.tim16_ccr1 > 0)
         } else {
             false
         }
@@ -1328,14 +1369,16 @@ impl Py32Soc {
             }
         }
         // Pump outgoing RigWire UART bytes from `DMA1_Ch5` (`CR3_DMAT`, req = 0x08)
-        if (self.usart1_cr3 & (1 << 7)) != 0
-            && (self.dma[4].ccr & 1) != 0
-            && self.dma[4].cndtr > 0
+        if (self.usart1_cr3 & (1 << 7)) != 0 && (self.dma[4].ccr & 1) != 0 && self.dma[4].cndtr > 0
         {
             while self.dma[4].cndtr > 0 {
                 let src = self.dma[4].cmar;
                 let b = self.read_u8(src);
-                self.uart_tx_fifo.push_back(b);
+                if self.gnss.powered {
+                    self.gnss.on_tx_byte(b);
+                } else {
+                    self.uart_tx_fifo.push_back(b);
+                }
                 if (self.dma[4].ccr & (1 << 7)) != 0 {
                     self.dma[4].cmar = self.dma[4].cmar.wrapping_add(1);
                 }
@@ -1353,7 +1396,8 @@ impl Py32Soc {
             return;
         }
         // If deep sleep armed EXTI15 (PB15 Exit key) and Exit or Side1 is pressed, fire EXTI4_15 (IRQ 7)!
-        if (self.exti_imr & (1 << 15)) != 0 && (self.keypad.held_mask & ((1 << 14) | (1 << 0))) != 0 {
+        if (self.exti_imr & (1 << 15)) != 0 && (self.keypad.held_mask & ((1 << 14) | (1 << 0))) != 0
+        {
             self.exti_pr |= 1 << 15;
             self.nvic_ispr |= 1 << 7;
             return;
@@ -1379,7 +1423,11 @@ impl Py32Soc {
         let sws = self.rcc_cfgr & 0x38;
         let base = match sws {
             0x10 => {
-                let mul = if ((self.rcc_pllcfgr >> 2) & 0x03) == 1 { 3 } else { 2 };
+                let mul = if ((self.rcc_pllcfgr >> 2) & 0x03) == 1 {
+                    3
+                } else {
+                    2
+                };
                 mul * if hsi >= 16_000_000 { hsi } else { 24_000_000 }
             }
             0x08 => 24_000_000,
@@ -1418,7 +1466,8 @@ impl Py32Soc {
         if let Some(&last) = samples_u12.last() {
             self.af_adc_raw = last & 0x0FFF;
             if (self.adc_cr1 & (1 << 23)) != 0
-                && (self.af_adc_raw as u32 > self.adc_htr || (self.af_adc_raw as u32) < self.adc_ltr)
+                && (self.af_adc_raw as u32 > self.adc_htr
+                    || (self.af_adc_raw as u32) < self.adc_ltr)
             {
                 self.adc_sr |= 1 << 0; // AWD flag
             }
@@ -1483,13 +1532,14 @@ impl Py32Soc {
         self.bk4829.on_pins(csn, scl, sda);
 
         if spec.has_ble_coproc {
-            // BK4829 REG_33 bit 5 gates PHY6235SC BLE 3V rail
-            let bt_en = (self.bk4829.regs[0x33] & (1 << 5)) != 0;
+            // BK4829 REG_33 bit 1 (0x0002 = GPIO5) gates PHY6235SC BLE 3V rail (Q800)
+            let bt_en = (self.bk4829.regs[0x33] & (1 << 1)) != 0;
             self.ble.set_powered(bt_en);
         }
         if spec.has_gnss_mux {
-            // BK4829 REG_33 bit 6 gates ATGM336H GNSS LDO + BL1551B USART1 mux
-            let gps_en = (self.bk4829.regs[0x33] & (1 << 6)) != 0;
+            // BK4829 REG_33 bit 0 (0x0001 = GPIO6) gates ATGM336H GNSS LDO + BL1551B USART1 mux
+            // Hardware-confirmed via uvk10-gps-fix (GNSSTest-0.5: REG_33 & 0x0001).
+            let gps_en = (self.bk4829.regs[0x33] & (1 << 0)) != 0;
             self.gnss.set_powered(gps_en);
         }
 
@@ -1570,6 +1620,11 @@ impl Py32Soc {
     }
 
     fn push_usart1_tx_byte(&mut self, b: u8) {
+        if self.gnss.powered {
+            // BL1551B analog switch routes USART1 TX to ATGM336H GNSS instead of K-plug
+            self.gnss.on_tx_byte(b);
+            return;
+        }
         self.uart_tx_fifo.push_back(b);
         if b == b'\n' {
             let line = self.serial_line_buf.trim_end_matches('\r').to_string();
@@ -1650,9 +1705,7 @@ impl Py32Soc {
         }
 
         // Channel 5: USART1_TX (`CR3_DMAT`, bit 7)
-        if (self.usart1_cr3 & (1 << 7)) != 0
-            && (self.dma[4].ccr & 1) != 0
-            && self.dma[4].cndtr > 0
+        if (self.usart1_cr3 & (1 << 7)) != 0 && (self.dma[4].ccr & 1) != 0 && self.dma[4].cndtr > 0
         {
             let count = self.dma[4].cndtr;
             let minc = (self.dma[4].ccr & (1 << 7)) != 0;
@@ -1954,19 +2007,31 @@ impl Py32Soc {
                         ((port.moder >> (pin * 2)) & 0b11) == 0b01 && ((port.odr >> pin) & 1) == 0
                     };
                     let mut col_low = 0u8;
-                    if pin_low(&gpio[5], 8) { col_low |= 1 << 0; } // PF8
-                    if pin_low(&gpio[1], 4) { col_low |= 1 << 1; } // PB4
-                    if pin_low(&gpio[1], 3) { col_low |= 1 << 2; } // PB3
-                    if pin_low(&gpio[0], 14) { col_low |= 1 << 3; } // PA14
+                    if pin_low(&gpio[5], 8) {
+                        col_low |= 1 << 0;
+                    } // PF8
+                    if pin_low(&gpio[1], 4) {
+                        col_low |= 1 << 1;
+                    } // PB4
+                    if pin_low(&gpio[1], 3) {
+                        col_low |= 1 << 2;
+                    } // PB3
+                    if pin_low(&gpio[0], 14) {
+                        col_low |= 1 << 3;
+                    } // PA14
                     col_low
                 };
                 if port_idx == 0 && self.is_k10pro {
                     // GPIOA: overlay PA8 (KB_ROW5: A/B, V/M, Band) on UV-K10 Pro
-                    idr = self.keypad.overlay_k10pro_gpioa_idr(idr, k10_col_low(&self.gpio));
+                    idr = self
+                        .keypad
+                        .overlay_k10pro_gpioa_idr(idr, k10_col_low(&self.gpio));
                 } else if port_idx == 1 {
                     // GPIOB: overlay keypad rows/PTT, PB7 power sense (K10 Pro), and PB9 SDA
                     if self.is_k10pro {
-                        idr = self.keypad.overlay_k10pro_gpiob_idr(idr, k10_col_low(&self.gpio));
+                        idr = self
+                            .keypad
+                            .overlay_k10pro_gpiob_idr(idr, k10_col_low(&self.gpio));
                         if self.powered {
                             idr |= 1 << 7; // PB7 POWER_SENSE = HIGH when knob ON
                         } else {
@@ -2280,13 +2345,11 @@ impl Py32Soc {
             0x4000_202C => self.tim14_arr = val.max(1),
             0x4000_2034 => self.tim14_ccr1 = val,
             // IWDG (Independent Watchdog @ 0x4000_3000)
-            0x4000_3000 => {
-                match val & 0xFFFF {
-                    0xCCCC => self.iwdg_enabled = true,
-                    0xAAAA => self.iwdg_feeds = self.iwdg_feeds.wrapping_add(1),
-                    _ => {}
-                }
-            }
+            0x4000_3000 => match val & 0xFFFF {
+                0xCCCC => self.iwdg_enabled = true,
+                0xAAAA => self.iwdg_feeds = self.iwdg_feeds.wrapping_add(1),
+                _ => {}
+            },
             // SPI1
             0x4001_3000 => self.spi1_cr1 = val,
             0x4001_3004 => {
@@ -2533,8 +2596,7 @@ fn crc32_mpeg2_word(mut crc: u32, word: u32) -> u32 {
 }
 
 const QS_BL_OBFUS: [u8; 16] = [
-    0x16, 0x6c, 0x14, 0xe6, 0x2e, 0x91, 0x0d, 0x40,
-    0x21, 0x35, 0xd5, 0x40, 0x13, 0x03, 0xe9, 0x80,
+    0x16, 0x6c, 0x14, 0xe6, 0x2e, 0x91, 0x0d, 0x40, 0x21, 0x35, 0xd5, 0x40, 0x13, 0x03, 0xe9, 0x80,
 ];
 
 fn is_valid_armv6m_vectors(img: &[u8]) -> bool {
@@ -2615,10 +2677,24 @@ fn populate_bootloader_stub(flash: &mut [u8], profile: BootloaderProfile) {
         _ => 0x1F20,
     };
     let usb_desc: [u8; 18] = [
-        0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40,
-        (vid & 0xFF) as u8, (vid >> 8) as u8,
-        (pid & 0xFF) as u8, (pid >> 8) as u8,
-        0x00, 0x01, 0x01, 0x02, 0x03, 0x01,
+        0x12,
+        0x01,
+        0x00,
+        0x02,
+        0x00,
+        0x00,
+        0x00,
+        0x40,
+        (vid & 0xFF) as u8,
+        (vid >> 8) as u8,
+        (pid & 0xFF) as u8,
+        (pid >> 8) as u8,
+        0x00,
+        0x01,
+        0x01,
+        0x02,
+        0x03,
+        0x01,
     ];
     flash[usb_desc_off..usb_desc_off + 18].copy_from_slice(&usb_desc);
 
@@ -2627,12 +2703,14 @@ fn populate_bootloader_stub(flash: &mut [u8], profile: BootloaderProfile) {
             // Version "8.02.05\0" at 0x1EBA + synthetic factory cert at 0x1F00
             flash[0x1EBA..0x1EC2].copy_from_slice(b"8.02.05\0");
             flash[0x1F00..0x1F10].copy_from_slice(&[
-                0x2C, 0x40, 0xC8, 0x9B, 0x27, 0x88, 0xF2, 0xDE,
-                0x48, 0x11, 0x51, 0x34, 0x73, 0x26, 0xFC, 0xEE,
+                0x2C, 0x40, 0xC8, 0x9B, 0x27, 0x88, 0xF2, 0xDE, 0x48, 0x11, 0x51, 0x34, 0x73, 0x26,
+                0xFC, 0xEE,
             ]);
             flash[0x1F55..0x1F64].copy_from_slice(b"888620240115461");
         }
-        BootloaderProfile::UvK1Stock702 | BootloaderProfile::MotoUf2 | BootloaderProfile::ExternalRom => {
+        BootloaderProfile::UvK1Stock702
+        | BootloaderProfile::MotoUf2
+        | BootloaderProfile::ExternalRom => {
             // Version "7.02.02\0" at 0x1F80, 16 B XOR key at 0x1FA0, factory cert ("1-sq") at 0x2700
             if profile == BootloaderProfile::UvK1Stock702 {
                 flash[0x1F80..0x1F88].copy_from_slice(b"7.02.02\0");
@@ -2641,13 +2719,14 @@ fn populate_bootloader_stub(flash: &mut [u8], profile: BootloaderProfile) {
                 flash[0x1FA0..0x1FB0].copy_from_slice(&xor_key);
             }
             let cert: [u8; 104] = [
-                0x2C, 0x40, 0xC8, 0x9B, 0x27, 0x88, 0xF2, 0xDE, 0x48, 0x11, 0x51, 0x34, 0x73, 0x26, 0xFC,
-                0xEE, 0x8C, 0xC4, 0xF8, 0xB4, 0x44, 0xB9, 0xAD, 0xA1, 0x8B, 0x1D, 0x6D, 0x34, 0xBD, 0xC0,
-                0xBB, 0xC6, 0x32, 0x14, 0x3F, 0x19, 0x81, 0x26, 0x17, 0xFC, 0x4A, 0x33, 0xF1, 0x49, 0x30,
-                0x1F, 0xEF, 0x7C, 0x6A, 0xB1, 0xEC, 0x90, 0x45, 0x30, 0xEB, 0x0C, 0xC2, 0xD3, 0x10, 0x05,
-                0xF4, 0x56, 0x15, 0x73, 0x02, 0xC7, 0xC6, 0x9B, 0x5F, 0xBC, 0xFD, 0xAB, 0x40, 0x76, 0x87,
-                0x9F, 0xFE, 0x24, 0x78, 0x0F, 0x31, 0x2D, 0x73, 0x71, 0x43, 0x31, 0x31, 0x31, 0x35, 0x32,
-                0x30, 0x32, 0x32, 0x32, 0x39, 0x30, 0x39, 0x31, 0x36, 0x31, 0x40, 0xA4, 0x38, 0x34,
+                0x2C, 0x40, 0xC8, 0x9B, 0x27, 0x88, 0xF2, 0xDE, 0x48, 0x11, 0x51, 0x34, 0x73, 0x26,
+                0xFC, 0xEE, 0x8C, 0xC4, 0xF8, 0xB4, 0x44, 0xB9, 0xAD, 0xA1, 0x8B, 0x1D, 0x6D, 0x34,
+                0xBD, 0xC0, 0xBB, 0xC6, 0x32, 0x14, 0x3F, 0x19, 0x81, 0x26, 0x17, 0xFC, 0x4A, 0x33,
+                0xF1, 0x49, 0x30, 0x1F, 0xEF, 0x7C, 0x6A, 0xB1, 0xEC, 0x90, 0x45, 0x30, 0xEB, 0x0C,
+                0xC2, 0xD3, 0x10, 0x05, 0xF4, 0x56, 0x15, 0x73, 0x02, 0xC7, 0xC6, 0x9B, 0x5F, 0xBC,
+                0xFD, 0xAB, 0x40, 0x76, 0x87, 0x9F, 0xFE, 0x24, 0x78, 0x0F, 0x31, 0x2D, 0x73, 0x71,
+                0x43, 0x31, 0x31, 0x31, 0x35, 0x32, 0x30, 0x32, 0x32, 0x32, 0x39, 0x30, 0x39, 0x31,
+                0x36, 0x31, 0x40, 0xA4, 0x38, 0x34,
             ];
             flash[0x2700..0x2700 + cert.len()].copy_from_slice(&cert);
         }
@@ -2685,7 +2764,10 @@ fn load_firmware_into_flash(flash: &mut [u8], img: &[u8]) -> std::io::Result<u32
                 continue;
             }
             // Skip rust-lld's synthetic PT_LOAD covering the ELF header itself at p_offset == 0
-            if p_offset == 0 && img.starts_with(b"\x7FELF") && p_paddr < FLASH_BASE + APP_FLASH_OFFSET as u32 {
+            if p_offset == 0
+                && img.starts_with(b"\x7FELF")
+                && p_paddr < FLASH_BASE + APP_FLASH_OFFSET as u32
+            {
                 continue;
             }
             if (FLASH_BASE..FLASH_BASE + FLASH_LEN as u32).contains(&p_paddr) {
@@ -2793,7 +2875,9 @@ mod tests {
         assert_eq!(u16::from_le_bytes([ack_body[10], ack_body[11]]), 0);
 
         // Send 0x05DD reboot command -> exits stock DFU cleanly
-        let reboot_pkt: [u8; 12] = [0xAB, 0xCD, 0x04, 0x00, 0xDD, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0xDC, 0xBA];
+        let reboot_pkt: [u8; 12] = [
+            0xAB, 0xCD, 0x04, 0x00, 0xDD, 0x05, 0x00, 0x00, 0xFF, 0xFF, 0xDC, 0xBA,
+        ];
         soc.uart_rx_fifo.extend(reboot_pkt);
         assert!(soc.step_stock_bootloader(1000));
         assert!(!soc.stock_dfu_active);
@@ -2851,9 +2935,15 @@ mod tests {
             soc.uart_rx_fifo.extend(page_pkt);
             assert!(!soc.step_stock_bootloader(10_000));
         }
-        assert!(!soc.flashlight_on(), "PC13 should blink OFF on 4th DFU page write");
+        assert!(
+            !soc.flashlight_on(),
+            "PC13 should blink OFF on 4th DFU page write"
+        );
         assert!(!soc.step_stock_bootloader(350_000));
-        assert!(soc.flashlight_on(), "PC13 should restore solid ON after idle");
+        assert!(
+            soc.flashlight_on(),
+            "PC13 should restore solid ON after idle"
+        );
 
         // Die temperature injection aligns to TS_CAL1 (895 @ 25C) and TS_CAL2 (1135 @ 85C)
         soc.set_temp_deci_c(250);
@@ -2892,7 +2982,10 @@ mod tests {
         assert!(soc.stock_dfu_active);
         assert_eq!(soc.rtc_bkp[10], 0);
         soc.warm_reset_peripherals();
-        assert!(!soc.stock_dfu_active, "must not stay stuck in bootloader after one-shot RTC tag");
+        assert!(
+            !soc.stock_dfu_active,
+            "must not stay stuck in bootloader after one-shot RTC tag"
+        );
 
         // Force bootloader mode and flash an XOR-packed (`pack.py`) firmware page 0
         soc.force_boot_mode("bootloader");
@@ -2910,7 +3003,10 @@ mod tests {
         pkt.extend_from_slice(&[0x00, 0x00, 0xDC, 0xBA]);
         soc.uart_rx_fifo.extend(pkt);
         assert!(!soc.step_stock_bootloader(1000));
-        assert!(soc.stock_dfu_packed_xor, "must auto-detect pack.py XOR-obfuscated image");
+        assert!(
+            soc.stock_dfu_packed_xor,
+            "must auto-detect pack.py XOR-obfuscated image"
+        );
         assert_eq!(
             &soc.flash[APP_FLASH_OFFSET..APP_FLASH_OFFSET + 8],
             &raw_page[0..8],
@@ -2919,7 +3015,9 @@ mod tests {
 
         // Reboot command cleanly exits bootloader and wipes stale UART/SRAM
         soc.sram[0] = 0xEE;
-        soc.uart_rx_fifo.extend([0xAB, 0xCD, 0x04, 0x00, 0xDD, 0x05, 0x00, 0x00, 0x00, 0x00, 0xDC, 0xBA]);
+        soc.uart_rx_fifo.extend([
+            0xAB, 0xCD, 0x04, 0x00, 0xDD, 0x05, 0x00, 0x00, 0x00, 0x00, 0xDC, 0xBA,
+        ]);
         assert!(soc.step_stock_bootloader(1000));
         assert!(!soc.stock_dfu_active);
         assert_eq!(soc.sram[0], 0);
@@ -2941,8 +3039,14 @@ mod tests {
         k10_img[4..8].copy_from_slice(&0x0800_2101u32.to_le_bytes());
         let mut soc = Py32Soc::new(&k10_img, None, true, FlashInitMode::Normal).unwrap();
         let vtor = soc.load_firmware_bytes(&k10_img).unwrap();
-        assert_eq!(vtor, 0x0800_2000, "K10 Pro raw binary must load at 0x0800_2000");
-        assert!(soc.is_k10pro, "K10 Pro board profile must auto-detect from 0x0800_2000 VTOR");
+        assert_eq!(
+            vtor, 0x0800_2000,
+            "K10 Pro raw binary must load at 0x0800_2000"
+        );
+        assert!(
+            soc.is_k10pro,
+            "K10 Pro board profile must auto-detect from 0x0800_2000 VTOR"
+        );
 
         // PF2 drives LCD_A0 on K10 Pro (not PA6)
         soc.gpio[5].odr &= !(1 << 2);
@@ -2963,45 +3067,85 @@ mod tests {
         assert_ne!(idr_on & (1 << 7), 0, "PB7 must read HIGH when powered");
         soc.powered = false;
         let idr_off = soc.read_u32(0x5000_0410);
-        assert_eq!(idr_off & (1 << 7), 0, "PB7 must read LOW when power knob is OFF");
+        assert_eq!(
+            idr_off & (1 << 7),
+            0,
+            "PB7 must read LOW when power knob is OFF"
+        );
 
         // PC13 active-low PTT (bit 18) and PF8/PB15 K10 Pro matrix column 0 (Menu = bit 2)
         soc.keypad.set_held(18, true);
-        assert_eq!(soc.read_u32(0x5000_0810) & (1 << 13), 0, "PC13 must read LOW when PTT held");
+        assert_eq!(
+            soc.read_u32(0x5000_0810) & (1 << 13),
+            0,
+            "PC13 must read LOW when PTT held"
+        );
         soc.keypad.set_held(18, false);
-        assert_ne!(soc.read_u32(0x5000_0810) & (1 << 13), 0, "PC13 must read HIGH when PTT released");
+        assert_ne!(
+            soc.read_u32(0x5000_0810) & (1 << 13),
+            0,
+            "PC13 must read HIGH when PTT released"
+        );
 
         // Drive PF8 LOW (col 0 output) and hold Menu (bit 2 -> row 0 = PB15)
         soc.gpio[5].moder = (soc.gpio[5].moder & !(0b11 << 16)) | (0b01 << 16);
         soc.gpio[5].odr &= !(1 << 8);
         soc.keypad.set_held(2, true);
-        assert_eq!(soc.read_u32(0x5000_0410) & (1 << 15), 0, "PB15 must read LOW when PF8=0 and Menu held");
+        assert_eq!(
+            soc.read_u32(0x5000_0410) & (1 << 15),
+            0,
+            "PB15 must read LOW when PF8=0 and Menu held"
+        );
         soc.keypad.set_held(2, false);
-        assert_ne!(soc.read_u32(0x5000_0410) & (1 << 15), 0, "PB15 must read HIGH when Menu released");
+        assert_ne!(
+            soc.read_u32(0x5000_0410) & (1 << 15),
+            0,
+            "PB15 must read HIGH when Menu released"
+        );
 
         // K10 Pro extra row PA8: A/B (PF8=0 + bit 20), V/M (PB4=0 + bit 21), Band (PA14=0 + bit 22), Side3 (PB13 + bit 19)
         soc.keypad.set_held(20, true);
-        assert_eq!(soc.read_u32(0x5000_0010) & (1 << 8), 0, "PA8 must read LOW when PF8=0 and A/B held");
+        assert_eq!(
+            soc.read_u32(0x5000_0010) & (1 << 8),
+            0,
+            "PA8 must read LOW when PF8=0 and A/B held"
+        );
         soc.keypad.set_held(20, false);
-        assert_ne!(soc.read_u32(0x5000_0010) & (1 << 8), 0, "PA8 must read HIGH when A/B released");
+        assert_ne!(
+            soc.read_u32(0x5000_0010) & (1 << 8),
+            0,
+            "PA8 must read HIGH when A/B released"
+        );
         soc.gpio[5].odr |= 1 << 8;
 
         soc.gpio[1].moder = (soc.gpio[1].moder & !(0b11 << 8)) | (0b01 << 8);
         soc.gpio[1].odr &= !(1 << 4);
         soc.keypad.set_held(21, true);
-        assert_eq!(soc.read_u32(0x5000_0010) & (1 << 8), 0, "PA8 must read LOW when PB4=0 and V/M held");
+        assert_eq!(
+            soc.read_u32(0x5000_0010) & (1 << 8),
+            0,
+            "PA8 must read LOW when PB4=0 and V/M held"
+        );
         soc.keypad.set_held(21, false);
         soc.gpio[1].odr |= 1 << 4;
 
         soc.gpio[0].moder = (soc.gpio[0].moder & !(0b11 << 28)) | (0b01 << 28);
         soc.gpio[0].odr &= !(1 << 14);
         soc.keypad.set_held(22, true);
-        assert_eq!(soc.read_u32(0x5000_0010) & (1 << 8), 0, "PA8 must read LOW when PA14=0 and Band held");
+        assert_eq!(
+            soc.read_u32(0x5000_0010) & (1 << 8),
+            0,
+            "PA8 must read LOW when PA14=0 and Band held"
+        );
         soc.keypad.set_held(22, false);
         soc.gpio[0].odr |= 1 << 14;
 
         soc.keypad.set_held(19, true);
-        assert_eq!(soc.read_u32(0x5000_0410) & (1 << 13), 0, "PB13 must read LOW when Side3 held");
+        assert_eq!(
+            soc.read_u32(0x5000_0410) & (1 << 13),
+            0,
+            "PB13 must read LOW when Side3 held"
+        );
         soc.keypad.set_held(19, false);
 
         // dfu_hook VTOR (0x2000_3400) reports bootloader_dfu mode
@@ -3021,8 +3165,16 @@ mod tests {
         soc.force_boot_mode("bootloader");
         assert!(soc.stock_dfu_active);
         assert_eq!(soc.sram[0x20], 1);
-        assert_eq!(soc.lcd.gram[2 * 128 + 4], 0x80, "stock K10Pro startup box top edge");
-        assert_eq!(soc.lcd.gram[4 * 128 + 4], 0x01, "stock K10Pro startup box bottom edge");
+        assert_eq!(
+            soc.lcd.gram[2 * 128 + 4],
+            0x80,
+            "stock K10Pro startup box top edge"
+        );
+        assert_eq!(
+            soc.lcd.gram[4 * 128 + 4],
+            0x01,
+            "stock K10Pro startup box bottom edge"
+        );
 
         // Beacon emits 0x02C0 with "8.02.05"
         assert!(!soc.step_stock_bootloader(1000));
@@ -3039,7 +3191,10 @@ mod tests {
         hs_pkt.extend_from_slice(&[0x00, 0x00, 0xDC, 0xBA]);
         soc.uart_rx_fifo.extend(hs_pkt);
         assert!(!soc.step_stock_bootloader(1000));
-        assert_eq!(soc.sram[0x22], 1, "K10Pro 0x02D8 handshake must set 0x2000_0022 = 1");
+        assert_eq!(
+            soc.sram[0x22], 1,
+            "K10Pro 0x02D8 handshake must set 0x2000_0022 = 1"
+        );
 
         // 0x02C1 page 0 of 4 writes to 0x0800_2000, emits 0x02C2 ACK, and draws Page-3 progress stripe
         let mut pg0 = vec![0x5Au8; 256];
@@ -3056,10 +3211,17 @@ mod tests {
         assert!(!soc.step_stock_bootloader(1000));
         assert_eq!(soc.sram[0x20], 2, "state=2 while flashing");
         assert_eq!(u16::from_le_bytes([soc.sram[0x26], soc.sram[0x27]]), 4);
-        assert_eq!(&soc.flash[K10PRO_APP_FLASH_OFFSET..K10PRO_APP_FLASH_OFFSET + 8], &pg0[0..8]);
+        assert_eq!(
+            &soc.flash[K10PRO_APP_FLASH_OFFSET..K10PRO_APP_FLASH_OFFSET + 8],
+            &pg0[0..8]
+        );
         let bar_col = soc.sram[0x21] as usize;
         assert!((4..=123).contains(&bar_col));
-        assert_eq!(soc.lcd.gram[3 * 128 + bar_col], 0xFF, "stock BL drew Page-3 progress stripe");
+        assert_eq!(
+            soc.lcd.gram[3 * 128 + bar_col],
+            0xFF,
+            "stock BL drew Page-3 progress stripe"
+        );
 
         // Verify Moto UF2 profile switches bootloader ROM cleanly
         soc.set_bl_profile(BootloaderProfile::MotoUf2);
@@ -3075,7 +3237,10 @@ mod tests {
             // Skip gracefully if `dfu.mod` has not been built yet in a clean checkout
             return;
         };
-        assert!(hook_bin.len() <= 2560, "dfu_hook.bin must fit in 2560 B window");
+        assert!(
+            hook_bin.len() <= 2560,
+            "dfu_hook.bin must fit in 2560 B window"
+        );
 
         let mut k10_img = vec![0xFFu8; 256];
         k10_img[0..4].copy_from_slice(&0x2000_3F00u32.to_le_bytes());
@@ -3133,7 +3298,10 @@ mod tests {
                     break;
                 }
             }
-            assert_eq!(cpu.hardfault_count, 0, "dfu_hook.bin must execute with zero HardFaults");
+            assert_eq!(
+                cpu.hardfault_count, 0,
+                "dfu_hook.bin must execute with zero HardFaults"
+            );
         };
 
         // Fire 16 SysTick ticks -> at tick 15, hook overwrites stock K10Pro startup box with Farad RLE screen!
@@ -3141,11 +3309,26 @@ mod tests {
         for _ in 0..16 {
             fire_systick(&mut cpu, &mut soc);
         }
-        assert!(soc.iwdg_feeds >= feeds_before + 16, "dfu_hook.bin must feed IWDG on every 30 Hz tick");
+        assert!(
+            soc.iwdg_feeds >= feeds_before + 16,
+            "dfu_hook.bin must feed IWDG on every 30 Hz tick"
+        );
         let latched_flags = u32::from_le_bytes(soc.sram[0x34C0..0x34C4].try_into().unwrap());
-        assert_ne!(latched_flags & 0x400, 0, "FLAG_K10_SPLASH must latch once stock box is overwritten");
-        assert_eq!(soc.lcd.gram[2 * 128 + 4], 0x55, "stock startup box must be completely overwritten");
-        assert_eq!(soc.lcd.gram[7 * 128 + 120], 0x55, "full 8-page Farad DFU screen restored via PF2 A0");
+        assert_ne!(
+            latched_flags & 0x400,
+            0,
+            "FLAG_K10_SPLASH must latch once stock box is overwritten"
+        );
+        assert_eq!(
+            soc.lcd.gram[2 * 128 + 4],
+            0x55,
+            "stock startup box must be completely overwritten"
+        );
+        assert_eq!(
+            soc.lcd.gram[7 * 128 + 120],
+            0x55,
+            "full 8-page Farad DFU screen restored via PF2 A0"
+        );
 
         // Now simulate stock K10Pro BL flashing page 1 of 4 via 0x02C1 -> draws stock 0xFF stripe on Page 3!
         let mut pkt = vec![0xAB, 0xCD, 0x10, 0x01, 0xC1, 0x02, 0x0C, 0x01];
@@ -3158,7 +3341,11 @@ mod tests {
         soc.uart_rx_fifo.extend(pkt);
         assert!(!soc.step_stock_bootloader(1000));
         let bar_col = soc.sram[0x21] as usize;
-        assert_eq!(soc.lcd.gram[3 * 128 + bar_col], 0xFF, "stock BL wrote Page-3 stripe");
+        assert_eq!(
+            soc.lcd.gram[3 * 128 + bar_col],
+            0xFF,
+            "stock BL wrote Page-3 stripe"
+        );
 
         // Fire 1 more SysTick -> hook immediately scrubs stock Page-3 stripe, draws Farad Page-4 bar, and mirrors KBHP!
         fire_systick(&mut cpu, &mut soc);
@@ -3172,12 +3359,30 @@ mod tests {
             0x78,
             "dfu_hook.bin must render Farad Page-4 rounded progress bar cap at col 12"
         );
-        assert_eq!(soc.sram[0x35F0], 4, "KBHP live status must report 4 (Flashing)");
+        assert_eq!(
+            soc.sram[0x35F0], 4,
+            "KBHP live status must report 4 (Flashing)"
+        );
         assert_eq!(soc.sram[0x35F1], 0, "KBHP live_err must be 0 when healthy");
-        assert_ne!(soc.sram[0x35F3] & 0x04, 0, "KBHP live_flags must set FLASH_DIRTY (0x04)");
-        assert_eq!(u16::from_le_bytes([soc.sram[0x35F4], soc.sram[0x35F5]]), 2, "KBHP flashed_pages = 2");
-        assert_eq!(u16::from_le_bytes([soc.sram[0x35F6], soc.sram[0x35F7]]), 4, "KBHP total_pages = 4");
-        assert_eq!(soc.gpio[1].moder, saved_pb_moder, "K10Pro PB6/PB8/PB9 MODER must never be clobbered");
+        assert_ne!(
+            soc.sram[0x35F3] & 0x04,
+            0,
+            "KBHP live_flags must set FLASH_DIRTY (0x04)"
+        );
+        assert_eq!(
+            u16::from_le_bytes([soc.sram[0x35F4], soc.sram[0x35F5]]),
+            2,
+            "KBHP flashed_pages = 2"
+        );
+        assert_eq!(
+            u16::from_le_bytes([soc.sram[0x35F6], soc.sram[0x35F7]]),
+            4,
+            "KBHP total_pages = 4"
+        );
+        assert_eq!(
+            soc.gpio[1].moder, saved_pb_moder,
+            "K10Pro PB6/PB8/PB9 MODER must never be clobbered"
+        );
         assert_eq!(
             soc.gpio[1].odr & ((1 << 6) | (1 << 8) | (1 << 9)),
             saved_pb_i2c_rled,
@@ -3196,7 +3401,11 @@ mod tests {
         let _ = soc.step_stock_bootloader(1000);
         fire_systick(&mut cpu, &mut soc);
         assert_eq!(soc.sram[0x35F0], 5, "KBHP live status must report 5 (Done)");
-        assert_eq!(soc.sram[0x35F3] & 0x0C, 0x08, "KBHP live_flags must set VERIFY_OK (0x08) and clear FLASH_DIRTY on Done");
+        assert_eq!(
+            soc.sram[0x35F3] & 0x0C,
+            0x08,
+            "KBHP live_flags must set VERIFY_OK (0x08) and clear FLASH_DIRTY on Done"
+        );
     }
 
     #[test]
@@ -3228,7 +3437,7 @@ mod tests {
         soc.sram[0x3600..0x3600 + hook_bin.len()].copy_from_slice(&hook_bin);
 
         soc.rcc_apb2enr |= 1 << 12; // SPI1EN
-        soc.gpio[1].odr |= 1 << 2;  // PB2 CS=HI
+        soc.gpio[1].odr |= 1 << 2; // PB2 CS=HI
         let mut cpu = crate::cpu::CortexM0Plus::new(&mut soc);
         soc.scb_vtor = 0x2000_3400;
         cpu.msp = 0x2000_2C00;
@@ -3256,13 +3465,32 @@ mod tests {
             }
         }
         assert_eq!(cpu.hardfault_count, 0);
-        assert_eq!(soc.lcd.gram[4 * 128 + 12], 0x78, "UV-K1 hook must render Page-4 progress bar via PA6 A0");
+        assert_eq!(
+            soc.lcd.gram[4 * 128 + 12],
+            0x78,
+            "UV-K1 hook must render Page-4 progress bar via PA6 A0"
+        );
         assert_eq!(soc.sram[0x35F0], 4, "UV-K1 KBHP status = Flashing");
         assert_eq!(soc.sram[0x35F1], 0, "UV-K1 KBHP live_err = 0");
-        assert_ne!(soc.sram[0x35F3] & 0x04, 0, "UV-K1 KBHP live_flags must set FLASH_DIRTY (0x04)");
-        assert_eq!(u16::from_le_bytes([soc.sram[0x35F4], soc.sram[0x35F5]]), 3, "UV-K1 KBHP flashed_pages = 3");
-        assert_eq!(u16::from_le_bytes([soc.sram[0x35F6], soc.sram[0x35F7]]), 8, "UV-K1 KBHP total_pages = 8");
-        assert!(soc.dfu_telemetry_json().contains("\"bl_profile\":\"uv-k1-7.02\""));
+        assert_ne!(
+            soc.sram[0x35F3] & 0x04,
+            0,
+            "UV-K1 KBHP live_flags must set FLASH_DIRTY (0x04)"
+        );
+        assert_eq!(
+            u16::from_le_bytes([soc.sram[0x35F4], soc.sram[0x35F5]]),
+            3,
+            "UV-K1 KBHP flashed_pages = 3"
+        );
+        assert_eq!(
+            u16::from_le_bytes([soc.sram[0x35F6], soc.sram[0x35F7]]),
+            8,
+            "UV-K1 KBHP total_pages = 8"
+        );
+        assert!(
+            soc.dfu_telemetry_json()
+                .contains("\"bl_profile\":\"uv-k1-7.02\"")
+        );
     }
 
     #[test]
@@ -3282,8 +3510,16 @@ mod tests {
 
         // Writes to locked PB10 MODER are ignored, while unlocked PB3 MODER still updates
         soc.write_u32(0x5000_0400, 1 << 6);
-        assert_eq!(soc.read_u32(0x5000_0400) & (3 << 20), 1 << 20, "locked PB10 must stay output");
-        assert_eq!(soc.read_u32(0x5000_0400) & (3 << 6), 1 << 6, "unlocked PB3 must remain writable");
+        assert_eq!(
+            soc.read_u32(0x5000_0400) & (3 << 20),
+            1 << 20,
+            "locked PB10 must stay output"
+        );
+        assert_eq!(
+            soc.read_u32(0x5000_0400) & (3 << 6),
+            1 << 6,
+            "unlocked PB3 must remain writable"
+        );
 
         // RCC_IOPRSTR bit 1 (GPIOB) unlocks PB10
         soc.write_u32(0x4002_1024, 1 << 1);
@@ -3315,17 +3551,24 @@ mod tests {
         // ADC1 regular CH9 (PB1 APRS_AF) + AWD + DMA1_Ch1 circular ping-pong
         soc.write_u32(0x4001_0008, 0x00); // SYSCFG_CFGR3: Ch1 = ADC1 (0x00)
         soc.write_u32(0x4001_2428, 3500); // HTR
-        soc.write_u32(0x4001_242C, 500);  // LTR
+        soc.write_u32(0x4001_242C, 500); // LTR
         soc.write_u32(0x4001_2404, 1 << 23); // AWDEN
         soc.write_u32(0x4001_2408, 1 << 8); // DMA enable
         soc.write_u32(0x4001_2438, 9); // SQR3 = CH9
         soc.write_u32(0x4002_0014, 0x2000_0200); // CMAR
         soc.write_u32(0x4002_000C, 4); // CNDTR = 4 samples
-        soc.write_u32(0x4002_0008, (1 << 0) | (1 << 1) | (1 << 2) | (1 << 5) | (1 << 7)); // EN|TCIE|HTIE|CIRC|MINC
+        soc.write_u32(
+            0x4002_0008,
+            (1 << 0) | (1 << 1) | (1 << 2) | (1 << 5) | (1 << 7),
+        ); // EN|TCIE|HTIE|CIRC|MINC
         soc.feed_audio_dma(&[1000, 2048, 3000, 3900]);
         assert_eq!(u16::from_le_bytes([soc.sram[0x200], soc.sram[0x201]]), 1000);
         assert_eq!(u16::from_le_bytes([soc.sram[0x206], soc.sram[0x207]]), 3900);
-        assert_ne!(soc.adc_sr & 1, 0, "AWD flag must latch when sample exceeds HTR");
+        assert_ne!(
+            soc.adc_sr & 1,
+            0,
+            "AWD flag must latch when sample exceeds HTR"
+        );
         assert_ne!(soc.dma_isr & (1 << 1), 0, "TCIF1 must latch at buffer wrap");
         assert_ne!(soc.dma_isr & (1 << 2), 0, "HTIF1 must latch at half buffer");
 
@@ -3358,5 +3601,60 @@ mod tests {
         soc.write_u32(0x4001_0300, 0x03);
         assert_eq!(soc.read_u32(0x4001_0200), 0x01);
         assert_eq!(soc.read_u32(0x4001_0300), 0x03);
+    }
+
+    #[test]
+    fn uvk10pro_gnss_bk4829_gpio6_mux_and_casic_roundtrip() {
+        let mut soc = Py32Soc::new(&[], None, true, FlashInitMode::BlankWithCalib).unwrap();
+        soc.set_model(ModelId::UvK10Pro);
+
+        // BK4829 REG_33 bit 6 (GPIO0 = 5R_EN) and bit 5 (GPIO1 = 5T_EN) MUST NOT power GNSS/BLE
+        soc.bk4829.regs[0x33] = (1 << 6) | (1 << 5);
+        soc.sync_gpio_side_effects();
+        assert!(!soc.gnss.powered, "GPIO0 (bit 6) must not power GNSS");
+        assert!(!soc.ble.powered, "GPIO1 (bit 5) must not power BLE");
+
+        // BK4829 REG_33 bit 0 (0x0001 = GPIO6 = GPS_EN) powers GNSS + flips BL1551B USART1 mux
+        soc.bk4829.regs[0x33] = 0x0001;
+        soc.sync_gpio_side_effects();
+        assert!(soc.gnss.powered, "GPIO6 (bit 0) must power ATGM336H GNSS");
+        assert!(!soc.ble.powered, "BLE must stay off when only bit 0 is set");
+
+        // Writing CASIC commands to USART1_DR routes into ATGM336H (not K-plug uart_tx_fifo)
+        soc.uart_tx_fifo.clear();
+        for &b in b"$PCAS04,7*1E\r\n$PCAS15,4,7FFFF*06\r\n$PCAS06,1*1A\r\n" {
+            soc.push_usart1_tx_byte(b);
+        }
+        assert!(
+            soc.uart_tx_fifo.is_empty(),
+            "BL1551B must isolate GNSS TX from K-plug"
+        );
+
+        soc.gnss.tick_ms(1000);
+        let nmea: String = soc.gnss.rx_fifo.iter().map(|&b| b as char).collect();
+        assert!(
+            nmea.contains("IC=AT6558-5N-31-0C510800"),
+            "missing chip id: {nmea}"
+        );
+        assert!(
+            nmea.contains("$GLGSV,"),
+            "GLONASS must be enabled via CASIC: {nmea}"
+        );
+        assert!(
+            nmea.contains(",36,30,180,34*"),
+            "SBAS PRN 36 must be enabled: {nmea}"
+        );
+
+        // BK4829 REG_33 bit 1 (0x0002 = GPIO5 = BT_EN) powers BLE independently
+        soc.bk4829.regs[0x33] = 0x0003;
+        soc.sync_gpio_side_effects();
+        assert!(soc.gnss.powered && soc.ble.powered);
+
+        // Clearing bit 0 returns USART1 TX to Kenwood K-plug
+        soc.bk4829.regs[0x33] = 0x0002;
+        soc.sync_gpio_side_effects();
+        assert!(!soc.gnss.powered);
+        soc.push_usart1_tx_byte(b'K');
+        assert_eq!(soc.uart_tx_fifo.pop_front(), Some(b'K'));
     }
 }

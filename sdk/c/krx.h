@@ -411,6 +411,49 @@ typedef struct {
 _Static_assert(sizeof(KrxTunerCfg) == 16, "KrxTunerCfg must be 16 bytes");
 _Static_assert(sizeof(KrxTunerStatus) == 16, "KrxTunerStatus must be 16 bytes");
 
+#define SVC_GNSS                  0x474Eu /* "GN" */
+#define GNSS_OP_GET_FIX           1u
+#define GNSS_OP_GET_SATS          2u
+#define GNSS_OP_SET_CONSTELLATION 3u
+#define GNSS_OP_SET_RATE          4u
+#define GNSS_OP_COLD_START        5u
+#define GNSS_OP_GET_INFO          6u
+
+#define GNSS_CONST_GPS            (1u << 0)
+#define GNSS_CONST_BEIDOU         (1u << 1)
+#define GNSS_CONST_GLONASS        (1u << 2)
+#define GNSS_CONST_GALILEO        (1u << 3)
+#define GNSS_CONST_QZSS           (1u << 4)
+#define GNSS_CONST_SBAS           (1u << 5)
+
+typedef struct {
+    i32 lat_e7;
+    i32 lon_e7;
+    i32 alt_dm;
+    u32 utc_hhmmss;
+    u32 date_ddmmyy;
+    u16 speed_cms;
+    u16 course_cdeg;
+    u16 hdop_e2;
+    u8  sats;
+    u8  fix_quality;
+    u8  constellations;
+    u8  peak_cn0_db;
+    u8  valid;
+    u8  reserved;
+} KrxGnssFix;
+
+typedef struct {
+    u8  tracked[6];
+    u8  peak_cn0_db[6];
+    u8  active_mask;
+    u8  healthy_mask;
+    u16 hdop_e2;
+} KrxGnssSatSummary;
+
+_Static_assert(sizeof(KrxGnssFix) == 32, "KrxGnssFix must be 32 bytes");
+_Static_assert(sizeof(KrxGnssSatSummary) == 16, "KrxGnssSatSummary must be 16 bytes");
+
 #define KRX_SYS_INFO_FLAG_HAS_CERT       (1u << 0)
 #define KRX_SYS_INFO_FLAG_RDP_PROTECTED  (1u << 1)
 #define KRX_SYS_INFO_FLAG_CALIB_VALID    (1u << 2)

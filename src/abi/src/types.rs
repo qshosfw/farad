@@ -2106,6 +2106,90 @@ pub struct KrxTunerStatus {
 
 const _: () = assert!(core::mem::size_of::<KrxTunerCfg>() == 16);
 const _: () = assert!(core::mem::size_of::<KrxTunerStatus>() == 16);
+
+// ── Platform-Agnostic GNSS ServiceRegistry Contract (`SVC_GNSS`, 0 B Kernel ROM) ──
+
+/// Well-known `ServiceRegistry` ID for modular GNSS / timing daemons (`gnss.mod` / `gnss.dmn`).
+///
+/// Works identically across internal UART/muxed receivers (e.g. K10 Pro `ATGM336H`),
+/// external K-plug NMEA/u-blox dongles, BLE-bridged phone GNSS, or emulator silicon twins,
+/// with **0 B** internal MCU Flash overhead on boards without GNSS.
+pub const SVC_GNSS: u16 = 0x474E; // "GN"
+/// Copy current `32 B` [`KrxGnssFix`] into caller-supplied `*mut KrxGnssFix` (`0` = ok).
+pub const GNSS_OP_GET_FIX: u32 = 1;
+/// Copy current `16 B` [`KrxGnssSatSummary`] into caller-supplied `*mut KrxGnssSatSummary` (`0` = ok).
+pub const GNSS_OP_GET_SATS: u32 = 2;
+/// Request volatile constellation bitmask (`param = GNSS_CONST_* as usize`; never burns receiver NVM).
+pub const GNSS_OP_SET_CONSTELLATION: u32 = 3;
+/// Set fix output rate in Hz (`param = 1..=10`).
+pub const GNSS_OP_SET_RATE: u32 = 4;
+/// Trigger volatile cold start (clears ephemeris/almanac without touching NVM).
+pub const GNSS_OP_COLD_START: u32 = 5;
+/// Copy NUL-terminated receiver identity (`IC=/SW=/MO=`, up to 64 B) into caller buffer (`len` returned).
+pub const GNSS_OP_GET_INFO: u32 = 6;
+
+pub const GNSS_CONST_GPS: u8 = 1 << 0;
+pub const GNSS_CONST_BEIDOU: u8 = 1 << 1;
+pub const GNSS_CONST_GLONASS: u8 = 1 << 2;
+pub const GNSS_CONST_GALILEO: u8 = 1 << 3;
+pub const GNSS_CONST_QZSS: u8 = 1 << 4;
+pub const GNSS_CONST_SBAS: u8 = 1 << 5;
+
+/// Orthogonal `32 B` ($2^5$) fixed-point, zero-float GNSS fix returned by `SVC_GNSS` `GNSS_OP_GET_FIX`.
+///
+/// Matches `kern_platform_traits::coproc::GnssFix` byte-for-byte for zero-copy handoff.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KrxGnssFix {
+    /// Latitude in degrees × 10^7 (signed: negative = South).
+    pub lat_e7: i32,
+    /// Longitude in degrees × 10^7 (signed: negative = West).
+    pub lon_e7: i32,
+    /// Altitude in decimeters (0.1 m) above mean sea level.
+    pub alt_dm: i32,
+    /// UTC time encoded as `HH * 10000 + MM * 100 + SS`.
+    pub utc_hhmmss: u32,
+    /// UTC date encoded as `DD * 10000 + MM * 100 + YY`.
+    pub date_ddmmyy: u32,
+    /// Ground speed in cm/s.
+    pub speed_cms: u16,
+    /// Course over ground in 0.01 degrees (`0..35999`).
+    pub course_cdeg: u16,
+    /// Horizontal Dilution of Precision × 100 (`9999` = unknown).
+    pub hdop_e2: u16,
+    /// Satellites currently used in fix (`0..=99`).
+    pub sats: u8,
+    /// NMEA fix quality (`0` = invalid, `1` = GPS/SPS, `2` = DGPS/SBAS).
+    pub fix_quality: u8,
+    /// Observed constellations bitmask (`GNSS_CONST_*`).
+    pub constellations: u8,
+    /// Strongest tracked satellite C/N0 in dB-Hz (`0` if unavailable).
+    pub peak_cn0_db: u8,
+    /// Non-zero when fix is valid.
+    pub valid: u8,
+    pub reserved: u8,
+}
+
+/// Orthogonal `16 B` ($2^4$) per-constellation GNSS reception summary (`SVC_GNSS` `GNSS_OP_GET_SATS`).
+///
+/// Matches `kernel::coproc::GnssSatSummary` byte-for-byte.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KrxGnssSatSummary {
+    /// Tracked satellites: `[GPS, BeiDou, GLONASS, Galileo, QZSS, SBAS]`.
+    pub tracked: [u8; 6],
+    /// Strongest C/N0 (dB-Hz): `[GPS, BeiDou, GLONASS, Galileo, QZSS, SBAS]`.
+    pub peak_cn0_db: [u8; 6],
+    /// Active constellation mask (`GNSS_CONST_*`).
+    pub active_mask: u8,
+    /// Constellations confirmed healthy (`>= 25 dB-Hz`, `GNSS_CONST_*`).
+    pub healthy_mask: u8,
+    /// Current HDOP × 100 (`9999` = unknown).
+    pub hdop_e2: u16,
+}
+
+const _: () = assert!(core::mem::size_of::<KrxGnssFix>() == 32);
+const _: () = assert!(core::mem::size_of::<KrxGnssSatSummary>() == 16);
 /// `notifyd` op: post/update the `KrxNotify` at `param` (returns `0` on success).
 pub const NOTIFY_OP_POST: u32 = 1;
 /// `notifyd` op: dismiss the banner whose `tag_id` equals `param as u16` (`0` = any).
