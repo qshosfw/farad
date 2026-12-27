@@ -6,7 +6,8 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, icon, krx_entry, nth_packed_slice,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, icon, key, krx_entry,
+    nth_packed_slice, util::{draw_key_code_badge, draw_key_code_badge_right},
 };
 use shared::*;
 
@@ -47,9 +48,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     sync_title(api, st);
     if st.op_arg == 0 {
-        api.draw_rect(10, 14, 108, 36, COLOR_FILL);
-        api.clear_corners(10, 14, 108, 36);
-        api.draw_icon(60, 18, icon::VFO, COLOR_FILL);
+        api.draw_rect(10, 12, 108, 38, COLOR_FILL);
+        api.clear_corners(10, 12, 108, 38);
+        api.draw_icon(60, 16, icon::VFO, COLOR_FILL);
         let msg: &[u8] = if st.search_len > 0 {
             b"No Matches"
         } else if st.filter != FILTER_ALL {
@@ -57,13 +58,24 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         } else {
             b"No Memories"
         };
-        api.draw_text(64, 36, msg, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 34, msg, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         let sub: &[u8] = if st.search_len > 0 || st.filter != FILTER_ALL {
             b"EXIT to Clear"
         } else {
-            b"MENU to Add"
+            b"Hold M for Menu"
         };
-        api.draw_text(64, 45, sub, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 43, sub, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
+        draw_key_code_badge(api, 2, 56, key::STAR, b"Filter");
+        draw_key_code_badge_right(api, 126, 56, key::MENU, b"New");
+    } else {
+        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
+        if st.view_total > 4 {
+            api.draw_scrollbar(125, 10, 44, st.top, st.view_total, 4);
+        }
+        draw_key_code_badge(api, 2, 56, key::STAR, b"Filter");
+        draw_key_code_badge(api, 48, 56, key::HASH, b"Menu");
+        draw_key_code_badge_right(api, 126, 56, key::MENU, b"Tune");
     }
     api.commit();
     1

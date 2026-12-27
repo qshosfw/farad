@@ -22,6 +22,7 @@ blocks = [
     "page_store.rs",
     "page_icons.rs",
     "page_icon_ipc.rs",
+    "page_root.rs",
     "page_list.rs",
     "page_list_hud.rs",
     "page_list_ctrl.rs",

@@ -39,6 +39,7 @@ fn run_root(api: &KrxApiTable, st: &mut ChState, blk: u8, cmd: u8, arg: u8) -> u
 #[inline(always)]
 fn view_page(st: &ChState, cmd: u8) -> u8 {
     match st.view {
+        VIEW_HUB => PAGE_ROOT,
         VIEW_ZONES => PAGE_ZONES,
         VIEW_BANDS => PAGE_BANDS,
         VIEW_HITS => PAGE_HITS,
@@ -121,8 +122,8 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = st_mut();
     match op {
         KRX_OP_START => {
-            st.q_head = 0; st.q_tail = 0; st.view = VIEW_LIST; st.layout = LAYOUT_LIST;
-            st.hub_sel = 0; st.hub_top = 0; st.filter = FILTER_ALL; st.disp_mode = 0;
+            st.q_head = 0; st.q_tail = 0; st.view = VIEW_HUB; st.layout = LAYOUT_LIST;
+            st.hub_sel = 0; st.hub_top = 0; st.filter = FILTER_ALL; st.menu_latch = 0;
             st.search_len = 0; st.exit_swallow = 0; st.hold_dir = 0; st.edit_dirty = 0; st.slide_q4 = 0;
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
             let restored = run_root(api, st, PAGE_ICON_IPC, 3, 0) | run_root(api, st, PAGE_EDIT_CTRL, CMD_SUB_ACTION, 0);
@@ -169,6 +170,11 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if state == key::STATE_RELEASED {
                         let was_hold = st.hold_dir != 0;
                         st.hold_dir = 0; st.hold_key = 0;
+                        if k == key::MENU && st.view == VIEW_LIST {
+                            let packed = (k & 0x3F) | ((state as u8) << 6);
+                            return run_root(api, st, PAGE_LIST_CTRL, CMD_KEY, packed);
+                        }
+                        st.menu_latch = 0;
                         return u32::from(was_hold);
                     }
                     let packed = (k & 0x3F) | ((state as u8) << 6);

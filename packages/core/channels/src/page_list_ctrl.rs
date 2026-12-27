@@ -99,6 +99,7 @@ fn apply_filter(api: &KrxApiTable, st: &mut ChState, idx: u8) {
     st.sel = 0;
     st.top = 0;
     st.search_len = 0;
+    st.view = VIEW_LIST;
     queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
 }
 
@@ -111,11 +112,22 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let k = st.op_arg & 0x3F;
     let state = (st.op_arg >> 6) as u32;
+    if state == key::STATE_RELEASED {
+        if k == key::MENU && st.menu_latch != 0 {
+            st.menu_latch = 0;
+            if st.view_total == 0 { start_wizard(api, st); }
+            else { queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0); }
+        } else {
+            st.menu_latch = 0;
+        }
+        return 1;
+    }
     if state == key::STATE_HELD {
         if k == key::UP || k == key::DOWN {
             st.hold_dir = if k == key::UP { -1 } else { 1 };
             st.hold_key = k;
         } else if k == key::MENU {
+            st.menu_latch = 0;
             api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
         }
         return 1;
@@ -138,8 +150,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         key::UP => step_sel(st, -1),
         key::DOWN => step_sel(st, 1),
         key::MENU => {
-            if st.view_total == 0 { start_wizard(api, st); }
-            else { queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0); }
+            // Latch MENU on press: short release tunes VFO; sustained hold opens Actions sheet!
+            st.menu_latch = 1;
         }
         key::STAR => {
             api.show_sheet(MODAL_FILTER, b"Filter Memories", FILTER_SHEET, filter_sheet_sel(st.filter), true);
@@ -148,6 +160,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
         }
         key::EXIT => {
+            st.menu_latch = 0;
             if st.search_len > 0 {
                 st.search_len -= 1;
                 st.sel = 0;
@@ -164,8 +177,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
                 return 1;
             }
-            // Exit cleanly back to Home shell (preserving Home's nav index & scroll pos!)
-            return 0;
+            st.view = VIEW_HUB;
+            st.exit_swallow = 1;
+            api.set_status_title(b"Memories");
+            return 1;
         }
         _ => {}
     }

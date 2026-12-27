@@ -19,18 +19,19 @@ pub const PAGE_OPS: u8 = 1;
 pub const PAGE_STORE: u8 = 2;
 pub const PAGE_ICONS: u8 = 3;
 pub const PAGE_ICON_IPC: u8 = 4;
-pub const PAGE_LIST: u8 = 5;
-pub const PAGE_LIST_HUD: u8 = 6;
-pub const PAGE_LIST_CTRL: u8 = 7;
-pub const PAGE_WIZARD: u8 = 8;
-pub const PAGE_WIZARD_CTRL: u8 = 9;
-pub const PAGE_EDIT: u8 = 10;
-pub const PAGE_EDIT_CTRL: u8 = 11;
-pub const PAGE_ZONES: u8 = 12;
-pub const PAGE_BANDS: u8 = 13;
-pub const PAGE_HITS: u8 = 14;
-pub const PAGE_ACTIONS: u8 = 15;
-pub const PAGE_TEXT_IPC: u8 = 16;
+pub const PAGE_ROOT: u8 = 5;
+pub const PAGE_LIST: u8 = 6;
+pub const PAGE_LIST_HUD: u8 = 7;
+pub const PAGE_LIST_CTRL: u8 = 8;
+pub const PAGE_WIZARD: u8 = 9;
+pub const PAGE_WIZARD_CTRL: u8 = 10;
+pub const PAGE_EDIT: u8 = 11;
+pub const PAGE_EDIT_CTRL: u8 = 12;
+pub const PAGE_ZONES: u8 = 13;
+pub const PAGE_BANDS: u8 = 14;
+pub const PAGE_HITS: u8 = 15;
+pub const PAGE_ACTIONS: u8 = 16;
+pub const PAGE_TEXT_IPC: u8 = 17;
 
 pub const VIEW_HUB: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -192,8 +193,8 @@ pub struct ChState {
     pub layout: u8,        // 0 = Focus-Expand List, 1 = Hero Cards, 2 = 3x2 Grid
     pub hub_sel: u8,
     pub hub_top: u8,
-    pub filter: u8,        // 0 = All, 1 = Favs, 2..=17 = Zone 1..=16
-    pub disp_mode: u8,     // 0 = Name/Freq, 1 = Freq only, 2 = Name+Freq
+    pub filter: u8,        // 0 = All, 1 = Favs, 2..6 = Smart Bands/Modes, 8..=23 = Zone 1..=16
+    pub menu_latch: u8,    // 1 while MENU pressed (cleared on Hold so Hold-M never tunes VFO!)
     pub wiz_step: u8,      // 0..=4 (5-step guided creation wizard)
     pub wiz_sub: u8,       // sub-field focus inside wizard step 3/4
     pub zone_count: u8,

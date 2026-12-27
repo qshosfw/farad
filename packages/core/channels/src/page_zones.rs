@@ -5,7 +5,10 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, div_rem_10, icon, key, krx_entry};
+use kern_sdk::{
+    COLOR_CLEAR, KRX_WIDGET_MENU_ITEM, KrxApiTable, KrxWidget, Op, div_rem_10, icon, key,
+    krx_entry, util::{draw_key_code_badge, draw_key_code_badge_right},
+};
 use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
@@ -19,11 +22,11 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
     while row < 4 {
         let idx = st.zone_top + row;
         if idx >= total { break; }
-        let y = 10 + (row as i16) * 13;
+        let y = 10 + (row as i16) * 11;
         let is_sel = idx == st.zone_sel;
         let target_f = if idx < 2 { idx } else { FILTER_ZONE_BASE + (idx - 2) };
         let is_act = target_f == st.filter;
-        let flags = if is_sel { ROW_SELECTED | ROW_CHEVRON } else { 0 };
+        let flags = if is_sel { ROW_SELECTED | ROW_CHEVRON } else { ROW_CHEVRON };
 
         let ico = match idx {
             0 => icon::VFO,
@@ -42,27 +45,38 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
         while s < 2 && cbuf[s] == b' ' { s += 1; }
         let vlen = if is_act { cbuf[3] = b'*'; 4 - s } else { 3 - s };
 
-        if idx == 0 {
-            api.draw_menu_item(y, b"All Memories", &cbuf[s..s + vlen], ico, flags);
+        let mut ztmp = [b' '; 7];
+        let lbl: &[u8] = if idx == 0 {
+            b"All Memories"
         } else if idx == 1 {
-            api.draw_menu_item(y, b"Favorites", &cbuf[s..s + vlen], ico, flags);
+            b"Favorites"
         } else {
             let zi = (idx - 2) as usize;
             let nl = name_len(&st.zone_names[zi]);
             if nl > 0 {
-                api.draw_menu_item(y, &st.zone_names[zi][..nl], &cbuf[s..s + vlen], ico, flags);
+                &st.zone_names[zi][..nl]
             } else {
                 let (d1, d0) = div_rem_10(idx - 1);
-                let zb = [b'Z', b'o', b'n', b'e', b' ', if d1 > 0 { b'0' + d1 } else { b' ' }, b'0' + d0];
-                api.draw_menu_item(y, &zb, &cbuf[s..s + vlen], ico, flags);
+                ztmp = [b'Z', b'o', b'n', b'e', b' ', if d1 > 0 { b'0' + d1 } else { b' ' }, b'0' + d0];
+                &ztmp
             }
-        }
+        };
+        let w = KrxWidget {
+            x: 2, y, w: 120, h: 11, a: flags, b: ico, extra: 0, _pad: [0; 2],
+            p0: lbl.as_ptr(), len0: lbl.len() as u16,
+            p1: cbuf[s..].as_ptr(), len1: vlen as u16,
+        };
+        let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
         row += 1;
     }
 
+    api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
     if total > 4 {
-        api.draw_scrollbar(126, 9, 53, st.zone_top as u16, total as u16, 4);
+        api.draw_scrollbar(125, 10, 44, st.zone_top as u16, total as u16, 4);
     }
+    draw_key_code_badge(api, 2, 56, key::HASH, b"+Zone");
+    draw_key_code_badge(api, 52, 56, key::KEY7, b"Ren");
+    draw_key_code_badge_right(api, 126, 56, key::MENU, b"Open");
     api.commit();
 }
 
@@ -85,9 +99,9 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
             queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
         }
         key::EXIT => {
-            st.view = VIEW_LIST;
+            st.view = VIEW_HUB;
             st.exit_swallow = 1;
-            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+            api.set_status_title(b"Memories");
         }
         _ => {}
     }

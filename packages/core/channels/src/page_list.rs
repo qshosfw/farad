@@ -9,11 +9,10 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, krx_entry, nth_packed_slice,
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KRX_WIDGET_MENU_ITEM, KrxApiTable, KrxWidget, Op,
+    krx_entry, nth_packed_slice,
 };
 use shared::*;
-
-const ROW_SELECTED: u8 = 1 << 0;
 
 #[inline(never)]
 fn push_b(dst: *mut u8, p: &mut usize, cap: usize, src: &[u8]) {
@@ -77,7 +76,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let rec = unsafe { &*rec_u.as_ptr() };
             if rec_matches(api, rec, st) {
                 if matched >= st.top {
-                    let y = 10 + (drawn as i16) * 13;
+                    let y = 10 + (drawn as i16) * 11;
                     let is_sel = matched == st.sel;
                     if is_sel {
                         let dst = &mut st.cur as *mut ChannelRec as *mut u32;
@@ -101,15 +100,27 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let mut vbuf_u = core::mem::MaybeUninit::<[u8; 12]>::uninit();
                     let vp = vbuf_u.as_mut_ptr() as *mut u8;
                     let vlen = fmt_right_meta(api, rec, nl > 0, vp);
-                    let ico = rec_sys_icon(rec);
-                    let flags = if is_sel { ROW_SELECTED } else { 0 };
-                    api.draw_menu_item(y, title, unsafe { core::slice::from_raw_parts(vp, vlen) }, ico, flags);
+                    let w = KrxWidget {
+                        x: 2,
+                        y,
+                        w: 120,
+                        h: 11,
+                        a: u8::from(is_sel),
+                        b: rec_sys_icon(rec),
+                        extra: 0,
+                        _pad: [0; 2],
+                        p0: title.as_ptr(),
+                        len0: title.len() as u16,
+                        p1: vp,
+                        len1: vlen as u16,
+                    };
+                    let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
 
                     if has_kit_tag(rec) {
                         let mut bits = [0u8; 8];
                         if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
-                            api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
-                            api.draw_bitmap_color(5, y + 2, 8, 8, &bits, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                            api.fill_rect(5, y + 1, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                            api.draw_bitmap_color(5, y + 1, 8, 8, &bits, if is_sel { COLOR_INVERT } else { COLOR_FILL });
                         }
                     }
 
@@ -121,9 +132,6 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         phys += 1;
     }
 
-    if st.view_total > 4 {
-        api.draw_scrollbar(126, 9, 53, st.top, st.view_total, 4);
-    }
     queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 1);
     1
 }

@@ -6,7 +6,9 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, icon, key, krx_entry, sub,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KRX_WIDGET_MENU_ITEM, KrxApiTable,
+    KrxWidget, Op, icon, key, krx_entry, sub,
+    util::{draw_key_code_badge, draw_key_code_badge_right},
 };
 use shared::*;
 
@@ -41,8 +43,8 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
             if idx >= st.hit_count { break; }
             let rec = unsafe { &mut *rec_u.as_mut_ptr() };
             if read_hit(api, idx, rec) {
-                let y = 10 + (row as i16) * 13;
-                let flags = if idx == st.hit_sel { ROW_SELECTED } else { 0 };
+                let y = 10 + (row as i16) * 11;
+                let flags = u8::from(idx == st.hit_sel);
                 let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { icon::LOCK } else { icon::SCAN };
                 let mut fb = [b' '; 7];
                 fmt_freq(api, rec.freq_hz, &mut fb);
@@ -55,13 +57,22 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
                 } else {
                     b"Hit"
                 };
-                api.draw_menu_item(y, &fb[s..7], tag, ico, flags);
+                let w = KrxWidget {
+                    x: 2, y, w: 120, h: 11, a: flags, b: ico, extra: 0, _pad: [0; 2],
+                    p0: fb[s..].as_ptr(), len0: (7 - s) as u16,
+                    p1: tag.as_ptr(), len1: tag.len() as u16,
+                };
+                let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
             }
             row += 1;
         }
+        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
         if st.hit_count > 4 {
-            api.draw_scrollbar(126, 9, 53, st.hit_top as u16, st.hit_count as u16, 4);
+            api.draw_scrollbar(125, 10, 44, st.hit_top as u16, st.hit_count as u16, 4);
         }
+        draw_key_code_badge(api, 2, 56, key::KEY5, b"Save");
+        draw_key_code_badge(api, 48, 56, key::HASH, b"Clr");
+        draw_key_code_badge_right(api, 126, 56, key::MENU, b"Tune");
     }
     api.commit();
 }
@@ -96,9 +107,9 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         key::KEY7 if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 0),
         key::HASH if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
         key::EXIT => {
-            st.view = VIEW_LIST;
+            st.view = VIEW_HUB;
             st.exit_swallow = 1;
-            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+            api.set_status_title(b"Memories");
         }
         _ => {}
     }
