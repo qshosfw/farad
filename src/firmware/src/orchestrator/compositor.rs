@@ -105,19 +105,12 @@ impl LeanSheet {
         self.title_len = tlen as u8;
         self.opts_len = olen as u8;
         let mut count = 0u8;
-        let mut non_empty = false;
+        let mut prev = 0u8;
         for &b in &ob[..olen] {
-            if b == 0 {
-                if non_empty {
-                    count = count.saturating_add(1);
-                    non_empty = false;
-                }
-            } else {
-                non_empty = true;
+            if b != 0 && prev == 0 {
+                count = count.saturating_add(1);
             }
-        }
-        if non_empty {
-            count = count.saturating_add(1);
+            prev = b;
         }
         self.count = count;
         self.selected = if count == 0 {
@@ -208,14 +201,14 @@ impl LeanSheet {
                 Color::Fill
             };
             let mark = if self.radio && idx == self.checked {
-                "*"
+                Some('*')
             } else if sel {
-                ">"
+                Some('>')
             } else {
-                ""
+                None
             };
-            if !mark.is_empty() {
-                gfx::text::draw_str(canvas, 11, y + 7, mark, font, fg);
+            if let Some(ch) = mark {
+                gfx::text::draw_char(canvas, 11, y + 7, ch, font, fg);
             }
             gfx::text::draw_str_ellipsis(canvas, 17, y + 7, self.opt_at(idx), font, fg, 117);
         }
@@ -267,25 +260,18 @@ impl LeanDialog {
             }
             Event::Key {
                 code: KeyCode::Menu | KeyCode::Key5,
-                state: KeyState::Pressed,
+                state: state @ (KeyState::Pressed | KeyState::Released),
             } => {
                 if self.hold_ms > 0 {
-                    self.holding = true;
+                    self.holding = state == KeyState::Pressed;
                     self.held_ms = 0;
                     *last_hold_ms = 0;
                     None
-                } else {
+                } else if state == KeyState::Pressed {
                     Some(ModalResult::Confirmed(tag))
+                } else {
+                    None
                 }
-            }
-            Event::Key {
-                code: KeyCode::Menu | KeyCode::Key5,
-                state: KeyState::Released,
-            } if self.hold_ms > 0 => {
-                self.holding = false;
-                self.held_ms = 0;
-                *last_hold_ms = 0;
-                None
             }
             Event::Key {
                 code: KeyCode::Exit,
@@ -899,7 +885,9 @@ impl OsCompositor {
         let reuse_dimmed_bg = if has_blocking_modal {
             crate::runtime::background::BgManager::has_borrowed_p1()
         } else {
-            crate::runtime::background::BgManager::release_borrowed_p1();
+            if crate::runtime::background::BgManager::has_borrowed_p1() {
+                crate::runtime::background::BgManager::release_borrowed_p1();
+            }
             false
         };
         #[cfg(not(feature = "krx_native"))]

@@ -110,10 +110,21 @@ static mut ANY_WAKE_PENDING: bool = false;
 /// KernFS inodes of Zone A daemons temporarily suspended to satisfy foreground RAM demand
 /// (`12 B` SRAM). Automatically respawned when the foreground app exits back to idle.
 static mut SUSPENDED_INOS: [u16; MAX_BG_SLOTS] = [0; MAX_BG_SLOTS];
+#[derive(Clone, Copy)]
+#[repr(C, align(4))]
+struct ParkedHook {
+    hook_id: u16,
+    ino: u16,
+}
+
+impl ParkedHook {
+    const EMPTY: Self = Self { hook_id: 0, ino: 0 };
+}
+
 /// Demand-wake index of `(hook_id, pkg_ino)` pairs whose code was evicted to `0 B` SRAM while
 /// their mutable state is hibernated in `SVC_SWAP` (`24 B` SRAM). Calling `dispatch_kernel_hook`
 /// on a parked `hook_id` transparently reloads `pkg_ino`, restores its state, and invokes it.
-static mut PARKED_HOOKS: [(u16, u16); MAX_BG_SLOTS] = [(0, 0); MAX_BG_SLOTS];
+static mut PARKED_HOOKS: [ParkedHook; MAX_BG_SLOTS] = [ParkedHook::EMPTY; MAX_BG_SLOTS];
 
 #[inline(always)]
 fn slots_ref() -> &'static [BgSlot; MAX_BG_SLOTS] {
@@ -128,7 +139,7 @@ fn suspended_mut() -> &'static mut [u16; MAX_BG_SLOTS] {
     unsafe { &mut *core::ptr::addr_of_mut!(SUSPENDED_INOS) }
 }
 
-fn parked_hooks_mut() -> &'static mut [(u16, u16); MAX_BG_SLOTS] {
+fn parked_hooks_mut() -> &'static mut [ParkedHook; MAX_BG_SLOTS] {
     unsafe { &mut *core::ptr::addr_of_mut!(PARKED_HOOKS) }
 }
 
@@ -149,7 +160,7 @@ impl BgManager {
             s.entry_point = 0;
         }
         *suspended_mut() = [0; MAX_BG_SLOTS];
-        *parked_hooks_mut() = [(0, 0); MAX_BG_SLOTS];
+        *parked_hooks_mut() = [ParkedHook::EMPTY; MAX_BG_SLOTS];
         #[cfg(feature = "filesystem")]
         crate::services::lang::reset_arena_cache();
     }
@@ -157,7 +168,9 @@ impl BgManager {
     /// Fast check: true if any evicted daemon/service has a demand-wakeable hook in `PARKED_HOOKS`.
     #[inline(always)]
     pub fn has_parked_hooks() -> bool {
-        parked_hooks_mut().iter().any(|&(h, ino)| h != 0 && ino != 0)
+        parked_hooks_mut()
+            .iter()
+            .any(|e| e.hook_id != 0 && e.ino != 0)
     }
 
     /// Record a suspended Zone A package inode for automatic respawn once Zone B clears.
@@ -195,17 +208,17 @@ impl BgManager {
     fn parked_hook_op(hook_id: u16, ino: u16) -> u16 {
         for entry in parked_hooks_mut().iter_mut() {
             if hook_id == 0 {
-                if entry.1 == ino {
-                    *entry = (0, 0);
+                if entry.ino == ino {
+                    *entry = ParkedHook::EMPTY;
                 }
             } else if ino != 0 {
-                if entry.0 == hook_id || entry.0 == 0 {
-                    *entry = (hook_id, ino);
+                if entry.hook_id == hook_id || entry.hook_id == 0 {
+                    *entry = ParkedHook { hook_id, ino };
                     return ino;
                 }
-            } else if entry.0 == hook_id {
-                let found = entry.1;
-                *entry = (0, 0);
+            } else if entry.hook_id == hook_id {
+                let found = entry.ino;
+                *entry = ParkedHook::EMPTY;
                 return found;
             }
         }
