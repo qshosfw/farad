@@ -1,4 +1,4 @@
-"""Radio Control View: live VFO A/B tuning, S-Meter, modulation, squelch & PTT."""
+"""Radio Control View: clean GNOME HIG transceiver workbench with live VFO A/B, S-Meter & PTT."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gtk  # noqa: E402
 
+import rigwire
+
 from ..runtime import DockRuntime
 
-MODULATIONS: tuple[str, ...] = ("FM", "NFM", "AM", "USB", "LSB", "CW", "FSK")
+MODULATIONS: tuple[str, ...] = tuple(rigwire.MOD_NAMES[k] for k in sorted(rigwire.MOD_NAMES))
 STEP_OPTIONS_HZ: tuple[tuple[str, int], ...] = (
     ("2.5 kHz", 2_500),
     ("5 kHz", 5_000),
@@ -25,7 +27,7 @@ STEP_OPTIONS_HZ: tuple[tuple[str, int], ...] = (
 BAND_PRESETS: tuple[tuple[str, int, str], ...] = (
     ("2m Calling", 146_520_000, "FM"),
     ("ISS Voice", 145_800_000, "FM"),
-    ("PMR446 Ch 1", 446_006_250, "NFM"),
+    ("PMR446 Ch 1", 446_006_250, "FM"),
     ("70cm Calling", 446_000_000, "FM"),
     ("NOAA Weather", 162_550_000, "FM"),
     ("Airband Guard", 121_500_000, "AM"),
@@ -53,14 +55,14 @@ def fmt_freq_mhz(hz: int) -> str:
 
 
 class RadioView:
-    """Focused, uncluttered GNOME HIG transceiver workbench over RigWire."""
+    """Clean, uncluttered GNOME HIG transceiver workbench."""
 
     def __init__(
         self,
         win: Adw.ApplicationWindow,
         runtime: DockRuntime,
         *,
-        on_toast: Callable[[str], None],
+        on_toast: Callable[..., None],
         on_open_tab: Callable[[str], None],
     ) -> None:
         self.win = win
@@ -80,24 +82,28 @@ class RadioView:
         self.refresh(force=True)
 
     def _build(self) -> Gtk.Stack:
-        self.stack = Gtk.Stack()
+        self.stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=160,
+        )
 
         offline = Adw.StatusPage(
-            icon_name="network-wireless-symbolic",
+            icon_name="radio-symbolic",
             title="No Radio Connected",
-            description="Connect a RigWire radio or start the hardware emulator for live RF control.",
+            description="Connect a radio or start the emulator for live frequency control.",
         )
         offline.add_css_class("compact")
         self.stack.add_named(offline, "offline")
 
         page = Adw.PreferencesPage()
 
-        # --- VFO & S-Meter Card ---
+        # --- Hero Transceiver Card ---
         hero_grp = Adw.PreferencesGroup()
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         card.add_css_class("card")
-        card.add_css_class("device-hero")
+        card.add_css_class("vfo-hero")
 
+        # Top row: VFO A/B toggle on left, Mode pill + Presets on right
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         vfo_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         vfo_box.add_css_class("linked")
@@ -109,18 +115,46 @@ class RadioView:
         vfo_box.append(self.vfo_b_btn)
         top.append(vfo_box)
 
-        self.freq_readout = Gtk.Label(label="145.50000 MHz", xalign=0.5, hexpand=True)
-        self.freq_readout.add_css_class("emu-freq-readout")
-        top.append(self.freq_readout)
+        top.append(Gtk.Box(hexpand=True))
 
-        presets_btn = Gtk.MenuButton(label="Presets", tooltip_text="Quick band presets")
+        self.tx_pill = Gtk.Label(label="TX", valign=Gtk.Align.CENTER, visible=False)
+        self.tx_pill.add_css_class("vfo-tx-pill")
+        top.append(self.tx_pill)
+
+        self.mod_pill = Gtk.Label(label="FM", valign=Gtk.Align.CENTER)
+        self.mod_pill.add_css_class("vfo-mod-pill")
+        top.append(self.mod_pill)
+
+        presets_btn = Gtk.MenuButton(label="Presets", tooltip_text="Common band presets")
+        presets_btn.add_css_class("flat")
         presets_btn.set_popover(self._build_presets_popover())
         top.append(presets_btn)
         card.append(top)
 
+        # Centerpiece Frequency Display (scroll-wheel tunable)
+        freq_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2, halign=Gtk.Align.CENTER, valign=Gtk.Align.BASELINE)
+        self.freq_main_lbl = Gtk.Label(label="145.500", valign=Gtk.Align.BASELINE)
+        self.freq_main_lbl.add_css_class("vfo-freq-main")
+        self.freq_sub_lbl = Gtk.Label(label="00", valign=Gtk.Align.BASELINE)
+        self.freq_sub_lbl.add_css_class("vfo-freq-sub")
+        unit_lbl = Gtk.Label(label=" MHz", valign=Gtk.Align.BASELINE)
+        unit_lbl.add_css_class("vfo-freq-unit")
+        freq_box.append(self.freq_main_lbl)
+        freq_box.append(self.freq_sub_lbl)
+        freq_box.append(unit_lbl)
+
+        freq_frame = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        freq_frame.add_css_class("vfo-freq-display")
+        freq_frame.set_tooltip_text("Scroll wheel to tune by the selected step")
+        freq_frame.append(freq_box)
+        scroll_ctl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL | Gtk.EventControllerScrollFlags.DISCRETE)
+        scroll_ctl.connect("scroll", self._on_freq_scroll)
+        freq_frame.add_controller(scroll_ctl)
+        card.append(freq_frame)
+
         # S-Meter bar
         s_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.s_lbl = Gtk.Label(label="S0 · -127 dBm", xalign=0)
+        self.s_lbl = Gtk.Label(label="S0 · −127 dBm", xalign=0)
         self.s_lbl.add_css_class("caption")
         self.s_lbl.add_css_class("dim-label")
         self.s_lbl.add_css_class("numeric")
@@ -133,22 +167,28 @@ class RadioView:
         s_row.append(self.s_bar)
         card.append(s_row)
 
-        # Step tuning & PTT row
-        ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        # Bottom Controls: Step Tuning + Pill Transmit Button
+        ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         step_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         step_box.add_css_class("linked")
-        dn_b = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Step Down")
+        dn_b = Gtk.Button(icon_name="list-remove-symbolic", tooltip_text="Tune Down")
         dn_b.connect("clicked", lambda _b: self._nudge(-1))
         self.step_dd = Gtk.DropDown.new_from_strings([lbl for lbl, _ in STEP_OPTIONS_HZ])
         self.step_dd.set_selected(3)  # 12.5 kHz
+        self.step_dd.set_tooltip_text("Tuning step")
         self.step_dd.connect("notify::selected", lambda d, _p: setattr(self, "_step_hz", STEP_OPTIONS_HZ[d.get_selected()][1]))
-        up_b = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Step Up")
+        up_b = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Tune Up")
         up_b.connect("clicked", lambda _b: self._nudge(1))
         step_box.append(dn_b)
         step_box.append(self.step_dd)
         step_box.append(up_b)
 
-        self.ptt_btn = Gtk.ToggleButton(label="PTT")
+        ptt_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        ptt_inner.append(Gtk.Image(icon_name="audio-input-microphone-symbolic"))
+        self.ptt_lbl = Gtk.Label(label="Transmit")
+        ptt_inner.append(self.ptt_lbl)
+        self.ptt_btn = Gtk.ToggleButton(child=ptt_inner)
+        self.ptt_btn.add_css_class("pill")
         self.ptt_btn.add_css_class("destructive-action")
         self.ptt_btn.connect("toggled", self._on_ptt_toggled)
 
@@ -160,8 +200,8 @@ class RadioView:
         hero_grp.add(card)
         page.add(hero_grp)
 
-        # --- Direct Tuning & Demodulation ---
-        tune_grp = Adw.PreferencesGroup(title="Tuning &amp; Demodulation")
+        # --- Tuning & Demodulation ---
+        tune_grp = Adw.PreferencesGroup(title="Tuning")
 
         self.freq_entry = Adw.EntryRow(title="Frequency (MHz)", show_apply_button=True)
         self.freq_entry.connect("apply", lambda _r: self._apply_freq_entry())
@@ -174,19 +214,32 @@ class RadioView:
 
         self.sql_row = Adw.SpinRow.new_with_range(0, 9, 1)
         self.sql_row.set_title("Squelch")
-        self.sql_row.set_subtitle("0 = Open / Monitor, 9 = Tight")
+        self.sql_row.set_subtitle("0 = open, 9 = tight")
         self.sql_row.connect("notify::value", self._on_sql_changed)
         tune_grp.add(self.sql_row)
-
-        self.fine_row = Adw.SpinRow.new_with_range(-5000, 5000, 10)
-        self.fine_row.set_title("Fine Offset (10 Hz)")
-        self.fine_row.set_subtitle("RIT / SSB BFO fine tuning")
-        self.fine_row.connect("notify::value", self._on_fine_changed)
-        tune_grp.add(self.fine_row)
         page.add(tune_grp)
+
+        # --- Fine Tuning (collapsed by default for FM cleanliness) ---
+        fine_grp = Adw.PreferencesGroup()
+        self.fine_exp = Adw.ExpanderRow(title="Fine Tuning", subtitle="RIT and SSB BFO offset")
+        self.fine_row = Adw.SpinRow.new_with_range(-5000, 5000, 10)
+        self.fine_row.set_title("Offset (10 Hz)")
+        self.fine_row.connect("notify::value", self._on_fine_changed)
+        self.fine_exp.add_row(self.fine_row)
+        fine_grp.add(self.fine_exp)
+        page.add(fine_grp)
 
         self.stack.add_named(page, "online")
         return self.stack
+
+    def _on_freq_scroll(self, _ctl: Any, _dx: float, dy: float) -> bool:
+        if dy < 0:
+            self._nudge(1)
+            return True
+        if dy > 0:
+            self._nudge(-1)
+            return True
+        return False
 
     def _build_presets_popover(self) -> Gtk.Popover:
         pop = Gtk.Popover()
@@ -225,9 +278,12 @@ class RadioView:
 
         self._updating = True
         try:
-            self.freq_readout.set_text(f"{fmt_freq_mhz(hz)}  ·  {mod}")
+            full_s = f"{hz / 1_000_000.0:.5f}"
+            self.freq_main_lbl.set_text(full_s[:-2])
+            self.freq_sub_lbl.set_text(full_s[-2:])
+            self.mod_pill.set_text(mod)
             if not self.freq_entry.has_focus():
-                self.freq_entry.set_text(f"{hz / 1_000_000.0:.5f}")
+                self.freq_entry.set_text(full_s)
             if mod in MODULATIONS:
                 self.mod_row.set_selected(MODULATIONS.index(mod))
             self.sql_row.set_value(max(0, min(9, sql)))
@@ -243,7 +299,7 @@ class RadioView:
             tx_ok = self.runtime.security.allow_usb_tx
             self.ptt_btn.set_sensitive(tx_ok)
             self.ptt_btn.set_tooltip_text(
-                "Transmit over USB (PTT)" if tx_ok else "Enable 'Allow USB TX' on Home to unlock PTT"
+                "Hold or toggle transmit (PTT)" if tx_ok else "Enable 'Allow USB TX' on Home to transmit"
             )
         finally:
             self._updating = False
@@ -258,7 +314,7 @@ class RadioView:
     def _apply_freq_entry(self) -> None:
         hz = parse_freq_mhz_to_hz(self.freq_entry.get_text())
         if hz is None:
-            self._on_toast("Enter a valid frequency between 18.000 and 1300.000 MHz")
+            self._on_toast("Enter a frequency between 18 and 1300 MHz")
             return
         self.runtime.link.set_frequency_hz(hz)
         self._on_toast(f"Tuned to {fmt_freq_mhz(hz)}")
@@ -282,7 +338,11 @@ class RadioView:
 
     def _tune_preset(self, hz: int, mod: str) -> None:
         self.runtime.link.set_frequency_hz(hz)
-        self.runtime.link.set_modulation(mod)
+        try:
+            self.runtime.link.set_modulation(mod)
+        except Exception as exc:
+            self._on_toast(str(exc))
+            return
         self._on_toast(f"Tuned {fmt_freq_mhz(hz)} ({mod})")
 
     def _on_ptt_toggled(self, btn: Gtk.ToggleButton) -> None:
@@ -291,9 +351,13 @@ class RadioView:
         want = btn.get_active()
         try:
             self.runtime.link.set_ptt(want)
-            self._on_toast("TX Active (PTT ON)" if want else "RX (PTT OFF)")
+            self.tx_pill.set_visible(want)
+            self.ptt_lbl.set_text("Transmitting" if want else "Transmit")
+            self._on_toast("Transmitting" if want else "Receive")
         except PermissionError as exc:
             self._on_toast(str(exc))
             self._updating = True
             btn.set_active(False)
+            self.tx_pill.set_visible(False)
+            self.ptt_lbl.set_text("Transmit")
             self._updating = False

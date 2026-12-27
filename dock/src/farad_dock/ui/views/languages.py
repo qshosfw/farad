@@ -1,4 +1,4 @@
-"""Languages & Fonts View: GNOME HIG partner for `/user/lang/*.lng` & `/user/fonts/*.fnt`."""
+"""Languages View: clean GNOME HIG language pack & companion font manager for Farad radios."""
 
 from __future__ import annotations
 
@@ -28,20 +28,22 @@ from ..widgets.util import fmt_size
 
 
 class LanguagesView:
-    """Clean GNOME HIG partner for Farad OS language packs (`/user/lang/*.lng`) and bitmap fonts."""
+    """Clean GNOME Settings-style manager for on-device languages and companion bitmap fonts."""
 
     def __init__(
         self,
         win: Adw.ApplicationWindow,
         runtime: DockRuntime,
         *,
-        on_toast: Callable[[str], None],
+        on_toast: Callable[..., None],
         on_edit_file: Callable[[Path], None] | None = None,
+        on_progress: Callable[[bool, float, str], None] | None = None,
     ) -> None:
         self.win = win
         self.runtime = runtime
         self._on_toast = on_toast
         self._on_edit_file = on_edit_file
+        self._on_progress = on_progress
         self._installed_langs: dict[str, int] = {}
         self._installed_fonts: dict[str, int] = {}
         self._active_lang_path: str = ""
@@ -49,6 +51,8 @@ class LanguagesView:
         self._local_fonts: list[dict[str, Any]] = []
         self._lang_rows: list[Gtk.Widget] = []
         self._font_rows: list[Gtk.Widget] = []
+        self._query: str = ""
+        self._busy: bool = False
         self._dirty = True
 
         self.widget = self._build()
@@ -58,46 +62,52 @@ class LanguagesView:
         runtime.events.subscribe("security.changed", lambda _e: self._sync_ui(), main_thread=True)
         self._reload_local()
 
-    def _build(self) -> Adw.ToolbarView:
-        view = Adw.ToolbarView()
+    def _build(self) -> Adw.PreferencesPage:
+        page = Adw.PreferencesPage()
 
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        bar.add_css_class("toolbar")
-        self.status_lbl = Gtk.Label(label="Connect a RigWire radio to manage on-device languages", xalign=0, hexpand=True, margin_start=6, ellipsize=3)
-        self.status_lbl.add_css_class("dim-label")
-        self.status_lbl.add_css_class("caption")
-        bar.append(self.status_lbl)
-
-        self.en_btn = Gtk.Button(label="Switch to English")
-        self.en_btn.set_tooltip_text("Restore built-in English strings on the radio")
-        self.en_btn.connect("clicked", lambda _b: self._activate_english())
-        bar.append(self.en_btn)
-
-        ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh from Radio")
+        # ── 1. Active Radio Language ──
+        grp_active = Adw.PreferencesGroup(title="Radio Language")
+        ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh from radio")
         ref_btn.add_css_class("flat")
         ref_btn.connect("clicked", lambda _b: self.refresh())
-        bar.append(ref_btn)
+        grp_active.set_header_suffix(ref_btn)
 
-        top_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        top_wrap.append(bar)
-        top_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
-        view.add_top_bar(top_wrap)
-
-        page = Adw.PreferencesPage()
-        self.langs_grp = Adw.PreferencesGroup(
-            title="Language Packs",
-            description="Compile TOML catalogs from assets/lang/, install companion fonts, and activate live on the radio.",
+        self.active_row = Adw.ActionRow(
+            title="English",
+            subtitle="Built-in default language",
         )
+        self.active_row.add_prefix(Gtk.Image(icon_name="preferences-desktop-locale-symbolic", pixel_size=24))
+        self.en_btn = Gtk.Button(label="Use English", valign=Gtk.Align.CENTER, visible=False)
+        self.en_btn.connect("clicked", lambda _b: self._activate_english())
+        self.active_row.add_suffix(self.en_btn)
+        grp_active.add(self.active_row)
+        page.add(grp_active)
+
+        # ── 2. Available Languages ──
+        self.langs_grp = Adw.PreferencesGroup(
+            title="Available Languages",
+            description="Select a language to install its strings and required fonts onto the radio.",
+        )
+        self.search_entry = Gtk.SearchEntry(placeholder_text="Filter languages…", margin_bottom=8)
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        self.langs_grp.add(self.search_entry)
         page.add(self.langs_grp)
 
-        self.fonts_grp = Adw.PreferencesGroup(
+        # ── 3. Companion Bitmap Fonts (collapsed by default — auto-installed with languages) ──
+        grp_fonts_wrap = Adw.PreferencesGroup()
+        self.fonts_exp = Adw.ExpanderRow(
             title="Bitmap Fonts",
-            description="External /user/fonts/*.fnt packs for extended Latin, Cyrillic, Greek &amp; CJK scripts.",
+            subtitle="Installed automatically when needed by a language",
         )
-        page.add(self.fonts_grp)
+        self.fonts_exp.add_prefix(Gtk.Image(icon_name="font-x-generic-symbolic"))
+        grp_fonts_wrap.add(self.fonts_exp)
+        page.add(grp_fonts_wrap)
 
-        view.set_content(page)
-        return view
+        return page
+
+    def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
+        self._query = entry.get_text().strip().lower()
+        self._sync_ui()
 
     def _on_mapped(self) -> None:
         if self._dirty:
@@ -156,22 +166,37 @@ class LanguagesView:
 
         threading.Thread(target=_worker, daemon=True, name="farad-dock-lang-scan").start()
 
+    def _friendly_active_name(self) -> str:
+        if not self._active_lang_path:
+            return "English"
+        stem = Path(self._active_lang_path).stem
+        for info in self._local_langs:
+            if info["code"] == stem:
+                return f"{info['name']} ({stem})"
+        return stem
+
     def _sync_ui(self) -> None:
         lk = self.runtime.link
         online = lk.connected and lk.link_mode == "rigwire"
-        writable = online and not self.runtime.security.policy.read_only
-        self.en_btn.set_sensitive(writable and bool(self._active_lang_path))
+        writable = online and not self.runtime.security.policy.read_only and not self._busy
 
         if not online:
-            self.status_lbl.set_text(f"Offline · {len(self._local_langs)} local catalogs ready")
+            self.active_row.set_title("No Radio Connected")
+            self.active_row.set_subtitle(f"{len(self._local_langs)} language packs ready to install")
+            self.en_btn.set_visible(False)
         elif self._active_lang_path:
-            self.status_lbl.set_text(
-                f"Active: {self._active_lang_path} · {len(self._installed_langs)} packs, {len(self._installed_fonts)} fonts on radio"
+            self.active_row.set_title(GLib.markup_escape_text(self._friendly_active_name()))
+            self.active_row.set_subtitle(
+                f"{len(self._installed_langs)} installed · {len(self._installed_fonts)} font(s) on radio"
             )
+            self.en_btn.set_visible(True)
+            self.en_btn.set_sensitive(writable)
         else:
-            self.status_lbl.set_text(
-                f"Active: English (built-in) · {len(self._installed_langs)} packs, {len(self._installed_fonts)} fonts on radio"
+            self.active_row.set_title("English")
+            self.active_row.set_subtitle(
+                f"Built-in default · {len(self._installed_langs)} additional pack(s) on radio"
             )
+            self.en_btn.set_visible(False)
 
         for r in self._lang_rows:
             self.langs_grp.remove(r)
@@ -179,16 +204,20 @@ class LanguagesView:
 
         for info in self._local_langs:
             code = info["code"]
+            if self._query:
+                hay = f"{info['name']} {info['ascii']} {code}".lower()
+                if self._query not in hay:
+                    continue
             lng_name = f"{code}.lng"
             remote_path = f"{REMOTE_LANG_DIR}/{lng_name}"
             inst_sz = self._installed_langs.get(lng_name)
             is_active = online and self._active_lang_path == remote_path
 
-            sub_parts = [f"{info['ascii']} · {info['string_count']} strings · {info['font_label']}"]
+            sub_parts = [info["ascii"], f"{info['string_count']} strings"]
             if is_active:
-                sub_parts.append("Active on radio")
+                sub_parts.append("Active")
             elif inst_sz is not None:
-                sub_parts.append(f"Installed ({fmt_size(inst_sz)})")
+                sub_parts.append("Installed")
 
             row = Adw.ActionRow(
                 title=GLib.markup_escape_text(f"{info['name']} ({code})"),
@@ -200,13 +229,13 @@ class LanguagesView:
                 row.add_prefix(chk)
 
             if self._on_edit_file is not None:
-                edit_b = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Edit {info['path'].name}")
+                edit_b = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Edit translation source")
                 edit_b.add_css_class("flat")
                 edit_b.connect("clicked", lambda _b, p=info["path"]: self._on_edit_file(p))
                 row.add_suffix(edit_b)
 
             act_b = Gtk.Button(
-                label="Reapply" if is_active else ("Activate" if inst_sz is not None else "Install & Activate"),
+                label="Reapply" if is_active else ("Activate" if inst_sz is not None else "Install"),
                 valign=Gtk.Align.CENTER,
                 sensitive=writable,
             )
@@ -216,7 +245,7 @@ class LanguagesView:
             row.add_suffix(act_b)
 
             if inst_sz is not None and writable:
-                rm_b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Remove {remote_path}")
+                rm_b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove language pack")
                 rm_b.add_css_class("flat")
                 rm_b.connect("clicked", lambda _b, rp=remote_path: self._remove_remote(rp))
                 row.add_suffix(rm_b)
@@ -225,31 +254,39 @@ class LanguagesView:
             self._lang_rows.append(row)
 
         for r in self._font_rows:
-            self.fonts_grp.remove(r)
+            self.fonts_exp.remove(r)
         self._font_rows.clear()
 
+        inst_font_cnt = sum(1 for f in self._local_fonts if f["name"] in self._installed_fonts)
+        self.fonts_exp.set_subtitle(
+            f"{inst_font_cnt} of {len(self._local_fonts)} installed · Auto-installed with languages"
+        )
         for finfo in self._local_fonts:
             fname = finfo["name"]
             inst_sz = self._installed_fonts.get(fname)
-            sub = f"Local {fmt_size(finfo['size'])}" + (f" · Installed ({fmt_size(inst_sz)})" if inst_sz is not None else " · Not installed")
+            sub = f"{fmt_size(finfo['size'])}" + (" · Installed" if inst_sz is not None else " · Available")
             row = Adw.ActionRow(title=GLib.markup_escape_text(fname), subtitle=GLib.markup_escape_text(sub))
-            row.add_prefix(Gtk.Image.new_from_icon_name("font-x-generic-symbolic"))
             btn = Gtk.Button(label="Update" if inst_sz is not None else "Install", valign=Gtk.Align.CENTER, sensitive=writable)
             btn.connect("clicked", lambda _b, item=finfo: self._install_font(item))
             row.add_suffix(btn)
-            self.fonts_grp.add(row)
+            self.fonts_exp.add_row(row)
             self._font_rows.append(row)
+
+    def _set_busy(self, busy: bool, frac: float = 0.0, text: str = "") -> None:
+        self._busy = busy
+        if self._on_progress is not None:
+            self._on_progress(busy, frac, text)
+        self._sync_ui()
 
     def _install_and_activate_lang(self, item: dict[str, Any]) -> None:
         lk = self.runtime.link
-        if not (lk.connected and lk.fs_backend is not None):
-            self._on_toast("Connect a RigWire radio first")
+        if not (lk.connected and lk.fs_backend is not None) or self._busy:
             return
         code = item["code"]
         toml_path: Path = item["path"]
         fonts: tuple[str, ...] = item["fonts"]
         remote_path = f"{REMOTE_LANG_DIR}/{code}.lng"
-        self._on_toast(f"Compiling & activating {item['name']}…")
+        self._set_busy(True, 0.2, f"Installing {item['name']}…")
 
         def _worker() -> None:
             try:
@@ -262,28 +299,33 @@ class LanguagesView:
                         lk.fs_backend.mkdir(d)
                     except Exception:
                         pass
+                if self._on_progress is not None:
+                    GLib.idle_add(self._on_progress, True, 0.55, f"Uploading {item['name']}…")
                 lk.push_curated(remote_path, data, kind="lang", label=f"{code}.lng")
                 for fnt in fonts:
                     if fnt not in self._installed_fonts:
                         local_fnt = FONT_ASSETS_DIR / fnt
                         if local_fnt.is_file():
+                            if self._on_progress is not None:
+                                GLib.idle_add(self._on_progress, True, 0.8, f"Installing font {fnt}…")
                             lk.push_curated(f"{REMOTE_FONT_DIR}/{fnt}", local_fnt.read_bytes(), kind="font", label=fnt)
                 patched = patch_system_lang(lk.get_config_domain(SYS_DOMAIN_IDX), active=True, lang_path=remote_path)
                 lk.set_config_domain(SYS_DOMAIN_IDX, patched)
-                GLib.idle_add(self._on_toast, f"Activated {item['name']} ({fmt_size(len(data))})")
-                GLib.idle_add(self.refresh)
+                GLib.idle_add(self._on_toast, f"Switched radio language to {item['name']}")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Language install failed: {exc}")
+            finally:
+                GLib.idle_add(lambda: (self._set_busy(False), self.refresh(), False)[2])
 
         threading.Thread(target=_worker, daemon=True, name="farad-dock-lang-install").start()
 
     def _install_font(self, item: dict[str, Any]) -> None:
         lk = self.runtime.link
-        if not (lk.connected and lk.fs_backend is not None):
+        if not (lk.connected and lk.fs_backend is not None) or self._busy:
             return
         fname = item["name"]
         path: Path = item["path"]
-        self._on_toast(f"Uploading {fname}…")
+        self._set_busy(True, 0.3, f"Installing {fname}…")
 
         def _worker() -> None:
             try:
@@ -293,11 +335,12 @@ class LanguagesView:
                     except Exception:
                         pass
                 data = path.read_bytes()
-                res = lk.push_curated(f"{REMOTE_FONT_DIR}/{fname}", data, kind="font", label=fname)
-                GLib.idle_add(self._on_toast, f"Installed {fname} ({fmt_size(len(data))} · {res['speed_kbs']:.1f} KB/s)")
-                GLib.idle_add(self.refresh)
+                lk.push_curated(f"{REMOTE_FONT_DIR}/{fname}", data, kind="font", label=fname)
+                GLib.idle_add(self._on_toast, f"Installed {fname}")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Font upload failed: {exc}")
+            finally:
+                GLib.idle_add(lambda: (self._set_busy(False), self.refresh(), False)[2])
 
         threading.Thread(target=_worker, daemon=True, name="farad-dock-font-install").start()
 
@@ -308,8 +351,8 @@ class LanguagesView:
 
         def _worker() -> None:
             try:
-                lk.fs_backend.rm(remote_path)
-                GLib.idle_add(self._on_toast, f"Removed {remote_path}")
+                lk.fs_backend.remove(remote_path)
+                GLib.idle_add(self._on_toast, f"Removed {Path(remote_path).name}")
                 GLib.idle_add(self.refresh)
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Remove failed: {exc}")
@@ -325,7 +368,7 @@ class LanguagesView:
             try:
                 patched = patch_system_lang(lk.get_config_domain(SYS_DOMAIN_IDX), active=False)
                 lk.set_config_domain(SYS_DOMAIN_IDX, patched)
-                GLib.idle_add(self._on_toast, "Switched radio language to built-in English")
+                GLib.idle_add(self._on_toast, "Switched radio language to English")
                 GLib.idle_add(self.refresh)
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Switch to English failed: {exc}")

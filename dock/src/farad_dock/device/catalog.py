@@ -164,7 +164,7 @@ BUILTIN_BUNDLES: tuple[BundleSpec, ...] = (
     BundleSpec(
         id="system-recovery",
         name="System & Recovery Suite",
-        description="DFU flasher, recovery console, calibration, storage, passcode & system modules",
+        description="Flasher, recovery, calibration, storage, passcode, and system tools",
         category="sys",
         icon_name="security-high-symbolic",
         packages=[
@@ -200,7 +200,7 @@ BUILTIN_BUNDLES: tuple[BundleSpec, ...] = (
     BundleSpec(
         id="developer-sdk-kit",
         name="Developer & SDK Kit",
-        description="C & Rust KRX examples, performance benchmark, hex viewer & scripting host",
+        description="C and Rust examples, benchmark, hex viewer, and script host",
         category="dev",
         icon_name="applications-engineering-symbolic",
         packages=["hello_c.pkg", "hello_rust.pkg", "bench.pkg", "hexview.pkg", "scripts.pkg", "sysinfo.mod"],

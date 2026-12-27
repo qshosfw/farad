@@ -14,6 +14,7 @@ from ..core.options import DockOptions
 from ..core.registry import CommandRegistry, PageRegistry, TrayMenuRegistry
 from ..core.security import SecurityController
 from ..device.link import DockLink, REBOOT_BOOTLOADER, REBOOT_FIRMWARE, REBOOT_MODES, REBOOT_RECOVERY
+from ..device.memories import MemoryFormatRegistry, register_builtin_memory_formats
 from ..device.usb import DetectedPort, PortMonitor
 from ..plugins.manager import PluginManager
 from ..render.capture import RecordingSession, encode_png_rgba, render_handset_to_rgba, render_lcd_to_rgba
@@ -55,6 +56,8 @@ class DockRuntime:
         self.actions = CommandRegistry()
         self.pages = PageRegistry()
         self.tray_menu = TrayMenuRegistry()
+        self.memory_formats = MemoryFormatRegistry()
+        register_builtin_memory_formats(self.memory_formats)
 
         self.link = DockLink(self.events, self.security)
         self.link.emu_lcd_source = str(self.config.get("emu.lcd_source", "silicon"))
@@ -113,6 +116,7 @@ class DockRuntime:
         self.on_quit: Callable[[], None] | None = None
         self.on_toggle_mini: Callable[[], None] | None = None
         self.mini_mode_state: Callable[[], bool] = lambda: False
+        self.is_window_active: Callable[[], bool] = lambda: False
         self.on_navigate_page: Callable[[str], None] | None = None
 
         self.tray = SystemTrayService(
@@ -435,16 +439,17 @@ class DockRuntime:
         ):
             self.link.set_headless(True)
         self.refresh_tray()
-        mode = (
-            "Bootloader"
-            if self.link.link_mode == "stock_bl"
-            else ("Recovery" if self.link.link_mode == "recovery" else self.link.firmware_name)
-        )
-        self.notifier.send(
-            f"{self.link.volume_name} Connected",
-            f"{mode} ready on {self.link.port}",
-            notif_id="farad-dock-link",
-        )
+        if not self.is_window_active():
+            mode = (
+                "Bootloader"
+                if self.link.link_mode == "stock_bl"
+                else ("Recovery" if self.link.link_mode == "recovery" else self.link.firmware_name)
+            )
+            self.notifier.send(
+                f"{self.link.volume_name} Connected",
+                f"{mode} ready on {self.link.port}",
+                notif_id="farad-dock-link",
+            )
 
     def _on_link_disconnected(self, ev: Event) -> None:
         if self.follow_device_display:
@@ -453,7 +458,7 @@ class DockRuntime:
             self.events.emit("lcd.changed", {"device_sync": False}, source="runtime")
         self.refresh_tray()
         reason = str(ev.payload.get("reason", "Disconnected"))
-        if "unplugged" in reason.lower() or "lost" in reason.lower():
+        if not self.is_window_active() and ("unplugged" in reason.lower() or "lost" in reason.lower()):
             self.notifier.send("Radio Disconnected", reason, notif_id="farad-dock-link")
 
     # --- Shell / External Terminal ---

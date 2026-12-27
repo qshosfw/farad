@@ -208,7 +208,7 @@ class HandsetStage(Gtk.Box):
         self.mic_btn.connect("clicked", lambda _b: self._toggle_mic())
         audio_grp.append(self.mic_btn)
 
-        self.hp_btn = Gtk.Button(icon_name="audio-headphones-symbolic", tooltip_text="Headphones / RigWire Audio Monitor")
+        self.hp_btn = Gtk.Button(icon_name="audio-headphones-symbolic", tooltip_text="Monitor Audio")
         self.hp_btn.add_css_class("flat")
         self.hp_btn.add_css_class("circular")
         self.hp_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Toggle Headphones"])
@@ -288,7 +288,7 @@ class HandsetStage(Gtk.Box):
             self.area.queue_draw()
             return
         if not lk.connected or lk.link_mode != "rigwire":
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         if action == "torch":
             lk.set_flashlight(not lk.torch_on)
@@ -943,7 +943,7 @@ class HandsetStage(Gtk.Box):
             m_emu = Gio.Menu()
             m_emu_boot = Gio.Menu()
             m_emu_boot.append("Boot Firmware", "stage.emu-fw")
-            m_emu_boot.append("Enter Bootloader DFU", "stage.emu-bl")
+            m_emu_boot.append("Enter Bootloader", "stage.emu-bl")
             m_emu_boot.append("Boot Safe Recovery", "stage.emu-rec")
             m_emu.append_section(None, m_emu_boot)
             m_emu_dbg = Gio.Menu()

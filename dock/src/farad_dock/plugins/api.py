@@ -21,6 +21,7 @@ VALID_CAPABILITIES: frozenset[str] = frozenset(
         "radio.control",
         "fs.read",
         "fs.write",
+        "memory.format",
         "emu.debug",
         "os.notify",
     }
@@ -161,6 +162,35 @@ class PluginContext:
             )
         )
 
+    @property
+    def memory_formats(self) -> Any:
+        return self._runtime.memory_formats
+
+    def register_memory_format(
+        self,
+        format_id: str,
+        name: str,
+        extensions: tuple[str, ...],
+        *,
+        description: str = "",
+        importer: Callable[[bytes], list[Any]] | None = None,
+        exporter: Callable[[list[Any]], bytes] | None = None,
+    ) -> None:
+        self._require("memory.format")
+        from ..device.memories import MemoryFormatSpec
+
+        self._runtime.memory_formats.register(
+            MemoryFormatSpec(
+                id=f"{self.plugin_id}:{format_id}",
+                name=name,
+                extensions=extensions,
+                description=description,
+                importer=importer,
+                exporter=exporter,
+                owner=f"plugin:{self.plugin_id}",
+            )
+        )
+
     def register_handset_model(self, spec: HandsetSpec) -> None:
         self._require("handset.register")
         from ..render.handset.catalog import register_model
@@ -215,8 +245,8 @@ class PluginContext:
         self._require("fs.write")
         clean = self._runtime.security.check_delete(path)
         be = self._runtime.link.fs_backend
-        if be is not None and hasattr(be, "rm"):
-            be.rm(clean)
+        if be is not None:
+            be.remove(clean)
 
     def play_notes(self, notes: list[tuple[int, int]]) -> None:
         """Audition a `(freq_hz, duration_ms)` tone sequence through PC speakers."""
@@ -275,3 +305,5 @@ class PluginContext:
         self._runtime.pages.unregister_by_source(src)
         self._runtime.actions.unregister_by_source(src)
         self._runtime.tray_menu.unregister_by_source(src)
+        if hasattr(self._runtime, "memory_formats"):
+            self._runtime.memory_formats.unregister_by_owner(src)

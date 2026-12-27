@@ -74,19 +74,22 @@ class BackupsView:
         win: Adw.ApplicationWindow,
         runtime: DockRuntime,
         *,
-        on_toast: Callable[[str], None],
+        on_toast: Callable[..., None],
         on_confirm: Callable[[str, str, str, Callable[[], None]], None],
         on_progress: Callable[[bool, float, str], None],
+        on_tab_loading: Callable[[bool], None] | None = None,
     ) -> None:
         self.win = win
         self.runtime = runtime
         self._on_toast = on_toast
         self._on_confirm = on_confirm
         self._on_progress = on_progress
+        self._on_tab_loading = on_tab_loading
         self._loaded_backup: dict[str, Any] | None = None
         self._diff_map: dict[str, str] = {}
         self._busy: bool = False
         self._filter_q: str = ""
+        self._filter_debounce_id: int = 0
         self._vault_files: list[Path] = []
 
         self.widget = self._build()
@@ -169,8 +172,8 @@ class BackupsView:
         grp_mig.add(chirp_row)
 
         calib_row = Adw.ActionRow(
-            title="Stock Calibration Inspector",
-            subtitle="Detect 2025/2026 PCB rev, check factory corruption &amp; sanitize 512 B or 2 MiB dumps",
+            title="Calibration Inspector",
+            subtitle="Check and repair factory calibration dumps",
         )
         calib_row.add_prefix(Gtk.Image(icon_name="security-high-symbolic"))
         calib_btn = Gtk.Button(label="Inspect / Repair…", valign=Gtk.Align.CENTER)
@@ -280,7 +283,7 @@ class BackupsView:
                 GLib.markup_escape_text(f"Last backup: {_fmt_timestamp(st.st_mtime)} · {fmt_size(st.st_size)}")
             )
         else:
-            self.hero_row.set_subtitle("No backups saved yet · Verified Ascon-Hash256 snapshots")
+            self.hero_row.set_subtitle("No backups yet")
 
         # Rebuild vault list
         c = self.vault_list.get_first_child()
@@ -377,7 +380,12 @@ class BackupsView:
 
     def _on_filter_changed(self, entry: Gtk.SearchEntry) -> None:
         self._filter_q = entry.get_text().strip().lower()
-        self._render_entries()
+        if self._filter_debounce_id:
+            GLib.source_remove(self._filter_debounce_id)
+        self._filter_debounce_id = GLib.timeout_add(
+            100,
+            lambda: (setattr(self, "_filter_debounce_id", 0), self._render_entries(), False)[2],
+        )
 
     def _close_loaded(self) -> None:
         self._loaded_backup = None
@@ -420,7 +428,7 @@ class BackupsView:
             return
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         vdir = backups_vault_dir()
         vdir.mkdir(parents=True, exist_ok=True)
@@ -436,7 +444,7 @@ class BackupsView:
             return
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         tag = "calib" if calib_only else "kernfs"
         ext = "dat" if fmt == "raw" else fmt
@@ -460,6 +468,8 @@ class BackupsView:
         if be is None:
             return
         self._busy = True
+        if self._on_tab_loading is not None:
+            self._on_tab_loading(True)
         self._sync_sensitivity()
         self._on_progress(True, 0.0, "Reading radio files…")
 
@@ -491,6 +501,8 @@ class BackupsView:
             finally:
                 def _done() -> bool:
                     self._busy = False
+                    if self._on_tab_loading is not None:
+                        self._on_tab_loading(False)
                     self._on_progress(False, 0.0, "")
                     self._sync_sensitivity()
                     return False
@@ -546,7 +558,7 @@ class BackupsView:
             return
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         be = lk.fs_backend
         entries = list(self._loaded_backup["entries"])
@@ -589,6 +601,8 @@ class BackupsView:
             finally:
                 def _done() -> bool:
                     self._busy = False
+                    if self._on_tab_loading is not None:
+                        self._on_tab_loading(False)
                     self._on_progress(False, 0.0, "")
                     self._sync_sensitivity()
                     return False
@@ -686,7 +700,7 @@ class BackupsView:
             return
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         be = lk.fs_backend
 
@@ -778,7 +792,7 @@ class BackupsView:
             return
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         be = lk.fs_backend
         self._on_confirm(
@@ -807,6 +821,8 @@ class BackupsView:
             finally:
                 def _done() -> bool:
                     self._busy = False
+                    if self._on_tab_loading is not None:
+                        self._on_tab_loading(False)
                     self._on_progress(False, 0.0, "")
                     self._sync_sensitivity()
                     return False
@@ -845,7 +861,7 @@ class BackupsView:
             def _do_write() -> None:
                 def _w() -> None:
                     try:
-                        be.write_file("/user/channels.ch", imp.table_bytes)
+                        be.write_bytes("/user/channels.ch", imp.table_bytes)
                         GLib.idle_add(self._on_toast, f"Imported {len(imp.channels)} CHIRP channel(s)")
                     except Exception as exc:
                         GLib.idle_add(self._on_toast, f"Write failed: {exc}")
@@ -872,7 +888,7 @@ class BackupsView:
 
             def _w() -> None:
                 try:
-                    raw = be.read_file("/user/channels.ch")
+                    raw = be.read_bytes("/user/channels.ch")
                     csv_text = export_chirp_csv(raw)
                     Path(dst).write_text(csv_text, encoding="utf-8")
                     count = max(0, len(csv_text.splitlines()) - 1)
@@ -920,7 +936,7 @@ class BackupsView:
                 out_dat.write_bytes(clean)
                 out_json.write_text(pack_calib_backup_json(clean), encoding="utf-8")
                 self.refresh_vault()
-                self._on_toast(f"Saved sanitized calibration ({len(repairs)} repair(s)) to Vault")
+                self._on_toast(f"Saved repaired calibration ({len(repairs)} fix{'es' if len(repairs) != 1 else ''})")
 
             action_lbl = "Save Verified Backup" if info.is_clean else "Sanitize & Save to Vault"
             self._on_confirm("Calibration Forensics", summary, action_lbl, _save_repaired)

@@ -176,7 +176,7 @@ class TerminalView:
         p_lbl = Gtk.Label(label="❯")
         p_lbl.add_css_class("console-prompt")
         row.append(p_lbl)
-        self.cmd_entry = Gtk.Entry(hexpand=True, placeholder_text="RigWire command (ping, info, ls /, audit, help)…")
+        self.cmd_entry = Gtk.Entry(hexpand=True, placeholder_text="Command (ping, info, ls /, help)…")
         self.cmd_entry.add_css_class("console-entry")
         self.cmd_entry.connect("activate", lambda _w: self._submit())
         ec = Gtk.EventControllerKey()

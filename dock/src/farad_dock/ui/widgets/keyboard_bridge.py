@@ -130,7 +130,7 @@ class KeyboardBridge:
         """Read UTF-8 text from the OS clipboard and inject it directly over RigWire."""
         lk = self.runtime.link
         if not (lk.connected and lk.link_mode == "rigwire"):
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         clip = self.win.get_clipboard()
 
@@ -225,7 +225,7 @@ class KeyboardBridge:
             self.set_live_typing(False)
             return True
         if not lk.connected or lk.link_mode != "rigwire":
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return True
         if keyval == Gdk.KEY_BackSpace:
             lk.send_text("\x08")
@@ -254,7 +254,7 @@ class KeyboardBridge:
             return
         lk = self.runtime.link
         if not lk.connected or lk.link_mode != "rigwire":
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         self._type_queue.extend(seq)
         self._type_total += len(seq)
@@ -324,7 +324,7 @@ class KeyboardBridge:
             return
         lk = self.runtime.link
         if on and not (lk.connected and lk.link_mode == "rigwire"):
-            self._on_toast("Connect a RigWire radio to type on it")
+            self._on_toast("Connect a radio to type on it")
             self._emit_state()
             return
         self.live_typing = on
@@ -352,7 +352,7 @@ class KeyboardBridge:
     def show_type_dialog(self) -> None:
         lk = self.runtime.link
         if not (lk.connected and lk.link_mode == "rigwire"):
-            self._on_toast("Connect a RigWire radio to type on it")
+            self._on_toast("Connect a radio to type on it")
             return
         max_bytes = 120
         dlg = Adw.Dialog(title="Type on Radio (Unicode)", content_width=460)
@@ -360,7 +360,7 @@ class KeyboardBridge:
         tb.add_top_bar(Adw.HeaderBar())
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=18, margin_end=18)
         hint = Gtk.Label(
-            label="Open a text field on the radio, then send UTF-8 text (Latin, Cyrillic, Greek, CJK & symbols) directly over RigWire.",
+            label="Open a text field on the radio, then type or paste text to send it.",
             wrap=True,
             xalign=0,
         )

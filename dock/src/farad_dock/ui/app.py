@@ -80,6 +80,9 @@ class DockApp(Adw.Application):
         self._startup_error: BaseException | None = None
         self._error_dialog_open = False
         self._last_chrome_sig: tuple[Any, ...] | None = None
+        self._last_toast_msg: str = ""
+        self._last_toast_ts: float = 0.0
+        self._active_toast: Adw.Toast | None = None
 
     def do_activate(self) -> None:
         if self.win is not None:
@@ -144,6 +147,7 @@ class DockApp(Adw.Application):
         self.runtime.on_hide_window = lambda: GLib.idle_add(lambda: (self.win.set_visible(False), False)[1])
         self.runtime.on_toggle_mini = lambda: GLib.idle_add(lambda: (self._set_mini_mode(not self._mini_mode), False)[1])
         self.runtime.mini_mode_state = lambda: self._mini_mode
+        self.runtime.is_window_active = lambda: bool(self.win is not None and self.win.get_visible() and self.win.is_active())
         self.runtime.on_navigate_page = lambda pid: GLib.idle_add(lambda: (self._open_tab(pid), False)[1])
         self.runtime.on_quit = lambda: GLib.idle_add(self._force_quit)
 
@@ -167,6 +171,7 @@ class DockApp(Adw.Application):
             on_open_tab=self._open_tab,
             on_confirm_reboot=self._confirm_reboot,
             on_open_setup=self._open_setup_wizard,
+            on_open_updates=self._open_app_updates,
         )
         self.hardware_view = HardwareView(
             self.win,
@@ -197,6 +202,7 @@ class DockApp(Adw.Application):
             self.runtime,
             on_toast=self._toast,
             on_edit_file=self._open_local_in_editor,
+            on_progress=self._set_progress,
         )
         self.files_view = FilesView(
             self.win,
@@ -204,6 +210,8 @@ class DockApp(Adw.Application):
             on_toast=self._toast,
             on_confirm=self._confirm,
             on_edit_remote=self._open_remote_in_editor,
+            on_progress=self._set_progress,
+            on_tab_loading=lambda busy: self._set_tab_loading("files", busy),
         )
         self.firmware_view = FirmwareView(
             self.win,
@@ -214,6 +222,8 @@ class DockApp(Adw.Application):
             on_progress=self._set_progress,
             on_stage_redraw=lambda: self.stage.area.queue_draw(),
             on_open_tab=self._open_tab,
+            on_tab_loading=lambda busy: self._set_tab_loading("firmware", busy),
+            on_tab_attention=lambda attn: self._set_tab_attention("firmware", attn),
         )
         self.apps_view = AppsView(
             self.win,
@@ -221,6 +231,11 @@ class DockApp(Adw.Application):
             on_toast=self._toast,
             on_confirm=self._confirm,
             on_progress=self._set_progress,
+            on_open_tab=self._open_tab,
+            on_open_firmware=self._open_firmware_with_path,
+            on_tab_loading=lambda busy: self._set_tab_loading("apps", busy),
+            on_tab_attention=lambda attn: self._set_tab_attention("apps", attn),
+            on_updates_changed=self._on_updates_count_changed,
         )
         self.backups_view = BackupsView(
             self.win,
@@ -228,6 +243,7 @@ class DockApp(Adw.Application):
             on_toast=self._toast,
             on_confirm=self._confirm,
             on_progress=self._set_progress,
+            on_tab_loading=lambda busy: self._set_tab_loading("backups", busy),
         )
         self.capture_view = CaptureView(
             self.win,
@@ -241,20 +257,20 @@ class DockApp(Adw.Application):
         # Handset stage always mirrors the live radio; clip scrubbing/playback lives in the Capture preview.
         self.stage.on_rec_event = self.capture_view.capture_event
 
-        # --- Register Core Declarative Pages (organized into clean GNOME HIG domains) ---
+        # --- Register Core Declarative Pages (clean GNOME HIG names, icons & copy) ---
         for spec in (
-            PageSpec("overview", "Home", "go-home-symbolic", "Radio & Control", lambda: self.overview_view.widget, order=5, subtitle="Device status, identity & security"),
-            PageSpec("radio", "Radio", "network-wireless-symbolic", "Radio & Control", lambda: self.radio_view.widget, order=10, subtitle="Live VFO A/B tuning, S-Meter, squelch & PTT"),
-            PageSpec("radio-settings", "Settings", "preferences-system-symbolic", "Radio & Control", lambda: self.radio_settings_view.widget, order=15, subtitle="All 6 /pref/*.cfg domains (Display, Audio, Keys, System, Battery, Apps)"),
-            PageSpec("scripts", "Scripts", "text-x-script-symbolic", "Content & Code", lambda: self.scripts_view.widget, order=25, subtitle="Lua code editor with syntax highlighting & /user/scripts sync"),
-            PageSpec("files", "Files", "folder-symbolic", "Content & Code", lambda: self.files_view.widget, order=30, subtitle="KernFS browser, code editor, hex viewer & WebDAV"),
-            PageSpec("languages", "Languages", "preferences-desktop-locale-symbolic", "Content & Code", lambda: self.languages_view.widget, order=35, subtitle="Compile & install /user/lang/*.lng packs & bitmap fonts"),
-            PageSpec("apps", "Apps", "application-x-executable-symbolic", "Content & Code", lambda: self.apps_view.widget, order=38, subtitle="Install, launch & build .pkg / .mod packages"),
-            PageSpec("firmware", "Flasher", "application-x-firmware-symbolic", "Device & Hardware", lambda: self.firmware_view.widget, order=40, subtitle="Firmware & bootloader flashing"),
-            PageSpec("backups", "Backups", "drive-harddisk-symbolic", "Device & Hardware", lambda: self.backups_view.widget, order=45, subtitle="Snapshots & calibration backups"),
-            PageSpec("hardware", "Hardware", "preferences-other-symbolic", "Device & Hardware", lambda: self.hardware_view.widget, order=48, subtitle="SWD probe, USB power & raw UART"),
-            PageSpec("terminal", "Terminal", "utilities-terminal-symbolic", "Tools & Bridges", lambda: self.terminal_view.widget, order=50, subtitle="Shell & RigWire console"),
-            PageSpec("capture", "Capture", "camera-photo-symbolic", "Tools & Bridges", lambda: self.capture_view.widget, order=55, subtitle="Snapshots & GIF recorder"),
+            PageSpec("overview", "Home", "go-home-symbolic", "Radio", lambda: self.overview_view.widget, order=5, subtitle="Status, identity, and safety"),
+            PageSpec("radio", "Radio", "radio-symbolic", "Radio", lambda: self.radio_view.widget, order=10, subtitle="Frequency tuning, squelch, and transmit"),
+            PageSpec("radio-settings", "Settings", "preferences-system-symbolic", "Radio", lambda: self.radio_settings_view.widget, order=15, subtitle="Display, audio, keypad, and power"),
+            PageSpec("apps", "Apps", "view-app-grid-symbolic", "Software & Files", lambda: self.apps_view.widget, order=25, subtitle="Install, update, and manage radio apps"),
+            PageSpec("files", "Files", "folder-symbolic", "Software & Files", lambda: self.files_view.widget, order=30, subtitle="Browse, edit, and transfer radio files"),
+            PageSpec("scripts", "Scripts", "accessories-text-editor-symbolic", "Software & Files", lambda: self.scripts_view.widget, order=35, subtitle="Write and sync Lua scripts"),
+            PageSpec("languages", "Languages", "preferences-desktop-locale-symbolic", "Software & Files", lambda: self.languages_view.widget, order=38, subtitle="Language packs and bitmap fonts"),
+            PageSpec("firmware", "Firmware", "application-x-firmware-symbolic", "Maintenance", lambda: self.firmware_view.widget, order=40, subtitle="Upgrade firmware and bootloader"),
+            PageSpec("backups", "Backups", "document-revert-symbolic", "Maintenance", lambda: self.backups_view.widget, order=45, subtitle="Snapshots, CHIRP import, and calibration"),
+            PageSpec("hardware", "Hardware", "applications-engineering-symbolic", "Maintenance", lambda: self.hardware_view.widget, order=48, subtitle="Debug probes, power, and serial"),
+            PageSpec("terminal", "Terminal", "utilities-terminal-symbolic", "Utilities", lambda: self.terminal_view.widget, order=50, subtitle="Shell and command console"),
+            PageSpec("capture", "Capture", "camera-photo-symbolic", "Utilities", lambda: self.capture_view.widget, order=55, subtitle="Screenshots and screen recordings"),
         ):
             self.runtime.pages.register(spec)
 
@@ -276,7 +292,6 @@ class DockApp(Adw.Application):
         self.runtime.events.subscribe("link.error", self._on_link_error, main_thread=True)
         self.runtime.events.subscribe("link.telemetry", lambda _e: self._refresh_chrome(), main_thread=True)
         self.runtime.events.subscribe("security.changed", lambda _e: self._refresh_chrome(), main_thread=True)
-        self.runtime.events.subscribe("ports.changed", self._on_ports_changed_ui, main_thread=True)
         self.runtime.events.subscribe("emulators.changed", lambda _e: (self.overview_view.rebuild_port_list() if not self.runtime.link.connected else None), main_thread=True)
         self.runtime.events.subscribe("ui.toast", lambda e: self._toast(str(e.payload.get("message", ""))), main_thread=True)
         self.runtime.events.subscribe("handset.changed", lambda _e: self._sync_window_size(), main_thread=True)
@@ -375,7 +390,7 @@ class DockApp(Adw.Application):
         self.phone_new_tab_btn.add_css_class("flat")
         self.phone_new_tab_popover = Gtk.Popover()
         self.phone_new_tab_btn.set_popover(self.phone_new_tab_popover)
-        self.tab_view.connect("notify::selected-page", lambda tv, _p: self.phone_title.set_title(tv.get_selected_page().get_title() if tv.get_selected_page() else ""))
+        self.tab_view.connect("notify::selected-page", self._on_selected_tab_changed)
 
         end_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER, margin_start=4, margin_end=6)
         end_box.append(self.hdr_rec_dot)
@@ -391,14 +406,38 @@ class DockApp(Adw.Application):
         top_row.append(end_box)
         self.ws_hdr = Gtk.WindowHandle(child=top_row)
 
-        # Contextual Banner + Progress Bar
+        # Contextual Banner + Smooth Animated Progress Revealer
         self.dfu_banner = Adw.Banner(revealed=False, button_label="Flash…")
         self.dfu_banner.connect("button-clicked", lambda _b: self._open_tab("firmware"))
-        self.op_prog = Gtk.ProgressBar(show_text=True, visible=False, margin_start=12, margin_end=12, margin_top=6)
+
+        op_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        op_box.add_css_class("op-progress-wrap")
+        op_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.op_spinner = Adw.Spinner() if hasattr(Adw, "Spinner") else Gtk.Spinner(spinning=True)
+        self.op_lbl = Gtk.Label(label="", xalign=0, hexpand=True, ellipsize=3)
+        self.op_lbl.add_css_class("caption")
+        self.op_lbl.add_css_class("heading")
+        self.op_pct_lbl = Gtk.Label(label="", xalign=1)
+        self.op_pct_lbl.add_css_class("caption")
+        self.op_pct_lbl.add_css_class("dim-label")
+        self.op_pct_lbl.add_css_class("numeric")
+        op_hdr.append(self.op_spinner)
+        op_hdr.append(self.op_lbl)
+        op_hdr.append(self.op_pct_lbl)
+        self.op_prog = Gtk.ProgressBar(show_text=False)
+        self.op_prog.add_css_class("slim-op-bar")
+        op_box.append(op_hdr)
+        op_box.append(self.op_prog)
+        self.op_prog_rev = Gtk.Revealer(
+            transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+            transition_duration=180,
+            reveal_child=False,
+            child=op_box,
+        )
 
         ws_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         ws_body.append(self.dfu_banner)
-        ws_body.append(self.op_prog)
+        ws_body.append(self.op_prog_rev)
         ws_body.append(self.tab_view)
 
         ws_view.add_top_bar(self.ws_hdr)
@@ -567,7 +606,7 @@ class DockApp(Adw.Application):
                 title="Set Up New Radio…",
                 handler=lambda: self._open_setup_wizard(None),
                 category="Hardware",
-                subtitle="Guided first-time setup: detect factory radio, install Farad OS, shell, clock & apps",
+                subtitle="Guided setup for a new or factory radio",
                 icon="starred-symbolic",
             )
         )
@@ -941,7 +980,7 @@ class DockApp(Adw.Application):
             self.switcher_btn.set_tooltip_text(f"Bootloader on {lk.port}")
             self.hdr_batt_icon.set_visible(False)
             self.dfu_banner.set_title(f"Bootloader {ver} ready on {lk.port}")
-            self.dfu_banner.set_revealed(True)
+            self._sync_dfu_banner()
             if self.win:
                 self.win.set_title(f"{APP_NAME} — Bootloader {ver}")
             self.mini_title.set_subtitle(f"Bootloader {ver}")
@@ -986,10 +1025,48 @@ class DockApp(Adw.Application):
         if ev.payload.get("emulated"):
             self._start_connect_pulse(msg)
 
+    def _on_selected_tab_changed(self, tv: Any, _p: Any) -> None:
+        page = tv.get_selected_page()
+        self.phone_title.set_title(page.get_title() if page else "")
+        if page is not None:
+            page.set_needs_attention(False)
+        self._sync_dfu_banner()
+
+    def _sync_dfu_banner(self) -> None:
+        lk = self.runtime.link
+        show = bool(lk.connected and lk.link_mode == "stock_bl" and self._active_tab_id() != "firmware")
+        self.dfu_banner.set_revealed(show)
+
+    def _set_tab_loading(self, page_id: str, loading: bool) -> None:
+        tab = self._open_tabs.get(page_id)
+        if tab is not None:
+            tab.set_loading(bool(loading))
+
+    def _set_tab_attention(self, page_id: str, attention: bool) -> None:
+        tab = self._open_tabs.get(page_id)
+        if tab is not None:
+            if attention and self.tab_view.get_selected_page() is tab:
+                return
+            tab.set_needs_attention(bool(attention))
+
+    def _on_updates_count_changed(self, count: int) -> None:
+        self.overview_view.set_updates_badge(count)
+        self._set_tab_attention("apps", count > 0)
+
+    def _open_firmware_with_path(self, fpath: Path | None = None) -> None:
+        self._open_tab("firmware")
+        if fpath is not None:
+            self.firmware_view.load_firmware_path(fpath)
+
+    def _open_app_updates(self) -> None:
+        self._open_tab("apps")
+        self.apps_view.open_updates_tab()
+
     def _start_connect_pulse(self, text: str) -> None:
         self._stop_connect_pulse()
-        self.op_prog.set_text(text)
-        self.op_prog.set_visible(True)
+        self.op_lbl.set_text(text)
+        self.op_pct_lbl.set_text("")
+        self.op_prog_rev.set_reveal_child(True)
         self.op_prog.pulse()
 
         def _tick() -> bool:
@@ -1005,7 +1082,7 @@ class DockApp(Adw.Application):
         if self._connect_pulse_id:
             GLib.source_remove(self._connect_pulse_id)
             self._connect_pulse_id = 0
-            self.op_prog.set_visible(False)
+            self.op_prog_rev.set_reveal_child(False)
 
     def _poll_emulators(self) -> bool:
         if self._quitting:
@@ -1018,19 +1095,6 @@ class DockApp(Adw.Application):
                 self.overview_view.rebuild_port_list()
         return True
 
-    def _on_ports_changed_ui(self, _ev: Event) -> None:
-        if self.runtime.auto_connect_usb and not self.runtime.link.connected and not self.runtime._connecting:
-            for p in self.runtime.port_monitor.ports:
-                if p.is_quansheng:
-                    GLib.timeout_add(
-                        280,
-                        lambda dev=p.device, pi=p: (
-                            self.runtime.connect_async(dev, pi) if (not self.runtime.link.connected and not self.runtime._connecting) else None,
-                            False,
-                        )[1],
-                    )
-                    break
-
     def _open_setup_wizard(self, initial_probe: Any = None) -> None:
         if self.win is None:
             return
@@ -1041,22 +1105,19 @@ class DockApp(Adw.Application):
     def _check_onboarding_banner(self) -> None:
         import threading
         from ..device.onboarding import (
-            STATE_FACTORY_BOOTLOADER,
             STATE_FACTORY_FIRMWARE,
             STATE_FARAD_FRESH,
             probe_radio_state,
         )
 
         lk = self.runtime.link
-        if not lk.connected or lk.is_emulated:
+        if not lk.connected or lk.is_emulated or lk.link_mode == "stock_bl":
+            self.overview_view.hide_setup_prompt()
             return
 
         def _worker() -> None:
             res = probe_radio_state(lk, lk.port or "")
-            if res.state == STATE_FACTORY_BOOTLOADER:
-                title = f"{res.model_name} in Bootloader mode — ready to install Farad OS"
-                GLib.idle_add(self.overview_view.show_setup_prompt, title, res)
-            elif res.state == STATE_FACTORY_FIRMWARE:
+            if res.state == STATE_FACTORY_FIRMWARE:
                 title = f"Factory {res.model_name} detected — ready to install Farad OS"
                 GLib.idle_add(self.overview_view.show_setup_prompt, title, res)
             elif res.state == STATE_FARAD_FRESH:
@@ -1150,7 +1211,7 @@ class DockApp(Adw.Application):
     def _confirm_reboot(self, mode: int) -> None:
         lk = self.runtime.link
         if not (lk.connected and lk.link_mode == "rigwire"):
-            self._toast("Connect a RigWire radio first")
+            self._toast("Connect a radio first")
             return
         if mode == REBOOT_BOOTLOADER and self.runtime.security.hardened:
             self._toast("Safe Mode blocks bootloader entry")
@@ -1222,13 +1283,45 @@ class DockApp(Adw.Application):
         self.stage.set_recording(recording)
 
     def _set_progress(self, visible: bool, frac: float, text: str) -> None:
-        self.op_prog.set_visible(visible)
-        self.op_prog.set_fraction(max(0.0, min(1.0, frac)))
-        self.op_prog.set_text(text)
+        clamped = max(0.0, min(1.0, frac))
+        if visible:
+            self.op_lbl.set_text(text or "Working…")
+            self.op_pct_lbl.set_text(f"{int(round(clamped * 100))}%" if clamped > 0.0 else "")
+            self.op_prog.set_fraction(clamped)
+            self.op_prog_rev.set_reveal_child(True)
+        else:
+            self.op_prog_rev.set_reveal_child(False)
 
-    def _toast(self, msg: str) -> None:
-        t = Adw.Toast.new(msg)
-        t.set_timeout(2)
+    def _toast(
+        self,
+        msg: str,
+        *,
+        button_label: str | None = None,
+        on_action: Callable[[], None] | None = None,
+        timeout: int = 2,
+    ) -> None:
+        import time as _time
+
+        clean = msg.strip()
+        if not clean:
+            return
+        now = _time.monotonic()
+        if clean == self._last_toast_msg and (now - self._last_toast_ts) < 1.5 and not button_label:
+            return
+        self._last_toast_msg = clean
+        self._last_toast_ts = now
+        if self._active_toast is not None:
+            try:
+                self._active_toast.dismiss()
+            except Exception:
+                pass
+        t = Adw.Toast.new(clean)
+        t.set_timeout(timeout if not button_label else max(timeout, 4))
+        if button_label and on_action is not None:
+            t.set_button_label(button_label)
+            t.connect("button-clicked", lambda _t: on_action())
+        self._active_toast = t
+        t.connect("dismissed", lambda toast: setattr(self, "_active_toast", None) if self._active_toast is toast else None)
         self.toast_overlay.add_toast(t)
 
     def _on_mod_key_press(self, _c: Any, keyval: int, _kc: int, state: Any) -> bool:

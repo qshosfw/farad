@@ -119,7 +119,7 @@ class EmulatorStudioPlugin:
         id="farad.emulator-studio",
         name="Emulator Studio",
         version="2.0.0",
-        description="Live Cortex-M0+ debugger, virtual RF air bench, snapshots & PY32F071 silicon inspector.",
+        description="Debugger, virtual RF bench, snapshots, and peripheral inspector.",
         capabilities=("events.subscribe", "ui.page", "ui.action", "radio.read", "emu.debug"),
         icon="applications-engineering-symbolic",
         builtin=True,
@@ -134,11 +134,11 @@ class EmulatorStudioPlugin:
         ctx.register_page(
             "studio",
             "Emulator",
-            "applications-engineering-symbolic",
+            "computer-symbolic",
             self._build_page,
-            section="Device & Hardware",
-            order=49,
-            subtitle="Live CPU debugger, virtual RF air & silicon inspector",
+            section="Utilities",
+            order=52,
+            subtitle="Virtual radio debugger, RF air, and registers",
         )
         ctx.register_action(
             "boot-firmware",
@@ -151,7 +151,7 @@ class EmulatorStudioPlugin:
             "boot-bootloader",
             "Emulator: Enter Bootloader DFU",
             lambda: self._switch_boot("bootloader"),
-            subtitle="Switch farad-emu into Stock Bootloader DFU mode",
+            subtitle="Switch emulator into bootloader mode",
             mutates=True,
         )
         ctx.register_action(
@@ -165,7 +165,7 @@ class EmulatorStudioPlugin:
             "toggle-halt",
             "Emulator: Halt / Resume CPU",
             self._toggle_halt,
-            subtitle="Freeze or resume live Cortex-M0+ execution",
+            subtitle="Pause or resume emulator execution",
             mutates=True,
         )
         ctx.register_action(
@@ -450,7 +450,7 @@ class _EmulatorStudioPage:
         fw_row.add_suffix(fw_btns)
         grp_hw.add(fw_row)
 
-        boot_row = Adw.ActionRow(title="Boot Mode", subtitle="Cold-boot into application firmware, bootloader DFU, or recovery")
+        boot_row = Adw.ActionRow(title="Boot Mode", subtitle="Boot into firmware, bootloader, or recovery")
         seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0, valign=Gtk.Align.CENTER)
         seg.add_css_class("linked")
         self._boot_btns: dict[str, Any] = {}
@@ -462,12 +462,12 @@ class _EmulatorStudioPage:
         boot_row.add_suffix(seg)
         grp_hw.add(boot_row)
 
-        lcd_src_row = Adw.ActionRow(title="Display Source", subtitle="Direct ST7565 silicon or RigWire screen capture")
+        lcd_src_row = Adw.ActionRow(title="Display Source", subtitle="Direct LCD hardware or serial screen capture")
         lcd_seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0, valign=Gtk.Align.CENTER)
         lcd_seg.add_css_class("linked")
         cur_src = getattr(self._ctx.link, "emu_lcd_source", "silicon")
-        self.btn_lcd_sil = Gtk.ToggleButton(label="ST7565", active=(cur_src != "rigwire"))
-        self.btn_lcd_rw = Gtk.ToggleButton(label="RigWire", group=self.btn_lcd_sil, active=(cur_src == "rigwire"))
+        self.btn_lcd_sil = Gtk.ToggleButton(label="Direct", active=(cur_src != "rigwire"))
+        self.btn_lcd_rw = Gtk.ToggleButton(label="Serial", group=self.btn_lcd_sil, active=(cur_src == "rigwire"))
         self.btn_lcd_sil.connect("toggled", lambda b: self._set_lcd_source("silicon") if b.get_active() else None)
         self.btn_lcd_rw.connect("toggled", lambda b: self._set_lcd_source("rigwire") if b.get_active() else None)
         lcd_seg.append(self.btn_lcd_sil)
@@ -641,7 +641,7 @@ class _EmulatorStudioPage:
         page = Adw.PreferencesPage()
 
         # ARMv6-M Register Grid
-        grp_regs = Adw.PreferencesGroup(title="ARMv6-M Core Registers")
+        grp_regs = Adw.PreferencesGroup(title="CPU Registers")
         step_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         for lbl, cnt in (("Step 1", 1), ("Step 10", 10), ("Step 100", 100)):
             b = Gtk.Button(label=lbl)
@@ -755,7 +755,7 @@ class _EmulatorStudioPage:
         self.sw_brownout.connect("notify::active", self._on_brownout_changed)
         grp_env.add(self.sw_brownout)
 
-        pcut_row = Adw.ActionRow(title="NOR Flash Power-Cut Fault", subtitle="Drop SPI flash writes mid-commit to test KernFS recovery")
+        pcut_row = Adw.ActionRow(title="Flash Power-Cut Fault", subtitle="Interrupt flash writes to test filesystem recovery")
         pb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
         b_arm = Gtk.Button(label="Arm (4 writes)")
         b_arm.connect("clicked", lambda _b: self._ctl_and_poll("set_power_cut", writes=4))
@@ -768,8 +768,8 @@ class _EmulatorStudioPage:
         page.add(grp_env)
 
         # Hardware Subsystems + Direct BK4829 Register R/W
-        grp_hw = Adw.PreferencesGroup(title="Silicon Subsystems")
-        self.per_lcd = Adw.ActionRow(title="ST7565 LCD Controller", subtitle="—")
+        grp_hw = Adw.PreferencesGroup(title="Peripherals")
+        self.per_lcd = Adw.ActionRow(title="LCD Controller", subtitle="—")
         self.per_lcd.add_css_class("property")
         self.per_flash = Adw.ActionRow(title="PY25Q16 NOR Flash", subtitle="—")
         self.per_flash.add_css_class("property")
@@ -995,7 +995,7 @@ class _EmulatorStudioPage:
         threading.Thread(target=_worker, daemon=True, name="farad-dock-build-hotload").start()
 
     def _pick_hotload(self) -> None:
-        dlg = self._Gtk.FileDialog(title="Hot-Load Firmware into farad-emu (.elf, .bin, .xfw)")
+        dlg = self._Gtk.FileDialog(title="Load Firmware into Emulator")
         win = self.widget.get_root()
 
         def _picked(d: Any, res: Any) -> None:
@@ -1302,10 +1302,13 @@ class _EmulatorStudioPage:
             while (child := self.snap_list.get_first_child()) is not None:
                 self.snap_list.remove(child)
             if not snaps:
-                self.snap_list.append(Adw.ActionRow(title="No Snapshots Yet", subtitle="Click Quick Save above to capture full silicon state"))
+                self.snap_list.append(Adw.ActionRow(title="No Snapshots Yet", subtitle="Click Quick Save above to capture emulator state"))
             else:
                 for name in snaps:
-                    row = Adw.ActionRow(title=name, subtitle="Full CPU, SRAM, LCD & RF checkpoint")
+                    row = Adw.ActionRow(
+                title=self._GLib.markup_escape_text(name),
+                subtitle="Full CPU, SRAM, LCD &amp; RF checkpoint",
+            )
                     box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
                     b_r = Gtk.Button(label="Restore")
                     b_r.add_css_class("suggested-action")

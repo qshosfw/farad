@@ -38,17 +38,26 @@ class FilesView:
         win: Adw.ApplicationWindow,
         runtime: DockRuntime,
         *,
-        on_toast: Callable[[str], None],
+        on_toast: Callable[..., None],
         on_confirm: Callable[[str, str, str, Callable[[], None]], None],
         on_edit_remote: Callable[[str], None] | None = None,
+        on_progress: Callable[[bool, float, str], None] | None = None,
+        on_tab_loading: Callable[[bool], None] | None = None,
     ) -> None:
         self.win = win
         self.runtime = runtime
         self._on_toast = on_toast
         self._on_confirm = on_confirm
         self._on_edit_remote = on_edit_remote
+        self._on_progress = on_progress
+        self._on_tab_loading = on_tab_loading
         self.current_dir = "/"
         self._cached_entries: list[dict[str, Any]] = []
+        self._dir_cache: dict[str, list[dict[str, Any]]] = {}
+        self._history: list[str] = ["/"]
+        self._hist_idx: int = 0
+        self._browse_gen: int = 0
+        self._search_debounce_id: int = 0
         self._place_rows: dict[str, Gtk.ListBoxRow] = {}
         self._updating = False
         self._dirty = True
@@ -75,13 +84,24 @@ class FilesView:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("toolbar")
 
+        nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        nav_box.add_css_class("linked")
+        self.back_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Back (Alt+Left)", sensitive=False)
+        self.back_btn.add_css_class("flat")
+        self.back_btn.connect("clicked", lambda _b: self._go_back())
+        self.fwd_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Forward (Alt+Right)", sensitive=False)
+        self.fwd_btn.add_css_class("flat")
+        self.fwd_btn.connect("clicked", lambda _b: self._go_forward())
+        nav_box.append(self.back_btn)
+        nav_box.append(self.fwd_btn)
+        bar.append(nav_box)
+
         self.up_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Parent Folder (Alt+Up)")
         self.up_btn.add_css_class("flat")
         self.up_btn.connect("clicked", lambda _b: self._browse_parent())
         bar.append(self.up_btn)
 
-        self.crumb_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
-        self.crumb_box.add_css_class("linked")
+        self.crumb_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         bar.append(self.crumb_box)
 
         bar.append(Gtk.Box(hexpand=True))
@@ -100,14 +120,14 @@ class FilesView:
         self.ref_btn.connect("clicked", lambda _b: self.browse(self.current_dir))
         bar.append(self.ref_btn)
 
-        self.mount_btn = Gtk.ToggleButton(icon_name="drive-harddisk-symbolic", tooltip_text="Mount KernFS in OS File Manager")
+        self.mount_btn = Gtk.ToggleButton(icon_name="drive-harddisk-symbolic", tooltip_text="Mount Radio Drive")
         self.mount_btn.add_css_class("flat")
         self.mount_btn.connect("toggled", self._on_mount_toggled)
         bar.append(self.mount_btn)
         top_wrap.append(bar)
 
         self.search = Gtk.SearchEntry(placeholder_text="Filter current folder…", hexpand=True)
-        self.search.connect("search-changed", lambda _e: self._render_filtered())
+        self.search.connect("search-changed", self._on_search_changed)
         self.search_bar = Gtk.SearchBar(child=self.search, show_close_button=True)
         self.search_bar.connect_entry(self.search)
         self.search_toggle.bind_property("active", self.search_bar, "search-mode-enabled", 2)
@@ -141,7 +161,12 @@ class FilesView:
         split.append(self.places_list)
         split.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
 
-        self.stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self.stack = Gtk.Stack(
+            vexpand=True,
+            hexpand=True,
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=140,
+        )
         scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.file_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, valign=Gtk.Align.START)
@@ -150,10 +175,25 @@ class FilesView:
         scroll.set_child(self.file_list)
         self.stack.add_named(scroll, "list")
 
+        load_box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=10,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+        )
+        load_sp = Adw.Spinner() if hasattr(Adw, "Spinner") else Gtk.Spinner(spinning=True)
+        if hasattr(load_sp, "set_size_request"):
+            load_sp.set_size_request(28, 28)
+        self.load_lbl = Gtk.Label(label="Loading…")
+        self.load_lbl.add_css_class("dim-label")
+        load_box.append(load_sp)
+        load_box.append(self.load_lbl)
+        self.stack.add_named(load_box, "loading")
+
         self.empty = Adw.StatusPage(
             icon_name="folder-symbolic",
             title="No Radio Connected",
-            description="Connect a RigWire radio to browse /user, /pref, /apps and /sys.",
+            description="Connect a radio to browse its files.",
         )
         self.empty.add_css_class("compact")
         self.stack.add_named(self.empty, "empty")
@@ -208,7 +248,37 @@ class FilesView:
         if alt and keyval == Gdk.KEY_Up:
             self._browse_parent()
             return True
+        if alt and keyval == Gdk.KEY_Left:
+            self._go_back()
+            return True
+        if alt and keyval == Gdk.KEY_Right:
+            self._go_forward()
+            return True
         return False
+
+    def _on_search_changed(self, _entry: Gtk.SearchEntry) -> None:
+        if self._search_debounce_id:
+            GLib.source_remove(self._search_debounce_id)
+        self._search_debounce_id = GLib.timeout_add(
+            100,
+            lambda: (setattr(self, "_search_debounce_id", 0), self._render_filtered(), False)[2],
+        )
+
+    def _go_back(self) -> None:
+        if self._hist_idx > 0:
+            self._hist_idx -= 1
+            self.browse(self._history[self._hist_idx], record_history=False)
+
+    def _go_forward(self) -> None:
+        if self._hist_idx + 1 < len(self._history):
+            self._hist_idx += 1
+            self.browse(self._history[self._hist_idx], record_history=False)
+
+    def _sync_nav_buttons(self) -> None:
+        online = self.runtime.link.connected and self.runtime.link.link_mode == "rigwire"
+        self.back_btn.set_sensitive(online and self._hist_idx > 0)
+        self.fwd_btn.set_sensitive(online and (self._hist_idx + 1) < len(self._history))
+        self.up_btn.set_sensitive(online and self.current_dir != "/")
 
     def _on_mapped(self) -> None:
         if self._dirty and self.runtime.link.connected and self.runtime.link.link_mode == "rigwire":
@@ -216,10 +286,13 @@ class FilesView:
 
     def _on_link_change(self) -> None:
         self._dirty = True
+        self._dir_cache.clear()
+        self._history = ["/"]
+        self._hist_idx = 0
         self._sync_dav_ui()
         if self.runtime.link.connected and self.runtime.link.link_mode == "rigwire":
             if self.widget.get_mapped():
-                self.browse("/")
+                self.browse("/", record_history=False)
         else:
             self._dirty = False
             self._cached_entries = []
@@ -244,25 +317,38 @@ class FilesView:
 
     def _rebuild_breadcrumbs(self) -> None:
         clear_container(self.crumb_box)
-        self.up_btn.set_sensitive(self.current_dir != "/")
+        self._sync_nav_buttons()
         segs = [s for s in self.current_dir.strip("/").split("/") if s]
-        root_b = Gtk.Button(label="/")
+        root_b = Gtk.Button(label="Radio")
+        root_b.add_css_class("flat")
         root_b.add_css_class("pathbar-btn")
+        if not segs:
+            root_b.add_css_class("pathbar-current")
         root_b.connect("clicked", lambda _b: self.browse("/"))
         self.crumb_box.append(root_b)
         acc = ""
-        for seg in segs:
+        for idx, seg in enumerate(segs):
+            sep = Gtk.Image(icon_name="go-next-symbolic", pixel_size=12, valign=Gtk.Align.CENTER)
+            sep.add_css_class("pathbar-sep")
+            self.crumb_box.append(sep)
             acc += f"/{seg}"
             sb = Gtk.Button(label=seg)
+            sb.add_css_class("flat")
             sb.add_css_class("pathbar-btn")
+            if idx == len(segs) - 1:
+                sb.add_css_class("pathbar-current")
             sb.connect("clicked", lambda _b, p=acc: self.browse(p))
             self.crumb_box.append(sb)
 
-    def browse(self, path: str) -> None:
+    def browse(self, path: str, *, record_history: bool = True) -> None:
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
             return
         self._dirty = False
+        if record_history and path != self.current_dir:
+            self._history = self._history[: self._hist_idx + 1]
+            self._history.append(path)
+            self._hist_idx = len(self._history) - 1
         self.current_dir = path
         self._rebuild_breadcrumbs()
         self._updating = True
@@ -270,19 +356,44 @@ class FilesView:
         if top in self._place_rows:
             self.places_list.select_row(self._place_rows[top])
         self._updating = False
+
+        self._browse_gen += 1
+        gen = self._browse_gen
+        cached = self._dir_cache.get(path)
+        if cached is not None:
+            self._cached_entries = list(cached)
+            self._render_filtered()
+        else:
+            self.load_lbl.set_text(f"Loading {path}…")
+            self.stack.set_visible_child_name("loading")
+
+        if self._on_tab_loading is not None:
+            self._on_tab_loading(True)
         be = lk.fs_backend
 
         def _w() -> None:
             try:
                 entries = be.ls(path)
             except Exception as e:
-                GLib.idle_add(self._on_toast, f"List {path} failed: {e}")
+                GLib.idle_add(self._on_browse_done, gen, path, None, str(e))
                 return
-            GLib.idle_add(self._set_entries, entries)
+            GLib.idle_add(self._on_browse_done, gen, path, entries, None)
 
         threading.Thread(target=_w, daemon=True).start()
 
-    def _set_entries(self, entries: list[dict[str, Any]]) -> bool:
+    def _on_browse_done(
+        self, gen: int, path: str, entries: list[dict[str, Any]] | None, err: str | None
+    ) -> bool:
+        if gen != self._browse_gen:
+            return False
+        if self._on_tab_loading is not None:
+            self._on_tab_loading(False)
+        if err is not None:
+            self._on_toast(f"List {path} failed: {err}")
+            self._render_filtered()
+            return False
+        assert entries is not None
+        self._dir_cache[path] = list(entries)
         self._cached_entries = entries
         self._render_filtered()
         return False
@@ -312,7 +423,7 @@ class FilesView:
 
         def _worker() -> None:
             try:
-                raw = be.read(fpath)
+                raw = be.read_bytes(fpath)
                 text = raw.decode("utf-8", errors="replace")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Open {fname} failed: {exc}")
@@ -321,9 +432,10 @@ class FilesView:
             def _save_back(new_text: str) -> None:
                 def _sw() -> None:
                     try:
-                        be.write(fpath, new_text.encode("utf-8"))
+                        be.write_bytes(fpath, new_text.encode("utf-8"))
+                        self._dir_cache.pop(self.current_dir, None)
                         GLib.idle_add(self._on_toast, f"Saved {fpath}")
-                        GLib.idle_add(self.browse, self.current_dir)
+                        GLib.idle_add(lambda: (self.browse(self.current_dir, record_history=False), False)[1])
                     except Exception as exc:
                         GLib.idle_add(self._on_toast, f"Save failed: {exc}")
 
@@ -359,7 +471,7 @@ class FilesView:
         )
         self.ref_btn.set_sensitive(online)
         self.mount_btn.set_sensitive(online)
-        self.up_btn.set_sensitive(online and self.current_dir != "/")
+        self._sync_nav_buttons()
         self.places_list.set_sensitive(online)
 
         if not online:
@@ -372,7 +484,7 @@ class FilesView:
         if not shown:
             if not self.runtime.link.connected:
                 self.empty.set_title("No Radio Connected")
-                self.empty.set_description("Connect a RigWire radio to browse /user, /pref, /apps and /sys.")
+                self.empty.set_description("Connect a radio to browse its files.")
             elif q:
                 self.empty.set_title("No Matching Files")
                 self.empty.set_description(f'Nothing in {self.current_dir} matches "{q}".')
@@ -455,26 +567,53 @@ class FilesView:
             row.set_child(line)
             self.file_list.append(row)
 
-    def upload_local_file(self, src_path: Path) -> None:
+    def upload_local_files(self, src_paths: list[Path]) -> None:
         lk = self.runtime.link
         if not lk.connected or lk.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
+            return
+        if not src_paths:
             return
         tdir = self.current_dir if self.current_dir != "/" else "/user"
-        remote = f"{tdir.rstrip('/')}/{src_path.name}"
         be = lk.fs_backend
+        total = len(src_paths)
+        if self._on_tab_loading is not None:
+            self._on_tab_loading(True)
+        if self._on_progress is not None:
+            self._on_progress(True, 0.1, f"Uploading {src_paths[0].name}…")
 
         def _w() -> None:
+            uploaded = 0
             try:
-                data = src_path.read_bytes()
-                clean = self.runtime.security.check_write(remote, data)
-                be.write_bytes(clean, data)
-                GLib.idle_add(self._on_toast, f"Uploaded {clean}")
-                GLib.idle_add(self.browse, tdir)
+                for i, src_path in enumerate(src_paths):
+                    remote = f"{tdir.rstrip('/')}/{src_path.name}"
+                    if self._on_progress is not None:
+                        GLib.idle_add(
+                            self._on_progress,
+                            True,
+                            (i + 0.3) / float(total),
+                            f"Uploading {src_path.name} ({i + 1}/{total})…" if total > 1 else f"Uploading {src_path.name}…",
+                        )
+                    data = src_path.read_bytes()
+                    clean = self.runtime.security.check_write(remote, data)
+                    be.write_bytes(clean, data)
+                    uploaded += 1
+                self._dir_cache.pop(tdir, None)
+                msg = f"Uploaded {uploaded} file(s) to {tdir}" if total > 1 else f"Uploaded {tdir.rstrip('/')}/{src_paths[0].name}"
+                GLib.idle_add(self._on_toast, msg)
+                GLib.idle_add(lambda: (self.browse(tdir, record_history=False), False)[1])
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Upload blocked: {exc}")
+            finally:
+                if self._on_progress is not None:
+                    GLib.idle_add(self._on_progress, False, 0.0, "")
+                if self._on_tab_loading is not None:
+                    GLib.idle_add(self._on_tab_loading, False)
 
         threading.Thread(target=_w, daemon=True).start()
+
+    def upload_local_file(self, src_path: Path) -> None:
+        self.upload_local_files([src_path])
 
     def _on_drop_upload(self, _target: Any, value: Any, _x: float, _y: float) -> bool:
         self.widget.remove_css_class("drop-active")
@@ -485,19 +624,25 @@ class FilesView:
 
     def _on_upload_dialog(self) -> None:
         if not self.runtime.link.connected or self.runtime.link.fs_backend is None:
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         dlg = Gtk.FileDialog(title=f"Upload to {self.current_dir}")
 
         def _picked(d: Any, res: Any) -> None:
             try:
-                src = d.open_finish(res).get_path()
+                files = d.open_multiple_finish(res)
             except GLib.Error:
                 return
-            if src:
-                self.upload_local_file(Path(src))
+            paths: list[Path] = []
+            for i in range(files.get_n_items()):
+                gf = files.get_item(i)
+                p = gf.get_path() if gf is not None else None
+                if p:
+                    paths.append(Path(p))
+            if paths:
+                self.upload_local_files(paths)
 
-        dlg.open(self.win, None, _picked)
+        dlg.open_multiple(self.win, None, _picked)
 
     def _on_hex_view(self, remote_path: str, filename: str) -> None:
         be = self.runtime.link.fs_backend
@@ -536,15 +681,21 @@ class FilesView:
         be = self.runtime.link.fs_backend
         if be is None:
             return
+        if self._on_tab_loading is not None:
+            self._on_tab_loading(True)
 
         def _w() -> None:
             try:
                 clean = self.runtime.security.check_delete(remote_path)
                 be.remove(clean)
+                self._dir_cache.pop(self.current_dir, None)
                 GLib.idle_add(self._on_toast, f"Deleted {clean}")
-                GLib.idle_add(self.browse, self.current_dir)
+                GLib.idle_add(lambda: (self.browse(self.current_dir, record_history=False), False)[1])
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Delete failed: {exc}")
+            finally:
+                if self._on_tab_loading is not None:
+                    GLib.idle_add(self._on_tab_loading, False)
 
         threading.Thread(target=_w, daemon=True).start()
 
@@ -558,7 +709,7 @@ class FilesView:
                 self._updating = True
                 btn.set_active(False)
                 self._updating = False
-                self._on_toast("Connect a RigWire radio first")
+                self._on_toast("Connect a radio first")
                 return
             ro = self.runtime.security.policy.read_only
 

@@ -30,7 +30,7 @@ class RadioBridgesPlugin:
         id="radio-bridges",
         name="Bridges & Integrations",
         version="2.1.0",
-        description="KISS TNC (APRS/Winlink), Hamlib rigctld, Local HTTP JSON/LCD API, KernFS WebDAV, TCP Console & OpenOCD SWD GDB.",
+        description="KISS TNC, Hamlib rigctld, local HTTP API, WebDAV drive, TCP console, and GDB server.",
         capabilities=("events.subscribe", "ui.page", "radio.read", "radio.control"),
         icon="network-server-symbolic",
         builtin=True,
@@ -63,9 +63,9 @@ class RadioBridgesPlugin:
             "Integrations",
             "network-server-symbolic",
             self._build_page,
-            section="Tools & Bridges",
+            section="Utilities",
             order=58,
-            subtitle="KISS TNC, Hamlib rigctld, HTTP API, WebDAV, TCP Console & OpenOCD GDB",
+            subtitle="KISS TNC, Hamlib rigctld, HTTP API, and WebDAV",
         )
 
     def deactivate(self) -> None:
@@ -413,7 +413,7 @@ class RadioBridgesPlugin:
         # === 2. LOCAL API & DESKTOP SERVICES ===
         grp_api = Adw.PreferencesGroup(
             title="Local API &amp; Desktop Services",
-            description="Expose live radio state, LCD screenshots, and KernFS storage to local apps",
+            description="Expose radio status, display screenshots, and storage to local apps",
         )
 
         http_exp = _make_bridge_expander(

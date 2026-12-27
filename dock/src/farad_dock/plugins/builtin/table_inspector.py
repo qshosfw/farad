@@ -1,4 +1,14 @@
-"""Built-in Plugin: Binary Storage Table Inspector (`/user/*.ch`, `.ct`, `.zn`, `.bnd`, `.hit`, `.fm`)."""
+"""Built-in Plugin: Radio Memories Manager (Antenna-style Gtk.ColumnView Spreadsheet + Multi-Format I/O).
+
+Decodes & edits canonical firmware power-of-two record formats byte-for-byte against:
+  • `src/kernel/src/store.rs` (`TableHeader`)
+  • `src/kernel/src/service/radio/record.rs` (`ChannelRecord`, 64 B)
+  • `src/kernel/src/service/radio/modulation.rs` (`ModulationMode` — all 11 modes)
+  • `src/abi/src/tables.rs` (`ZoneRecord`, `ContactRecord`, `BandPlanRecord`, `ScanHitRecord`, `FmStationRecord`)
+
+Supports pluggable import/export formats (`ctx.memory_formats`) including Farad `.ch`,
+CHIRP `.csv`, Quansheng Stock/F4HWN/Egzumer/DeltaFW EEPROM `.bin`/`.img`, JSON, and plugins.
+"""
 
 from __future__ import annotations
 
@@ -6,106 +16,400 @@ import csv
 import io
 import struct
 import threading
+import zlib
 from pathlib import Path
 from typing import Any
 
+import rigwire
+
+from ...device.chirp import (
+    FLAG_SCAN_SKIP,
+    FLAG_TX_INHIBIT,
+    FLAG_WIDE_FILTER,
+    ChannelEntry,
+    crc16_ccitt,
+    decode_channels_table,
+    decode_subaudible,
+    encode_channels_table,
+    export_chirp_csv,
+)
+from ...device.memories import (
+    ALL_MODES,
+    BANDPLAN_PRESETS,
+    BP_FLAG_TX_ALLOWED,
+    ID_TO_MODE,
+    MEMORY_PRESETS,
+    MODE_TO_ID,
+    BandPlanEntry,
+    FmPresetEntry,
+    MemoryFormatSpec,
+    ZoneEntry,
+    build_bandplan_preset,
+    build_preset_channels,
+    decode_bandplans_table,
+    decode_fm_table,
+    decode_zones_table,
+    encode_bandplans_table,
+    encode_fm_table,
+    encode_zones_table,
+    format_tone_string,
+    parse_tone_string,
+)
 from ..api import PluginContext, PluginManifest
 
 RADIO_TABLES: tuple[tuple[str, bytes, int, str], ...] = (
-    ("/user/channels.ch", b"CHAN", 64, "Channels (64 B)"),
-    ("/user/contacts.ct", b"CONT", 32, "Contacts (32 B)"),
-    ("/user/zones.zn", b"ZONE", 32, "Zones (32 B)"),
-    ("/user/bandplans.bnd", b"BNDP", 32, "Band Plans (32 B)"),
-    ("/user/scanner.hit", b"HITS", 32, "Scanner Hits (32 B)"),
-    ("/user/fm_radio.fm", b"FMBC", 16, "FM Stations (16 B)"),
+    ("/user/channels.ch", b"CHAN", 64, "Channels"),
+    ("/user/zones.zn", b"ZONE", 32, "Zones"),
+    ("/user/contacts.ct", b"CONT", 32, "Contacts"),
+    ("/user/bandplans.bnd", b"BNDP", 32, "Band Plans"),
+    ("/user/scanner.hit", b"HITS", 32, "Scanner Hits"),
+    ("/user/fm_radio.fm", b"FMBC", 16, "FM Presets"),
 )
 
-_MOD_NAMES = {0: "FM", 1: "AM", 2: "USB", 3: "LSB", 4: "CW", 5: "NFM", 6: "FSK"}
+_MOD_NAMES: dict[int, str] = dict(rigwire.MOD_NAMES)
+
+_DUPLEX_CHOICES: tuple[str, ...] = ("Simplex", "+", "−", "Split", "Off")
+_BW_CHOICES: tuple[str, ...] = ("Narrow", "Wide")
+_POWER_CHOICES: tuple[tuple[str, int], ...] = (("5 W", 5000), ("2 W", 2000), ("1 W", 1000), ("0.5 W", 500))
+_STEP_CHOICES: tuple[tuple[str, int], ...] = (
+    ("2.5 kHz", 2_500),
+    ("5 kHz", 5_000),
+    ("6.25 kHz", 6_250),
+    ("12.5 kHz", 12_500),
+    ("25 kHz", 25_000),
+    ("50 kHz", 50_000),
+    ("100 kHz", 100_000),
+)
+
+# Canonical #[repr(C)] layouts matching firmware Rust structs byte-for-byte
+_HDR_KERNEL = struct.Struct("<4sBBHHHI")                  # store.rs::TableHeader (16 B)
+_HDR_CPX = struct.Struct("<4sHHHHBBH")                   # tables.rs::TableFileHeader (16 B)
+_CHAN_STRUCT = struct.Struct("<IIHHBBHHHHHHHB9B16s8sH")  # record.rs::ChannelRecord (64 B)
+_ZONE_STRUCT = struct.Struct("<HHHHHHBB16sH")            # tables.rs::ZoneRecord (32 B)
+_CONT_STRUCT = struct.Struct("<8sHHBBBBbB14s")           # tables.rs::ContactRecord (32 B)
+_BNDP_STRUCT = struct.Struct("<IIIhHHHBBBB8s")           # tables.rs::BandPlanRecord (32 B)
+_HITS_STRUCT = struct.Struct("<IIHHHHbBBBH10s")          # tables.rs::ScanHitRecord (32 B)
+_FMBC_STRUCT = struct.Struct("<IHBb8s")                  # tables.rs::FmStationRecord (16 B)
+
+
+def _decode_str(raw: bytes) -> str:
+    return raw.split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+
+
+def _fmt_subaudible(raw_word: int) -> str:
+    kind, val, inv = decode_subaudible(raw_word)
+    if kind == "ctcss":
+        return f"{val:.1f} Hz"
+    if kind == "dcs":
+        return f"D{int(val):03d}{'I' if inv else 'N'}"
+    return ""
+
+
+def _fmt_power_mw(mw: int) -> str:
+    if mw <= 0:
+        return ""
+    if mw >= 1000:
+        w = mw / 1000.0
+        return f"{w:.0f} W" if abs(w - round(w)) < 0.05 else f"{w:.1f} W"
+    return f"{mw} mW"
+
+
+def _parse_header(raw: bytes, expected_fourcc: bytes, default_stride: int) -> dict[str, Any]:
+    if len(raw) < 16:
+        raise ValueError(f"Truncated memory file ({len(raw)} B)")
+    ident = raw[:4]
+    if ident != expected_fourcc and ident != expected_fourcc[::-1]:
+        raise ValueError(f"Unexpected format '{ident.decode('ascii', errors='replace')}'")
+
+    _, k_ver, stride_shift, k_flags, k_cap, k_cnt, k_crc = _HDR_KERNEL.unpack_from(raw, 0)
+    k_crc_ok = (zlib.crc32(raw[:12]) & 0xFFFFFFFF) == k_crc
+    if 4 <= stride_shift <= 9 and (k_crc_ok or (1 << stride_shift) == default_stride):
+        return {
+            "fourcc": expected_fourcc.decode("ascii"),
+            "version": k_ver,
+            "stride": 1 << stride_shift,
+            "header_count": k_cnt,
+            "capacity": k_cap,
+            "flags": k_flags,
+            "crc_ok": k_crc_ok,
+        }
+
+    _, c_ver, c_cnt, c_max, c_stride, _bank, c_flags, c_crc = _HDR_CPX.unpack_from(raw, 0)
+    if c_stride in (16, 32, 64, 128):
+        return {
+            "fourcc": expected_fourcc.decode("ascii"),
+            "version": c_ver,
+            "stride": c_stride,
+            "header_count": c_cnt,
+            "capacity": c_max,
+            "flags": c_flags,
+            "crc_ok": crc16_ccitt(raw[:14]) == c_crc,
+        }
+
+    return {
+        "fourcc": expected_fourcc.decode("ascii"),
+        "version": k_ver,
+        "stride": default_stride,
+        "header_count": 0,
+        "capacity": (len(raw) - 16) // default_stride,
+        "flags": 0,
+        "crc_ok": False,
+    }
 
 
 def parse_binary_table(raw: bytes, expected_fourcc: bytes, record_size: int) -> dict[str, Any]:
-    """Zero-copy table decoder verifying 16-byte header and power-of-two record geometry."""
-    if len(raw) < 16:
-        raise ValueError(f"Truncated table header ({len(raw)} B < 16 B)")
-    fourcc, ver, stride, count, flags = struct.unpack_from("<4sHHII", raw, 0)
-    if fourcc != expected_fourcc:
-        raise ValueError(f"Format identifier mismatch: got {fourcc!r}, expected {expected_fourcc!r}")
+    """Decode a Farad memory file using exact canonical firmware struct layouts."""
+    hdr = _parse_header(raw, expected_fourcc, record_size)
+    eff_stride = int(hdr["stride"])
     payload = raw[16:]
-    eff_stride = stride if (stride and (stride & (stride - 1)) == 0) else record_size
-    n_recs = len(payload) // eff_stride
+    n_slots = len(payload) // eff_stride
     decoded: list[dict[str, Any]] = []
-    for idx in range(min(n_recs, 512)):
+
+    for idx in range(min(n_slots, 1024)):
         chunk = payload[idx * eff_stride : (idx + 1) * eff_stride]
         if not any(chunk):
             continue
-        name_len = 8 if expected_fourcc == b"FMBC" else 16
-        name = chunk[:name_len].split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+
         item: dict[str, Any] = {
             "index": idx,
             "offset": 16 + idx * eff_stride,
-            "name": name or f"#{idx}",
+            "name": f"#{idx + 1}",
             "raw": chunk,
             "detail": "",
         }
-        if expected_fourcc == b"CHAN" and len(chunk) >= 26:
-            rx_hz, tx_hz, mod, _fl = struct.unpack_from("<IIBB", chunk, 16)
-            item["rx_mhz"] = f"{rx_hz / 1e6:.4f} MHz" if rx_hz else "—"
-            item["tx_mhz"] = f"{tx_hz / 1e6:.4f} MHz" if tx_hz else "—"
+
+        if expected_fourcc == b"CHAN" and len(chunk) >= _CHAN_STRUCT.size:
+            unpacked = _CHAN_STRUCT.unpack_from(chunk, 0)
+            rx_hz, tx_hz = unpacked[0], unpacked[1]
+            mod = unpacked[4]
+            rx_sub, tx_sub = unpacked[6], unpacked[7]
+            flags, power_mw = unpacked[9], unpacked[10]
+            name = _decode_str(unpacked[23])
+            rec_crc = unpacked[25]
+            if rx_hz == 0 and tx_hz == 0 and not name:
+                continue
+            item["name"] = name or f"Channel {idx + 1}"
+            item["rx_hz"] = rx_hz
+            item["tx_hz"] = tx_hz
+            item["rx_mhz"] = f"{rx_hz / 1e6:.5f} MHz" if rx_hz else "—"
+            item["tx_mhz"] = f"{tx_hz / 1e6:.5f} MHz" if tx_hz else "—"
             item["mod"] = mod
-            mod_s = _MOD_NAMES.get(mod, f"M{mod}")
-            item["detail"] = f"RX {item['rx_mhz']} · TX {item['tx_mhz']} · {mod_s}"
-        elif expected_fourcc == b"CONT" and len(chunk) >= 24:
-            cid, cflags = struct.unpack_from("<II", chunk, 16)
-            item["detail"] = f"ID {cid} · flags 0x{cflags:04X}"
-        elif expected_fourcc == b"ZONE" and len(chunk) >= 20:
-            members, zflags = struct.unpack_from("<HH", chunk, 16)
-            item["detail"] = f"{members} channel(s) · flags 0x{zflags:04X}"
-        elif expected_fourcc == b"BNDP" and len(chunk) >= 24:
-            lo_hz, hi_hz = struct.unpack_from("<II", chunk, 16)
-            item["detail"] = f"{lo_hz / 1e6:.3f} – {hi_hz / 1e6:.3f} MHz" if (lo_hz or hi_hz) else "Unassigned"
-        elif expected_fourcc == b"HITS" and len(chunk) >= 24:
-            hz, hits = struct.unpack_from("<II", chunk, 16)
-            item["detail"] = f"{hz / 1e6:.4f} MHz · {hits} hit(s)" if hz else "—"
-        elif expected_fourcc == b"FMBC" and len(chunk) >= 12:
-            khz = struct.unpack_from("<I", chunk, 8)[0]
-            mhz = (khz / 1000.0) if khz > 10000 else (khz / 10.0)
-            item["detail"] = f"{mhz:.1f} MHz" if khz else "—"
+            item["mod_name"] = _MOD_NAMES.get(mod, f"M{mod}")
+            item["crc_ok"] = (rec_crc == 0) or (crc16_ccitt(chunk[:62]) == rec_crc)
+
+            parts: list[str] = [f"{rx_hz / 1e6:.4f} MHz" if rx_hz else "No RX"]
+            if flags & FLAG_TX_INHIBIT:
+                parts.append("RX Only")
+            elif tx_hz and tx_hz != rx_hz:
+                parts.append(f"TX {(tx_hz - rx_hz) / 1e6:+.3f}")
+            parts.append(item["mod_name"])
+            tx_t, rx_t = _fmt_subaudible(tx_sub), _fmt_subaudible(rx_sub)
+            if tx_t and tx_t == rx_t:
+                parts.append(f"Tone {tx_t}")
+            elif tx_t:
+                parts.append(f"TX {tx_t}")
+            elif rx_t:
+                parts.append(f"RX {rx_t}")
+            pwr_s = _fmt_power_mw(power_mw)
+            if pwr_s and not (flags & FLAG_TX_INHIBIT):
+                parts.append(pwr_s)
+            item["detail"] = " · ".join(parts)
+
+        elif expected_fourcc == b"ZONE" and len(chunk) >= _ZONE_STRUCT.size:
+            zid, zflags, home_uid, _p1, _p2, _lh, _res, dwell, zname_b, zcrc = _ZONE_STRUCT.unpack_from(chunk, 0)
+            name = _decode_str(zname_b)
+            if not (zflags & 1) and not name:
+                continue
+            item["name"] = name or f"Zone {zid or (idx + 1)}"
+            item["crc_ok"] = (zcrc == 0) or (crc16_ccitt(chunk[:30]) == zcrc)
+            bits = [f"ID {zid}"]
+            if home_uid:
+                bits.append(f"Home #{home_uid}")
+            if zflags & (1 << 1):
+                bits.append("Scan")
+            if dwell:
+                bits.append(f"Dwell {dwell / 10.0:.1f} s")
+            item["detail"] = " · ".join(bits)
+
+        elif expected_fourcc == b"CONT" and len(chunk) >= _CONT_STRUCT.size:
+            cid_b, _pg, _cflags, kind, _scheme, _tr, _rp, rssi, _lm, cname_b = _CONT_STRUCT.unpack_from(chunk, 0)
+            name = _decode_str(cname_b)
+            if not name and not any(cid_b):
+                continue
+            kind_lbl = {0: "Station", 1: "Group", 2: "Topic", 3: "Repeater"}.get(kind, "Contact")
+            id_hex = cid_b.rstrip(b"\x00").hex().upper() or "—"
+            item["name"] = name or id_hex
+            bits = [kind_lbl]
+            if id_hex != "—" and id_hex != item["name"]:
+                bits.append(id_hex[:12])
+            if rssi > -128:
+                bits.append(f"{rssi} dBm")
+            item["detail"] = " · ".join(bits)
+
+        elif expected_fourcc == b"BNDP" and len(chunk) >= _BNDP_STRUCT.size:
+            lo_hz, hi_hz, _last, _off, max_mw, _step, bflags, def_mod, _bw, _ci, _pa, bname_b = _BNDP_STRUCT.unpack_from(chunk, 0)
+            name = _decode_str(bname_b)
+            if lo_hz == 0 and hi_hz == 0 and not name:
+                continue
+            item["name"] = name or f"Band {idx + 1}"
+            mod_s = _MOD_NAMES.get(def_mod, "FM")
+            tx_s = "TX Allowed" if (bflags & (1 << 1) and max_mw > 0) else "RX Only"
+            item["detail"] = f"{lo_hz / 1e6:.3f} – {hi_hz / 1e6:.3f} MHz · {mod_s} · {tx_s}"
+
+        elif expected_fourcc == b"HITS" and len(chunk) >= _HITS_STRUCT.size:
+            hz, _seen, sub, hits, _dur, _hf, peak_rssi, _nf, hmod, _hbw, _mc, lbl_b = _HITS_STRUCT.unpack_from(chunk, 0)
+            if hz == 0:
+                continue
+            lbl = _decode_str(lbl_b)
+            item["name"] = lbl or f"{hz / 1e6:.4f} MHz"
+            item["rx_hz"] = hz
+            item["mod_name"] = _MOD_NAMES.get(hmod, "FM")
+            bits = [f"{hz / 1e6:.4f} MHz", item["mod_name"], f"{hits} hit{'s' if hits != 1 else ''}"]
+            if peak_rssi > -128:
+                bits.append(f"{peak_rssi} dBm")
+            tone_s = _fmt_subaudible(sub)
+            if tone_s:
+                bits.append(tone_s)
+            item["detail"] = " · ".join(bits)
+
+        elif expected_fourcc == b"FMBC" and len(chunk) >= _FMBC_STRUCT.size:
+            khz, rds_pi, fflags, rssi, fname_b = _FMBC_STRUCT.unpack_from(chunk, 0)
+            if khz == 0 and not (fflags & 1):
+                continue
+            mhz = (khz / 1000.0) if khz > 10_000 else (khz / 10.0)
+            name = _decode_str(fname_b)
+            item["name"] = name or f"{mhz:.1f} MHz"
+            bits = [f"{mhz:.1f} MHz"]
+            if rds_pi:
+                bits.append(f"RDS 0x{rds_pi:04X}")
+            if rssi > -128:
+                bits.append(f"{rssi} dBm")
+            item["detail"] = " · ".join(bits)
+
         decoded.append(item)
+
     return {
-        "fourcc": fourcc.decode("ascii", errors="replace"),
-        "version": ver,
+        "fourcc": hdr["fourcc"],
+        "version": hdr["version"],
         "stride": eff_stride,
-        "header_count": count,
-        "capacity": n_recs,
-        "flags": flags,
+        "header_count": hdr["header_count"],
+        "capacity": n_slots,
+        "flags": hdr["flags"],
+        "crc_ok": hdr["crc_ok"],
         "records": decoded,
     }
 
 
-def table_to_csv(parsed: dict[str, Any]) -> str:
-    """Serialize decoded table records to CSV."""
+def table_to_csv(parsed: dict[str, Any], raw_bytes: bytes = b"") -> str:
+    """Serialize decoded memories to CSV (CHIRP CSV for channels when raw bytes are available)."""
+    fourcc = parsed.get("fourcc", "")
+    if fourcc == "CHAN" and raw_bytes:
+        try:
+            return export_chirp_csv(raw_bytes)
+        except Exception:
+            pass
     buf = io.StringIO()
     w = csv.writer(buf)
-    fourcc = parsed.get("fourcc", "")
     if fourcc == "CHAN":
-        w.writerow(["index", "offset", "name", "rx_mhz", "tx_mhz", "mod"])
+        w.writerow(["Location", "Name", "RX MHz", "TX MHz", "Mode"])
         for r in parsed["records"]:
-            w.writerow([r["index"], f"0x{r['offset']:04X}", r["name"], r.get("rx_mhz", ""), r.get("tx_mhz", ""), _MOD_NAMES.get(r.get("mod", 0), r.get("mod", ""))])
+            w.writerow([r["index"] + 1, r["name"], r.get("rx_mhz", ""), r.get("tx_mhz", ""), r.get("mod_name", "FM")])
     else:
-        w.writerow(["index", "offset", "name", "detail"])
+        w.writerow(["Index", "Name", "Details"])
         for r in parsed["records"]:
-            w.writerow([r["index"], f"0x{r['offset']:04X}", r["name"], r.get("detail", "")])
+            w.writerow([r["index"] + 1, r["name"], r.get("detail", "")])
     return buf.getvalue()
 
 
+def _duplex_of(ch: ChannelEntry) -> tuple[int, float]:
+    """Return `(duplex_idx, offset_or_tx_mhz)` for a ChannelEntry."""
+    if ch.flags & FLAG_TX_INHIBIT:
+        return (4, 0.0)  # Off
+    if ch.tx_hz == 0 or ch.tx_hz == ch.rx_hz:
+        return (0, 0.0)  # Simplex
+    diff = ch.tx_hz - ch.rx_hz
+    if abs(diff) <= 15_000_000:
+        return (1 if diff > 0 else 2, abs(diff) / 1e6)
+    return (3, ch.tx_hz / 1e6)  # Split
+
+
+def _apply_duplex(ch: ChannelEntry, dup_idx: int, val_mhz: float) -> None:
+    if dup_idx == 4:  # Off (RX only)
+        ch.flags |= FLAG_TX_INHIBIT
+        ch.tx_hz = ch.rx_hz
+        return
+    ch.flags &= ~FLAG_TX_INHIBIT
+    hz = max(0, int(round(val_mhz * 1_000_000)))
+    if dup_idx == 0:
+        ch.tx_hz = ch.rx_hz
+    elif dup_idx == 1:
+        ch.tx_hz = ch.rx_hz + hz
+    elif dup_idx == 2:
+        ch.tx_hz = max(18_000_000, ch.rx_hz - hz)
+    elif dup_idx == 3:
+        ch.tx_hz = hz if hz >= 18_000_000 else ch.rx_hz
+
+
+def _make_channel_gobject_class() -> type:
+    import gi
+
+    gi.require_version("GObject", "2.0")
+    from gi.repository import GObject
+
+    class ChannelRowItem(GObject.Object):
+        __gtype_name__ = "FaradChannelRowItem"
+
+        def __init__(self, index: int, entry: ChannelEntry) -> None:
+            super().__init__()
+            self.index = index
+            self.entry = entry
+
+    return ChannelRowItem
+
+
+_CHANNEL_ROW_CLS: type | None = None
+
+
+def _get_channel_row_cls() -> type:
+    global _CHANNEL_ROW_CLS
+    if _CHANNEL_ROW_CLS is None:
+        _CHANNEL_ROW_CLS = _make_channel_gobject_class()
+    return _CHANNEL_ROW_CLS
+
+
+_BP_ROW_CLS: type | None = None
+
+
+def _get_bp_row_cls() -> type:
+    global _BP_ROW_CLS
+    if _BP_ROW_CLS is None:
+        import gi
+
+        gi.require_version("GObject", "2.0")
+        from gi.repository import GObject
+
+        class BandPlanRowItem(GObject.Object):
+            __gtype_name__ = "FaradBandPlanRowItem"
+
+            def __init__(self, index: int, entry: BandPlanEntry) -> None:
+                super().__init__()
+                self.index = index
+                self.entry = entry
+
+        _BP_ROW_CLS = BandPlanRowItem
+    return _BP_ROW_CLS
+
+
 class TableInspectorPlugin:
+    """Radio Memories Manager with Antenna-style Gtk.ColumnView Channel Spreadsheet & Multi-Format I/O."""
+
     manifest = PluginManifest(
         id="table-inspector",
-        name="Table Inspector",
-        version="2.0.0",
-        description="Inspects KernFS binary storage tables (/user/channels.ch, contacts, zones, bandplans, hits, FM) with search, Hex View and CSV export.",
-        capabilities=("events.subscribe", "ui.page", "radio.read", "fs.read"),
-        icon="document-properties-symbolic",
+        name="Memories",
+        version="3.1.0",
+        description="Antenna-style channel spreadsheet with all 11 modulation modes, regional presets, CHIRP CSV, Quansheng EEPROM, and plugin formats.",
+        capabilities=("events.subscribe", "ui.page", "radio.read", "radio.control", "fs.read", "fs.write"),
+        icon="view-list-symbolic",
         builtin=True,
     )
 
@@ -113,65 +417,241 @@ class TableInspectorPlugin:
         self._ctx: PluginContext | None = None
         self._parsed: dict[str, Any] | None = None
         self._raw_bytes: bytes = b""
+        self._channels: list[ChannelEntry] = []
+        self._bandplans: list[BandPlanEntry] = []
+        self._zones: list[ZoneEntry] = []
+        self._fm_presets: list[FmPresetEntry] = []
+        self._dirty: bool = False
+        self._bp_dirty: bool = False
+        self._zones_dirty: bool = False
+        self._fm_dirty: bool = False
         self._cur_table_idx: int = 0
+        self._search_debounce_id: int = 0
+        self._list_store: Any = None
+        self._selection: Any = None
+        self._col_view: Any = None
+        self._bp_store: Any = None
+        self._bp_selection: Any = None
+        self._bp_col_view: Any = None
+        self._bp_presets_btn: Any = None
         self._list_box: Any = None
         self._stack: Any = None
         self._empty: Any = None
         self._meta_lbl: Any = None
         self._search_entry: Any = None
+        self._read_btn: Any = None
+        self._write_btn: Any = None
+        self._add_btn: Any = None
+        self._tune_btn: Any = None
+        self._dup_btn: Any = None
+        self._del_btn: Any = None
+        self._cols_btn: Any = None
+        self._presets_btn: Any = None
+        self._io_btn: Any = None
         self._hex_btn: Any = None
-        self._csv_btn: Any = None
+        self._io_menu: Any = None
+        self._io_actions: Any = None
+        self._root_widget: Any = None
 
     def activate(self, ctx: PluginContext) -> None:
         self._ctx = ctx
-        ctx.subscribe("link.connected", lambda _e: self._load_selected(), main_thread=True)
-        ctx.subscribe("link.disconnected", lambda _e: self._set_offline(), main_thread=True)
+        ctx.subscribe("link.connected", lambda _e: self._on_link_change(), main_thread=True)
+        ctx.subscribe("link.disconnected", lambda _e: self._on_link_change(), main_thread=True)
+        if ctx.memory_formats is not None:
+            ctx.memory_formats.on_change(self._rebuild_io_menu_idle)
         ctx.register_page(
-            "tables",
-            "Tables",
-            "document-properties-symbolic",
+            "memories",
+            "Memories",
+            "view-list-symbolic",
             self._build_page,
-            section="Radio & Control",
-            order=18,
-            subtitle="Channels, contacts, zones, bandplans & CHIRP CSV",
+            section="Radio",
+            order=12,
+            subtitle="Channels, presets, CHIRP & firmware codeplugs",
         )
 
     def deactivate(self) -> None:
         self._ctx = None
         self._list_box = None
+        self._col_view = None
         self._stack = None
+        self._root_widget = None
+
+    def _rebuild_io_menu_idle(self) -> None:
+        from gi.repository import GLib
+
+        GLib.idle_add(lambda: (self._rebuild_io_menu(), False)[1])
+
+    def _is_channels_bank(self) -> bool:
+        return self._cur_table_idx == 0
+
+    def _is_zones_bank(self) -> bool:
+        return self._cur_table_idx == 1
+
+    def _is_bandplans_bank(self) -> bool:
+        return self._cur_table_idx == 3
+
+    def _is_hits_bank(self) -> bool:
+        return self._cur_table_idx == 4
+
+    def _is_fm_bank(self) -> bool:
+        return self._cur_table_idx == 5
+
+    def _current_dirty(self) -> bool:
+        if self._is_channels_bank():
+            return self._dirty
+        if self._is_bandplans_bank():
+            return self._bp_dirty
+        if self._is_zones_bank():
+            return self._zones_dirty
+        if self._is_fm_bank():
+            return self._fm_dirty
+        return False
+
+    def _mark_dirty(self, dirty: bool = True) -> None:
+        if self._is_channels_bank():
+            self._dirty = dirty
+        elif self._is_bandplans_bank():
+            self._bp_dirty = dirty
+        elif self._is_zones_bank():
+            self._zones_dirty = dirty
+        elif self._is_fm_bank():
+            self._fm_dirty = dirty
+        self._sync_toolbar_state()
+
+    def _on_link_change(self) -> None:
+        self._sync_toolbar_state()
+        if self._ctx is None or self._stack is None:
+            return
+        lk = self._ctx.link
+        if lk.connected and lk.link_mode == "rigwire":
+            if self._root_widget is not None and self._root_widget.get_mapped():
+                self._load_selected()
+        elif not (self._is_channels_bank() or self._is_bandplans_bank()):
+            self._set_offline()
+
+    def _sync_toolbar_state(self) -> None:
+        lk = self._ctx.link if self._ctx else None
+        online = bool(lk and lk.connected and lk.link_mode == "rigwire")
+        is_ch = self._is_channels_bank()
+        is_bp = self._is_bandplans_bank()
+        is_zn = self._is_zones_bank()
+        is_fm = self._is_fm_bank()
+        is_editable = is_ch or is_bp or is_zn or is_fm
+        cur_dirty = self._current_dirty()
+
+        if self._read_btn is not None:
+            self._read_btn.set_sensitive(online)
+        if self._write_btn is not None:
+            self._write_btn.set_visible(is_editable)
+            if cur_dirty:
+                self._write_btn.add_css_class("suggested-action")
+            else:
+                self._write_btn.remove_css_class("suggested-action")
+            has_items = bool(
+                (is_ch and self._channels)
+                or (is_bp and self._bandplans)
+                or (is_zn and self._zones)
+                or (is_fm and self._fm_presets)
+            )
+            self._write_btn.set_sensitive(online and has_items)
+        if self._add_btn is not None:
+            self._add_btn.set_visible(is_editable)
+        if self._dup_btn is not None:
+            self._dup_btn.set_visible(is_ch)
+        if self._del_btn is not None:
+            self._del_btn.set_visible(is_ch or is_bp)
+        if self._tune_btn is not None:
+            self._tune_btn.set_visible(is_ch)
+            self._tune_btn.set_sensitive(online and bool(self._channels))
+        if self._cols_btn is not None:
+            self._cols_btn.set_visible(is_ch)
+        if self._presets_btn is not None:
+            self._presets_btn.set_visible(is_ch)
+        if self._bp_presets_btn is not None:
+            self._bp_presets_btn.set_visible(is_bp)
+        if self._hex_btn is not None:
+            self._hex_btn.set_sensitive(bool(self._raw_bytes) or (is_ch and bool(self._channels)) or (is_bp and bool(self._bandplans)))
+        if self._meta_lbl is not None:
+            if is_ch:
+                n = len(self._channels)
+                tail = " · Unsaved changes" if self._dirty else (" · Connected" if online else " · Offline editor")
+                self._meta_lbl.set_text(f"{n} channel{'s' if n != 1 else ''}{tail}")
+            elif is_bp:
+                n = len(self._bandplans)
+                tail = " · Unsaved changes" if self._bp_dirty else (" · Connected" if online else " · Offline editor")
+                self._meta_lbl.set_text(f"{n} band plan{'s' if n != 1 else ''}{tail}")
+            elif is_zn:
+                n = len(self._zones)
+                tail = " · Unsaved changes" if self._zones_dirty else (" · Connected" if online else " · Offline")
+                self._meta_lbl.set_text(f"{n} zone{'s' if n != 1 else ''}{tail}")
+            elif is_fm:
+                n = len(self._fm_presets)
+                tail = " · Unsaved changes" if self._fm_dirty else (" · Connected" if online else " · Offline")
+                self._meta_lbl.set_text(f"{n} FM preset{'s' if n != 1 else ''}{tail}")
 
     def _set_offline(self) -> None:
         self._parsed = None
         self._raw_bytes = b""
-        if self._hex_btn is not None:
-            self._hex_btn.set_sensitive(False)
-            self._csv_btn.set_sensitive(False)
+        if self._is_channels_bank():
+            self._refresh_channel_store()
+            self._sync_toolbar_state()
+            return
+        if self._is_bandplans_bank():
+            self._refresh_bp_store()
+            self._sync_toolbar_state()
+            return
+        self._sync_toolbar_state()
         if self._meta_lbl is not None:
             self._meta_lbl.set_text("Offline")
         if self._empty is not None and self._stack is not None:
             self._empty.set_title("No Radio Connected")
-            self._empty.set_description("Connect a RigWire radio to inspect KernFS binary tables.")
+            self._empty.set_description("Connect a radio to view this memory bank.")
             self._stack.set_visible_child_name("empty")
 
     def _load_selected(self) -> None:
         if self._ctx is None or self._stack is None:
             return
+        self._sync_toolbar_state()
         lk = self._ctx.link
         if not lk.connected or lk.link_mode != "rigwire":
             self._set_offline()
             return
         path, fourcc, rec_sz, label = RADIO_TABLES[self._cur_table_idx]
         if self._meta_lbl is not None:
-            self._meta_lbl.set_text(f"Reading {path}…")
+            self._meta_lbl.set_text(f"Reading {label.lower()}…")
 
         def _w() -> None:
             try:
                 raw = self._ctx.read_kernfs(path) if self._ctx else b""
+                ch_list: list[ChannelEntry] = []
+                bp_list: list[BandPlanEntry] = []
+                zn_list: list[ZoneEntry] = []
+                fm_list: list[FmPresetEntry] = []
+                if fourcc == b"CHAN":
+                    try:
+                        ch_list = decode_channels_table(raw)
+                    except Exception:
+                        ch_list = []
+                elif fourcc == b"BNDP":
+                    try:
+                        bp_list = decode_bandplans_table(raw)
+                    except Exception:
+                        bp_list = []
+                elif fourcc == b"ZONE":
+                    try:
+                        zn_list = decode_zones_table(raw)
+                    except Exception:
+                        zn_list = []
+                elif fourcc == b"FMBC":
+                    try:
+                        fm_list = decode_fm_table(raw)
+                    except Exception:
+                        fm_list = []
                 parsed = parse_binary_table(raw, fourcc, rec_sz)
                 err = ""
             except Exception as exc:
                 raw = b""
+                ch_list, bp_list, zn_list, fm_list = [], [], [], []
                 parsed = None
                 err = str(exc)
 
@@ -180,27 +660,446 @@ class TableInspectorPlugin:
             def _apply() -> bool:
                 self._raw_bytes = raw
                 self._parsed = parsed
-                if self._hex_btn is not None:
-                    self._hex_btn.set_sensitive(bool(raw))
-                    self._csv_btn.set_sensitive(bool(parsed and parsed["records"]))
+                if self._is_channels_bank():
+                    if not err:
+                        self._channels = ch_list
+                        self._mark_dirty(False)
+                    self._refresh_channel_store()
+                    self._sync_toolbar_state()
+                    return False
+
+                if self._is_bandplans_bank():
+                    if not err:
+                        self._bandplans = bp_list
+                        self._mark_dirty(False)
+                    self._refresh_bp_store()
+                    self._sync_toolbar_state()
+                    return False
+
+                if self._is_zones_bank() and not err:
+                    self._zones = zn_list
+                    self._zones_dirty = False
+                if self._is_fm_bank() and not err:
+                    self._fm_presets = fm_list
+                    self._fm_dirty = False
+
                 if err or parsed is None:
                     if self._meta_lbl is not None:
-                        self._meta_lbl.set_text(f"{path} · unavailable")
+                        self._meta_lbl.set_text(f"{label} · not initialized on radio")
                     if self._empty is not None and self._stack is not None:
-                        self._empty.set_title(label)
-                        self._empty.set_description(err or f"{path} not found on radio")
+                        self._empty.set_title(f"No {label}")
+                        self._empty.set_description(f"No saved {label.lower()} were found on this radio.")
                         self._stack.set_visible_child_name("empty")
+                    self._sync_toolbar_state()
                     return False
                 if self._meta_lbl is not None:
-                    self._meta_lbl.set_text(
-                        f"{path} · {parsed['fourcc']} v{parsed['version']} · {parsed['stride']} B stride · {len(parsed['records'])}/{parsed['capacity']} active"
-                    )
+                    n = len(parsed["records"])
+                    self._meta_lbl.set_text(f"{n} {label.lower()} saved · {parsed['capacity']} slots")
                 self._render_records()
+                self._sync_toolbar_state()
                 return False
 
             GLib.idle_add(_apply)
 
         threading.Thread(target=_w, daemon=True).start()
+
+    def _write_current_bank(self) -> None:
+        if self._ctx is None:
+            return
+        lk = self._ctx.link
+        if not lk.connected or lk.link_mode != "rigwire":
+            self._ctx.toast("Connect a radio first")
+            return
+        if self._is_channels_bank():
+            for i, ch in enumerate(self._channels):
+                ch.location = i
+            path, blob, label = "/user/channels.ch", encode_channels_table(self._channels), f"{len(self._channels)} channel(s)"
+        elif self._is_bandplans_bank():
+            path, blob, label = "/user/bandplans.bnd", encode_bandplans_table(self._bandplans), f"{len(self._bandplans)} band plan(s)"
+        elif self._is_zones_bank():
+            path, blob, label = "/user/zones.zn", encode_zones_table(self._zones), f"{len(self._zones)} zone(s)"
+        elif self._is_fm_bank():
+            path, blob, label = "/user/fm_radio.fm", encode_fm_table(self._fm_presets), f"{len(self._fm_presets)} FM preset(s)"
+        else:
+            return
+
+        if self._meta_lbl is not None:
+            self._meta_lbl.set_text(f"Writing {label}…")
+
+        def _w() -> None:
+            try:
+                self._ctx.write_kernfs(path, blob) if self._ctx else None
+                err = ""
+            except Exception as exc:
+                err = str(exc)
+
+            from gi.repository import GLib
+
+            def _done() -> bool:
+                if err:
+                    if self._ctx:
+                        self._ctx.toast(f"Write failed: {err}")
+                else:
+                    self._raw_bytes = blob
+                    self._mark_dirty(False)
+                    if self._ctx:
+                        self._ctx.toast(f"Saved {label} to radio")
+                self._sync_toolbar_state()
+                return False
+
+            GLib.idle_add(_done)
+
+        threading.Thread(target=_w, daemon=True).start()
+
+    def _refresh_bp_store(self) -> None:
+        if self._bp_store is None or self._stack is None:
+            return
+        RowCls = _get_bp_row_cls()
+        q = self._search_entry.get_text().strip().lower() if self._search_entry is not None else ""
+        self._bp_store.remove_all()
+        shown = 0
+        for idx, bp in enumerate(self._bandplans):
+            if q:
+                hay = f"{bp.name} {bp.start_hz / 1e6:.3f} {bp.end_hz / 1e6:.3f} {ID_TO_MODE.get(bp.modulation, '')}".lower()
+                if q not in hay:
+                    continue
+            self._bp_store.append(RowCls(idx, bp))
+            shown += 1
+        if shown == 0:
+            self._empty.set_title("No Matching Band Plans" if q else "No Band Plans")
+            self._empty.set_description(
+                f'No band plans match "{q}".'
+                if q
+                else "Load an ITU Region preset (Europe, Americas, Asia-Pacific) or click + to add a band."
+            )
+            self._stack.set_visible_child_name("empty")
+        else:
+            self._stack.set_visible_child_name("bandplans")
+        self._sync_toolbar_state()
+
+    def _apply_bandplan_preset(self, preset_id: str) -> None:
+        plans = build_bandplan_preset(preset_id)
+        if not plans:
+            return
+        self._bandplans = plans
+        self._bp_dirty = True
+        self._refresh_bp_store()
+        if self._ctx:
+            self._ctx.toast(f"Loaded {len(plans)} regional band plans — click Write to save to radio")
+
+    def _add_current_item(self) -> None:
+        if self._is_channels_bank():
+            self._add_channel()
+        elif self._is_bandplans_bank():
+            self._bandplans.append(BandPlanEntry(name=f"Band {len(self._bandplans) + 1}"[:8], start_hz=144_000_000, end_hz=146_000_000))
+            self._bp_dirty = True
+            self._refresh_bp_store()
+        elif self._is_zones_bank():
+            zid = max((z.zone_id for z in self._zones), default=0) + 1
+            self._zones.append(ZoneEntry(zone_id=zid, name=f"Zone {zid}"))
+            self._zones_dirty = True
+            self._raw_bytes = encode_zones_table(self._zones)
+            self._parsed = parse_binary_table(self._raw_bytes, b"ZONE", 32)
+            self._render_records()
+            self._sync_toolbar_state()
+        elif self._is_fm_bank():
+            self._fm_presets.append(FmPresetEntry(name=f"FM {len(self._fm_presets) + 1}", freq_khz=100_000))
+            self._fm_dirty = True
+            self._raw_bytes = encode_fm_table(self._fm_presets)
+            self._parsed = parse_binary_table(self._raw_bytes, b"FMBC", 16)
+            self._render_records()
+            self._sync_toolbar_state()
+
+    def _save_hit_to_channels(self, rec: dict[str, Any]) -> None:
+        hz = int(rec.get("rx_hz") or 0)
+        if hz <= 0:
+            return
+        mod = MODE_TO_ID.get(str(rec.get("mod_name") or "FM").upper(), 0)
+        ch = ChannelEntry(
+            location=len(self._channels),
+            name=str(rec.get("name") or f"{hz / 1e6:.3f}")[:16],
+            rx_hz=hz,
+            tx_hz=hz,
+            modulation=mod,
+            bandwidth_hz=12_500,
+            step_hz=12_500,
+            power_mw=5000,
+        )
+        self._channels.append(ch)
+        self._dirty = True
+        if self._ctx:
+            self._ctx.toast(f"Added {ch.name} ({hz / 1e6:.4f} MHz) to Channels")
+
+    # ------------------------------------------------------------------ Channel Spreadsheet Store
+    def _refresh_channel_store(self) -> None:
+        if self._list_store is None or self._stack is None:
+            return
+        RowCls = _get_channel_row_cls()
+        q = self._search_entry.get_text().strip().lower() if self._search_entry is not None else ""
+        self._list_store.remove_all()
+        shown = 0
+        for idx, ch in enumerate(self._channels):
+            if q:
+                hay = f"{idx + 1} {ch.name} {ch.rx_hz / 1e6:.5f} {ID_TO_MODE.get(ch.modulation, '')}".lower()
+                if q not in hay:
+                    continue
+            self._list_store.append(RowCls(idx, ch))
+            shown += 1
+
+        if shown == 0:
+            self._empty.set_title("No Matching Channels" if q else "No Channels")
+            self._empty.set_description(
+                f'No channels match "{q}".'
+                if q
+                else "Click Read to load from radio, Add to create a channel, or use Presets / Import."
+            )
+            self._stack.set_visible_child_name("empty")
+        else:
+            self._stack.set_visible_child_name("channels")
+        self._sync_toolbar_state()
+
+    def _selected_channel_index(self) -> int | None:
+        if self._selection is None:
+            return None
+        item = self._selection.get_selected_item()
+        return int(item.index) if item is not None else None
+
+    def _add_channel(self) -> None:
+        ch = ChannelEntry(
+            location=len(self._channels),
+            name=f"CH-{len(self._channels) + 1:03d}",
+            rx_hz=145_500_000,
+            tx_hz=145_500_000,
+            step_hz=12_500,
+            bandwidth_hz=12_500,
+            modulation=0,
+            power_mw=5000,
+        )
+        self._channels.append(ch)
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+
+    def _duplicate_selected(self) -> None:
+        idx = self._selected_channel_index()
+        if idx is None or not (0 <= idx < len(self._channels)):
+            return
+        src = self._channels[idx]
+        clone = ChannelEntry(
+            location=idx + 1,
+            name=src.name,
+            rx_hz=src.rx_hz,
+            tx_hz=src.tx_hz,
+            step_hz=src.step_hz,
+            bandwidth_hz=src.bandwidth_hz,
+            modulation=src.modulation,
+            squelch_level=src.squelch_level,
+            rx_subaudible=src.rx_subaudible,
+            tx_subaudible=src.tx_subaudible,
+            zone_mask=src.zone_mask,
+            flags=src.flags,
+            power_mw=src.power_mw,
+        )
+        self._channels.insert(idx + 1, clone)
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+
+    def _delete_selected(self) -> None:
+        if self._is_bandplans_bank():
+            if self._bp_selection is None:
+                return
+            item = self._bp_selection.get_selected_item()
+            if item is not None and 0 <= item.index < len(self._bandplans):
+                self._bandplans.pop(item.index)
+                self._bp_dirty = True
+                self._refresh_bp_store()
+            return
+        idx = self._selected_channel_index()
+        if idx is None or not (0 <= idx < len(self._channels)):
+            return
+        self._channels.pop(idx)
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+
+    def _tune_selected_channel(self) -> None:
+        idx = self._selected_channel_index()
+        if idx is None or not (0 <= idx < len(self._channels)) or self._ctx is None:
+            return
+        ch = self._channels[idx]
+        if ch.rx_hz <= 0:
+            return
+        mod_name = ID_TO_MODE.get(ch.modulation, "FM")
+        try:
+            self._ctx.tune(ch.rx_hz, mod_name)
+            self._ctx.toast(f"Tuned to {ch.name or f'CH-{idx + 1}'} ({ch.rx_hz / 1e6:.4f} MHz {mod_name})")
+        except Exception as exc:
+            self._ctx.toast(f"Tune failed: {exc}")
+
+    def _apply_preset(self, preset_id: str, *, replace: bool) -> None:
+        items = build_preset_channels(preset_id)
+        if not items:
+            return
+        if replace:
+            self._channels = items
+        else:
+            self._channels.extend(items)
+        self._cur_table_idx = 0
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+        if self._ctx:
+            verb = "Loaded" if replace else "Appended"
+            self._ctx.toast(f"{verb} {len(items)} preset channels")
+
+    # ------------------------------------------------------------------ Pluggable Import / Export
+    def _rebuild_io_menu(self) -> None:
+        if self._io_menu is None or self._io_actions is None or self._ctx is None:
+            return
+        from gi.repository import Gio
+
+        self._io_menu.remove_all()
+        reg = self._ctx.memory_formats
+        imp_sec = Gio.Menu()
+        exp_sec = Gio.Menu()
+
+        for fmt in reg.importers():
+            act_id = f"imp_{fmt.id.replace(':', '_').replace('-', '_')}"
+            act = Gio.SimpleAction.new(act_id, None)
+            act.connect("activate", lambda _a, _p, f=fmt: self._import_format_dialog(f))
+            self._io_actions.add_action(act)
+            imp_sec.append(f"Import {fmt.name}…", f"memio.{act_id}")
+
+        for fmt in reg.exporters():
+            act_id = f"exp_{fmt.id.replace(':', '_').replace('-', '_')}"
+            act = Gio.SimpleAction.new(act_id, None)
+            act.connect("activate", lambda _a, _p, f=fmt: self._export_format_dialog(f))
+            self._io_actions.add_action(act)
+            exp_sec.append(f"Export {fmt.name}…", f"memio.{act_id}")
+
+        self._io_menu.append_section("Import", imp_sec)
+        self._io_menu.append_section("Export", exp_sec)
+
+    def _import_format_dialog(self, fmt: MemoryFormatSpec) -> None:
+        if self._root_widget is None or fmt.importer is None:
+            return
+        from gi.repository import Gio, GLib, Gtk
+
+        dlg = Gtk.FileDialog(title=f"Import {fmt.name}")
+        flt = Gtk.FileFilter()
+        flt.set_name(fmt.name)
+        for ext in fmt.extensions:
+            flt.add_pattern(f"*{ext}")
+        store = Gio.ListStore.new(Gtk.FileFilter)
+        store.append(flt)
+        dlg.set_filters(store)
+
+        def _done(d: Any, res: Any) -> None:
+            try:
+                fpath = d.open_finish(res).get_path()
+            except GLib.Error:
+                return
+            if not fpath:
+                return
+            try:
+                imported = fmt.importer(Path(fpath).read_bytes())  # type: ignore[misc]
+                if not imported:
+                    if self._ctx:
+                        self._ctx.toast("No valid channels found in file")
+                    return
+                self._channels = list(imported)
+                self._cur_table_idx = 0
+                self._mark_dirty(True)
+                self._refresh_channel_store()
+                if self._ctx:
+                    self._ctx.toast(f"Imported {len(imported)} channels from {Path(fpath).name}")
+            except Exception as exc:
+                if self._ctx:
+                    self._ctx.toast(f"Import failed: {exc}")
+
+        dlg.open(self._root_widget.get_root(), None, _done)
+
+    def _export_format_dialog(self, fmt: MemoryFormatSpec) -> None:
+        if self._root_widget is None or fmt.exporter is None:
+            return
+        from gi.repository import GLib, Gtk
+
+        if not self._is_channels_bank():
+            self._export_other_bank_csv()
+            return
+        ext = fmt.extensions[0] if fmt.extensions else ".bin"
+        dlg = Gtk.FileDialog(title=f"Export {fmt.name}")
+        dlg.set_initial_name(f"channels{ext}")
+
+        def _done(d: Any, res: Any) -> None:
+            try:
+                dest = d.save_finish(res).get_path()
+            except GLib.Error:
+                return
+            if not dest:
+                return
+            try:
+                for i, ch in enumerate(self._channels):
+                    ch.location = i
+                blob = fmt.exporter(self._channels)  # type: ignore[misc]
+                Path(dest).write_bytes(blob)
+                if self._ctx:
+                    self._ctx.toast(f"Exported {len(self._channels)} channels to {Path(dest).name}")
+            except Exception as exc:
+                if self._ctx:
+                    self._ctx.toast(f"Export failed: {exc}")
+
+        dlg.save(self._root_widget.get_root(), None, _done)
+
+    def _export_other_bank_csv(self) -> None:
+        if not self._parsed or self._root_widget is None:
+            return
+        from gi.repository import GLib, Gtk
+
+        path = RADIO_TABLES[self._cur_table_idx][0]
+        stem = Path(path).stem
+        dlg = Gtk.FileDialog(title=f"Export {stem}.csv")
+        dlg.set_initial_name(f"{stem}.csv")
+        csv_text = table_to_csv(self._parsed, self._raw_bytes)
+
+        def _done(d: Any, res: Any) -> None:
+            try:
+                dest = d.save_finish(res).get_path()
+                if dest:
+                    Path(dest).write_text(csv_text, encoding="utf-8")
+                    if self._ctx:
+                        self._ctx.toast(f"Exported {Path(dest).name}")
+            except GLib.Error:
+                pass
+
+        dlg.save(self._root_widget.get_root(), None, _done)
+
+    # ------------------------------------------------------------------ Other Banks List Rendering
+    def _on_search_changed(self, _entry: Any) -> None:
+        from gi.repository import GLib
+
+        if self._search_debounce_id:
+            GLib.source_remove(self._search_debounce_id)
+        self._search_debounce_id = GLib.timeout_add(
+            100,
+            lambda: (
+                setattr(self, "_search_debounce_id", 0),
+                self._refresh_channel_store()
+                if self._is_channels_bank()
+                else (self._refresh_bp_store() if self._is_bandplans_bank() else self._render_records()),
+                False,
+            )[2],
+        )
+
+    def _tune_memory_dict(self, rec: dict[str, Any]) -> None:
+        if self._ctx is None:
+            return
+        hz = int(rec.get("rx_hz") or 0)
+        if hz <= 0:
+            return
+        mod_name = rec.get("mod_name")
+        try:
+            self._ctx.tune(hz, mod_name if mod_name in rigwire.MOD_BY_NAME else None)
+            self._ctx.toast(f"Tuned to {rec['name']} ({hz / 1e6:.4f} MHz)")
+        except Exception as exc:
+            self._ctx.toast(f"Tune failed: {exc}")
 
     def _render_records(self) -> None:
         if self._list_box is None or self._stack is None or self._parsed is None:
@@ -220,99 +1119,611 @@ class TableInspectorPlugin:
         q = self._search_entry.get_text().strip().lower() if self._search_entry is not None else ""
         recs = [
             r for r in self._parsed["records"]
-            if not q or q in r["name"].lower() or q in r.get("detail", "").lower() or q in str(r["index"])
+            if not q or q in r["name"].lower() or q in r.get("detail", "").lower() or q in str(r["index"] + 1)
         ]
         if not recs:
-            self._empty.set_title("No Records")
-            self._empty.set_description(f'No rows match "{q}".' if q else "This table has no populated records.")
+            label = RADIO_TABLES[self._cur_table_idx][3]
+            self._empty.set_title("No Matching Entries" if q else f"No {label}")
+            self._empty.set_description(f'Nothing matches "{q}".' if q else f"No saved {label.lower()} yet.")
             self._stack.set_visible_child_name("empty")
             return
 
         self._stack.set_visible_child_name("list")
         for rec in recs:
-            off_s = f"0x{rec['offset']:04X}"
-            sub = f"{rec['detail']} · {off_s}" if rec.get("detail") else off_s
+            num_lbl = Gtk.Label(label=f"{rec['index'] + 1:03d}", valign=Gtk.Align.CENTER)
+            num_lbl.add_css_class("caption")
+            num_lbl.add_css_class("dim-label")
+            num_lbl.add_css_class("numeric")
+
             row = Adw.ActionRow(
-                title=GLib.markup_escape_text(f"[{rec['index']:03d}] {rec['name']}"),
-                subtitle=GLib.markup_escape_text(sub),
+                title=GLib.markup_escape_text(rec["name"]),
+                subtitle=GLib.markup_escape_text(rec.get("detail", "")),
                 activatable=True,
             )
-            row.add_suffix(Gtk.Image(icon_name="farad-hex-symbolic", tooltip_text="Inspect Record Hex"))
-            row.connect("activated", lambda _r, d=rec["raw"], t=f"{rec['name']} ({off_s})": self._show_hex(d, t))
+            row.add_prefix(num_lbl)
+
+            if rec.get("rx_hz"):
+                if self._is_hits_bank():
+                    save_b = Gtk.Button(label="Save to Ch", valign=Gtk.Align.CENTER, tooltip_text="Add hit to Channels")
+                    save_b.add_css_class("flat")
+                    save_b.connect("clicked", lambda _b, r=rec: self._save_hit_to_channels(r))
+                    row.add_suffix(save_b)
+                tune_b = Gtk.Button(label="Tune", valign=Gtk.Align.CENTER, tooltip_text=f"Tune to {rec['name']}")
+                tune_b.add_css_class("flat")
+                tune_b.connect("clicked", lambda _b, r=rec: self._tune_memory_dict(r))
+                row.add_suffix(tune_b)
+                row.connect("activated", lambda _r, r=rec: self._tune_memory_dict(r))
+            else:
+                row.connect("activated", lambda _r, d=rec["raw"], t=rec["name"]: self._show_hex(d, t))
+
+            hex_b = Gtk.Button(icon_name="farad-hex-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Inspect raw bytes")
+            hex_b.add_css_class("flat")
+            hex_b.connect("clicked", lambda _b, d=rec["raw"], t=rec["name"]: self._show_hex(d, t))
+            row.add_suffix(hex_b)
             self._list_box.append(row)
 
     def _show_hex(self, data: bytes, title: str) -> None:
-        if not data or self._list_box is None:
+        if self._root_widget is None:
+            return
+        if not data and self._is_channels_bank() and self._channels:
+            data = encode_channels_table(self._channels)
+        if not data:
             return
         from ...ui.widgets.hex_view import show_hex_viewer_dialog
 
-        win = self._list_box.get_root()
-        show_hex_viewer_dialog(win, data, title)
+        show_hex_viewer_dialog(self._root_widget.get_root(), data, title)
 
-    def _export_csv(self) -> None:
-        if not self._parsed or self._list_box is None:
-            return
-        from gi.repository import GLib, Gtk
+    # ------------------------------------------------------------------ Build Gtk.ColumnView Spreadsheet
+    def _build_channel_column_view(self, cols_menu: Any, col_actions: Any) -> Any:
+        import gi
 
-        path = RADIO_TABLES[self._cur_table_idx][0]
-        stem = Path(path).stem
-        dlg = Gtk.FileDialog(title=f"Export {stem}.csv")
-        dlg.set_initial_name(f"{stem}.csv")
-        csv_text = table_to_csv(self._parsed)
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, GLib, Gtk
 
-        def _done(d: Any, res: Any) -> None:
-            try:
-                dest = d.save_finish(res).get_path()
-                if dest:
-                    Path(dest).write_text(csv_text, encoding="utf-8")
-                    if self._ctx:
-                        self._ctx.toast(f"Exported {Path(dest).name}")
-            except GLib.Error:
-                pass
+        RowCls = _get_channel_row_cls()
+        self._list_store = Gio.ListStore.new(RowCls)
+        self._selection = Gtk.SingleSelection.new(self._list_store)
+        cv = Gtk.ColumnView(
+            model=self._selection,
+            show_row_separators=True,
+            show_column_separators=True,
+        )
+        cv.add_css_class("data-table")
+        cv.add_css_class("memories-table")
 
-        dlg.save(self._list_box.get_root(), None, _done)
+        def _add_col(
+            cid: str,
+            title: str,
+            setup_fn: Any,
+            bind_fn: Any,
+            *,
+            width: int = -1,
+            visible: bool = True,
+        ) -> None:
+            fac = Gtk.SignalListItemFactory()
+            fac.connect("setup", setup_fn)
+            fac.connect("bind", bind_fn)
+            col = Gtk.ColumnViewColumn(title=title, factory=fac, resizable=True, visible=visible)
+            if width > 0:
+                col.set_fixed_width(width)
+            cv.append_column(col)
 
+            act = Gio.SimpleAction.new_stateful(f"col_{cid}", None, GLib.Variant.new_boolean(visible))
+
+            def _toggle(a: Any, _p: Any, c: Any = col) -> None:
+                nv = not a.get_state().get_boolean()
+                a.set_state(GLib.Variant.new_boolean(nv))
+                c.set_visible(nv)
+
+            act.connect("activate", _toggle)
+            col_actions.add_action(act)
+            cols_menu.append(title, f"memcols.col_{cid}")
+
+        # 1. #
+        _add_col(
+            "idx", "#",
+            lambda _f, li: li.set_child(Gtk.Label(xalign=1.0, margin_end=4)),
+            lambda _f, li: li.get_child().set_text(str(li.get_item().index + 1)),
+            width=44,
+        )
+
+        # 2. Name
+        def _bind_name(_f: Any, li: Any) -> None:
+            e = li.get_child()
+            ch = li.get_item().entry
+            if getattr(e, "_sig", 0):
+                e.disconnect(e._sig)
+            e.set_text(ch.name)
+
+            def _chg(w: Any) -> None:
+                ch.name = w.get_text()[:16]
+                self._mark_dirty(True)
+
+            e._sig = e.connect("changed", _chg)
+
+        _add_col(
+            "name", "Name",
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, max_length=16, hexpand=True)),
+            _bind_name,
+            width=126,
+        )
+
+        # 3. RX Frequency (MHz)
+        def _bind_freq(_f: Any, li: Any) -> None:
+            e = li.get_child()
+            ch = li.get_item().entry
+            if getattr(e, "_sig", 0):
+                e.disconnect(e._sig)
+            e.set_text(f"{ch.rx_hz / 1e6:.5f}" if ch.rx_hz else "")
+
+            def _commit(w: Any) -> None:
+                try:
+                    val = float(w.get_text().strip().replace(",", "."))
+                    hz = int(round(val * 1_000_000)) if val < 10_000 else int(round(val))
+                    if 18_000_000 <= hz <= 1_300_000_000 and hz != ch.rx_hz:
+                        dup_i, off_m = _duplex_of(ch)
+                        ch.rx_hz = hz
+                        _apply_duplex(ch, dup_i, off_m)
+                        self._mark_dirty(True)
+                except ValueError:
+                    pass
+
+            e._sig = e.connect("changed", _commit)
+
+        _add_col(
+            "freq", "Frequency",
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=12)),
+            _bind_freq,
+            width=108,
+        )
+
+        # 4. Duplex
+        def _bind_dup(_f: Any, li: Any) -> None:
+            dd = li.get_child()
+            ch = li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            dup_i, off_m = _duplex_of(ch)
+            dd.set_selected(dup_i)
+
+            def _chg(w: Any, _p: Any) -> None:
+                _apply_duplex(ch, int(w.get_selected()), off_m)
+                self._mark_dirty(True)
+
+            dd._sig = dd.connect("notify::selected", _chg)
+
+        _add_col(
+            "duplex", "Duplex",
+            lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(_DUPLEX_CHOICES))),
+            _bind_dup,
+            width=84,
+        )
+
+        # 5. Offset / TX
+        def _bind_off(_f: Any, li: Any) -> None:
+            e = li.get_child()
+            ch = li.get_item().entry
+            if getattr(e, "_sig", 0):
+                e.disconnect(e._sig)
+            dup_i, off_m = _duplex_of(ch)
+            e.set_text(f"{off_m:.4f}" if dup_i in (1, 2, 3) and off_m > 0 else "")
+
+            def _chg(w: Any) -> None:
+                try:
+                    val = float(w.get_text().strip().replace(",", ".") or "0")
+                    cur_dup, _ = _duplex_of(ch)
+                    if cur_dup == 0 and val > 0:
+                        cur_dup = 1
+                    _apply_duplex(ch, cur_dup, val)
+                    self._mark_dirty(True)
+                except ValueError:
+                    pass
+
+            e._sig = e.connect("changed", _chg)
+
+        _add_col(
+            "offset", "Offset / TX",
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=11)),
+            _bind_off,
+            width=96,
+        )
+
+        # 6. Mode (all 11 Farad firmware modes!)
+        def _bind_mode(_f: Any, li: Any) -> None:
+            dd = li.get_child()
+            ch = li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            mname = ID_TO_MODE.get(ch.modulation, "FM")
+            dd.set_selected(ALL_MODES.index(mname) if mname in ALL_MODES else 0)
+
+            def _chg(w: Any, _p: Any) -> None:
+                sel = ALL_MODES[int(w.get_selected())]
+                ch.modulation = MODE_TO_ID.get(sel, 0)
+                self._mark_dirty(True)
+
+            dd._sig = dd.connect("notify::selected", _chg)
+
+        _add_col(
+            "mode", "Mode",
+            lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(ALL_MODES))),
+            _bind_mode,
+            width=76,
+        )
+
+        # 7. Bandwidth
+        def _bind_bw(_f: Any, li: Any) -> None:
+            dd = li.get_child()
+            ch = li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            dd.set_selected(1 if ch.bandwidth_hz >= 20_000 else 0)
+
+            def _chg(w: Any, _p: Any) -> None:
+                wide = int(w.get_selected()) == 1
+                ch.bandwidth_hz = 25_000 if wide else 12_500
+                if wide:
+                    ch.flags |= FLAG_WIDE_FILTER
+                else:
+                    ch.flags &= ~FLAG_WIDE_FILTER
+                self._mark_dirty(True)
+
+            dd._sig = dd.connect("notify::selected", _chg)
+
+        _add_col(
+            "bw", "BW",
+            lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(_BW_CHOICES))),
+            _bind_bw,
+            width=82,
+        )
+
+        # 8. Power
+        def _bind_pwr(_f: Any, li: Any) -> None:
+            dd = li.get_child()
+            ch = li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            best = min(range(len(_POWER_CHOICES)), key=lambda i: abs(_POWER_CHOICES[i][1] - ch.power_mw))
+            dd.set_selected(best)
+
+            def _chg(w: Any, _p: Any) -> None:
+                ch.power_mw = _POWER_CHOICES[int(w.get_selected())][1]
+                self._mark_dirty(True)
+
+            dd._sig = dd.connect("notify::selected", _chg)
+
+        _add_col(
+            "power", "Power",
+            lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([p[0] for p in _POWER_CHOICES])),
+            _bind_pwr,
+            width=74,
+        )
+
+        # 9. TX Tone
+        def _bind_tx_tone(_f: Any, li: Any) -> None:
+            e = li.get_child()
+            ch = li.get_item().entry
+            if getattr(e, "_sig", 0):
+                e.disconnect(e._sig)
+            e.set_text(format_tone_string(ch.tx_subaudible))
+
+            def _chg(w: Any) -> None:
+                ch.tx_subaudible = parse_tone_string(w.get_text())
+                self._mark_dirty(True)
+
+            e._sig = e.connect("changed", _chg)
+
+        _add_col(
+            "tx_tone", "TX Tone",
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="None", max_length=8)),
+            _bind_tx_tone,
+            width=82,
+        )
+
+        # 10. RX Tone (hidden by default to keep table clean, toggleable in Columns menu)
+        def _bind_rx_tone(_f: Any, li: Any) -> None:
+            e = li.get_child()
+            ch = li.get_item().entry
+            if getattr(e, "_sig", 0):
+                e.disconnect(e._sig)
+            e.set_text(format_tone_string(ch.rx_subaudible))
+
+            def _chg(w: Any) -> None:
+                ch.rx_subaudible = parse_tone_string(w.get_text())
+                self._mark_dirty(True)
+
+            e._sig = e.connect("changed", _chg)
+
+        _add_col(
+            "rx_tone", "RX Tone",
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="None", max_length=8)),
+            _bind_rx_tone,
+            width=82,
+            visible=False,
+        )
+
+        # 11. Step (toggleable)
+        def _bind_step(_f: Any, li: Any) -> None:
+            dd = li.get_child()
+            ch = li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            best = min(range(len(_STEP_CHOICES)), key=lambda i: abs(_STEP_CHOICES[i][1] - ch.step_hz))
+            dd.set_selected(best)
+
+            def _chg(w: Any, _p: Any) -> None:
+                ch.step_hz = _STEP_CHOICES[int(w.get_selected())][1]
+                self._mark_dirty(True)
+
+            dd._sig = dd.connect("notify::selected", _chg)
+
+        _add_col(
+            "step", "Step",
+            lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([s[0] for s in _STEP_CHOICES])),
+            _bind_step,
+            width=86,
+            visible=False,
+        )
+
+        # 12. Scan Skip
+        def _bind_skip(_f: Any, li: Any) -> None:
+            cb = li.get_child()
+            ch = li.get_item().entry
+            if getattr(cb, "_sig", 0):
+                cb.disconnect(cb._sig)
+            cb.set_active(bool(ch.flags & FLAG_SCAN_SKIP))
+
+            def _chg(w: Any) -> None:
+                if w.get_active():
+                    ch.flags |= FLAG_SCAN_SKIP
+                else:
+                    ch.flags &= ~FLAG_SCAN_SKIP
+                self._mark_dirty(True)
+
+            cb._sig = cb.connect("toggled", _chg)
+
+        _add_col(
+            "skip", "Skip",
+            lambda _f, li: li.set_child(Gtk.CheckButton(halign=Gtk.Align.CENTER)),
+            _bind_skip,
+            width=50,
+            visible=False,
+        )
+
+        return cv
+
+    def _build_bandplan_column_view(self) -> Any:
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, Gtk
+
+        RowCls = _get_bp_row_cls()
+        self._bp_store = Gio.ListStore.new(RowCls)
+        self._bp_selection = Gtk.SingleSelection.new(self._bp_store)
+        cv = Gtk.ColumnView(
+            model=self._bp_selection,
+            show_row_separators=True,
+            show_column_separators=True,
+        )
+        cv.add_css_class("data-table")
+        cv.add_css_class("memories-table")
+
+        def _col(title: str, setup_fn: Any, bind_fn: Any, width: int = -1) -> None:
+            fac = Gtk.SignalListItemFactory()
+            fac.connect("setup", setup_fn)
+            fac.connect("bind", bind_fn)
+            c = Gtk.ColumnViewColumn(title=title, factory=fac, resizable=True)
+            if width > 0:
+                c.set_fixed_width(width)
+            cv.append_column(c)
+
+        def _bind_name(_f: Any, li: Any) -> None:
+            e, bp = li.get_child(), li.get_item().entry
+            if getattr(e, "_sig", 0):
+                e.disconnect(e._sig)
+            e.set_text(bp.name)
+            e._sig = e.connect("changed", lambda w: (setattr(bp, "name", w.get_text()[:8]), self._mark_dirty(True)))
+
+        _col("Band", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, max_length=8)), _bind_name, 94)
+
+        def _bind_mhz(attr: str):
+            def _b(_f: Any, li: Any) -> None:
+                e, bp = li.get_child(), li.get_item().entry
+                if getattr(e, "_sig", 0):
+                    e.disconnect(e._sig)
+                e.set_text(f"{getattr(bp, attr) / 1e6:.4f}")
+
+                def _chg(w: Any) -> None:
+                    try:
+                        hz = int(round(float(w.get_text().strip().replace(",", ".")) * 1_000_000))
+                        if 1_000_000 <= hz <= 1_500_000_000:
+                            setattr(bp, attr, hz)
+                            self._mark_dirty(True)
+                    except ValueError:
+                        pass
+
+                e._sig = e.connect("changed", _chg)
+
+            return _b
+
+        _col("Start MHz", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=10)), _bind_mhz("start_hz"), 98)
+        _col("End MHz", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=10)), _bind_mhz("end_hz"), 98)
+
+        def _bind_mode(_f: Any, li: Any) -> None:
+            dd, bp = li.get_child(), li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            mname = ID_TO_MODE.get(bp.modulation, "FM")
+            dd.set_selected(ALL_MODES.index(mname) if mname in ALL_MODES else 0)
+            dd._sig = dd.connect(
+                "notify::selected",
+                lambda w, _p: (setattr(bp, "modulation", MODE_TO_ID.get(ALL_MODES[int(w.get_selected())], 0)), self._mark_dirty(True)),
+            )
+
+        _col("Mode", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(ALL_MODES))), _bind_mode, 76)
+
+        def _bind_tx(_f: Any, li: Any) -> None:
+            cb, bp = li.get_child(), li.get_item().entry
+            if getattr(cb, "_sig", 0):
+                cb.disconnect(cb._sig)
+            cb.set_active(bp.tx_allowed)
+
+            def _tog(w: Any) -> None:
+                if w.get_active():
+                    bp.flags |= BP_FLAG_TX_ALLOWED
+                    if bp.max_power_mw == 0:
+                        bp.max_power_mw = 5000
+                else:
+                    bp.flags &= ~BP_FLAG_TX_ALLOWED
+                    bp.max_power_mw = 0
+                self._mark_dirty(True)
+
+            cb._sig = cb.connect("toggled", _tog)
+
+        _col("TX", lambda _f, li: li.set_child(Gtk.CheckButton(halign=Gtk.Align.CENTER)), _bind_tx, 46)
+
+        def _bind_pwr(_f: Any, li: Any) -> None:
+            dd, bp = li.get_child(), li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            best = min(range(len(_POWER_CHOICES)), key=lambda i: abs(_POWER_CHOICES[i][1] - (bp.max_power_mw or 5000)))
+            dd.set_selected(best)
+            dd._sig = dd.connect(
+                "notify::selected",
+                lambda w, _p: (setattr(bp, "max_power_mw", _POWER_CHOICES[int(w.get_selected())][1]), self._mark_dirty(True)),
+            )
+
+        _col("Max Power", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([p[0] for p in _POWER_CHOICES])), _bind_pwr, 82)
+
+        def _bind_step(_f: Any, li: Any) -> None:
+            dd, bp = li.get_child(), li.get_item().entry
+            if getattr(dd, "_sig", 0):
+                dd.disconnect(dd._sig)
+            best = min(range(len(_STEP_CHOICES)), key=lambda i: abs(_STEP_CHOICES[i][1] - bp.step_hz))
+            dd.set_selected(best)
+            dd._sig = dd.connect(
+                "notify::selected",
+                lambda w, _p: (setattr(bp, "step_hz", _STEP_CHOICES[int(w.get_selected())][1]), self._mark_dirty(True)),
+            )
+
+        _col("Step", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([s[0] for s in _STEP_CHOICES])), _bind_step, 86)
+        return cv
+
+    # ------------------------------------------------------------------ Page Assembly
     def _build_page(self) -> Any:
         import gi
 
         gi.require_version("Gtk", "4.0")
         gi.require_version("Adw", "1")
-        from gi.repository import Adw, Gtk
+        from gi.repository import Adw, Gio, Gtk
 
         view = Adw.ToolbarView()
+        self._root_widget = view
 
         top_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("toolbar")
 
         dd = Gtk.DropDown.new_from_strings([t[3] for t in RADIO_TABLES])
+        dd.set_tooltip_text("Select memory bank")
         dd.connect("notify::selected", lambda d, _p: (setattr(self, "_cur_table_idx", int(d.get_selected())), self._load_selected()))
         bar.append(dd)
 
-        ref_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Reload table")
-        ref_b.add_css_class("flat")
-        ref_b.connect("clicked", lambda _b: self._load_selected())
-        bar.append(ref_b)
+        rw_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        rw_box.add_css_class("linked")
+        self._read_btn = Gtk.Button(label="Read", tooltip_text="Read memories from radio")
+        self._read_btn.connect("clicked", lambda _b: self._load_selected())
+        self._write_btn = Gtk.Button(label="Write", tooltip_text="Write changes to radio")
+        self._write_btn.connect("clicked", lambda _b: self._write_current_bank())
+        rw_box.append(self._read_btn)
+        rw_box.append(self._write_btn)
+        bar.append(rw_box)
+
+        edit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self._add_btn = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add Entry")
+        self._add_btn.add_css_class("flat")
+        self._add_btn.connect("clicked", lambda _b: self._add_current_item())
+        self._dup_btn = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Duplicate Selected Channel")
+        self._dup_btn.add_css_class("flat")
+        self._dup_btn.connect("clicked", lambda _b: self._duplicate_selected())
+        self._del_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete Selected Channel")
+        self._del_btn.add_css_class("flat")
+        self._del_btn.connect("clicked", lambda _b: self._delete_selected())
+        self._tune_btn = Gtk.Button(icon_name="radio-symbolic", tooltip_text="Tune Radio to Selected Channel")
+        self._tune_btn.add_css_class("flat")
+        self._tune_btn.connect("clicked", lambda _b: self._tune_selected_channel())
+        for b in (self._add_btn, self._dup_btn, self._del_btn, self._tune_btn):
+            edit_box.append(b)
+        bar.append(edit_box)
 
         bar.append(Gtk.Box(hexpand=True))
 
-        srch_t = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Filter records")
+        # Presets Menu (Append / Replace)
+        preset_actions = Gio.SimpleActionGroup()
+        preset_menu = Gio.Menu()
+        app_sec = Gio.Menu()
+        rep_sec = Gio.Menu()
+        for pid, pname, _pdesc in MEMORY_PRESETS:
+            a_app = Gio.SimpleAction.new(f"app_{pid}", None)
+            a_app.connect("activate", lambda _a, _p, k=pid: self._apply_preset(k, replace=False))
+            preset_actions.add_action(a_app)
+            app_sec.append(pname, f"mempre.app_{pid}")
+
+            a_rep = Gio.SimpleAction.new(f"rep_{pid}", None)
+            a_rep.connect("activate", lambda _a, _p, k=pid: self._apply_preset(k, replace=True))
+            preset_actions.add_action(a_rep)
+            rep_sec.append(pname, f"mempre.rep_{pid}")
+        preset_menu.append_section("Append Preset", app_sec)
+        preset_menu.append_section("Replace with Preset", rep_sec)
+        view.insert_action_group("mempre", preset_actions)
+        self._presets_btn = Gtk.MenuButton(label="Presets", tooltip_text="Load regional & service channel presets", menu_model=preset_menu)
+        self._presets_btn.add_css_class("flat")
+        bar.append(self._presets_btn)
+
+        # ITU Regional Band Plan Presets Menu (shown when Band Plans bank is active)
+        bp_actions = Gio.SimpleActionGroup()
+        bp_menu = Gio.Menu()
+        for bpid, bpname, _bpdesc in BANDPLAN_PRESETS:
+            act = Gio.SimpleAction.new(f"bp_{bpid}", None)
+            act.connect("activate", lambda _a, _p, k=bpid: self._apply_bandplan_preset(k))
+            bp_actions.add_action(act)
+            bp_menu.append(bpname, f"membp.bp_{bpid}")
+        view.insert_action_group("membp", bp_actions)
+        self._bp_presets_btn = Gtk.MenuButton(label="Region Presets", tooltip_text="Load ITU regional band plans", menu_model=bp_menu, visible=False)
+        self._bp_presets_btn.add_css_class("flat")
+        bar.append(self._bp_presets_btn)
+
+        # Pluggable Import / Export Menu
+        self._io_actions = Gio.SimpleActionGroup()
+        self._io_menu = Gio.Menu()
+        view.insert_action_group("memio", self._io_actions)
+        self._rebuild_io_menu()
+        self._io_btn = Gtk.MenuButton(icon_name="document-open-symbolic", tooltip_text="Import / Export (CHIRP, Quansheng EEPROM, Farad, Plugins)", menu_model=self._io_menu)
+        self._io_btn.add_css_class("flat")
+        bar.append(self._io_btn)
+
+        # Column visibility menu
+        cols_menu = Gio.Menu()
+        col_actions = Gio.SimpleActionGroup()
+        view.insert_action_group("memcols", col_actions)
+        self._cols_btn = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text="Visible Columns", menu_model=cols_menu)
+        self._cols_btn.add_css_class("flat")
+        bar.append(self._cols_btn)
+
+        srch_t = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Filter memories")
         srch_t.add_css_class("flat")
         bar.append(srch_t)
 
-        self._hex_btn = Gtk.Button(icon_name="farad-hex-symbolic", tooltip_text="Inspect Full Table Hex", sensitive=False)
+        self._hex_btn = Gtk.Button(icon_name="farad-hex-symbolic", tooltip_text="Inspect raw bytes", sensitive=False)
         self._hex_btn.add_css_class("flat")
         self._hex_btn.connect("clicked", lambda _b: self._show_hex(self._raw_bytes, Path(RADIO_TABLES[self._cur_table_idx][0]).name))
         bar.append(self._hex_btn)
 
-        self._csv_btn = Gtk.Button(icon_name="document-save-symbolic", tooltip_text="Export CSV…", sensitive=False)
-        self._csv_btn.add_css_class("flat")
-        self._csv_btn.connect("clicked", lambda _b: self._export_csv())
-        bar.append(self._csv_btn)
         top_wrap.append(bar)
 
-        self._search_entry = Gtk.SearchEntry(placeholder_text="Filter by name, index, or frequency…", hexpand=True)
-        self._search_entry.connect("search-changed", lambda _e: self._render_records())
+        self._search_entry = Gtk.SearchEntry(placeholder_text="Search by name, frequency, or mode…", hexpand=True)
+        self._search_entry.connect("search-changed", self._on_search_changed)
         sbar = Gtk.SearchBar(child=self._search_entry, show_close_button=True)
         sbar.connect_entry(self._search_entry)
         srch_t.bind_property("active", sbar, "search-mode-enabled", 2)
@@ -320,7 +1731,26 @@ class TableInspectorPlugin:
         top_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         view.add_top_bar(top_wrap)
 
-        self._stack = Gtk.Stack(vexpand=True, hexpand=True)
+        self._stack = Gtk.Stack(
+            vexpand=True,
+            hexpand=True,
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=140,
+        )
+
+        # Page 1: Antenna-style Gtk.ColumnView Channel Spreadsheet
+        ch_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        self._col_view = self._build_channel_column_view(cols_menu, col_actions)
+        ch_scroll.set_child(self._col_view)
+        self._stack.add_named(ch_scroll, "channels")
+
+        # Page 1b: Editable Band Plans Spreadsheet
+        bp_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        self._bp_col_view = self._build_bandplan_column_view()
+        bp_scroll.set_child(self._bp_col_view)
+        self._stack.add_named(bp_scroll, "bandplans")
+
+        # Page 2: Clean Adwaita list for Zones / Contacts / Band Plans / Hits / FM
         scroll = Gtk.ScrolledWindow(vexpand=True)
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self._list_box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, valign=Gtk.Align.START)
@@ -329,10 +1759,11 @@ class TableInspectorPlugin:
         scroll.set_child(clamp)
         self._stack.add_named(scroll, "list")
 
+        # Page 3: Empty / Offline State
         self._empty = Adw.StatusPage(
-            icon_name="document-properties-symbolic",
-            title="No Radio Connected",
-            description="Connect a RigWire radio to inspect KernFS binary tables.",
+            icon_name="view-list-symbolic",
+            title="No Channels",
+            description="Click Read to load from radio, Add to create a channel, or use Presets / Import.",
         )
         self._empty.add_css_class("compact")
         self._stack.add_named(self._empty, "empty")
@@ -342,13 +1773,13 @@ class TableInspectorPlugin:
         bot_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         bot_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=5, margin_bottom=5, margin_start=12, margin_end=12)
-        self._meta_lbl = Gtk.Label(label="Offline", xalign=0, hexpand=True, ellipsize=3)
+        self._meta_lbl = Gtk.Label(label="0 channels · Offline editor", xalign=0, hexpand=True, ellipsize=3)
         self._meta_lbl.add_css_class("caption")
         self._meta_lbl.add_css_class("dim-label")
-        self._meta_lbl.add_css_class("monospace")
         foot.append(self._meta_lbl)
         bot_wrap.append(foot)
         view.add_bottom_bar(bot_wrap)
 
+        self._sync_toolbar_state()
         view.connect("map", lambda _w: self._load_selected())
         return view

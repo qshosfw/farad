@@ -49,7 +49,7 @@ class ExtensionsView:
 
         tray_state = "Active (StatusNotifierItem exported)" if self.runtime.tray.active else "Inactive"
         self.tray_row = Adw.ActionRow(title="System Tray Indicator", subtitle=tray_state)
-        self.tray_row.add_prefix(Gtk.Image(icon_name="preferences-desktop-notifications-symbolic"))
+        self.tray_row.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
         os_grp.add(self.tray_row)
 
         ipc_sub = f"Socket: {self.runtime.ipc.socket_path} · D-Bus: {'org.farad.Dock' if self.runtime.ipc.dbus_active else 'off'}"

@@ -57,7 +57,7 @@ class BootMediaPlugin:
         id="farad.boot-media",
         name="Boot & Audio Studio",
         version="1.0.0",
-        description="Draw or import 128x64 boot splashes, compose & audition KT v1 jingles/rogers, and provision over RigWire.",
+        description="Draw or import boot graphics, compose jingles and roger tones, and install them on your radio.",
         capabilities=("events.subscribe", "ui.page", "ui.action", "radio.read", "fs.read", "fs.write"),
         icon="preferences-desktop-theme-symbolic",
         builtin=True,
@@ -74,15 +74,15 @@ class BootMediaPlugin:
             "Boot & Audio",
             "preferences-desktop-theme-symbolic",
             self._build_page,
-            section="Content & Code",
-            order=32,
-            subtitle="Boot splash editor, jingles, roger beeps & RigWire provisioning",
+            section="Software & Files",
+            order=36,
+            subtitle="Startup graphics, jingles, and roger tones",
         )
         ctx.register_action(
             "provision-all",
-            "Boot & Audio: Provision All Media via RigWire",
+            "Boot & Audio: Install Default Media",
             self._provision_all_action,
-            subtitle="Push curated boot splashes, jingles & roger tones to radio KernFS",
+            subtitle="Install default boot graphics, jingles, and roger tones on the radio",
             mutates=True,
         )
         ctx.subscribe("link.connected", lambda _e: self._refresh(), main_thread=True)
@@ -205,8 +205,8 @@ class _BootMediaPage:
 
         # ── 1. Canvas Card (quiet GNOME HIG toolbar + authentic ST7565 bezel + timeline bar) ──
         grp_canvas = Adw.PreferencesGroup(
-            title="Boot Splash &amp; Animation",
-            description="128×64 ST7565 · Left-drag draws, right-drag erases",
+            title="Boot Graphic",
+            description="128×64 pixels · Left-drag draws, right-drag erases",
         )
 
         # Clean top-right actions: Import… + Overflow Menu (Presets, Transform, Banner, Aspect)
@@ -459,7 +459,7 @@ class _BootMediaPage:
         self.sw_anim_loop.connect("notify::active", self._on_anim_timing_changed)
         grp_deploy.add(self.sw_anim_loop)
 
-        deploy_row = Adw.ActionRow(title="Target Actions", subtitle="Save locally or stream directly to /user/splash/ over RigWire")
+        deploy_row = Adw.ActionRow(title="Save or Install", subtitle="Save locally or install on the connected radio")
         deploy_btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
         b_export = Gtk.Button(label="Export…", tooltip_text="Save .rle, .anm, .img, or .png to disk")
         b_export.connect("clicked", lambda _b: self._pick_export_splash())
@@ -519,8 +519,8 @@ class _BootMediaPage:
 
         # Mode Switcher + Piano-Roll Card
         grp_comp = Adw.PreferencesGroup(
-            title="KT v1 Melody Composer",
-            description="Compose, audition through PC speakers, and deploy boot jingles or TX roger beeps over RigWire",
+            title="Melody Editor",
+            description="Compose, preview, and install boot jingles or roger tones",
         )
         mode_seg = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         mode_seg.add_css_class("linked")
@@ -565,7 +565,7 @@ class _BootMediaPage:
 
         # Audition + Save Bar (responsive wrap)
         act_row = wrap_actions(align=0.0)
-        b_play = Gtk.Button(label="▶ Audition")
+        b_play = Gtk.Button(label="Play")
         b_play.connect("clicked", lambda _b: self._audition_notes(self._notes))
         self.ton_file_entry = Gtk.Entry(placeholder_text="custom.ton", text="custom.ton")
         self.ton_file_entry.set_width_chars(12)
@@ -612,12 +612,12 @@ class _BootMediaPage:
         page = Adw.PreferencesPage()
 
         grp_prov = Adw.PreferencesGroup(
-            title="RigWire Media Provisioning",
-            description="Deploy curated boot splashes, boot jingles &amp; roger tones directly onto KernFS over RigWire",
+            title="Install Media Packs",
+            description="Install default boot graphics, jingles, and roger tones on your radio",
         )
         self.prov_status_row = Adw.ActionRow(
-            title="Radio Media Storage",
-            subtitle="Connect a Farad radio or farad-emu to inspect &amp; provision KernFS media",
+            title="Radio Media",
+            subtitle="Connect a radio or emulator to manage boot media",
         )
         grp_prov.add(self.prov_status_row)
 
@@ -644,8 +644,8 @@ class _BootMediaPage:
         for sw in (self.sw_prov_splash, self.sw_prov_jingle, self.sw_prov_roger, self.sw_prov_defaults):
             grp_prov.add(sw)
 
-        act_row = Adw.ActionRow(title="Deploy Selected Packs", subtitle="Streams directly over RigWire KernFS with CRC verification")
-        self.btn_provision = Gtk.Button(label="Provision via RigWire", valign=Gtk.Align.CENTER)
+        act_row = Adw.ActionRow(title="Selected Packs", subtitle="Install chosen media packs on the radio")
+        self.btn_provision = Gtk.Button(label="Install on Radio", valign=Gtk.Align.CENTER)
         self.btn_provision.add_css_class("suggested-action")
         self.btn_provision.add_css_class("pill")
         self.btn_provision.connect(
@@ -1334,7 +1334,7 @@ class _BootMediaPage:
 
             def _done() -> bool:
                 self.btn_provision.set_sensitive(True)
-                self.btn_provision.set_label("Provision via RigWire")
+                self.btn_provision.set_label("Install on Radio")
                 self._ctx.toast(msg)
                 self.refresh_from_radio()
                 return False
@@ -1435,7 +1435,7 @@ class _BootMediaPage:
                 active = full == active_path
                 row = Adw.ActionRow(title=name, subtitle=f"{e.get('size', 0)} B" + (" · Active" if active else ""))
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
-                b_pl = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text="Audition on PC speakers")
+                b_pl = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text="Play preview")
                 b_pl.connect("clicked", lambda _b, p=full: self._play_radio_ton(p))
                 b_ed = Gtk.Button(label="Edit")
                 b_ed.connect("clicked", lambda _b, p=full, n=name: self._load_radio_ton(p, n))

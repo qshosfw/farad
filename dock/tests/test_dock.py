@@ -47,13 +47,16 @@ def _make_test_fb(seed: int = 0xA5) -> bytes:
 
 def _make_test_channels_table() -> bytes:
     import struct
-    hdr = struct.pack("<4sHHII", b"CHAN", 1, 64, 3, 0)
-    recs = []
-    for rx, name in ((145_500_000, b"CALL-2M"), (433_500_000, b"CALL-70"), (446_006_250, b"PMR-1")):
-        rec = bytearray(64)
-        struct.pack_into("<II", rec, 0, rx, rx)
-        rec[20 : 20 + len(name)] = name
-        recs.append(bytes(rec))
+    import zlib
+    from farad_dock.device.chirp import ChannelEntry
+
+    recs = [
+        ChannelEntry(location=0, name="CALL-2M", rx_hz=145_500_000, tx_hz=145_500_000).to_bytes(),
+        ChannelEntry(location=1, name="CALL-70", rx_hz=433_500_000, tx_hz=433_500_000).to_bytes(),
+        ChannelEntry(location=2, name="PMR-1", rx_hz=446_006_250, tx_hz=446_006_250).to_bytes(),
+    ]
+    hdr_prefix = struct.pack("<4sBBHHH", b"CHAN", 1, 6, 0, len(recs), len(recs))
+    hdr = hdr_prefix + struct.pack("<I", zlib.crc32(hdr_prefix) & 0xFFFFFFFF)
     return hdr + b"".join(recs)
 
 
@@ -197,10 +200,25 @@ class TestDeviceAndKeys(unittest.TestCase):
         _attach_mem_link(link, volume="Quansheng UV-K1 TEST")
         self.assertTrue(link.connected and link.fs_backend is not None)
 
-        # Binary storage table decode test
+        # Binary storage table decode test (canonical firmware TableHeader + ChannelRecord)
         parsed_ch = parse_binary_table(_make_test_channels_table(), b"CHAN", 64)
         self.assertEqual(parsed_ch["fourcc"], "CHAN")
+        self.assertTrue(parsed_ch["crc_ok"])
         self.assertEqual(len(parsed_ch["records"]), 3)
+        self.assertEqual(parsed_ch["records"][0]["name"], "CALL-2M")
+        self.assertEqual(parsed_ch["records"][0]["rx_hz"], 145_500_000)
+        self.assertEqual(parsed_ch["records"][0]["mod_name"], "FM")
+        self.assertTrue(parsed_ch["records"][0]["crc_ok"])
+        self.assertEqual(parsed_ch["records"][2]["name"], "PMR-1")
+        self.assertEqual(parsed_ch["records"][2]["rx_hz"], 446_006_250)
+
+        # Verify Radio VFO modulations & presets match firmware rigwire.MOD_BY_NAME
+        from farad_dock.ui.views.radio import BAND_PRESETS, MODULATIONS
+        import rigwire as _rw
+        for mod in MODULATIONS:
+            self.assertIn(mod, _rw.MOD_BY_NAME)
+        for _lbl, _hz, mod in BAND_PRESETS:
+            self.assertIn(mod, _rw.MOD_BY_NAME)
 
         # .xfw backup + /sys shielded restore
         with tempfile.TemporaryDirectory() as td:
@@ -786,7 +804,7 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
                     self.assertIsNone(summary[pid]["error"])
                 page_titles = {p.title for p in rt.pages.ordered()}
                 self.assertIn("Integrations", page_titles)
-                self.assertIn("Tables", page_titles)
+                self.assertIn("Memories", page_titles)
             finally:
                 rt.shutdown()
 
@@ -1318,6 +1336,152 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         dock_src = Path(__file__).resolve().parents[1] / "src" / "farad_dock"
         for pyf in dock_src.rglob("*.py"):
             self.assertNotIn("set_texture(", pyf.read_text(encoding="utf-8"), f"broken Wayland API in {pyf}")
+
+    def test_memories_multi_format_presets_and_plugin_registry(self) -> None:
+        from farad_dock.device.memories import (
+            ALL_MODES,
+            MEMORY_PRESETS,
+            build_preset_channels,
+            export_codeplug_json,
+            export_quansheng_eeprom,
+            format_tone_string,
+            import_codeplug_json,
+            import_quansheng_eeprom,
+            parse_tone_string,
+        )
+        from farad_dock.plugins.api import PluginContext, PluginManifest
+
+        # 1. All 11 firmware modes exposed
+        self.assertGreaterEqual(len(ALL_MODES), 11)
+        for m in ("FM", "AM", "AMB", "USB", "DSB", "CW", "WFM", "PKT", "DIG", "RAW", "BYP"):
+            self.assertIn(m, ALL_MODES)
+
+        # 2. Tone helpers round-trip CTCSS & DCS (Normal + Inverted)
+        for s in ("88.5", "100.0", "D023N", "D074I"):
+            self.assertEqual(format_tone_string(parse_tone_string(s)), s)
+        self.assertEqual(parse_tone_string("None"), 0)
+
+        # 3. All built-in regional & service presets populate valid channels
+        for pid, _name, _desc in MEMORY_PRESETS:
+            chs = build_preset_channels(pid)
+            self.assertGreater(len(chs), 0, f"empty preset {pid}")
+
+        # 4. Quansheng Stock/F4HWN/Egzumer/DeltaFW EEPROM round-trip
+        sample = build_preset_channels("pmr446")[:4] + build_preset_channels("marine")[:2]
+        sample[0].tx_subaudible = parse_tone_string("88.5")
+        sample[1].rx_subaudible = parse_tone_string("D023N")
+        eeprom_blob = export_quansheng_eeprom(sample)
+        self.assertEqual(len(eeprom_blob), 8192)
+        reimported = import_quansheng_eeprom(eeprom_blob)
+        self.assertEqual(len(reimported), len(sample))
+        self.assertEqual(reimported[0].name, "PMR 1")
+        self.assertEqual(reimported[0].rx_hz, 446_006_250)
+        self.assertEqual(format_tone_string(reimported[0].tx_subaudible), "88.5")
+        self.assertEqual(format_tone_string(reimported[1].rx_subaudible), "D023N")
+        self.assertEqual(reimported[4].rx_hz, 156_050_000)
+        self.assertEqual(reimported[4].tx_hz, 160_650_000)
+
+        # 5. Farad Codeplug JSON preserves all modes (including PKT)
+        amateur = build_preset_channels("amateur")
+        jblob = export_codeplug_json(amateur)
+        jre = import_codeplug_json(jblob)
+        self.assertEqual(len(jre), len(amateur))
+        self.assertEqual(jre[-1].name, "APRS (US)")
+        self.assertEqual(jre[-1].modulation, 7)  # PKT
+
+        # 6. Pluggable MemoryFormatRegistry on DockRuntime + PluginContext cleanup
+        rt = DockRuntime(persist_config=False, enable_dbus=False)
+        fmt_ids = {f.id for f in rt.memory_formats.all()}
+        self.assertTrue({"farad-ch", "chirp-csv", "quansheng-eeprom", "farad-json"} <= fmt_ids)
+
+        man = PluginManifest(
+            id="demo-fmt",
+            name="Demo Format",
+            version="1.0.0",
+            description="Custom codeplug format",
+            capabilities=("memory.format",),
+        )
+        ctx = PluginContext("demo-fmt", man, rt)
+        ctx.register_memory_format("anytone-csv", "AnyTone CSV (.csv)", (".csv",), importer=lambda _b: [])
+        self.assertIsNotNone(rt.memory_formats.get("demo-fmt:anytone-csv"))
+        ctx.cleanup()
+        self.assertIsNone(rt.memory_formats.get("demo-fmt:anytone-csv"))
+
+        # 7. Band Plans (ITU R1/R2/R3), Zones (CRC-16), and FM Presets binary round-trips
+        from farad_dock.device.memories import (
+            BANDPLAN_PRESETS,
+            FmPresetEntry,
+            ZoneEntry,
+            build_bandplan_preset,
+            decode_bandplans_table,
+            decode_fm_table,
+            decode_zones_table,
+            encode_bandplans_table,
+            encode_fm_table,
+            encode_zones_table,
+        )
+        for bpid, _nm, _desc in BANDPLAN_PRESETS:
+            plans = build_bandplan_preset(bpid)
+            self.assertGreaterEqual(len(plans), 4)
+            blob = encode_bandplans_table(plans)
+            self.assertEqual(blob[:4], b"BNDP")
+            re_plans = decode_bandplans_table(blob)
+            self.assertEqual(len(re_plans), len(plans))
+            self.assertEqual(re_plans[0].name, plans[0].name)
+            self.assertEqual(re_plans[0].start_hz, plans[0].start_hz)
+            self.assertEqual(re_plans[0].tx_allowed, plans[0].tx_allowed)
+
+        zones = [ZoneEntry(zone_id=1, name="Local 2m"), ZoneEntry(zone_id=2, name="PMR446")]
+        zblob = encode_zones_table(zones)
+        rez = decode_zones_table(zblob)
+        self.assertEqual([z.name for z in rez], ["Local 2m", "PMR446"])
+
+        fms = [FmPresetEntry(name="BBC R1", freq_khz=98_800), FmPresetEntry(name="Classic", freq_khz=100_600)]
+        fblob = encode_fm_table(fms)
+        refm = decode_fm_table(fblob)
+        self.assertEqual([(f.name, f.freq_khz) for f in refm], [("BBC R1", 98_800), ("Classic", 100_600)])
+
+    def test_ast_fs_backend_and_docklink_contracts(self) -> None:
+        import ast
+
+        dock_src = Path(__file__).resolve().parents[1] / "src" / "farad_dock"
+        be_attrs = set(dir(kernfs_mount.RigWireFsBackend)) | set(dir(kernfs_mount.MemoryFsBackend)) | {"invalidate"}
+        lk_attrs = set(dir(DockLink))
+        lk_tree = ast.parse((dock_src / "device" / "link.py").read_text(encoding="utf-8"))
+        for node in ast.walk(lk_tree):
+            if isinstance(node, ast.Assign):
+                for t in node.targets:
+                    if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                        lk_attrs.add(t.attr)
+            elif isinstance(node, ast.AnnAssign):
+                t = node.target
+                if isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self":
+                    lk_attrs.add(t.attr)
+
+        bad: list[str] = []
+        for pyf in sorted(dock_src.rglob("*.py")):
+            rel = pyf.relative_to(dock_src)
+            tree = ast.parse(pyf.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute):
+                    if isinstance(node.value, ast.Name) and node.value.id == "be" and node.attr not in be_attrs:
+                        bad.append(f"{rel}:{node.lineno}: be.{node.attr}")
+                    elif isinstance(node.value, ast.Attribute) and node.value.attr == "fs_backend" and node.attr not in be_attrs:
+                        bad.append(f"{rel}:{node.lineno}: fs_backend.{node.attr}")
+                    elif isinstance(node.value, ast.Name) and node.value.id == "lk" and node.attr not in lk_attrs:
+                        bad.append(f"{rel}:{node.lineno}: lk.{node.attr}")
+                    elif isinstance(node.value, ast.Attribute) and node.value.attr == "link" and node.attr not in lk_attrs:
+                        bad.append(f"{rel}:{node.lineno}: link.{node.attr}")
+        self.assertEqual(bad, [], f"Invalid fs_backend / DockLink attribute references: {bad}")
+
+        # Verify DockLink.sideload works with raw bytes (used by Setup Wizard Stage 5)
+        bus = EventBus()
+        sec = SecurityController(bus)
+        link = DockLink(bus, sec)
+        _attach_mem_link(link)
+        res = link.sideload(b"\xC0\xDE\x01\xFE" + b"\x00" * 32, "demo.pkg")
+        self.assertEqual(res["remote_path"], "/apps/demo.pkg")
+        self.assertIn("/apps/demo.pkg", link.fs_backend.files)
 
 
 if __name__ == "__main__":

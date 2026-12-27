@@ -32,6 +32,7 @@ class OverviewView:
         on_open_tab: Callable[[str], None],
         on_confirm_reboot: Callable[[int], None],
         on_open_setup: Callable[[Any], None] | None = None,
+        on_open_updates: Callable[[], None] | None = None,
     ) -> None:
         self.win = win
         self.runtime = runtime
@@ -39,7 +40,10 @@ class OverviewView:
         self._on_open_tab = on_open_tab
         self._on_confirm_reboot = on_confirm_reboot
         self._on_open_setup = on_open_setup
+        self._on_open_updates = on_open_updates
         self._pending_probe: Any = None
+        self._updates_count: int = 0
+        self._apps_update_badge: Gtk.Label | None = None
         self._updating = False
 
         self.widget = self._build()
@@ -70,7 +74,22 @@ class OverviewView:
         )
         root.append(self.setup_banner)
 
-        self.stack = Gtk.Stack(vexpand=True)
+        self.updates_banner = Adw.Banner(
+            title="",
+            button_label="Review Updates",
+            revealed=False,
+        )
+        self.updates_banner.connect(
+            "button-clicked",
+            lambda _b: self._on_open_updates() if self._on_open_updates else self._on_open_tab("apps"),
+        )
+        root.append(self.updates_banner)
+
+        self.stack = Gtk.Stack(
+            vexpand=True,
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=180,
+        )
         root.append(self.stack)
 
         # --- Offline Connect Screen ---
@@ -194,18 +213,32 @@ class OverviewView:
         self.bl_ver_row = Adw.ActionRow(title="Bootloader Version", subtitle="—")
         self.bl_ver_row.add_css_class("property")
         self.bl_group.add(self.bl_ver_row)
-        bl_flash = Adw.ButtonRow(title="Open Firmware Tab", start_icon_name="application-x-firmware-symbolic")
+        bl_flash = Adw.ButtonRow(title="Open Firmware Flasher", start_icon_name="application-x-firmware-symbolic")
         bl_flash.add_css_class("suggested-action")
         bl_flash.connect("activated", lambda _r: self._on_open_tab("firmware"))
         self.bl_group.add(bl_flash)
+        bl_setup = Adw.ButtonRow(title="Guided Radio Setup…", start_icon_name="starred-symbolic")
+        bl_setup.connect("activated", lambda _r: self._on_open_setup(self._pending_probe) if self._on_open_setup else None)
+        self.bl_group.add(bl_setup)
         self.bl_hint_row = Adw.ActionRow(title="Exit Bootloader", subtitle="Power the radio off and on to boot back into firmware.")
         self.bl_group.add(self.bl_hint_row)
         page.add(self.bl_group)
 
-        # Single flat Tools launcher group on Home (categorized full list lives in '+' New Tab popover)
-        self.tools_grp = Adw.PreferencesGroup(title="Tools")
+        # Grouped workflow sections on Home (Radio, Software & Files, Maintenance, Utilities)
+        self._page_online = page
+        self._tool_groups: list[Adw.PreferencesGroup] = []
+        self._tools_anchor = Adw.PreferencesGroup(title="Radio")
+        page.add(self._tools_anchor)
+        self._tools_more_grp = Adw.PreferencesGroup()
+        self._tools_more_exp = Adw.ExpanderRow(
+            title="More Tools",
+            subtitle="Maintenance, developer utilities, and integrations",
+        )
+        self._tools_more_exp.add_prefix(Gtk.Image(icon_name="view-more-symbolic"))
+        self._tools_more_rows: list[Gtk.Widget] = []
+        self._tools_more_grp.add(self._tools_more_exp)
+        page.add(self._tools_more_grp)
         self._tool_rows: list[Gtk.Widget] = []
-        page.add(self.tools_grp)
 
         # Collapsible Device Identity (reduces visual clutter on Home)
         self.info_group = Adw.PreferencesGroup()
@@ -284,10 +317,29 @@ class OverviewView:
         self._pending_probe = None
         self.setup_banner.set_revealed(False)
 
+    def set_updates_badge(self, count: int) -> None:
+        self._updates_count = max(0, int(count))
+        if self._apps_update_badge is not None:
+            self._apps_update_badge.set_visible(self._updates_count > 0)
+            self._apps_update_badge.set_text(f"{self._updates_count} update{'s' if self._updates_count != 1 else ''}")
+        if self._updates_count > 0 and self.runtime.link.connected:
+            self.updates_banner.set_title(
+                f"{self._updates_count} app update{'s' if self._updates_count != 1 else ''} ready for your radio"
+            )
+            self.updates_banner.set_revealed(True)
+        else:
+            self.updates_banner.set_revealed(False)
+
     def rebuild_tools(self) -> None:
         for row in self._tool_rows:
-            self.tools_grp.remove(row)
+            self._tools_anchor.remove(row)
         self._tool_rows.clear()
+        for row in self._tools_more_rows:
+            self._tools_more_exp.remove(row)
+        self._tools_more_rows.clear()
+        self._apps_update_badge = None
+
+        primary_ids = {"radio", "plugin:table-inspector:memories", "radio-settings", "apps", "files", "firmware", "backups"}
         for spec in self.runtime.pages.ordered():
             if spec.id == "overview":
                 continue
@@ -297,10 +349,24 @@ class OverviewView:
                 activatable=True,
             )
             row.add_prefix(Gtk.Image.new_from_icon_name(spec.icon))
+            if spec.id == "apps":
+                badge = Gtk.Label(
+                    label=f"{self._updates_count} update{'s' if self._updates_count != 1 else ''}",
+                    valign=Gtk.Align.CENTER,
+                    visible=(self._updates_count > 0),
+                )
+                badge.add_css_class("update-pill")
+                row.add_suffix(badge)
+                self._apps_update_badge = badge
             row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
             row.connect("activated", lambda _r, pid=spec.id: self._on_open_tab(pid))
-            self.tools_grp.add(row)
-            self._tool_rows.append(row)
+            if spec.id in primary_ids:
+                self._tools_anchor.add(row)
+                self._tool_rows.append(row)
+            else:
+                self._tools_more_exp.add_row(row)
+                self._tools_more_rows.append(row)
+        self._tools_more_grp.set_visible(bool(self._tools_more_rows))
 
     def _toggle_hardened(self, on: bool) -> None:
         self.runtime.set_hardened(on)
@@ -400,8 +466,10 @@ class OverviewView:
         self.bl_group.set_visible(is_bl)
         self.bl_hint_row.set_visible(is_bl)
         self.bl_ver_row.set_subtitle(str(lk.bootloader_info.get("version", "Unknown")))
-        for w in (self.dev_tiles, self.info_group, self.power_row):
+        for w in (self.dev_tiles, self._tools_anchor, self._tools_more_grp, self.info_group, self.sec_group):
             w.set_visible(not is_bl)
+        if not is_bl:
+            self._tools_more_grp.set_visible(bool(self._tools_more_rows))
         self.stack.set_visible_child_name("online")
         self.refresh_security()
         self.refresh_telemetry()

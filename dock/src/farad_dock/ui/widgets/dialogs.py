@@ -279,7 +279,7 @@ def show_preferences_dialog(
     grp_hl = Adw.PreferencesGroup(title="Headless Audio")
     sw_hp = Adw.SwitchRow(
         title="Headphones",
-        subtitle="Play RigWire tones &amp; Kenwood RX",
+        subtitle="Play radio audio on this computer",
         active=aud.headphones_enabled,
     )
     sw_hp.connect("notify::active", lambda w, _p: aud.set_headphones(w.get_active()))
@@ -456,7 +456,7 @@ def show_preferences_dialog(
     grp_safe = Adw.PreferencesGroup(title="Safe Mode")
     sw_safe = Adw.SwitchRow(
         title="Safe Mode",
-        subtitle="Lock files read-only; block bootloader, flashing, restores, TX &amp; mutating IPC",
+        subtitle="Read-only protection; blocks flashing, transmit, and remote writes",
         active=runtime.security.hardened,
     )
     grp_safe.add(sw_safe)
@@ -537,6 +537,6 @@ def show_about_dialog(win: Any) -> None:
         application_icon="org.farad.Dock",
         developer_name="Farad Project",
         version=__version__,
-        comments="Modular, declarative, hardened GTK4 + Libadwaita hardware dock for RigWire & Farad-standard radios.",
+        comments="Desktop companion for Farad handheld radios.",
         license_type=Gtk.License.GPL_3_0,
     ).present(win)

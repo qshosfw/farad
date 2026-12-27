@@ -417,7 +417,7 @@ class RadioSetupWizard:
             sub.add_css_class("dim-label")
             box.append(sub)
 
-            meta = Gtk.Label(label=f"{len(fl.packages)} curated apps included", xalign=0, margin_top=2)
+            meta = Gtk.Label(label=f"{len(fl.packages)} apps included", xalign=0, margin_top=2)
             meta.add_css_class("caption")
             box.append(meta)
 
@@ -914,7 +914,7 @@ class RadioSetupWizard:
             self.detect_sub.set_text("Farad OS is installed and ready for personalization, clock sync & apps.")
             self.detect_badge.set_text("Ready to Configure")
             self.detect_badge.add_css_class("live")
-            self.bak_source_row.set_subtitle("Farad OS · /sys/calib.dat &amp; KernFS snapshot")
+            self.bak_source_row.set_subtitle("Calibration and settings backup")
             self.bak_now_btn.set_sensitive(True)
             self._select_goal(GOAL_CONFIGURE)
 

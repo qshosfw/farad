@@ -136,7 +136,7 @@ class CaptureView:
         self.preview_area.set_draw_func(self._draw_stage_preview)
         stage_box.append(self.preview_area)
 
-        self.meta_lbl = Gtk.Label(label="Live · 128×64 ST7565", halign=Gtk.Align.CENTER, ellipsize=3)
+        self.meta_lbl = Gtk.Label(label="Live · 128×64", halign=Gtk.Align.CENTER, ellipsize=3)
         self.meta_lbl.add_css_class("caption")
         self.meta_lbl.add_css_class("dim-label")
         self.meta_lbl.add_css_class("numeric")

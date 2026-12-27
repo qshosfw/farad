@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import queue
 import socket
 import struct
 import subprocess
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 import kernfs_mount
 import rigwire
@@ -1094,13 +1095,87 @@ class DockLink:
                     sticky=False,
                     chime=True,
                 )
-                if self.fs_backend is not None:
+                if self.fs_backend is not None and hasattr(self.fs_backend, "invalidate"):
                     try:
                         self.fs_backend.invalidate()
                     except Exception:
                         pass
                 self._emit_log(f"{title}: {remote_path} ({len(data)} B, {avg_kbs:.1f} KB/s)")
                 return {"path": remote_path, "size": len(data), "elapsed_s": elapsed, "speed_kbs": avg_kbs}
+        finally:
+            self._transfer_active = False
+
+    def sideload(
+        self,
+        data_or_path: bytes | str | Path,
+        filename: str | None = None,
+        *,
+        verify: bool = True,
+        force: bool = True,
+        notify_progress: bool = True,
+        progress_cb: Callable[..., None] | None = None,
+    ) -> dict[str, Any]:
+        """Install a `.pkg` or `.mod` package onto `/apps/` over RigWire (or MemoryFsBackend in tests)."""
+        self.security.check_sideload()
+        if not self.connected or self.link_mode != "rigwire":
+            raise RuntimeError("Connect a RigWire radio first")
+
+        if isinstance(data_or_path, (bytes, bytearray, memoryview)):
+            raw = bytes(data_or_path)
+            fname = filename or "app.pkg"
+            if self.client is not None:
+                import tempfile
+
+                with tempfile.TemporaryDirectory() as td:
+                    tmp = Path(td) / Path(fname).name
+                    tmp.write_bytes(raw)
+                    return self.sideload(
+                        tmp,
+                        verify=verify,
+                        force=force,
+                        notify_progress=notify_progress,
+                        progress_cb=progress_cb,
+                    )
+            if self.fs_backend is None:
+                raise RuntimeError("No active RigWire client or filesystem backend")
+            remote = f"/apps/{Path(fname).name}"
+            self.fs_backend.write_bytes(remote, raw)
+            if progress_cb is not None:
+                try:
+                    progress_cb(len(raw), len(raw))
+                except TypeError:
+                    progress_cb(len(raw), len(raw), 0.0)
+            return {"remote_path": remote, "size": len(raw)}
+
+        pkg_path = Path(data_or_path)
+        if self.client is None:
+            if self.fs_backend is None:
+                raise RuntimeError("No active RigWire client")
+            raw = pkg_path.read_bytes()
+            remote = f"/apps/{pkg_path.name}"
+            self.fs_backend.write_bytes(remote, raw)
+            return {"remote_path": remote, "size": len(raw)}
+
+        def _wrapped_cb(sent: int, total: int, spd: float) -> None:
+            if progress_cb is not None:
+                try:
+                    progress_cb(sent, total, spd)
+                except TypeError:
+                    progress_cb(sent, total)
+
+        self._transfer_active = True
+        try:
+            with self.lock:
+                cli = self.client
+                if cli is None:
+                    raise RuntimeError("RigWire client disconnected")
+                return cli.sideload(
+                    str(pkg_path),
+                    verify=verify,
+                    force=force,
+                    notify_progress=notify_progress,
+                    progress_cb=_wrapped_cb if progress_cb is not None else None,
+                )
         finally:
             self._transfer_active = False
 

@@ -73,7 +73,7 @@ class HardwareView:
         # === 1. SWD DEBUG PROBE ===
         self.grp_swd = Adw.PreferencesGroup(
             title="SWD Debug Probe",
-            description="Cortex-M0+ debug &amp; flash via CMSIS-DAP, ST-Link, or J-Link",
+            description="Debug and flash via CMSIS-DAP, ST-Link, or J-Link",
         )
         rescan_swd = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Rescan SWD Probes")
         rescan_swd.add_css_class("flat")
@@ -113,7 +113,7 @@ class HardwareView:
         self.swd_ctrl_row.add_suffix(swd_btns)
         self.grp_swd.add(self.swd_ctrl_row)
 
-        self.swd_mem_row = Adw.ActionRow(title="Memory &amp; Flashing", subtitle="Bypass bootloader &amp; RigWire over SWD")
+        self.swd_mem_row = Adw.ActionRow(title="Memory &amp; Flashing", subtitle="Flash or dump memory directly over SWD")
         mem_btns = wrap_actions()
         b_flash = Gtk.Button(label="Flash…")
         b_flash.connect("clicked", lambda _b: self._pick_swd_flash())
@@ -181,7 +181,7 @@ class HardwareView:
         self._eols = ["", "\r\n", "\n"]
         self.uart_eol_row.set_model(Gtk.StringList.new(["None", "CRLF (\\r\\n)", "LF (\\n)"]))
 
-        self.uart_probe_bl_btn = Gtk.Button(label="Probe BL", valign=Gtk.Align.CENTER, tooltip_text="Listen for 0x0518 bootloader beacon")
+        self.uart_probe_bl_btn = Gtk.Button(label="Check Bootloader", valign=Gtk.Align.CENTER, tooltip_text="Check for bootloader on this port")
         self.uart_probe_bl_btn.connect("clicked", lambda _b: self._probe_raw_bl())
         self.uart_port_row.add_suffix(self.uart_probe_bl_btn)
 
@@ -620,7 +620,7 @@ class HardwareView:
         if not (0 <= idx < len(self.grp_raw_ports)):
             return
         port = self.grp_raw_ports[idx]
-        self._on_toast(f"Probing {port} for bootloader beacon (38400 baud)…")
+        self._on_toast(f"Checking {port} for bootloader…")
 
         def _w() -> None:
             res = probe_bootloader_beacon(port, duration_s=1.2)

@@ -107,28 +107,39 @@ def _fmt_sync_age(ts: int) -> str:
 
 
 class AppsView:
-    """Clean, 2-tab GNOME HIG Libadwaita radio app manager with scroll-preserving updates & RigWire controls."""
+    """Clean, 3-tab GNOME Software-style radio app & updates manager with scroll-preserving updates & RigWire controls."""
 
     def __init__(
         self,
         win: Adw.ApplicationWindow,
         runtime: DockRuntime,
         *,
-        on_toast: Callable[[str], None],
+        on_toast: Callable[..., None],
         on_confirm: Callable[[str, str, str, Callable[[], None]], None],
         on_progress: Callable[[bool, float, str], None] | None = None,
+        on_open_tab: Callable[[str], None] | None = None,
+        on_open_firmware: Callable[[Path | None], None] | None = None,
+        on_tab_loading: Callable[[bool], None] | None = None,
+        on_tab_attention: Callable[[bool], None] | None = None,
+        on_updates_changed: Callable[[int], None] | None = None,
     ) -> None:
         self.win = win
         self.runtime = runtime
         self._on_toast = on_toast
         self._on_confirm = on_confirm
         self._on_progress = on_progress
+        self._on_open_tab = on_open_tab
+        self._on_open_firmware = on_open_firmware
+        self._on_tab_loading = on_tab_loading
+        self._on_tab_attention = on_tab_attention
+        self._on_updates_changed = on_updates_changed
 
         self.staged: dict[str, Any] | None = None
         self._installed_apps: list[dict[str, Any]] = []
         self._installed_by_name: dict[str, dict[str, Any]] = {}
         self._workspace_pkgs: list[dict[str, Any]] = []
         self._workspace_by_fname: dict[str, dict[str, Any]] = {}
+        self._local_fw_builds: list[Path] = []
         self._catalog_sources: list[CatalogSource] = load_catalog_sources()
         self._remote_by_source: dict[str, list[dict[str, Any]]] = {}
         self._remote_bundles_by_source: dict[str, list[BundleSpec]] = {}
@@ -148,6 +159,9 @@ class AppsView:
         self._dirty: bool = True
         self._refresh_gen: int = 0
         self._busy: bool = False
+        self._inst_search_debounce_id: int = 0
+        self._cat_search_debounce_id: int = 0
+        self._last_updates_count: int = -1
         self._active_dialog: Adw.Dialog | None = None
         self._sources_dialog: Adw.Dialog | None = None
         self._sources_list_box: Gtk.ListBox | None = None
@@ -168,22 +182,24 @@ class AppsView:
     def _build(self) -> Gtk.Box:
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
 
-        # Quiet GNOME HIG ViewSwitcher bar
+        # Quiet GNOME Software-style ViewSwitcher bar (Installed · Updates · Catalog)
         self.view_stack = Adw.ViewStack(vexpand=True)
+        if hasattr(self.view_stack, "set_enable_transitions"):
+            self.view_stack.set_enable_transitions(True)
         switcher = Adw.ViewSwitcher(stack=self.view_stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.CENTER)
         bar.add_css_class("emu-tab-bar")
         bar.append(switcher)
         root.append(bar)
 
-        # Subtle inline busy banner (never jumps scroll!)
-        self.busy_banner = Adw.Banner(title="", revealed=False)
-        root.append(self.busy_banner)
-
         self.page_installed = self._build_installed_tab()
+        self.page_updates = self._build_updates_tab()
         self.page_catalog = self._build_catalog_tab()
         self.view_stack.add_titled_with_icon(
             self.page_installed, "installed", "Installed", "applications-system-symbolic"
+        )
+        self.updates_stack_page = self.view_stack.add_titled_with_icon(
+            self.page_updates, "updates", "Updates", "software-update-available-symbolic"
         )
         self.view_stack.add_titled_with_icon(
             self.page_catalog, "catalog", "Catalog", "system-software-install-symbolic"
@@ -204,14 +220,14 @@ class AppsView:
         # ── 1. Live RigWire App Session Controls ──
         self.grp_session = Adw.PreferencesGroup(title="Radio Session")
         sess_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
-        b_pick = Gtk.Button(label="Sideload…", tooltip_text="Install or inspect a local .pkg, .mod, or krx.toml")
+        b_pick = Gtk.Button(label="Install File…", tooltip_text="Install or inspect a local package file")
         b_pick.connect("clicked", lambda _b: self.open_sideload_picker())
         sess_hdr.append(b_pick)
         self.grp_session.set_header_suffix(sess_hdr)
 
         self.session_row = Adw.ActionRow(
             title="Offline",
-            subtitle="Connect a RigWire radio to manage installed apps and lifecycle",
+            subtitle="Connect a radio to manage installed apps",
         )
         self.session_row.add_prefix(Gtk.Image(icon_name="application-x-executable-symbolic", pixel_size=24))
 
@@ -223,7 +239,7 @@ class AppsView:
 
         self.btn_go_home = Gtk.Button(
             icon_name="go-home-symbolic",
-            tooltip_text="Return radio to Home Launcher over RigWire",
+            tooltip_text="Return radio to Home",
             sensitive=False,
         )
         self.btn_go_home.add_css_class("flat")
@@ -232,7 +248,7 @@ class AppsView:
 
         self.btn_kill_active = Gtk.Button(
             icon_name="process-stop-symbolic",
-            tooltip_text="Force-close running foreground app over RigWire",
+            tooltip_text="Close active app on radio",
             sensitive=False,
         )
         self.btn_kill_active.add_css_class("flat")
@@ -260,6 +276,69 @@ class AppsView:
         page.add(self.grp_installed)
 
         return page
+
+    def _build_updates_tab(self) -> Gtk.Stack:
+        self.updates_stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE,
+            transition_duration=160,
+            vhomogeneous=False,
+        )
+
+        # Clean "Up to Date" GNOME Software StatusPage
+        self.updates_empty = Adw.StatusPage(
+            icon_name="object-select-symbolic",
+            title="All Apps Are Up to Date",
+            description="Installed radio apps match your catalogs.",
+        )
+        self.updates_empty.add_css_class("compact")
+        b_chk = Gtk.Button(label="Check for Updates", halign=Gtk.Align.CENTER)
+        b_chk.add_css_class("pill")
+        b_chk.add_css_class("suggested-action")
+        b_chk.connect("clicked", lambda _b: self._check_all_updates())
+        self.updates_empty.set_child(b_chk)
+        self.updates_stack.add_named(self.updates_empty, "empty")
+
+        # Main Updates PreferencesPage (Apps only — Firmware lives in the Firmware tab)
+        self.updates_page = Adw.PreferencesPage()
+
+        self.grp_app_updates = Adw.PreferencesGroup(title="App Updates")
+        upd_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
+        b_ref = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check for updates")
+        b_ref.add_css_class("flat")
+        b_ref.connect("clicked", lambda _b: self._check_all_updates())
+        self.btn_updates_tab_all = Gtk.Button(label="Update All", valign=Gtk.Align.CENTER)
+        self.btn_updates_tab_all.add_css_class("suggested-action")
+        self.btn_updates_tab_all.connect("clicked", lambda _b: self._confirm_update_all())
+        upd_hdr.append(b_ref)
+        upd_hdr.append(self.btn_updates_tab_all)
+        self.grp_app_updates.set_header_suffix(upd_hdr)
+
+        self.updates_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.updates_list.add_css_class("boxed-list")
+        self.grp_app_updates.add(self.updates_list)
+        self.updates_page.add(self.grp_app_updates)
+
+        self.updates_stack.add_named(self.updates_page, "list")
+        self.updates_stack.set_visible_child_name("empty")
+        return self.updates_stack
+
+    def _open_firmware_upgrade(self, fpath: Path | None) -> None:
+        if self._on_open_firmware is not None:
+            self._on_open_firmware(fpath)
+        elif self._on_open_tab is not None:
+            self._on_open_tab("firmware")
+
+    def _check_all_updates(self) -> None:
+        self._scan_workspace()
+        self.refresh_apps(force_headers=True)
+        enabled = [s for s in self._catalog_sources if s.enabled]
+        if enabled:
+            self._sync_sources(enabled, force=True)
+        else:
+            self._on_toast("Checked local workspace & radio packages")
+
+    def open_updates_tab(self) -> None:
+        self.view_stack.set_visible_child_name("updates")
 
     def _build_catalog_tab(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage()
@@ -294,7 +373,7 @@ class AppsView:
             tooltip_text="Subscribe to online catalogs, GitHub Releases, or import/export catalog.json",
         )
         b_sources.connect("clicked", lambda _b: self._open_sources_dialog())
-        b_side = Gtk.Button(label="Sideload…", tooltip_text="Open a .pkg, .mod, or krx.toml file from disk")
+        b_side = Gtk.Button(label="Install File…", tooltip_text="Install a local package file")
         b_side.connect("clicked", lambda _b: self.open_sideload_picker())
         ref_ws = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Rescan workspace and sync online catalogs")
         ref_ws.add_css_class("flat")
@@ -433,6 +512,7 @@ class AppsView:
         self._workspace_pkgs = raw_ws
         self._workspace_by_fname = {str(p.get("filename", "")): p for p in self._workspace_pkgs if p.get("filename")}
         _preserve_scroll(self.page_catalog, lambda: (self._render_bundles(), self._render_catalog()))
+        self._render_updates()
 
     def _all_catalog_entries(self) -> list[dict[str, Any]]:
         """Unify local workspace packages and all enabled remote community catalogs."""
@@ -495,11 +575,21 @@ class AppsView:
 
     def _on_installed_search_changed(self, entry: Gtk.SearchEntry) -> None:
         self._installed_query = entry.get_text().strip().lower()
-        _preserve_scroll(self.page_installed, self._render_apps)
+        if self._inst_search_debounce_id:
+            GLib.source_remove(self._inst_search_debounce_id)
+        self._inst_search_debounce_id = GLib.timeout_add(
+            120,
+            lambda: (setattr(self, "_inst_search_debounce_id", 0), _preserve_scroll(self.page_installed, self._render_apps), False)[2],
+        )
 
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
         self._filter_query = entry.get_text().strip().lower()
-        _preserve_scroll(self.page_catalog, self._render_catalog)
+        if self._cat_search_debounce_id:
+            GLib.source_remove(self._cat_search_debounce_id)
+        self._cat_search_debounce_id = GLib.timeout_add(
+            120,
+            lambda: (setattr(self, "_cat_search_debounce_id", 0), _preserve_scroll(self.page_catalog, self._render_catalog), False)[2],
+        )
 
     def _set_group_filter(self, group: str) -> None:
         self._filter_group = group
@@ -645,6 +735,83 @@ class AppsView:
     def _refresh_all_ui(self) -> None:
         _preserve_scroll(self.page_installed, lambda: (self._render_session_header(), self._render_apps()))
         _preserve_scroll(self.page_catalog, lambda: (self._render_bundles(), self._render_catalog()))
+        self._render_updates()
+
+    def _render_updates(self) -> None:
+        lk = self.runtime.link
+        online = lk.connected and lk.link_mode == "rigwire"
+        hard = self.runtime.security.hardened
+        can_radio = online and not hard
+        outdated = self._outdated_packages() if online else []
+        n_upd = len(outdated)
+
+        # Native Libadwaita ViewSwitcher badge & attention dot
+        if hasattr(self.updates_stack_page, "set_badge_number"):
+            self.updates_stack_page.set_badge_number(n_upd)
+        if hasattr(self.updates_stack_page, "set_needs_attention"):
+            self.updates_stack_page.set_needs_attention(n_upd > 0)
+        if n_upd != self._last_updates_count:
+            self._last_updates_count = n_upd
+            if self._on_updates_changed is not None:
+                self._on_updates_changed(n_upd)
+
+        _clear_listbox(self.updates_list)
+
+        if not online:
+            self.updates_empty.set_icon_name("network-offline-symbolic")
+            self.updates_empty.set_title("No Radio Connected")
+            self.updates_empty.set_description("Connect a radio to check for app updates.")
+            self.updates_stack.set_visible_child_name("empty")
+            return
+
+        if n_upd == 0:
+            self.updates_empty.set_icon_name("object-select-symbolic")
+            self.updates_empty.set_title("All Apps Are Up to Date")
+            self.updates_empty.set_description(
+                f"All {len(self._installed_apps)} installed app(s) on {lk.volume_name} are up to date."
+            )
+            self.updates_stack.set_visible_child_name("empty")
+            return
+
+        self.btn_updates_tab_all.set_visible(True)
+        self.btn_updates_tab_all.set_label(f"Update All ({n_upd})")
+        self.btn_updates_tab_all.set_sensitive(bool(can_radio and not self._busy))
+
+        for pkg in sorted(outdated, key=lambda x: str(x.get("name", "")).lower()):
+            fname = str(pkg.get("filename", ""))
+            inst = self._installed_by_name.get(fname) or {}
+            old_ver = str((inst.get("meta") or {}).get("version", "")).strip()
+            new_ver = str(pkg.get("version", "")).strip()
+            old_sz = int(inst.get("size", 0))
+            new_sz = int(pkg.get("size", 0))
+            if old_ver and new_ver and old_ver != new_ver:
+                diff_s = f"{old_ver} → {new_ver}"
+            else:
+                diff_s = f"{fmt_size(old_sz)} → {fmt_size(new_sz)}"
+            src_s = str(pkg.get("source_name") or "Workspace")
+            row = Adw.ActionRow(
+                title=GLib.markup_escape_text(str(pkg.get("name", fname))),
+                subtitle=GLib.markup_escape_text(f"{diff_s} · {src_s}"),
+                activatable=True,
+            )
+            row.add_prefix(
+                make_app_icon_widget(
+                    str(pkg.get("name", fname)),
+                    exec_type=str(pkg.get("exec_type", "App")),
+                    icon_asset=int(pkg.get("icon_asset", 0) or 0),
+                    bitmap=pkg.get("bitmap"),
+                    size=28,
+                )
+            )
+            b_upd = Gtk.Button(label="Update", valign=Gtk.Align.CENTER)
+            b_upd.add_css_class("suggested-action")
+            b_upd.set_sensitive(bool(can_radio and not self._busy))
+            b_upd.connect("clicked", lambda _b, p=pkg: self._install_package(p))
+            row.add_suffix(b_upd)
+            row.connect("activated", lambda _r, p=pkg: self._open_catalog_inspector(p))
+            self.updates_list.append(row)
+
+        self.updates_stack.set_visible_child_name("list")
 
     # ------------------------------------------------------------------ Rendering (Scroll-Preserving)
     def _render_session_header(self) -> None:
@@ -658,7 +825,7 @@ class AppsView:
 
         if not online:
             self.session_row.set_title("Radio Offline")
-            self.session_row.set_subtitle("Connect a RigWire radio to manage installed apps &amp; lifecycle")
+            self.session_row.set_subtitle("Connect a radio to manage installed apps")
             self.btn_update_all.set_visible(False)
             return
 
@@ -681,7 +848,7 @@ class AppsView:
         if not lk.connected or lk.link_mode != "rigwire":
             row = Adw.ActionRow(
                 title="No Radio Connected",
-                subtitle="Connect a RigWire radio to browse, update, or uninstall /apps",
+                subtitle="Connect a radio to manage installed apps",
             )
             row.set_sensitive(False)
             self.apps_list.append(row)
@@ -690,7 +857,7 @@ class AppsView:
         if not self._installed_apps:
             row = Adw.ActionRow(
                 title="No Installed Apps",
-                subtitle="Switch to Catalog or click Sideload… to install .pkg / .mod packages",
+                subtitle="Browse the Catalog or click Install File… to add apps",
             )
             row.set_sensitive(False)
             self.apps_list.append(row)
@@ -826,6 +993,7 @@ class AppsView:
     ) -> Gtk.Box:
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         card.add_css_class("card")
+        card.add_css_class("interactive-card")
         card.set_margin_top(2)
         card.set_margin_bottom(2)
 
@@ -840,6 +1008,7 @@ class AppsView:
 
         # Clickable top/middle area opens Package Inspector
         info_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        info_area.set_cursor_from_name("pointer")
         click = Gtk.GestureClick()
         click.connect("released", lambda _g, _n, _x, _y, p=pkg: self._open_catalog_inspector(p))
         info_area.add_controller(click)
@@ -1046,6 +1215,7 @@ class AppsView:
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         card.add_css_class("card")
+        card.add_css_class("interactive-card")
 
         inner = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL,
@@ -1058,6 +1228,7 @@ class AppsView:
 
         # Clickable header & description opens full Bundle Inspector dialog
         info_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        info_area.set_cursor_from_name("pointer")
         click = Gtk.GestureClick()
         click.connect("released", lambda _g, _n, _x, _y, b=bundle, ps=pkgs: self._present_bundle_dialog(b, ps))
         info_area.add_controller(click)
@@ -1214,7 +1385,7 @@ class AppsView:
             b_bld.connect("clicked", lambda _b: (dlg.close(), self._build_bundle_missing(bundle.name, unbuilt)))
             act_box.append(b_bld)
 
-        b_exp = Gtk.Button(icon_name="document-save-symbolic", tooltip_text="Export bundle as farad-catalog/1 JSON")
+        b_exp = Gtk.Button(icon_name="document-save-symbolic", tooltip_text="Export bundle as JSON")
         b_exp.add_css_class("flat")
         b_exp.connect("clicked", lambda _b: self._export_single_bundle_dialog(bundle, pkgs))
         act_box.append(b_exp)
@@ -1378,7 +1549,7 @@ class AppsView:
         # ── 1. Add Community Catalog ──
         grp_add = Adw.PreferencesGroup(
             title="Add Catalog",
-            description="Subscribe to any farad-catalog/1 JSON URL, GitHub owner/repo, or local .json file",
+            description="Add a catalog JSON URL, GitHub repository (owner/repo), or local file",
         )
         entry_row = Adw.EntryRow(title="Catalog URL or GitHub owner/repo")
         btn_add = Gtk.Button(label="Add", valign=Gtk.Align.CENTER)
@@ -1416,7 +1587,7 @@ class AppsView:
         grp_pub = Adw.PreferencesGroup(title="Publish &amp; Share")
         exp_row = Adw.ActionRow(
             title="Export Workspace Catalog…",
-            subtitle="Generate a farad-catalog/1 JSON index with SHA-256 hashes for hosting",
+            subtitle="Save a catalog JSON file for sharing or hosting",
         )
         btn_exp = Gtk.Button(label="Export…", valign=Gtk.Align.CENTER)
         btn_exp.connect("clicked", lambda _b: self._export_workspace_catalog_dialog())
@@ -1457,7 +1628,7 @@ class AppsView:
                 subtitle=GLib.markup_escape_text(meta_txt),
                 tooltip_text=src.url,
             )
-            icon_n = "folder-remote-symbolic" if src.kind == "json" else ("emblem-shared-symbolic" if src.kind == "github" else "text-x-generic-symbolic")
+            icon_n = "folder-remote-symbolic" if src.kind in ("json", "github") else "text-x-generic-symbolic"
             row.add_prefix(Gtk.Image(icon_name=icon_n, pixel_size=20))
 
             ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
@@ -1757,7 +1928,7 @@ class AppsView:
         if built_ok and int(pkg.get("size", 0)) > 0:
             meta_parts.append(fmt_size(int(pkg.get("size", 0))))
             if (not is_remote) and ("crc_ok" in pkg):
-                meta_parts.append("CRC-32 verified" if pkg.get("crc_ok") else "CRC mismatch")
+                meta_parts.append("Verified" if pkg.get("crc_ok") else "Checksum error")
         elif is_installed:
             meta_parts.append(fmt_size(int(pkg.get("installed_size", 0))))
 
@@ -1791,7 +1962,7 @@ class AppsView:
         page.add(grp_meta)
 
         # ── Permissions & RigWire Controls ──
-        grp_perm = Adw.PreferencesGroup(title="Permissions &amp; RigWire Controls")
+        grp_perm = Adw.PreferencesGroup(title="Permissions &amp; Controls")
         cap_list = list(pkg.get("cap_list", []))
         cap_txt = ", ".join(c["label"] for c in cap_list) if cap_list else "None requested"
         r_caps = Adw.ActionRow(title="Capabilities", subtitle=GLib.markup_escape_text(cap_txt), subtitle_selectable=True)
@@ -1813,7 +1984,7 @@ class AppsView:
             r_cfg.add_suffix(b_clr)
             grp_perm.add(r_cfg)
 
-            r_ctrl = Adw.ActionRow(title="Foreground Control", subtitle="Send lifecycle control over RigWire")
+            r_ctrl = Adw.ActionRow(title="Running App", subtitle="Return to Home or close active app")
             c_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
             b_hm = Gtk.Button(label="Home")
             b_hm.connect("clicked", lambda _b: self._rigwire_go_home())
@@ -1928,7 +2099,7 @@ class AppsView:
         threading.Thread(target=_w, daemon=True).start()
 
     def open_sideload_picker(self) -> None:
-        dlg = Gtk.FileDialog(title="Select Package (.pkg, .mod, or krx.toml)")
+        dlg = Gtk.FileDialog(title="Select Package File")
 
         def _done(d: Any, res: Any) -> None:
             try:
@@ -1944,18 +2115,16 @@ class AppsView:
         self.load_package_path(fpath)
 
     def _update_busy_progress(self, text: str, frac: float) -> bool:
-        if self._busy:
-            self.busy_banner.set_title(text)
-            if self._on_progress is not None:
-                self._on_progress(True, frac, text)
+        if self._busy and self._on_progress is not None:
+            self._on_progress(True, frac, text)
         return False
 
     def _set_busy(self, busy: bool, text: str = "", frac: float = 0.0) -> None:
         self._busy = busy
-        self.busy_banner.set_title(text or "Working…")
-        self.busy_banner.set_revealed(busy)
         if self._on_progress is not None:
             self._on_progress(busy, frac, text)
+        if self._on_tab_loading is not None:
+            self._on_tab_loading(busy)
         self._refresh_all_ui()
 
     def _build_and_maybe_install(self, pkg: dict[str, Any], *, then_install: bool) -> None:
@@ -1992,7 +2161,7 @@ class AppsView:
             return
         lk = self.runtime.link
         if not lk.connected or lk.link_mode != "rigwire":
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         is_remote = pkg.get("source_kind") == "remote" and bool(pkg.get("download_url"))
         bpath_str = str(pkg.get("built_path") or pkg.get("path") or "")

@@ -11,7 +11,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 
 from ...device.lua_tools import API_SNIPPET_GROUPS, SCRIPT_TEMPLATES, detect_source_language, lint_lua_source
 from ..runtime import DockRuntime
@@ -53,52 +53,66 @@ class ScriptsView:
     def _build(self) -> Adw.ToolbarView:
         view = Adw.ToolbarView()
 
-        # === CLEAN TOP TOOLBAR ===
+        # === CLEAN GNOME TEXT EDITOR-STYLE TOOLBAR ===
         top_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("toolbar")
 
-        self.side_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True, tooltip_text="Toggle Script Explorer")
+        self.side_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True, tooltip_text="Toggle Sidebar")
         self.side_toggle.add_css_class("flat")
         bar.append(self.side_toggle)
 
-        new_btn = Gtk.Button(icon_name="document-new-symbolic", tooltip_text="New Lua Script")
+        new_btn = Gtk.Button(icon_name="document-new-symbolic", tooltip_text="New Script")
         new_btn.add_css_class("flat")
         new_btn.connect("clicked", lambda _b: self._prompt_new_script())
         bar.append(new_btn)
 
-        open_btn = Gtk.Button(icon_name="document-open-symbolic", tooltip_text="Open Local File…")
-        open_btn.add_css_class("flat")
-        open_btn.connect("clicked", lambda _b: self._open_local_dialog())
-        bar.append(open_btn)
-
-        self.file_lbl = Gtk.Label(label="smeter.lua", xalign=0, ellipsize=3, hexpand=True, margin_start=6)
+        title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True, valign=Gtk.Align.CENTER, margin_start=6)
+        self.file_lbl = Gtk.Label(label="smeter.lua", xalign=0, ellipsize=3)
         self.file_lbl.add_css_class("heading")
-        bar.append(self.file_lbl)
+        self.loc_lbl = Gtk.Label(label="Template", xalign=0, ellipsize=3)
+        self.loc_lbl.add_css_class("caption")
+        self.loc_lbl.add_css_class("dim-label")
+        title_box.append(self.file_lbl)
+        title_box.append(self.loc_lbl)
+        bar.append(title_box)
 
-        # Clean HIG Insert Snippet popover (zero pill bar clutter)
-        insert_btn = Gtk.MenuButton(icon_name="list-add-symbolic", tooltip_text="Insert Farad Lua API Snippet")
+        insert_btn = Gtk.MenuButton(label="Insert", tooltip_text="Insert Lua API snippet")
         insert_btn.add_css_class("flat")
         insert_btn.set_popover(self._build_snippet_popover())
         bar.append(insert_btn)
-
-        check_btn = Gtk.Button(icon_name="object-select-symbolic", tooltip_text="Check Lua Syntax")
-        check_btn.add_css_class("flat")
-        check_btn.connect("clicked", lambda _b: self._check_syntax(toast_ok=True))
-        bar.append(check_btn)
 
         self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Find (Ctrl+F)")
         self.search_toggle.add_css_class("flat")
         bar.append(self.search_toggle)
 
-        self.del_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete Script from Radio")
-        self.del_btn.add_css_class("flat")
-        self.del_btn.connect("clicked", lambda _b: self._confirm_delete_remote())
-        bar.append(self.del_btn)
+        # Clean overflow menu for secondary script actions
+        s_actions = Gio.SimpleActionGroup()
+        for act_name, cb in (
+            ("check", lambda: self._check_syntax(toast_ok=True)),
+            ("open-local", self._open_local_dialog),
+            ("delete", self._confirm_delete_remote),
+        ):
+            act = Gio.SimpleAction.new(act_name, None)
+            act.connect("activate", lambda _a, _p, f=cb: f())
+            s_actions.add_action(act)
+        self._del_action = s_actions.lookup_action("delete")
+        view.insert_action_group("scr", s_actions)
 
-        self.save_btn = Gtk.Button(label="Save & Push")
+        more_menu = Gio.Menu()
+        more_menu.append("Check Syntax", "scr.check")
+        more_menu.append("Open Local File…", "scr.open-local")
+        del_sec = Gio.Menu()
+        del_sec.append("Delete from Radio", "scr.delete")
+        more_menu.append_section(None, del_sec)
+
+        more_btn = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text="Script Actions", menu_model=more_menu)
+        more_btn.add_css_class("flat")
+        bar.append(more_btn)
+
+        self.save_btn = Gtk.Button(label="Save")
         self.save_btn.add_css_class("suggested-action")
-        self.save_btn.set_tooltip_text("Save & push to radio / local file (Ctrl+S)")
+        self.save_btn.set_tooltip_text("Save script (Ctrl+S)")
         self.save_btn.connect("clicked", lambda _b: self.save_current())
         bar.append(self.save_btn)
 
@@ -120,10 +134,10 @@ class ScriptsView:
         side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=6, margin_bottom=6)
 
         hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, margin_start=12, margin_end=6, margin_top=2)
-        hdr_r = Gtk.Label(label="ON RADIO", xalign=0, hexpand=True)
+        hdr_r = Gtk.Label(label="On Radio", xalign=0, hexpand=True)
         hdr_r.add_css_class("caption-heading")
         hdr_r.add_css_class("dim-label")
-        ref_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh /user/scripts")
+        ref_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh scripts")
         ref_b.add_css_class("flat")
         ref_b.connect("clicked", lambda _b: self.refresh_remote_list())
         hdr_row.append(hdr_r)
@@ -135,7 +149,7 @@ class ScriptsView:
         self.remote_list.connect("row-activated", self._on_remote_row)
         side_box.append(self.remote_list)
 
-        hdr_t = Gtk.Label(label="TEMPLATES", xalign=0, margin_start=12, margin_top=10)
+        hdr_t = Gtk.Label(label="Templates", xalign=0, margin_start=12, margin_top=10)
         hdr_t.add_css_class("caption-heading")
         hdr_t.add_css_class("dim-label")
         side_box.append(hdr_t)
@@ -146,7 +160,7 @@ class ScriptsView:
             row = Gtk.ListBoxRow()
             row._tpl = tpl  # type: ignore[attr-defined]
             rbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            rbox.append(Gtk.Image.new_from_icon_name("text-x-script-symbolic"))
+            rbox.append(Gtk.Image.new_from_icon_name("document-edit-symbolic"))
             rbox.append(Gtk.Label(label=tpl[1], xalign=0, ellipsize=3))
             row.set_child(rbox)
             self.tpl_list.append(row)
@@ -208,19 +222,26 @@ class ScriptsView:
         online = lk.connected and lk.link_mode == "rigwire"
         writable = online and not self.runtime.security.policy.read_only
         if self._active_local is not None:
-            name = f"{self._active_local.name}"
-            self.save_btn.set_label("Save File")
+            fname = self._active_local.name
+            loc = str(self._active_local.parent)
+            self.save_btn.set_label("Save")
             self.save_btn.set_sensitive(True)
-            self.del_btn.set_visible(False)
+            if self._del_action is not None:
+                self._del_action.set_enabled(False)
         else:
-            name = self._active_target or f"{REMOTE_SCRIPTS_DIR}/script0.lua"
-            self.save_btn.set_label("Save & Push")
+            target = self._active_target or f"{REMOTE_SCRIPTS_DIR}/script0.lua"
+            fname = Path(target).name
+            exists_remote = any(f"{REMOTE_SCRIPTS_DIR}/{e.get('name')}" == target for e in self._remote_scripts)
+            loc = "On Radio" if exists_remote else ("Ready to save to radio" if online else "Connect radio to save")
+            self.save_btn.set_label("Save to Radio")
             self.save_btn.set_sensitive(writable)
-            exists_remote = any(f"{REMOTE_SCRIPTS_DIR}/{e.get('name')}" == name for e in self._remote_scripts)
-            self.del_btn.set_visible(exists_remote and writable)
+            if self._del_action is not None:
+                self._del_action.set_enabled(exists_remote and writable)
         if self.editor.modified:
-            name = f"• {name}"
-        self.file_lbl.set_text(name)
+            fname = f"• {fname}"
+            loc = f"{loc} · Unsaved"
+        self.file_lbl.set_text(fname)
+        self.loc_lbl.set_text(loc)
 
     def _check_syntax(self, *, toast_ok: bool = False) -> bool:
         if self.editor._lang_id != "lua":
@@ -243,7 +264,7 @@ class ScriptsView:
         self._active_local = None
         self._active_target = f"{REMOTE_SCRIPTS_DIR}/{fname}"
         self.editor.set_language("lua")
-        self.editor.set_text(code, mark_clean=False)
+        self.editor.set_text(code, mark_clean=True)
         self.lint_banner.set_revealed(False)
         self._update_header()
 
@@ -263,14 +284,14 @@ class ScriptsView:
     def open_remote_file(self, remote_path: str) -> None:
         lk = self.runtime.link
         if not (lk.connected and lk.fs_backend is not None):
-            self._on_toast("Connect a RigWire radio first")
+            self._on_toast("Connect a radio first")
             return
         be = lk.fs_backend
         self._on_toast(f"Opening {remote_path}…")
 
         def _worker() -> None:
             try:
-                raw = be.read(remote_path)
+                raw = be.read_bytes(remote_path)
                 text = raw.decode("utf-8", errors="replace")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Read {remote_path} failed: {exc}")
@@ -343,7 +364,7 @@ class ScriptsView:
             row = Gtk.ListBoxRow()
             row._remote_path = rpath  # type: ignore[attr-defined]
             rbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            rbox.append(Gtk.Image.new_from_icon_name("text-x-script-symbolic"))
+            rbox.append(Gtk.Image.new_from_icon_name("document-edit-symbolic"))
             rbox.append(Gtk.Label(label=name, xalign=0, ellipsize=3, hexpand=True))
             sz_l = Gtk.Label(label=fmt_size(sz), xalign=1)
             sz_l.add_css_class("file-size")
@@ -375,7 +396,7 @@ class ScriptsView:
 
         def _worker() -> None:
             try:
-                be.rm(remote_path)
+                be.remove(remote_path)
                 GLib.idle_add(self._on_toast, f"Deleted {remote_path}")
                 GLib.idle_add(self.refresh_remote_list)
             except Exception as exc:
@@ -397,7 +418,7 @@ class ScriptsView:
 
         lk = self.runtime.link
         if not (lk.connected and lk.link_mode == "rigwire" and lk.fs_backend is not None):
-            self._on_toast("Connect a RigWire radio to push scripts")
+            self._on_toast("Connect a radio to save scripts")
             return
         if self.runtime.security.policy.read_only:
             self._on_toast("Safe Mode / Read-Only blocks writing to radio")
@@ -411,7 +432,7 @@ class ScriptsView:
 
         def _worker() -> None:
             try:
-                be.write(target, payload)
+                be.write_bytes(target, payload)
                 GLib.idle_add(self._on_save_done, target, len(payload))
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Push failed: {exc}")
