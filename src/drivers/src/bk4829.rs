@@ -184,6 +184,20 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         }
     }
 
+    /// Single authoritative speaker-PA sync for the BK4829 RX path: keeps `pa_owner::RX`
+    /// in exact lockstep with `(rx_demod_active, !silent_pa, dac_gain != 0)`.
+    #[inline(never)]
+    pub(crate) fn sync_rx_pa(&mut self) {
+        if self.rx_demod_active
+            && !self.silent_pa
+            && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0
+        {
+            self.bus.claim(pa_owner::RX);
+        } else {
+            self.bus.release(pa_owner::RX);
+        }
+    }
+
     fn finish_freq_tune(&mut self, freq_hz: u32, uhf_path: bool, low: u16, high: u16) {
         let old_uhf = self.current_freq_hz >= 174_000_000;
         let band_jump = (self.current_freq_hz >= 280_000_000) != uhf_path;
@@ -296,6 +310,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         if level == 0 {
             let val = 11u16 << 12;
             self.write_reg(REG_AF_LEVEL, val);
+            self.sync_rx_pa();
             return;
         }
         let vol_idx = (level as usize).min(crate::audio::VOLUME_TABLE.len() - 1);
@@ -317,6 +332,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         }
         let val = (11u16 << 12) | ((rx_gain2 as u16 & 0x3F) << 4) | (dac_gain as u16 & 0x0F);
         self.write_reg(REG_AF_LEVEL, val);
+        self.sync_rx_pa();
     }
 
     fn save_af_level(&mut self) -> bool {
@@ -470,13 +486,8 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.write_reg(REG_SYS_POWER, 0x0000);
         self.write_reg(REG_SYS_POWER, rx_pwr | 0x8000);
         self.restore_af_level();
-        let unmuted = self.rx_demod_active;
-        self.apply_demod_af(unmuted);
-        if unmuted && !self.silent_pa && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0 {
-            self.bus.claim(pa_owner::RX);
-        } else {
-            self.bus.release(pa_owner::RX);
-        }
+        self.apply_demod_af(self.rx_demod_active);
+        self.sync_rx_pa();
         if self.bus.claims() != 0 {
             self.bus.set_power(true);
         }
@@ -823,7 +834,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
 
         if freq_changed {
             self.clear_interrupts();
-            if was_rx && self.is_squelch_open() {
+            if was_rx {
                 self.apply_demod_af(true);
             }
         }
@@ -894,7 +905,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
             );
         }
         self.clear_interrupts();
-        if self.rx_demod_active && self.is_squelch_open() {
+        if self.rx_demod_active {
             self.apply_demod_af(true);
         }
     }

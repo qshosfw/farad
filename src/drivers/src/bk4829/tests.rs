@@ -273,6 +273,19 @@ fn monitor_audio_survives_key_beep_teardown_and_channel_retune() {
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0x3B18);
     assert!(bk.bus.is_held_by(pa_owner::RX));
 
+    // Direct set_frequency and fast sweep exit must preserve Monitor AF & PA!
+    bk.set_frequency(Frequency::new(145_500_000));
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0x3B18);
+    bk.begin_fast_sweep();
+    bk.end_fast_sweep();
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0x3B18);
+
+    // Volume 0 releases pa_owner::RX; raising volume restores it automatically while unmuted!
+    bk.set_volume_level(0);
+    assert!(!bk.bus.is_held_by(pa_owner::RX));
+    bk.set_volume_level(5);
+    assert!(bk.bus.is_held_by(pa_owner::RX));
+
     // Explicit mute_audio(true) cleanly mutes and releases pa_owner::RX.
     bk.mute_audio(true);
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);

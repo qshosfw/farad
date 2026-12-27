@@ -51,9 +51,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
         );
         if was_rx_active {
             self.apply_demod_af(true);
-            if !self.silent_pa && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0 {
-                self.bus.claim(pa_owner::RX);
-            }
+            self.sync_rx_pa();
         }
     }
 
@@ -637,11 +635,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfAudioPath for Bk4829<'a, B> {
     fn mute_audio(&mut self, mute: bool) {
         self.rx_demod_active = !mute;
         self.apply_demod_af(!mute);
-        if mute {
-            self.bus.release(pa_owner::RX);
-        } else if !self.silent_pa && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0 {
-            self.bus.claim(pa_owner::RX);
-        }
+        self.sync_rx_pa();
     }
 
     fn mute_mic(&mut self, mute: bool) {
