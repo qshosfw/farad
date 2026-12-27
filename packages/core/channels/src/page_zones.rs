@@ -25,13 +25,13 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
     while row < 3 {
         let idx = st.zone_top + row;
         if idx >= total { break; }
-        let y = 19 + (row as i16) * 11;
+        let y = 10 + (row as i16) * 13;
         let is_sel = idx == st.zone_sel;
         let is_act = idx == st.filter;
         let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
         if is_sel {
-            api.fill_rect(1, y, 121, 10, COLOR_FILL);
-            api.clear_corners(1, y, 121, 10);
+            api.fill_rect(1, y, 121, 12, COLOR_FILL);
+            api.clear_corners(1, y, 121, 12);
         }
 
         let ico: usize = match idx {
@@ -39,7 +39,7 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
             FILTER_FAVS => 1,
             _ => 2,
         };
-        api.draw_bitmap_color(4, y + 1, 8, 8, &Z_ICONS[ico], fg);
+        api.draw_bitmap_color(4, y + 2, 8, 8, &Z_ICONS[ico], fg);
 
         let count: u16 = match idx {
             FILTER_ALL => st.ch_total,
@@ -48,34 +48,34 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
         };
 
         if idx == FILTER_ALL {
-            api.draw_text(15, y + 7, b"All Channels", FONT_TOMTHUMB, fg, ALIGN_LEFT);
+            api.draw_text(15, y + 8, b"All Channels", FONT_TOMTHUMB, fg, ALIGN_LEFT);
         } else if idx == FILTER_FAVS {
-            api.draw_text(15, y + 7, b"Favorites", FONT_TOMTHUMB, fg, ALIGN_LEFT);
+            api.draw_text(15, y + 8, b"Favorites", FONT_TOMTHUMB, fg, ALIGN_LEFT);
         } else {
             let zi = (idx - FILTER_ZONE_BASE) as usize;
             let nl = name_len(&st.zone_names[zi]);
             if nl > 0 {
-                api.draw_text(15, y + 7, &st.zone_names[zi][..nl], FONT_TOMTHUMB, fg, ALIGN_LEFT);
+                api.draw_text(15, y + 8, &st.zone_names[zi][..nl], FONT_TOMTHUMB, fg, ALIGN_LEFT);
             } else {
                 let (d1, d0) = div_rem_10(idx - FILTER_ZONE_BASE + 1);
                 let zb = [b'Z', b'o', b'n', b'e', b' ', if d1 > 0 { b'0' + d1 } else { b' ' }, b'0' + d0];
-                api.draw_text(15, y + 7, &zb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
+                api.draw_text(15, y + 8, &zb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
             }
         }
 
         let mut cbuf = [b' '; 4];
         d3(count, &mut cbuf[0..3], false);
         cbuf[3] = if is_act { b'*' } else { b' ' };
-        api.draw_text(119, y + 7, &cbuf, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
+        api.draw_text(119, y + 8, &cbuf, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
         row += 1;
     }
 
     api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
     kb(api, 2, key::KEY5, b"+Zone");
     kb(api, 46, key::KEY7, b"Ren");
-    kb(api, 88, key::STAR, b"Bands");
-    api.draw_scrollbar(125, 19, 32, st.zone_top as u16, total as u16, 3);
-    queue_blk(st, PAGE_LIST_HUD, CMD_SUB_ACTION, 1);
+    kb(api, 88, key::EXIT, b"Hub");
+    api.draw_scrollbar(125, 10, 40, st.zone_top as u16, total as u16, 3);
+    api.commit();
 }
 
 #[inline(never)]
@@ -107,8 +107,9 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
             api.set_status_title(b"Channels");
         }
         key::EXIT => {
-            st.view = VIEW_LIST;
+            st.view = VIEW_HUB;
             st.exit_swallow = 1;
+            st.slide_q4 = -(20 << 4);
             api.set_status_title(b"Channels");
         }
         _ => {}

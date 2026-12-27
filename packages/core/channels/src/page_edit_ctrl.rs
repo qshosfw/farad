@@ -43,9 +43,7 @@ fn adjust(api: &KrxApiTable, st: &mut ChState, dir: i8) {
         }
         1 => {
             st.icon_ret_view = VIEW_EDIT;
-            st.icon_sel = rec_icon_raw(ch);
-            st.view = VIEW_ICONS;
-            api.set_status_title(b"Pick Icon");
+            queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
             return;
         }
         2 => rec_toggle_fav(ch),

@@ -18,27 +18,30 @@ pub const PAGE_IO: u8 = 0;
 pub const PAGE_OPS: u8 = 1;
 pub const PAGE_STORE: u8 = 2;
 pub const PAGE_ICONS: u8 = 3;
-pub const PAGE_LIST: u8 = 4;
-pub const PAGE_CARDS: u8 = 5;
-pub const PAGE_GRID: u8 = 6;
-pub const PAGE_LIST_HUD: u8 = 7;
-pub const PAGE_LIST_CTRL: u8 = 8;
-pub const PAGE_WIZARD: u8 = 9;
-pub const PAGE_WIZARD_CTRL: u8 = 10;
-pub const PAGE_EDIT: u8 = 11;
-pub const PAGE_EDIT_CTRL: u8 = 12;
-pub const PAGE_ZONES: u8 = 13;
-pub const PAGE_BANDS: u8 = 14;
-pub const PAGE_HITS: u8 = 15;
-pub const PAGE_ACTIONS: u8 = 16;
+pub const PAGE_ICON_IPC: u8 = 4;
+pub const PAGE_HUB: u8 = 5;
+pub const PAGE_LIST: u8 = 6;
+pub const PAGE_CARDS: u8 = 7;
+pub const PAGE_GRID: u8 = 8;
+pub const PAGE_LIST_HUD: u8 = 9;
+pub const PAGE_LIST_CTRL: u8 = 10;
+pub const PAGE_WIZARD: u8 = 11;
+pub const PAGE_WIZARD_CTRL: u8 = 12;
+pub const PAGE_EDIT: u8 = 13;
+pub const PAGE_EDIT_CTRL: u8 = 14;
+pub const PAGE_ZONES: u8 = 15;
+pub const PAGE_BANDS: u8 = 16;
+pub const PAGE_HITS: u8 = 17;
+pub const PAGE_ACTIONS: u8 = 18;
 
-pub const VIEW_LIST: u8 = 0;
-pub const VIEW_ZONES: u8 = 1;
-pub const VIEW_BANDS: u8 = 2;
-pub const VIEW_HITS: u8 = 3;
-pub const VIEW_EDIT: u8 = 4;
-pub const VIEW_ICONS: u8 = 5;
-pub const VIEW_WIZARD: u8 = 6;
+pub const VIEW_HUB: u8 = 0;
+pub const VIEW_LIST: u8 = 1;
+pub const VIEW_ZONES: u8 = 2;
+pub const VIEW_BANDS: u8 = 3;
+pub const VIEW_HITS: u8 = 4;
+pub const VIEW_EDIT: u8 = 5;
+pub const VIEW_ICONS: u8 = 6;
+pub const VIEW_WIZARD: u8 = 7;
 
 /// Channel browsing layout modes (`st.layout`):
 pub const LAYOUT_LIST: u8 = 0;
@@ -77,6 +80,8 @@ pub const FILTER_FAVS: u8 = 1;
 pub const FILTER_ZONE_BASE: u8 = 2;
 
 pub const USER_TAG_IDENT: [u8; 4] = [b'I', b'C', b'O', 1];
+pub const USER_TAG_KIT: [u8; 4] = [b'K', b'I', b'T', 1];
+pub const KIT_PACK_PATH: &[u8] = b"/sys/icons/kern_kit.icn";
 pub const FAV_FLAG_STAR: u8 = 1 << 0;
 pub const ICON_AUTO: u8 = 0;
 pub const ICON_COUNT: u8 = 16;
@@ -180,7 +185,9 @@ pub const HIT_FLAG_SAVED_TO_CH: u16 = 1 << 5;
 #[repr(C, align(4))]
 pub struct ChState {
     pub view: u8,
-    pub layout: u8,        // 0 = List, 1 = Hero Cards, 2 = 3x2 Grid
+    pub layout: u8,        // 0 = Focus-Expand List, 1 = Hero Cards, 2 = 3x2 Grid
+    pub hub_sel: u8,
+    pub hub_top: u8,
     pub filter: u8,        // 0 = All, 1 = Favs, 2..=17 = Zone 1..=16
     pub disp_mode: u8,     // 0 = Name/Freq, 1 = Freq only, 2 = Name+Freq
     pub wiz_step: u8,      // 0..=4 (5-step guided creation wizard)
@@ -234,8 +241,16 @@ pub fn has_user_tag(rec: &ChannelRec) -> bool {
 }
 
 #[inline(always)]
+pub fn has_kit_tag(rec: &ChannelRec) -> bool {
+    rec.user_tag[0] == USER_TAG_KIT[0]
+        && rec.user_tag[1] == USER_TAG_KIT[1]
+        && rec.user_tag[2] == USER_TAG_KIT[2]
+        && rec.user_tag[3] == USER_TAG_KIT[3]
+}
+
+#[inline(always)]
 pub fn ensure_user_tag(rec: &mut ChannelRec) {
-    if !has_user_tag(rec) {
+    if !has_user_tag(rec) && !has_kit_tag(rec) {
         let mut i = 0usize;
         while i < 4 {
             rec.user_tag[i] = USER_TAG_IDENT[i];
@@ -252,13 +267,46 @@ pub fn rec_icon_raw(rec: &ChannelRec) -> u8 {
 
 #[inline(always)]
 pub fn rec_is_fav(rec: &ChannelRec) -> bool {
-    has_user_tag(rec) && (rec.user_tag[5] & FAV_FLAG_STAR) != 0
+    rec.user_tag[3] == 1
+        && (rec.user_tag[0] == b'I' || rec.user_tag[0] == b'K')
+        && (rec.user_tag[5] & FAV_FLAG_STAR) != 0
 }
 
 #[inline(always)]
 pub fn rec_set_icon(rec: &mut ChannelRec, icon_id: u8) {
-    ensure_user_tag(rec);
+    let fav = if rec_is_fav(rec) { FAV_FLAG_STAR } else { 0 };
+    let mut i = 0usize;
+    while i < 4 { rec.user_tag[i] = USER_TAG_IDENT[i]; i += 1; }
     rec.user_tag[4] = icon_id & 0x0F;
+    rec.user_tag[5] = fav;
+    rec.user_tag[6] = 0;
+    rec.user_tag[7] = 0;
+}
+
+#[inline(always)]
+pub fn rec_set_kit_icon(rec: &mut ChannelRec, kit_id: u8) {
+    let fav = if rec_is_fav(rec) { FAV_FLAG_STAR } else { 0 };
+    let mut i = 0usize;
+    while i < 4 { rec.user_tag[i] = USER_TAG_KIT[i]; i += 1; }
+    rec.user_tag[4] = kit_id;
+    rec.user_tag[5] = fav;
+    rec.user_tag[6] = 0;
+    rec.user_tag[7] = 0;
+}
+
+/// Draw a channel's 8x8 icon: streams from `/sys/icons/kern_kit.icn` when `KIT\x01` is set,
+/// otherwise uses the built-in 16-icon dynamic bitmap table.
+#[inline(never)]
+pub fn draw_ch_icon(api: &kern_sdk::KrxApiTable, x: i16, y: i16, rec: &ChannelRec, fg: u8) {
+    if has_kit_tag(rec) {
+        let mut bits = [0u8; 8];
+        if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
+            api.draw_bitmap_color(x, y, 8, 8, &bits, fg);
+            return;
+        }
+    }
+    let ico = effective_icon(rec) as usize & 15;
+    api.draw_bitmap_color(x, y, 8, 8, &CUSTOM_ICONS[ico], fg);
 }
 
 #[inline(always)]

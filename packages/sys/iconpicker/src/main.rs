@@ -108,7 +108,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 KRX_EV_ENCODER => {
                     let d = ev.payload as i32;
                     if d == 0 { return 0; }
-                    if d > 0 { key::KEY6 } else { key::KEY4 }
+                    if d > 0 { key::DOWN } else { key::UP }
                 }
                 KRX_EV_KEY if ev.payload == key::STATE_PRESSED => ev.key,
                 _ => return 0,
@@ -117,10 +117,10 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 return if k == key::EXIT { finish(api, st, false) } else { 1 };
             }
             match k {
-                key::KEY4 => st.sel = if st.sel == 0 { st.count - 1 } else { st.sel - 1 },
-                key::KEY6 => st.sel = if st.sel + 1 >= st.count { 0 } else { st.sel + 1 },
-                key::UP | key::KEY2 => st.sel = if st.sel >= COLS { st.sel - COLS } else { st.count - 1 },
-                key::DOWN | key::KEY8 => st.sel = if st.sel + COLS < st.count { st.sel + COLS } else { 0 },
+                key::UP | key::KEY4 => st.sel = if st.sel == 0 { st.count - 1 } else { st.sel - 1 },
+                key::DOWN | key::KEY6 => st.sel = if st.sel + 1 >= st.count { 0 } else { st.sel + 1 },
+                key::KEY2 => st.sel = if st.sel >= COLS { st.sel - COLS } else { st.count - 1 },
+                key::KEY8 => st.sel = if st.sel + COLS < st.count { st.sel + COLS } else { 0 },
                 key::STAR => st.sel = st.sel.saturating_sub(PER_PAGE),
                 key::HASH => st.sel = (st.sel + PER_PAGE).min(st.count - 1),
                 key::MENU => return finish(api, st, true),

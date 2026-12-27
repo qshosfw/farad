@@ -76,9 +76,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
             2 => {
                 st.icon_ret_view = VIEW_WIZARD;
-                st.icon_sel = rec_icon_raw(&st.cur);
-                st.view = VIEW_ICONS;
-                api.set_status_title(b"Pick Icon");
+                queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
             }
             3 => match st.wiz_sub {
                 0 => st.cur.modulation = (st.cur.modulation + 1) % 11,

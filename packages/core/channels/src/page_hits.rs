@@ -31,9 +31,9 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.hit_count == 0 {
-        api.draw_text(64, 34, b"No Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 32, b"No Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-        kb(api, 80, key::STAR, b"Channels");
+        kb(api, 84, key::EXIT, b"Hub");
     } else {
         if st.hit_sel >= st.hit_count { st.hit_sel = st.hit_count - 1; }
         let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
@@ -43,18 +43,18 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
             if idx >= st.hit_count { break; }
             let rec = unsafe { &mut *rec_u.as_mut_ptr() };
             if read_hit(api, idx, rec) {
-                let y = 19 + (row as i16) * 11;
+                let y = 10 + (row as i16) * 13;
                 let is_sel = idx == st.hit_sel;
                 let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
                 if is_sel {
-                    api.fill_rect(1, y, 121, 10, COLOR_FILL);
-                    api.clear_corners(1, y, 121, 10);
+                    api.fill_rect(1, y, 121, 12, COLOR_FILL);
+                    api.clear_corners(1, y, 121, 12);
                 }
                 let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { &ICO_LOCK } else { &ICO_BOLT };
-                api.draw_bitmap_color(4, y + 1, 8, 8, ico, fg);
+                api.draw_bitmap_color(4, y + 2, 8, 8, ico, fg);
                 let mut fb = [b' '; 7];
                 fmt_freq(api, rec.freq_hz, &mut fb);
-                api.draw_text(15, y + 7, &fb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
+                api.draw_text(15, y + 8, &fb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
                 let tag: &[u8] = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 {
                     b"BLK"
                 } else if (rec.flags & HIT_FLAG_SAVED_TO_CH) != 0 {
@@ -62,17 +62,17 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
                 } else {
                     b"HIT"
                 };
-                api.draw_text(119, y + 7, tag, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
+                api.draw_text(119, y + 8, tag, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
             }
             row += 1;
         }
         api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
         kb(api, 2, key::KEY5, b"Save");
         kb(api, 46, key::KEY7, b"Blk");
-        kb(api, 92, key::STAR, b"Ch");
-        api.draw_scrollbar(125, 19, 32, st.hit_top as u16, st.hit_count as u16, 3);
+        kb(api, 88, key::EXIT, b"Hub");
+        api.draw_scrollbar(125, 10, 40, st.hit_top as u16, st.hit_count as u16, 3);
     }
-    queue_blk(st, PAGE_LIST_HUD, CMD_SUB_ACTION, 3);
+    api.commit();
 }
 
 #[inline(never)]
@@ -107,8 +107,9 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         key::KEY7 if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 0),
         key::HASH if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
         key::STAR | key::EXIT => {
-            st.view = VIEW_LIST;
+            st.view = VIEW_HUB;
             if k == key::EXIT { st.exit_swallow = 1; }
+            st.slide_q4 = -(20 << 4);
             api.set_status_title(b"Channels");
         }
         _ => {}

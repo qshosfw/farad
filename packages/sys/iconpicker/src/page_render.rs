@@ -78,9 +78,9 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     api.draw_text(110, 49, &pb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     if page + 1 < total_pages { api.draw_icon(120, 43, icon::ARROW_RIGHT, COLOR_FILL); }
 
-    // Official keycap softbar with crisp pixel-art left/right arrows
+    // Official keycap softbar with crisp pixel-art up/down arrows
     api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-    draw_nav_badge(api, 2, 56, true, b"Move");
+    draw_nav_badge(api, 2, 56, false, b"Move");
     draw_key_code_badge_right(api, 126, 56, key::MENU, b"Pick");
     api.commit();
     1

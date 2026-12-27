@@ -71,8 +71,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             api.set_status_title(b"Edit Channel");
         }
         3 => {
-            st.icon_ret_view = VIEW_LIST; st.icon_sel = rec_icon_raw(&st.cur);
-            st.view = VIEW_ICONS; api.set_status_title(b"Pick Icon");
+            st.icon_ret_view = VIEW_LIST;
+            queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
         }
         4 => {
             let cur = &st.search_buf[..st.search_len as usize];

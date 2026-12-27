@@ -284,7 +284,7 @@ pub fn draw_nav_badge(api: &KrxApiTable, x: i16, y: i16, horizontal: bool, label
 
 /// Draw a standard Farad keycap badge resolved dynamically from a logical [`crate::key`] code.
 /// Renders pixel-art arrows for `key::UP` / `key::DOWN` instead of ASCII `^` / `v`.
-#[inline]
+#[inline(always)]
 pub fn draw_key_code_badge(api: &KrxApiTable, x: i16, y: i16, code: u8, label: &[u8]) {
     if code == crate::key::UP || code == crate::key::DOWN {
         let bw = 9i16;
@@ -307,7 +307,7 @@ pub fn draw_key_code_badge(api: &KrxApiTable, x: i16, y: i16, code: u8, label: &
 }
 
 /// Draw a right-aligned Farad keycap badge resolved dynamically from a logical [`crate::key`] code.
-#[inline]
+#[inline(always)]
 pub fn draw_key_code_badge_right(api: &KrxApiTable, right_x: i16, y: i16, code: u8, label: &[u8]) {
     if code == crate::key::UP || code == crate::key::DOWN {
         let lw = if label.is_empty() {
