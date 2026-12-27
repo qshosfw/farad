@@ -9,6 +9,7 @@ pub mod types;
 pub use presets::*;
 pub use types::*;
 
+#[cfg(test)]
 use kern_platform_traits::audio::{AudioPa, DacToneOut, pa_owner};
 use kernel::service::AudioPriority;
 
@@ -79,26 +80,26 @@ impl<R: kernel::service::radio::RadioService> ToneHardware for kernel::service::
     }
 }
 
-/// MCU `DAC1` tone voice: drives a [`ToneSequencer`] through the on-chip DAC instead of the
-/// transceiver, keeping RF reception, RSSI and squelch undisturbed. Claims the shared speaker
-/// PA as [`pa_owner::DAC`] and pulses the status LED in lockstep with pitch.
-pub struct DacVoice<D, P> {
-    pub dac: D,
-    pub pa: P,
-    pub led: fn(kern_platform_traits::display::StatusLed),
-    /// `PA4` is shared with the voice ADC DC bias; tones are refused while capture owns it.
-    pub capture_busy: bool,
+/// Hardware contract for the MCU `DAC1` tone voice (zero-sized on hardware, mockable in tests).
+pub trait DacVoiceHw {
+    fn is_capture_busy(&self) -> bool;
+    fn start_tone(&mut self, freq_hz: u16);
+    fn park(&mut self);
+    fn stop(&mut self);
+    fn pa_is_enabled(&self) -> bool;
+    fn pa_claim(&mut self);
+    fn pa_release(&mut self);
+    fn set_led(&mut self, led: kern_platform_traits::display::StatusLed);
 }
 
-impl<D, P> DacVoice<D, P> {
-    fn pitch_led(freq_hz: u16) -> kern_platform_traits::display::StatusLed {
-        use kern_platform_traits::display::StatusLed;
-        match freq_hz {
-            0 => StatusLed::Off,
-            1..900 => StatusLed::Green,
-            900..1400 => StatusLed::Red,
-            _ => StatusLed::Orange,
-        }
+#[inline(always)]
+fn pitch_led(freq_hz: u16) -> kern_platform_traits::display::StatusLed {
+    use kern_platform_traits::display::StatusLed;
+    match freq_hz {
+        0 => StatusLed::Off,
+        1..900 => StatusLed::Green,
+        900..1400 => StatusLed::Red,
+        _ => StatusLed::Orange,
     }
 }
 
@@ -132,21 +133,20 @@ impl DacTonePlayer {
         self.phase != TonePhase::Idle
     }
 
-    fn start_note<D: DacToneOut, P: AudioPa>(&mut self, v: &mut DacVoice<D, P>, now_ms: u32) {
-        v.dac.start_tone(self.freq_hz);
-        (v.led)(DacVoice::<D, P>::pitch_led(self.freq_hz));
+    #[inline(always)]
+    pub fn is_due(&self, now_ms: u32) -> bool {
+        self.phase != TonePhase::Idle && (now_ms.wrapping_sub(self.deadline_ms) as i32) >= 0
+    }
+
+    fn start_note<V: DacVoiceHw>(&mut self, v: &mut V, now_ms: u32) {
+        v.start_tone(self.freq_hz);
+        v.set_led(pitch_led(self.freq_hz));
         self.phase = TonePhase::NoteOn;
         self.deadline_ms = now_ms.wrapping_add(self.dur_ms as u32);
     }
 
-    pub fn play<D: DacToneOut, P: AudioPa>(
-        &mut self,
-        v: &mut DacVoice<D, P>,
-        freq_hz: u16,
-        dur_ms: u16,
-        now_ms: u32,
-    ) {
-        if freq_hz == 0 || dur_ms == 0 || v.capture_busy {
+    pub fn play<V: DacVoiceHw>(&mut self, v: &mut V, freq_hz: u16, dur_ms: u16, now_ms: u32) {
+        if freq_hz == 0 || dur_ms == 0 || v.is_capture_busy() {
             return;
         }
         if crate::system::is_headless() {
@@ -159,8 +159,8 @@ impl DacTonePlayer {
             TonePhase::PaWarmup => {}
             TonePhase::NoteOn | TonePhase::PaHold => self.start_note(v, now_ms),
             TonePhase::Idle | TonePhase::Teardown => {
-                let warm = v.pa.is_enabled();
-                v.pa.claim(pa_owner::DAC);
+                let warm = v.pa_is_enabled();
+                v.pa_claim();
                 if warm {
                     self.start_note(v, now_ms);
                 } else {
@@ -171,37 +171,36 @@ impl DacTonePlayer {
         }
     }
 
-    pub fn tick<D: DacToneOut, P: AudioPa>(&mut self, v: &mut DacVoice<D, P>, now_ms: u32) {
-        if self.phase == TonePhase::Idle || (now_ms.wrapping_sub(self.deadline_ms) as i32) < 0 {
+    pub fn tick<V: DacVoiceHw>(&mut self, v: &mut V, now_ms: u32) {
+        if !self.is_due(now_ms) {
             return;
         }
         match self.phase {
             TonePhase::Idle => {}
             TonePhase::PaWarmup => self.start_note(v, now_ms),
             TonePhase::NoteOn => {
-                v.dac.park();
-                (v.led)(kern_platform_traits::display::StatusLed::Off);
+                v.park();
+                v.set_led(kern_platform_traits::display::StatusLed::Off);
                 self.phase = TonePhase::PaHold;
                 self.deadline_ms = now_ms.wrapping_add(PA_HOLD_MS);
             }
             TonePhase::PaHold => {
-                v.dac.stop();
+                v.stop();
                 self.phase = TonePhase::Teardown;
                 self.deadline_ms = now_ms.wrapping_add(TEARDOWN_SETTLE_MS);
             }
             TonePhase::Teardown => {
-                v.pa.release(pa_owner::DAC);
+                v.pa_release();
                 self.phase = TonePhase::Idle;
             }
         }
     }
 
-    pub fn abort<D: DacToneOut, P: AudioPa>(&mut self, v: &mut DacVoice<D, P>) {
+    pub fn abort<V: DacVoiceHw>(&mut self, v: &mut V) {
         if self.phase != TonePhase::Idle {
-            v.dac.park();
-            (v.led)(kern_platform_traits::display::StatusLed::Off);
-            v.dac.stop();
-            v.pa.release(pa_owner::DAC);
+            v.set_led(kern_platform_traits::display::StatusLed::Off);
+            v.stop();
+            v.pa_release();
             self.phase = TonePhase::Idle;
         }
     }
@@ -240,6 +239,11 @@ impl ToneSequencer {
     #[inline(always)]
     pub fn is_active(&self) -> bool {
         self.phase != TonePhase::Idle
+    }
+
+    #[inline(always)]
+    pub fn is_due(&self, now_ms: u32) -> bool {
+        self.phase != TonePhase::Idle && (now_ms.wrapping_sub(self.deadline_ms) as i32) >= 0
     }
 
     fn start_current_note<H: ToneHardware>(&mut self, hw: &mut H, now_ms: u32) {
@@ -327,10 +331,7 @@ impl ToneSequencer {
 
     /// Advance the sequencer when `now_ms` reaches `deadline_ms`. Safe across `u32` wraparound.
     pub fn tick<H: ToneHardware>(&mut self, hw: &mut H, now_ms: u32) {
-        if self.phase == TonePhase::Idle {
-            return;
-        }
-        if (now_ms.wrapping_sub(self.deadline_ms) as i32) < 0 {
+        if !self.is_due(now_ms) {
             return;
         }
         match self.phase {
@@ -366,14 +367,11 @@ impl ToneSequencer {
     pub fn drain_blocking<H: ToneHardware>(&mut self, hw: &mut H) {
         while self.is_active() {
             py32_hal::wdt::Watchdog::feed();
+            let now = py32_hal::delay::millis();
             if self.phase == TonePhase::PaHold {
-                let now = py32_hal::delay::millis();
-                hw.prepare_tone_teardown();
-                self.phase = TonePhase::Teardown;
-                self.deadline_ms = now.wrapping_add(TEARDOWN_SETTLE_MS);
-            } else {
-                self.tick(hw, py32_hal::delay::millis());
+                self.deadline_ms = now;
             }
+            self.tick(hw, now);
             cortex_m::asm::wfi();
         }
     }
@@ -381,7 +379,6 @@ impl ToneSequencer {
     /// Immediately silence any in-flight tone and restore RX power/AF state (e.g. on PTT TX start).
     pub fn abort<H: ToneHardware>(&mut self, hw: &mut H) {
         if self.is_active() {
-            hw.mute_tone_note();
             hw.prepare_tone_teardown();
             hw.finish_tone_teardown(self.rx_pwr);
             self.phase = TonePhase::Idle;
@@ -767,17 +764,45 @@ mod tests {
         }
     }
 
-    fn no_led(_: kern_platform_traits::display::StatusLed) {}
+    struct MockDacVoice {
+        dac: MockDac,
+        pa: MockPa,
+        capture_busy: bool,
+    }
+
+    impl DacVoiceHw for MockDacVoice {
+        fn is_capture_busy(&self) -> bool {
+            self.capture_busy
+        }
+        fn start_tone(&mut self, freq_hz: u16) {
+            self.dac.start_tone(freq_hz);
+        }
+        fn park(&mut self) {
+            self.dac.park();
+        }
+        fn stop(&mut self) {
+            self.dac.stop();
+        }
+        fn pa_is_enabled(&self) -> bool {
+            self.pa.is_enabled()
+        }
+        fn pa_claim(&mut self) {
+            self.pa.claim(pa_owner::DAC);
+        }
+        fn pa_release(&mut self) {
+            self.pa.release(pa_owner::DAC);
+        }
+        fn set_led(&mut self, _led: kern_platform_traits::display::StatusLed) {}
+    }
 
     #[test]
     fn dac_voice_releases_only_its_pa_claim() {
         let mut seq = DacTonePlayer::new();
         let mut pa = MockPa::default();
         pa.claim(pa_owner::RX);
-        let mut voice = DacVoice {
+        let mut voice = MockDacVoice {
             dac: MockDac::default(),
             pa,
-            led: no_led,
             capture_busy: false,
         };
         seq.play(&mut voice, 1200, 100, 0);
@@ -786,6 +811,8 @@ mod tests {
             "warm PA (RX claim) starts the note immediately"
         );
         assert!(voice.pa.is_held_by(pa_owner::DAC));
+        assert!(!seq.is_due(99));
+        assert!(seq.is_due(100));
 
         seq.tick(&mut voice, 100);
         assert_eq!(voice.dac.parked, 1);
@@ -793,6 +820,7 @@ mod tests {
         assert_eq!(voice.dac.stopped, 1);
         seq.tick(&mut voice, 100 + PA_HOLD_MS + TEARDOWN_SETTLE_MS);
         assert!(!seq.is_active());
+        assert!(!seq.is_due(100 + PA_HOLD_MS + TEARDOWN_SETTLE_MS));
         assert_eq!(
             voice.pa.claims(),
             pa_owner::RX,
@@ -804,15 +832,31 @@ mod tests {
     #[test]
     fn dac_voice_refused_while_capture_owns_pa4() {
         let mut seq = DacTonePlayer::new();
-        let mut voice = DacVoice {
+        let mut voice = MockDacVoice {
             dac: MockDac::default(),
             pa: MockPa::default(),
-            led: no_led,
             capture_busy: true,
         };
         seq.play(&mut voice, 800, 50, 0);
         assert!(!seq.is_active());
         assert_eq!(voice.pa.claims(), 0);
         assert_eq!(voice.dac.freq, 0);
+    }
+
+    #[test]
+    fn tone_sequencer_is_due_handles_u32_wraparound() {
+        let mut seq = ToneSequencer::new();
+        let mut hw = MockToneHw::new(true);
+        let pip = [ToneNote::new(1976, 10)];
+
+        assert!(!seq.is_due(0));
+        // Enqueue 4 ms before u32::MAX wraparound -> deadline wraps to 5.
+        let start = u32::MAX - 4;
+        seq.enqueue_at(&mut hw, AudioPriority::UiTone, &pip, start);
+        assert!(!seq.is_due(start));
+        assert!(!seq.is_due(u32::MAX));
+        assert!(!seq.is_due(4));
+        assert!(seq.is_due(5));
+        assert!(seq.is_due(20));
     }
 }

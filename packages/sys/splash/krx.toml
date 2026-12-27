@@ -11,6 +11,12 @@ src = "src"
 root = "splash.c"
 root_max = 5120
 
+
+
+# Declarative Settings integration — nothing is hardcoded in Settings beyond these hook points.
+# `settings.splash`: feature gate. Settings shows its Boot Splash (Display) and Startup Chime
+# (Audio) rows only while an installed package declares this hook.
+
 icon_8 = """
 .######.
 #......#
@@ -24,15 +30,15 @@ icon_8 = """
 
 icon_16 = """
 ................
-.##############.
-##............##
-##.....##.....##
-##.....##.....##
-##...######...##
-##.....##.....##
-##.....##.....##
-##............##
-.##############.
+..############..
+.#............#.
+.#.....##.....#.
+.#.....##.....#.
+.#...######...#.
+.#.....##.....#.
+.#.....##.....#.
+.#............#.
+..############..
 ......####......
 ....########....
 ................
@@ -41,9 +47,6 @@ icon_16 = """
 ................
 """
 
-# Declarative Settings integration — nothing is hardcoded in Settings beyond these hook points.
-# `settings.splash`: feature gate. Settings shows its Boot Splash (Display) and Startup Chime
-# (Audio) rows only while an installed package declares this hook.
 [[action]]
 scope = ["HOOK"]
 hook = "settings.splash"

@@ -26,11 +26,49 @@ fn call_block(api: &KrxApiTable, blk: usize, cmd: u32, st: *const State) -> u32 
 }
 
 fn sync_config(api: &KrxApiTable, st: &mut State) {
-    call_block(api, BLK_SETTINGS, 0x21, st as *const State);
+    st.show_nums = u8::from(api.prop_get(prop::SHOW_NUMBERS) != 0);
+    st.show_labels = u8::from(api.prop_get(prop::SHOW_LABELS) != 0);
+    st.nav_layout = api.prop_get(prop::NAV_LAYOUT);
+    st.ui_anim = api.prop_get(prop::UI_ANIMATIONS);
+}
+
+#[inline(always)]
+fn visible_app_lo(st: &State) -> (u16, u16) {
+    let per_page = grid_per_page(st.cfg.grid_density);
+    let vis_lo = match st.active_view {
+        VIEW_LIST => st.top,
+        VIEW_CARDS => st.sel.saturating_sub(1),
+        _ => grid_page_of(st.sel, st.cfg.grid_density) * per_page,
+    };
+    (vis_lo.saturating_sub(2), per_page)
 }
 
 fn sync_window(api: &KrxApiTable, st: &mut State) {
-    if call_block(api, BLK_SETTINGS, 0x22, st as *const State) != 0 {
+    let total = total_len(st);
+    if st.sel >= total {
+        st.sel = total.saturating_sub(1);
+    }
+    if st.sel < st.top {
+        st.top = st.sel;
+    } else if st.sel >= st.top + 4 {
+        st.top = st.sel - 3;
+    }
+    let max_top = total.saturating_sub(4);
+    if st.top > max_top {
+        st.top = max_top;
+    }
+    st.list_target_y = (st.top as i16) * 13;
+    if effective_anim(st) == 0 {
+        st.list_scroll_y = st.list_target_y;
+    }
+    let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
+    let (app_lo, per_page) = visible_app_lo(st);
+    let win_end = st.win_start.saturating_add(st.win_len as u16);
+    let need_end = app_lo.saturating_add(per_page).min(st.total_apps);
+    if st.dirty_scan != 0
+        || (st.total_apps > MAX_WIN as u16 && (app_lo < st.win_start || need_end > win_end))
+    {
+        st.win_start = app_lo;
         call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
     }
 }
@@ -45,8 +83,20 @@ fn target_sel_rect(st: &State) -> (i16, i16, i16) {
     }
 }
 
-fn snap_anim(api: &KrxApiTable, st: &mut State) {
-    call_block(api, BLK_LIST, 0x23, st as *const State);
+fn snap_anim(st: &mut State) {
+    let (tx, ty, tw) = target_sel_rect(st);
+    st.sel_x_q4 = tx;
+    st.sel_y_q4 = ty;
+    st.sel_w_q4 = tw;
+    st.list_target_y = (st.top as i16) * 13;
+    st.list_scroll_y = st.list_target_y;
+    st.page_slide_q4 = 0;
+    st.drawer_y_q4 = if st.drawer_open != 0 {
+        DRAWER_OPEN_Y
+    } else {
+        DRAWER_HIDDEN_Y
+    };
+    st.drawer_pill_q4 = (st.drawer_top as i16) * 10;
 }
 
 fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
@@ -148,8 +198,62 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
     }
 }
 
+#[inline(never)]
 fn update_status_bar(api: &KrxApiTable, st: &State) {
-    call_block(api, BLK_HOOKS, 0x20, st as *const State);
+    let mut sb = [0u8; 64];
+    sb[0] = kern_sdk::KRX_STATUS_VISIBLE
+        | kern_sdk::KRX_STATUS_DIVIDER
+        | kern_sdk::KRX_STATUS_CUSTOM_TITLE;
+    if st.active_view == VIEW_SETTINGS {
+        let _ = copy_bytes(&mut sb, 12, b"Home Settings");
+        unsafe { api.set_status_bar(&*(sb.as_ptr() as *const kern_sdk::KrxStatusBar)) };
+        return;
+    }
+    let prefix: &[u8] = if st.drawer_open != 0 {
+        b"Quick Controls"
+    } else {
+        b"Home "
+    };
+    let mut p = copy_bytes(&mut sb, 12, prefix);
+    if st.drawer_open == 0 {
+        let total = total_len(st);
+        let d = st.cfg.grid_density;
+        let per = grid_per_page(d);
+        let (a, b) = if st.active_view != VIEW_GRID {
+            (st.sel + 1, total)
+        } else {
+            (
+                grid_page_of(st.sel, d) + 1,
+                grid_page_of(total + per - 1, d).max(1),
+            )
+        };
+        let mut v = a.min(999);
+        let mut pass = 0u8;
+        unsafe {
+            let sp = sb.as_mut_ptr();
+            while pass < 2 {
+                let (q, r) = kern_sdk::div_rem_10_u16(v);
+                let (h, t) = kern_sdk::div_rem_10_u16(q);
+                if h > 0 {
+                    *sp.add(p) = b'0' + (h as u8);
+                    p += 1;
+                }
+                if h > 0 || t > 0 {
+                    *sp.add(p) = b'0' + t;
+                    p += 1;
+                }
+                *sp.add(p) = b'0' + r;
+                p += 1;
+                if pass == 0 {
+                    *sp.add(p) = b'/';
+                    p += 1;
+                    v = b.min(999);
+                }
+                pass += 1;
+            }
+        }
+    }
+    unsafe { api.set_status_bar(&*(sb.as_ptr() as *const kern_sdk::KrxStatusBar)) };
 }
 
 fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
@@ -182,12 +286,12 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let saved_nav = api.prop_get32(prop::HOME_NAV);
             st.sel = (saved_nav & 0xFFFF) as u16;
             st.top = (saved_nav >> 16) as u16;
-            // Populate `st.total_apps` before `sync_window` clamps and saves `HOME_NAV`;
-            // otherwise `total_len` is 3 and any app at index >= 3 gets clamped to 2.
+            // Pre-aim `win_start` to the saved page so `BLK_SCAN` hydrates the right window in
+            // one pass (zero duplicate `/apps/` scan when returning to Page 2+).
+            st.win_start = visible_app_lo(st).0;
             call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
             sync_window(api, st);
-            snap_anim(api, st);
-            st.list_scroll_y = st.list_target_y;
+            snap_anim(st);
             st.last_page = grid_page_of(st.sel, st.cfg.grid_density);
             update_status_bar(api, st);
             0
@@ -221,10 +325,13 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                         }
                         sync_config(api, st);
                     }
+                    if st.drawer_open != 0 && st.hooks_loaded == 0 {
+                        call_block(api, BLK_HOOKS, CMD_SCAN_HOOKS, st as *const State);
+                    }
                     if (rc & 1) != 0 {
                         sync_window(api, st);
                         if (rc & 8) != 0 {
-                            snap_anim(api, st);
+                            snap_anim(st);
                         }
                         update_status_bar(api, st);
                         1
@@ -285,10 +392,13 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 },
                 st as *const State,
             );
-            if st.active_view != VIEW_SETTINGS
-                && (st.drawer_open != 0 || st.drawer_y_q4 < DRAWER_HIDDEN_Y)
-            {
-                call_block(api, BLK_DRAWER, CMD_DRAWER_RENDER, st as *const State);
+            if st.active_view != VIEW_SETTINGS {
+                if st.intro_prog < 16 && st.cfg.page_trans != 2 {
+                    api.fill_rect_dither(0, 8, 128, 56, 16u8.saturating_sub(st.intro_prog) >> 1);
+                }
+                if st.drawer_open != 0 || st.drawer_y_q4 < DRAWER_HIDDEN_Y {
+                    call_block(api, BLK_DRAWER, CMD_DRAWER_RENDER, st as *const State);
+                }
             }
             0
         }

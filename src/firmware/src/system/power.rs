@@ -127,6 +127,7 @@ pub(super) fn poll_k10pro_power_switch(hw: &mut SystemHardware) {
     if !K10PRO_POWER_OFF_PENDING.load(core::sync::atomic::Ordering::Acquire) {
         return;
     }
+    let _g = crate::services::AudioIrqGuard::lock();
     #[cfg(feature = "radio")]
     if hw.radio.is_tx() {
         hw.radio.stop_tx_now();
@@ -200,6 +201,7 @@ fn fade_out_backlight(hw: &mut SystemHardware) {
     while hw.backlight.is_fading() && py32_hal::delay::millis().wrapping_sub(start) < 220 {
         py32_hal::wdt::Watchdog::feed();
         let now = py32_hal::delay::millis();
+        #[cfg(any(test, not(target_arch = "arm")))]
         crate::services::tick_tones_on(&mut hw.radio, now);
         let dt = now.wrapping_sub(last);
         if dt >= 16 {
@@ -225,6 +227,7 @@ pub(super) fn handle_deep_sleep_mode(hw: &mut SystemHardware) {
         MelodyEngine::dialog_notes(DialogSoundType::Lock),
     );
     fade_out_backlight(hw);
+    let _g = crate::services::AudioIrqGuard::lock();
     crate::radio_state().tone_seq.drain_blocking(&mut hw.radio);
 
     // 2. Shut down power-hungry subsystems and enter chip standby states
@@ -379,6 +382,7 @@ fn run_stop_sleep_cycle() {
 pub(super) fn handle_critical_battery_cutoff(hw: &mut SystemHardware, adc: &Adc) {
     // Immediately quench RF TX, sleep transceiver/flash/USB, and drop to 16 MHz HSI
     // so a critically depleted 2S Li-ion pack is not over-discharged while waiting for charge.
+    let _g = crate::services::AudioIrqGuard::lock();
     #[cfg(feature = "radio")]
     if hw.radio.is_tx() {
         hw.radio.stop_tx_now();

@@ -191,6 +191,7 @@ pub(super) fn enforce_tx_failsafe(hw: &mut SystemHardware, now: u32) {
         now,
     );
     if lost {
+        let _g = crate::services::AudioIrqGuard::lock();
         hw.radio.stop_tx_now();
     }
     if lost || !hw.radio.is_tx() {

@@ -226,7 +226,8 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                             st.win_len += 1;
                             seen = seen.saturating_add(1);
                         }
-                    } else if parse_krx_meta(api, e.ino, None) {
+                    } else {
+                        // `.pkg` / `.app` outside the visible window: count without SPI flash I/O.
                         seen = seen.saturating_add(1);
                     }
                 }

@@ -273,7 +273,7 @@ pub mod options {
     pub const BOOT_ANIM: &str =
         "None\0Dither Fill\0Invert Dissolve\0Curtain Wipe\0Center Reveal\0Slide Up\0";
 
-    pub const LAUNCHER_STYLE: &str = "Grid\0List\0Cards\0";
+    pub const LAUNCHER_STYLE: &str = "Grid\0List\0Focus\0";
     pub const STARTUP_APP: &str = "Home\0Radio\0";
 
     pub const CPU_CLOCK_48: &str = "16 MHz\024 MHz\032 MHz\048 MHz\0";

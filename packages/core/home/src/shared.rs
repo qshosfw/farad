@@ -27,6 +27,7 @@ pub const CMD_SET_SHEET: u32 = 8;
 pub const CMD_OPS_KEY: u32 = 9;
 pub const CMD_OPS_ENC: u32 = 10;
 pub const CMD_OPS_STATUS: u32 = 11;
+pub const CMD_SCAN_HOOKS: u32 = 14;
 
 pub const VIEW_GRID: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -55,7 +56,7 @@ pub const FLAG_TOGGLE_ON: u8 = 1 << 4;
 pub const CFG_PATH: &[u8] = b"/user/home.cfg";
 pub const CFG_FOURCC: [u8; 4] = *b"HOME";
 
-pub const VIEW_NAMES: &[u8] = b"Icon Grid\0Kinetic List\0Hero Cards\0";
+pub const VIEW_NAMES: &[u8] = b"Icon Grid\0Kinetic List\0Focus\0";
 pub const DENSITY_NAMES: &[u8] = b"3x2 Standard\04x2 Compact\02x2 Large\0";
 pub const ANIM_NAMES: &[u8] = b"Spring Glide\0Fast Snap\0Subtle Bounce\0Off\0";
 pub const TRANS_NAMES: &[u8] = b"Slide\0Bayer Dissolve\0Instant\0";
@@ -142,6 +143,7 @@ pub struct State {
     pub enc_streak: u8,
     pub enc_last_tick: u8,
     pub quick_hook_cnt: u8,
+    pub hooks_loaded: u8,
     // Q4 fixed-point animation coordinates (16 sub-pixels per pixel)
     pub sel_x_q4: i16,
     pub sel_y_q4: i16,

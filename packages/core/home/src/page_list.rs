@@ -4,29 +4,10 @@
 
 mod shared;
 
-use kern_sdk::{COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, icon, krx_entry, prop};
+use kern_sdk::{COLOR_CLEAR, COLOR_FILL, KrxApiTable, icon, krx_entry, prop};
 use shared::*;
 
-fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
-    if (cmd & 0xFF) == 0x23 {
-        let st = unsafe { &mut *(param as *mut State) };
-        let (tx, ty, tw) = if st.active_view == VIEW_LIST {
-            let row = st.sel.saturating_sub(st.top).min(3) as i16;
-            (2 << 4, (9 + row * 13) << 4, 122 << 4)
-        } else {
-            let (gx, gy, gw) = grid_tile_rect(st, st.sel);
-            (gx << 4, gy << 4, gw << 4)
-        };
-        st.sel_x_q4 = tx;
-        st.sel_y_q4 = ty;
-        st.sel_w_q4 = tw;
-        st.list_target_y = (st.top as i16) * 13;
-        st.list_scroll_y = st.list_target_y;
-        st.page_slide_q4 = 0;
-        st.drawer_y_q4 = if st.drawer_open != 0 { DRAWER_OPEN_Y } else { DRAWER_HIDDEN_Y };
-        st.drawer_pill_q4 = (st.drawer_top as i16) * 10;
-        return 0;
-    }
+fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let st = unsafe { &*(param as *const State) };
     let total = total_len(st);
     if total == 0 {
@@ -83,10 +64,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 flags |= 0x04;
             }
             api.draw_menu_item(y, title, val, ic, flags);
-            if let Some(bmp) = custom_i8
-                && y >= 7
-                && y + 10 <= 64
-            {
+            if let Some(bmp) = custom_i8 {
                 let filled = is_sel && st.pressed == 0;
                 api.fill_rect(
                     5,
@@ -101,7 +79,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     8,
                     8,
                     bmp,
-                    if filled { COLOR_INVERT } else { COLOR_FILL },
+                    if filled { COLOR_CLEAR } else { COLOR_FILL },
                 );
             }
         }
@@ -115,10 +93,6 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         api.draw_scrollbar(126, 9, 52, st.top, total, 4);
     }
 
-    if st.intro_prog < 12 {
-        let cover = 16u8.saturating_sub(st.intro_prog);
-        api.fill_rect_dither(0, 8, 128, 56, cover << 4);
-    }
     0
 }
 

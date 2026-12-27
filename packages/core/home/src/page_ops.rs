@@ -37,7 +37,7 @@ fn step(st: &mut State, delta: i16) -> u32 {
             st.sel_y_q4 = gy << 4;
             st.sel_w_q4 = gw << 4;
         } else if st.active_view == VIEW_CARDS {
-            st.page_slide_q4 = if delta > 0 { 64 << 4 } else { -(64 << 4) };
+            st.page_slide_q4 = if delta > 0 { 36 << 4 } else { -(36 << 4) };
         }
     } else {
         flags |= 8;

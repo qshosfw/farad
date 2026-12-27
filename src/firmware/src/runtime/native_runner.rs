@@ -511,12 +511,8 @@ pub unsafe fn native_on_render(_canvas: &mut Canvas, status_bar: &mut StatusBarC
 }
 
 pub(crate) fn teardown_slot_and_hw(pid: kernel::proc::Pid, persist_tray: bool) {
-    crate::audio_capture_mut().stop_capture();
-    crate::runtime::syscall::audio::stop_all_dma_streams();
-    #[cfg(feature = "usb")]
-    if let Some(usb) = crate::hardware::active_usb_driver_mut() {
-        usb.ext_ctl(::abi::sub::io_serial::USB_ATTACH as usize, 0, 0);
-    }
+    crate::runtime::syscall::audio::release_for_pid(pid.0);
+    crate::runtime::syscall::io::release_usb_for_pid(pid.0);
     let cfg = crate::master_config();
     cfg.release_controls();
     if pid.0 != 0 {
@@ -525,12 +521,14 @@ pub(crate) fn teardown_slot_and_hw(pid: kernel::proc::Pid, persist_tray: bool) {
         if !persist_tray {
             crate::orchestrator::status_tray_mut().clear_icon(pid);
         }
-        #[cfg(not(test))]
-        crate::services::radio_mut().revoke_actor(kernel::service::radio::Actor::Proc(pid.0));
     }
     #[cfg(not(test))]
     {
+        let _g = crate::services::AudioIrqGuard::lock();
         let radio = crate::services::radio_mut();
+        if pid.0 != 0 {
+            radio.revoke_actor(kernel::service::radio::Actor::Proc(pid.0));
+        }
         if radio.is_tx() {
             radio.request_tx_stop();
         }

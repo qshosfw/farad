@@ -337,11 +337,8 @@ impl Orchestrator {
             if crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg") {
                 return;
             }
-            if crate::services::storage_mut()
-                .file_size("/apps/home.pkg")
-                .is_ok()
-                && launch_krx_shortcut("/apps/home.pkg")
-            {
+            if crate::runtime::launch_krx_package("/apps/home.pkg", 0).is_ok() {
+                sink_modal_keys();
                 return;
             }
         }

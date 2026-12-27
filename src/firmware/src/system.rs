@@ -458,8 +458,11 @@ fn poll_periodic_services(
     now: u32,
     boot_start_ms: u32,
 ) -> (bool, bool) {
-    crate::services::tick_tones_on(&mut hw.radio, now);
-    crate::services::tick_dac_tone(now);
+    #[cfg(any(test, not(target_arch = "arm")))]
+    {
+        crate::services::tick_tones_on(&mut hw.radio, now);
+        crate::services::tick_dac_tone(now);
+    }
     poll_usb_and_wire(hw, now, &mut ls.dirty_render);
     headless::service_deferred(hw, &mut ls.dirty_render);
 

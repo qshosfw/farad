@@ -5,10 +5,15 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    krx_entry, prop,
+    ALIGN_CENTER, ALIGN_LEFT, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable, krx_entry,
+    prop,
 };
 use shared::*;
+
+#[inline(always)]
+fn tile_stagger(intro_rem: u8, rel: u16) -> i16 {
+    (intro_rem.saturating_sub((rel as u8) << 1) as i16) >> 1
+}
 
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let st = unsafe { &*(param as *const State) };
@@ -29,44 +34,51 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     );
     let slide_x = st.page_slide_q4 >> 4;
 
+    let intro_rem = if anim != 0 {
+        16u8.saturating_sub(st.intro_prog)
+    } else {
+        0
+    };
+    let sel_stagger = tile_stagger(intro_rem, st.sel.saturating_sub(start_idx));
+
     // 1. Smoothly gliding & width-morphing selection capsule
     let cx = (st.sel_x_q4 >> 4) + slide_x;
-    let cy = st.sel_y_q4 >> 4;
+    let cy = (st.sel_y_q4 >> 4) + sel_stagger;
     let cw = (st.sel_w_q4 >> 4).clamp(24, 64) as u8;
     if st.pressed != 0 {
         api.draw_rect(cx, cy, cw, tile_h, COLOR_FILL);
-        api.clear_corners(cx, cy, cw, tile_h);
     } else {
         api.fill_rect(cx, cy, cw, tile_h, COLOR_FILL);
-        api.clear_corners(cx, cy, cw, tile_h);
     }
+    api.clear_corners(cx, cy, cw, tile_h);
 
     // 2. Render tiles for current grid density
+    // Use COLOR_INVERT while capsule is filled so icons & labels stay readable mid-glide.
+    let tile_fg = if st.pressed == 0 {
+        kern_sdk::COLOR_INVERT
+    } else {
+        COLOR_FILL
+    };
     let mut idx = start_idx;
     while idx < end_idx {
         let rel = idx - start_idx;
-        let stagger = if st.intro_prog < 16 && anim != 0 {
-            let need = (rel as u8) * 2;
-            let rem = (16u8.saturating_sub(st.intro_prog)).saturating_sub(need);
-            (rem as i16) >> 1
-        } else {
-            0
-        };
+        let stagger = tile_stagger(intro_rem, rel);
         let (gx, gy, gw) = grid_tile_rect(st, idx);
         let tx = gx + slide_x;
         let ty = gy + stagger;
         let is_sel = idx == st.sel;
         let is_torch = idx + 1 == total;
         let is_radio = idx == 0;
-        let fg = if is_sel && st.pressed == 0 {
-            COLOR_CLEAR
-        } else {
-            COLOR_FILL
-        };
+        let fg = tile_fg;
 
         if st.show_nums != 0 {
             let n = [b'1' + rel as u8];
-            api.draw_text(tx + 3, ty + 6, &n, FONT_TOMTHUMB, fg, ALIGN_LEFT);
+            let (nx, ny) = if d == GRID_2X2 {
+                (tx + 23, ty + 7)
+            } else {
+                (tx + 3, ty + 6)
+            };
+            api.draw_text(nx, ny, &n, FONT_TOMTHUMB, fg, ALIGN_LEFT);
         }
         if st.cfg.live_badges != 0 {
             if is_torch && torch_on {
@@ -147,9 +159,6 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         }
     }
 
-    if st.intro_prog < 12 && st.cfg.page_trans != 2 {
-        api.fill_rect_dither(0, 8, 128, 56, (16u8.saturating_sub(st.intro_prog)) << 4);
-    }
     0
 }
 

@@ -1,37 +1,19 @@
-//! Block 3: Farad Hero Carousel View (`view_mode == VIEW_CARDS`).
+//! Block 3: Farad Focus View (`view_mode == VIEW_FOCUS`).
 //!
-//! Features a centered rounded hero card with elevation shadow, smooth horizontal slide
-//! physics, peeking left/right neighbor cards, live tag badge, pagination dots, and a
-//! native Farad key-badge soft bar (`draw_key_badge`).
+//! Clean, borderless single-app focal view following the Farad monochrome design language:
+//! centered rounded 28x28 inverted icon squircle, crisp full-weight MuMatrix title,
+//! anchored left/right navigation chevrons, live active badge only when relevant,
+//! and standard Farad pagination pills (zero drop-shadows, zero peeking card boxes,
+//! zero footer clutter).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    krx_entry, prop,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, KrxApiTable, icon, krx_entry, prop,
 };
 use shared::*;
-
-fn wrap_idx(idx: i32, total: u16) -> u16 {
-    let t = total as i32;
-    let mut r = idx;
-    while r < 0 {
-        r += t;
-    }
-    while r >= t {
-        r -= t;
-    }
-    r as u16
-}
-
-fn draw_side_card(api: &KrxApiTable, st: &State, idx: u16, x: i16) {
-    let y = 16i16;
-    api.draw_rect(x, y, 22, 28, COLOR_FILL);
-    api.clear_corners(x, y, 22, 28);
-    api.draw_bitmap_color(x + 3, y + 6, 16, 16, item_icon_16(st, idx), COLOR_FILL);
-}
 
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let st = unsafe { &*(param as *const State) };
@@ -46,79 +28,73 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         anim != 0 && st.cfg.icon_bob != 0 && st.pressed == 0 && ((st.tick >> 3) & 1) == 1,
     );
 
-    // 1. Peeking neighbor cards with crisp spacing
+    // 1. Anchored flanking navigation chevrons (vertically centered with the 28x28 focal tile)
     if total > 1 {
-        let prev = wrap_idx(st.sel as i32 - 1, total);
-        let next = wrap_idx(st.sel as i32 + 1, total);
-        draw_side_card(api, st, prev, -2 + slide_x);
-        draw_side_card(api, st, next, 108 + slide_x);
+        api.draw_icon(6, 24, icon::ARROW_LEFT, COLOR_FILL);
+        api.draw_icon(114, 24, icon::ARROW_RIGHT, COLOR_FILL);
     }
 
-    // 2. Center Hero Card (76 x 38) with subtle offset shadow
-    let hx = 26 + slide_x;
-    let hy = 11i16;
-    api.fill_rect(hx + 2, hy + 2, 76, 38, COLOR_FILL);
-    api.clear_corners(hx + 2, hy + 2, 76, 38);
+    // 2. Centered 28x28 rounded focal icon squircle (inverted when idle, 1px outline when pressed)
+    let sx = 50 + slide_x;
+    let sy = 13i16;
     if st.pressed != 0 {
-        api.fill_rect(hx, hy, 76, 38, COLOR_FILL);
-        api.clear_corners(hx, hy, 76, 38);
+        api.draw_rect(sx, sy, 28, 28, COLOR_FILL);
     } else {
-        api.fill_rect(hx, hy, 76, 38, COLOR_CLEAR);
-        api.draw_rect(hx, hy, 76, 38, COLOR_FILL);
-        api.clear_corners(hx, hy, 76, 38);
+        api.fill_rect(sx, sy, 28, 28, COLOR_FILL);
     }
+    api.clear_corners(sx, sy, 28, 28);
 
-    let fg = if st.pressed != 0 {
-        COLOR_CLEAR
-    } else {
+    let icon_col = if st.pressed != 0 {
         COLOR_FILL
-    };
-
-    // 3. Subtle top-right status/type badge
-    let is_torch = st.sel + 1 == total;
-    let badge: &[u8] = if is_torch {
-        if torch_on { b"ON" } else { b"OFF" }
-    } else if st.sel == 0 {
-        if st.rf_active != 0 { b"RX" } else { b"RF" }
-    } else if st.sel == 1 {
-        b"OS"
     } else {
-        b"APP"
+        COLOR_CLEAR
     };
-    api.draw_text(hx + 72, hy + 8, badge, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
-
-    // 4. Centered 16x16 icon + bold full-weight title
-    api.draw_bitmap_color(hx + 30, hy + 5 - bob, 16, 16, item_icon_16(st, st.sel), fg);
-    api.draw_text(
-        hx + 38,
-        hy + 33,
-        item_title(st, st.sel),
-        FONT_MUMATRIX,
-        fg,
-        ALIGN_CENTER,
+    api.draw_bitmap_color(
+        sx + 6,
+        sy + 6 - bob,
+        16,
+        16,
+        item_icon_16(st, st.sel),
+        icon_col,
     );
 
-    // 5. Compact pagination dots above soft bar
-    if total > 1 {
-        let vis = total.min(9);
-        let first = st.sel.saturating_sub(4).min(total - vis);
-        let mut dx = 64i16 - (((vis as i16 - 1) * 5 + 6) >> 1);
-        let mut i = 0u16;
-        while i < vis {
-            let w: u8 = if first + i == st.sel { 6 } else { 2 };
-            api.fill_rect(dx, 52, w, 2, COLOR_FILL);
-            dx += (w as i16) + 3;
-            i += 1;
+    // 3. Live status tag (only when active — never noisy static labels)
+    let is_torch = st.sel + 1 == total;
+    if st.cfg.live_badges != 0 {
+        let badge: &[u8] = if is_torch && torch_on {
+            b"ON"
+        } else if st.sel == 0 && st.rf_active != 0 {
+            b"RX"
+        } else {
+            b""
+        };
+        if !badge.is_empty() {
+            api.draw_tag_badge(sx + 31, sy + 1, badge, true);
         }
     }
 
-    // 6. Native Farad Key-Badge Soft Bar (y = 56..63)
-    api.draw_key_badge(2, 56, b"OK", b"Open");
-    api.draw_key_badge(48, 56, b"*", b"View");
-    api.draw_key_badge(86, 56, b"#", b"Quick");
+    // 4. Crisp centered full-weight app title
+    api.draw_text(
+        64 + slide_x,
+        51,
+        item_title(st, st.sel),
+        FONT_MUMATRIX,
+        COLOR_FILL,
+        ALIGN_CENTER,
+    );
 
-    if st.intro_prog < 12 && st.cfg.page_trans != 2 {
-        api.fill_rect_dither(0, 8, 128, 56, (16u8.saturating_sub(st.intro_prog)) << 4);
+    // 5. Standard Farad pagination pill strip (matching Grid view)
+    if total > 1 {
+        let vis = total.min(9);
+        let first = st.sel.saturating_sub(4).min(total - vis);
+        let mut dx = 64i16 - (((vis as i16 - 1) * 5 + 8) >> 1);
+        let mut i = 0u16;
+        while i < vis {
+            let w: u8 = if first + i == st.sel { 8 } else { 2 };
+            api.fill_rect(dx, 60, w, 2, COLOR_FILL);
+            dx += (w as i16) + 3;
+            i += 1;
+        }
     }
     0
 }

@@ -45,11 +45,10 @@ pub fn update_systick_freq(sysclk_hz: u32) {
 
 /// Called by the SysTick exception handler at 1 kHz to increment the ms counter every 1ms.
 #[inline(always)]
-pub fn on_systick() {
-    MILLIS.store(
-        MILLIS.load(Ordering::Relaxed).wrapping_add(1),
-        Ordering::Relaxed,
-    );
+pub fn on_systick() -> u32 {
+    let next = MILLIS.load(Ordering::Relaxed).wrapping_add(1);
+    MILLIS.store(next, Ordering::Relaxed);
+    next
 }
 
 /// Get the current millisecond count since boot.

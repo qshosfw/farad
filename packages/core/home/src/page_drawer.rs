@@ -74,10 +74,10 @@ fn render_drawer(api: &KrxApiTable, st: &State) {
     if sx >= 126 {
         return;
     }
-    let sw = (126 - sx) as u8;
-    api.fill_rect(sx, 9, sw, 55, COLOR_CLEAR);
-    api.draw_rect(sx, 9, sw, 55, COLOR_FILL);
-    api.clear_corners(sx, 9, sw, 55);
+    const DW: u8 = 80;
+    api.fill_rect(sx, 9, DW, 55, COLOR_CLEAR);
+    api.draw_rect(sx, 9, DW, 55, COLOR_FILL);
+    api.clear_corners(sx, 9, DW, 55);
 
     let torch_on = api.prop_get(prop::FLASHLIGHT) != 0;
     let bl_lvl = api.prop_get(prop::BACKLIGHT_MAX).clamp(1, 10);
@@ -92,8 +92,8 @@ fn render_drawer(api: &KrxApiTable, st: &State) {
         if ry >= 10 && ry <= 54 {
             let sel = idx == st.drawer_sel;
             if sel {
-                api.fill_rect(sx + 3, ry, sw.saturating_sub(9), 9, COLOR_FILL);
-                api.clear_corners(sx + 3, ry, sw.saturating_sub(9), 9);
+                api.fill_rect(sx + 3, ry, DW - 9, 9, COLOR_FILL);
+                api.clear_corners(sx + 3, ry, DW - 9, 9);
             }
             let col = if sel { COLOR_CLEAR } else { COLOR_FILL };
             let lbl: &[u8] = if idx < BASE_DRAWER_ITEMS {
@@ -114,21 +114,21 @@ fn render_drawer(api: &KrxApiTable, st: &State) {
                         &vbuf[..1]
                     }
                 }
-                2 => nth_packed_slice(b"Grid\0List\0Card\0", st.active_view.min(2)),
+                2 => nth_packed_slice(b"Grid\0List\0Focus\0", st.active_view.min(2)),
                 3 => if beep_on { b"ON" } else { b"Off" },
                 4 => if inv_on { b"ON" } else { b"Off" },
                 _ => b"",
             };
             if val.is_empty() {
-                api.draw_icon(112, ry + 1, icon::ARROW_RIGHT, col);
+                api.draw_icon(sx + 66, ry + 1, icon::ARROW_RIGHT, col);
             } else {
-                api.draw_text(117, ry + 6, val, FONT_TOMTHUMB, col, ALIGN_RIGHT);
+                api.draw_text(sx + 71, ry + 6, val, FONT_TOMTHUMB, col, ALIGN_RIGHT);
             }
         }
         idx += 1;
     }
 
-    api.draw_scrollbar(122, 11, 49, st.drawer_top as u16, total as u16, 5);
+    api.draw_scrollbar(sx + 76, 11, 49, st.drawer_top as u16, total as u16, 5);
 }
 
 fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {

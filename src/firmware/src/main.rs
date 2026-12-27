@@ -71,6 +71,7 @@ pub static mut PASSCODE_STATE: crate::security::PasscodeState =
 pub static mut RADIO_STATE: core::mem::MaybeUninit<RadioState> = core::mem::MaybeUninit::uninit();
 pub static mut POWER_SERVICE: SystemPower = SystemPower::empty();
 pub static mut CANVAS: gfx::Canvas = gfx::Canvas::new();
+#[cfg(not(feature = "audio_dma"))]
 pub static mut AUDIO_CAPTURE: drivers::audio::AudioCaptureDriver<bsp::BspVoiceAdc> =
     drivers::audio::AudioCaptureDriver::new(bsp::BspVoiceAdc);
 
@@ -102,6 +103,7 @@ pub fn calibration_mut() -> &'static mut calib::ActiveCalib {
     unsafe { &mut *core::ptr::addr_of_mut!(CALIBRATION) }
 }
 
+#[cfg(not(feature = "audio_dma"))]
 pub fn audio_capture_mut() -> &'static mut drivers::audio::AudioCaptureDriver<bsp::BspVoiceAdc> {
     unsafe { &mut *core::ptr::addr_of_mut!(AUDIO_CAPTURE) }
 }
@@ -117,12 +119,23 @@ pub fn kern_fs()
     unsafe { (*core::ptr::addr_of_mut!(KERN_FS)).assume_init_mut() }
 }
 
-/// SysTick interrupt handler for system uptime tracking
+/// SysTick interrupt handler for system uptime tracking and 1 ms audio deadline dispatch.
 #[exception]
 fn SysTick() {
-    hal::delay::on_systick();
+    let now = hal::delay::on_systick();
     #[cfg(feature = "target_k10pro")]
     crate::system::on_systick_k10pro_power_sense();
+    #[cfg(all(not(test), target_arch = "arm"))]
+    crate::services::on_systick_audio(now);
+    #[cfg(not(all(not(test), target_arch = "arm")))]
+    let _ = now;
+}
+
+/// Lowest-priority PendSV handler for jitter-free tone & DAC sequencing across CPU/flash stalls.
+#[cfg(all(not(test), target_arch = "arm"))]
+#[exception]
+fn PendSV() {
+    crate::services::on_pendsv_audio();
 }
 
 /// TIM16 interrupt handler (IRQ 21) for flicker-free ~2 kHz hardware-timed PF8 backlight PWM on UV-K1/K5v3.
@@ -351,6 +364,8 @@ fn handoff(hw: &mut SystemHardware) {
 
     // Re-paint stack watermark after boot provisioning so steady-state introspection is clean
     kernel::sys::SystemDiagnostics::paint_stack();
+    #[cfg(target_arch = "arm")]
+    services::enable_audio_irq();
 }
 
 #[cfg(not(test))]
