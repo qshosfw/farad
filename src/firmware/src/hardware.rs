@@ -88,8 +88,70 @@ pub fn serial_router_mut() -> &'static mut kernel::service::SerialRouter<3> {
     unsafe { &mut *core::ptr::addr_of_mut!(SERIAL_ROUTER) }
 }
 
+#[cfg(feature = "target_k10pro")]
+static mut BLE_LINK: bsp::ble::Phy6235Link = bsp::ble::Phy6235Link::new();
+#[cfg(feature = "target_k10pro")]
+static mut BLE_LAST_TICK_MS: u32 = 0;
+
+#[cfg(feature = "target_k10pro")]
+#[inline(always)]
+pub fn ble_link_mut() -> &'static mut bsp::ble::Phy6235Link {
+    unsafe { &mut *core::ptr::addr_of_mut!(BLE_LINK) }
+}
+
+#[cfg(feature = "target_k10pro")]
+fn ble_sync_timers() {
+    let now = py32_hal::delay::millis();
+    let prev = unsafe { BLE_LAST_TICK_MS };
+    if prev != 0 {
+        let dt = now.wrapping_sub(prev).min(u16::MAX as u32) as u16;
+        if dt > 0 {
+            ble_link_mut().tick_ms(dt);
+        }
+    }
+    unsafe {
+        BLE_LAST_TICK_MS = now;
+    }
+}
+
 impl kernel::service::SerialPort for SystemSerialPort {
     fn write(&mut self, _data: &[u8]) {
+        #[cfg(feature = "target_k10pro")]
+        if self.active_interface == 3
+            && serial_router_mut().ports[kernel::service::PortId::Wireless as usize].mode
+                == kernel::service::PortMode::RigWire
+        {
+            ble_sync_timers();
+            let link = ble_link_mut();
+            if link.is_connected() {
+                // On enhanced firmware `can_tx()` is immediately true (zero latency);
+                // on stock PHY6235SC wait out empirical RX-quiet / TX-gap guardrails.
+                while !link.can_tx() {
+                    py32_hal::delay::delay_ms(1);
+                    ble_sync_timers();
+                }
+                let max_chunk = if link.enhanced_coproc {
+                    _data.len()
+                } else {
+                    bsp::ble::STOCK_MAX_FRAME_PAYLOAD
+                };
+                let mut off = 0usize;
+                while off < _data.len() {
+                    let end = (off + max_chunk).min(_data.len());
+                    let _ = py32_hal::uart::usart3_write_bytes(&_data[off..end]);
+                    link.note_tx_sent();
+                    off = end;
+                    if off < _data.len() {
+                        while !link.can_tx() {
+                            py32_hal::delay::delay_ms(1);
+                            ble_sync_timers();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         #[cfg(feature = "usb_cdc")]
         if self.active_interface <= 1 {
             if let Some(usb) = active_usb_driver_mut() {
@@ -138,10 +200,56 @@ impl kernel::service::SerialPort for SystemSerialPort {
             }
         }
 
+        #[cfg(feature = "target_k10pro")]
+        if router.ports[kernel::service::PortId::Wireless as usize].mode
+            == kernel::service::PortMode::RigWire
+        {
+            ble_sync_timers();
+            let mut raw = [0u8; 64];
+            let max_in = _buf.len().saturating_sub(1).min(raw.len());
+            let got = py32_hal::uart::usart3_read_bytes(&mut raw[..max_in]);
+            if got > 0 {
+                let link = ble_link_mut();
+                let mut out_n = 0usize;
+                for &b in &raw[..got] {
+                    match link.push_byte(b) {
+                        bsp::ble::BleRxEvent::StartupReady => {
+                            let req = bsp::ble::encode_conn_req(b"Farad-K10Pro");
+                            let _ = py32_hal::uart::usart3_write_bytes(&req);
+                            link.note_tx_sent();
+                        }
+                        bsp::ble::BleRxEvent::Passthrough(pb) => {
+                            if out_n < _buf.len() {
+                                _buf[out_n] = pb;
+                                out_n += 1;
+                            }
+                        }
+                        bsp::ble::BleRxEvent::PassthroughPair(a, c) => {
+                            if out_n + 1 < _buf.len() {
+                                _buf[out_n] = a;
+                                _buf[out_n + 1] = c;
+                                out_n += 2;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if out_n > 0 {
+                    self.active_interface = 3;
+                    return out_n;
+                }
+            }
+        }
+
         0
     }
 
     fn flush(&mut self) {
+        #[cfg(feature = "target_k10pro")]
+        if self.active_interface == 3 {
+            py32_hal::uart::usart3_wait_tx_complete();
+            return;
+        }
         #[cfg(feature = "uart")]
         py32_hal::uart::wait_tx_complete();
     }

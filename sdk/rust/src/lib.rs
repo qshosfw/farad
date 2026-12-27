@@ -5,6 +5,7 @@
 //! relocatable `.pkg` applications, services, drivers, and system modules.
 #![no_std]
 
+pub mod bluetooth;
 pub mod gnss;
 pub mod hooks;
 pub mod iconpicker;

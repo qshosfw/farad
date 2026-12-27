@@ -6,10 +6,11 @@ license.workspace = true
 description = "Board Support Package for Quansheng UV-K1 and UV-K5 v3 (PY32F071xB)"
 
 [features]
-target_k10pro = ["py32-hal/target_k10pro"]
+target_k10pro = ["py32-hal/target_k10pro", "dep:bsp-uv-k10pro"]
 swd_debug = []
 
 [dependencies]
+bsp-uv-k10pro = { path = "../uv-k10pro", optional = true }
 cortex-m = { workspace = true }
 py32-hal = { path = "../../mcu/py32f071/hal" }
 py32-pac = { path = "../../mcu/py32f071/pac", package = "py32f071-pac" }

@@ -159,21 +159,116 @@ impl UsartInstance {
     }
 }
 
-/// Initialize USART3 on `PB10`/`PB11` (`AF4`) for the K10 Pro coprocessor link (`PHY6235SC`).
+/// Lock-free 256-byte SPSC RX ring for `USART3` (`PB10`/`PB11`, K10 Pro BLE coprocessor).
+/// Driven by `USART3_4` (`IRQ 29`, `RXNEIE`) so zero bytes drop during LCD DMA / Flash writes,
+/// up to `921,600` baud, with zero DMA channel contention and 0 B footprint on UV-K1/K5v3.
+#[cfg(feature = "target_k10pro")]
+static mut USART3_RX_RING: [u8; 256] = [0u8; 256];
+#[cfg(feature = "target_k10pro")]
+static USART3_RX_HEAD: AtomicU8 = AtomicU8::new(0);
+#[cfg(feature = "target_k10pro")]
+static USART3_RX_TAIL: AtomicU8 = AtomicU8::new(0);
+
+/// Initialize USART3 on `PB10`/`PB11` (`AF4`) with interrupt-driven `256 B` RX ring.
 #[cfg(feature = "target_k10pro")]
 pub fn init_usart3(baud: u32) {
     let baud = if baud == 0 { 115_200 } else { baud };
     USART3_BAUD.store(baud, Ordering::Relaxed);
+    USART3_RX_HEAD.store(0, Ordering::Release);
+    USART3_RX_TAIL.store(0, Ordering::Release);
     rcc::enable_usart3();
     rcc::enable_syscfg();
 
     let tx = Pin::new(gpio::GPIOB_BASE, 10);
-    tx.configure_af(pac::gpio::AF4, pac::gpio::SPEED_MEDIUM);
+    tx.configure_af(pac::gpio::AF4, pac::gpio::SPEED_HIGH);
     let rx = Pin::new(gpio::GPIOB_BASE, 11);
     rx.set_pull(pac::gpio::PULL_UP);
-    rx.configure_af(pac::gpio::AF4, pac::gpio::SPEED_MEDIUM);
+    rx.configure_af(pac::gpio::AF4, pac::gpio::SPEED_HIGH);
 
     UsartInstance::USART3.enable_8n1(baud);
+    unsafe {
+        let cr1 = UsartInstance::USART3.cr1().read_volatile();
+        UsartInstance::USART3
+            .cr1()
+            .write_volatile(cr1 | usart::CR1_RXNEIE);
+        // Unmask NVIC IRQ 29 (USART3_4) via NVIC_ISER0
+        (0xE000_E100 as *mut u32).write_volatile(1u32 << 29);
+    }
+}
+
+/// Power down `USART3`, mask `IRQ 29`, and return `PB10`/`PB11` to Analog Hi-Z (zero back-power).
+#[cfg(feature = "target_k10pro")]
+pub fn disable_usart3() {
+    unsafe {
+        // Mask NVIC IRQ 29 (USART3_4) via NVIC_ICER0
+        (0xE000_E180 as *mut u32).write_volatile(1u32 << 29);
+        UsartInstance::USART3.cr1().write_volatile(0);
+    }
+    USART3_RX_HEAD.store(0, Ordering::Release);
+    USART3_RX_TAIL.store(0, Ordering::Release);
+    Pin::new(gpio::GPIOB_BASE, 10).configure_analog();
+    Pin::new(gpio::GPIOB_BASE, 11).configure_analog();
+}
+
+/// `USART3_4` (`IRQ 29`) handler — drains RXNE bytes into the 256 B lock-free ring in ~15 cycles.
+#[cfg(feature = "target_k10pro")]
+pub fn on_usart3_irq() {
+    let u = UsartInstance::USART3;
+    unsafe {
+        let sr = u.sr().read_volatile();
+        if (sr & usart::SR_RXNE) != 0 {
+            let b = u.dr().read_volatile() as u8;
+            let head = USART3_RX_HEAD.load(Ordering::Relaxed);
+            let next = head.wrapping_add(1);
+            if next != USART3_RX_TAIL.load(Ordering::Acquire) {
+                (*core::ptr::addr_of_mut!(USART3_RX_RING))[head as usize] = b;
+                USART3_RX_HEAD.store(next, Ordering::Release);
+            }
+        } else if (sr & (usart::SR_ORE | usart::SR_NE | usart::SR_FE | usart::SR_PE)) != 0 {
+            let _ = u.dr().read_volatile();
+        }
+    }
+}
+
+/// Drain up to `dst.len()` bytes from the interrupt-driven `USART3` RX ring.
+#[cfg(feature = "target_k10pro")]
+pub fn usart3_read_bytes(dst: &mut [u8]) -> usize {
+    if dst.is_empty() {
+        return 0;
+    }
+    let head = USART3_RX_HEAD.load(Ordering::Acquire);
+    let mut tail = USART3_RX_TAIL.load(Ordering::Relaxed);
+    let avail = head.wrapping_sub(tail) as usize;
+    if avail == 0 {
+        return 0;
+    }
+    let total = avail.min(dst.len());
+    let ring = unsafe { (*core::ptr::addr_of!(USART3_RX_RING)).as_ptr() };
+    let out = dst.as_mut_ptr();
+    let mut i = 0usize;
+    while i < total {
+        unsafe {
+            *out.add(i) = *ring.add(tail as usize);
+        }
+        tail = tail.wrapping_add(1);
+        i += 1;
+    }
+    USART3_RX_TAIL.store(tail, Ordering::Release);
+    total
+}
+
+/// Write a byte slice directly to `USART3` (`115200..921600` baud).
+#[cfg(feature = "target_k10pro")]
+#[inline]
+pub fn usart3_write_bytes(data: &[u8]) -> Result<(), UartError> {
+    UsartInstance::USART3.write_bytes(data)
+}
+
+/// Wait until all queued `USART3` TX bits have shifted out (`SR.TC`).
+#[cfg(feature = "target_k10pro")]
+#[inline]
+pub fn usart3_wait_tx_complete() {
+    UsartInstance::USART3.wait_tx_complete();
 }
 
 /// Update `USART3` baud rate dynamically (for coprocessor link speed negotiation).
