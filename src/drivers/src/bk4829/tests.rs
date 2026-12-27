@@ -296,6 +296,18 @@ fn monitor_audio_survives_key_beep_teardown_and_channel_retune() {
     assert!(!bk.bus.is_held_by(pa_owner::RX));
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);
 
+    // TX conclude must clear saved_tx_af_level so a later volume change (e.g. mute 0) is never
+    // stomped back to the stale pre-TX volume by a subsequent TX or key-beep!
+    use kernel::service::radio::RfPowerSequencer;
+    bk.set_volume_level(5);
+    bk.tx_prepare();
+    bk.tx_conclude();
+    bk.set_volume_level(0);
+    let muted_af = bk.bus.regs[REG_AF_LEVEL as usize];
+    bk.tx_prepare();
+    bk.tx_conclude();
+    assert_eq!(bk.bus.regs[REG_AF_LEVEL as usize], muted_af);
+
     // Explicit mute_audio(true) cleanly mutes and releases pa_owner::RX.
     bk.mute_audio(true);
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);

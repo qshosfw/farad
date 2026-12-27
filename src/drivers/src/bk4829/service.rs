@@ -874,10 +874,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfToneGenerator for Bk4829<'a, B>
 
 impl<'a, B: Bk4829Bus> kernel::service::radio::RfPowerSequencer for Bk4829<'a, B> {
     fn tx_prepare(&mut self) {
-        let cur_af = self.read_reg(REG_AF_LEVEL);
-        if (cur_af & 0x000F) != 0 {
-            self.saved_tx_af_level = cur_af;
-        }
+        self.save_af_level();
         self.set_volume_level(0);
         self.set_gpio_pin(0, false); // RX path off
         self.write_reg(REG_POWER_CTRL, POWER_CTRL_TX);
@@ -928,9 +925,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfPowerSequencer for Bk4829<'a, B
             r3(REG_SYS_POWER, SYS_POWER_RX),
         ]);
         self.apply_subaudible_hw(self.rx_subaudible, false);
-        if self.saved_tx_af_level != 0 {
-            self.write_reg(REG_AF_LEVEL, self.saved_tx_af_level);
-        }
+        self.restore_af_level();
     }
 
     fn tx_state(&self) -> kernel::service::radio::TransceiverTxState {

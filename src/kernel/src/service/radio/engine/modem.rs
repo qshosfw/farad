@@ -214,6 +214,7 @@ impl<R: RadioService> Radio<R> {
             self.stop_tx_now();
         }
         self.chip.sleep();
+        self.applied.audio_muted = true;
         self.chip.set_rf_led(RfLedState::Off);
         self.applied.led = RfLedState::Off;
     }

@@ -335,7 +335,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.sync_rx_pa();
     }
 
-    fn save_af_level(&mut self) -> bool {
+    pub(crate) fn save_af_level(&mut self) -> bool {
         if self.saved_tx_af_level != 0 {
             return true;
         }
@@ -347,7 +347,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         true
     }
 
-    fn restore_af_level(&mut self) {
+    pub(crate) fn restore_af_level(&mut self) {
         let level = self.saved_tx_af_level;
         if level != 0 {
             self.saved_tx_af_level = 0;
