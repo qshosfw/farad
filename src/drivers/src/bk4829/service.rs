@@ -916,6 +916,10 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfPowerSequencer for Bk4829<'a, B
     }
 
     fn tx_conclude(&mut self) {
+        // Keep demod AF & REG_50 strictly muted before powering RX back on and restoring AF gain.
+        self.rx_demod_active = false;
+        self.apply_demod_af(false);
+        self.sync_rx_pa();
         self.set_gpio_pin(0, true); // RX enable
         self.apply_reg_vals_packed(&[
             r3(REG_POWER_CTRL, POWER_CTRL_RX), // Restore 2.7V RX RF LDO for full sensitivity!

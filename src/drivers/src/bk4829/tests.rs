@@ -420,3 +420,51 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
         );
     }
 }
+
+#[test]
+fn ptt_release_and_tone_active_vfo_entry_never_blast_unsquelched_high_gain_noise() {
+    use kernel::service::radio::{ChannelRecord, RfChannel, RfPowerSequencer};
+
+    let mut bk = Bk4829::new(MockBkBus::new());
+    bk.init().unwrap();
+    bk.set_volume_level(4);
+    bk.set_tone_gain(9);
+    let rx_af = bk.bus.regs[REG_AF_LEVEL as usize];
+
+    // 1. PTT key-up -> unmute mic -> release -> tx_conclude must leave RX strictly muted.
+    bk.tx_prepare();
+    bk.mute_mic(false);
+    bk.tx_conclude();
+    assert_eq!(
+        bk.bus.regs[REG_TX_MUTE as usize], 0xBB18,
+        "REG_TX_MUTE must be muted after tx_conclude"
+    );
+    assert!(!bk.rx_demod_active);
+    assert!(!bk.bus.is_held_by(pa_owner::RX));
+    assert_eq!(bk.bus.regs[REG_AF_LEVEL as usize], rx_af);
+
+    // 2. Post-TX roger/key beep holds pa_owner::TONE & REG_30=0x0302 while entering VFO
+    //    (configure_channel / set_frequency) and polling squelch with spurious REG_0C[1]=1.
+    let pwr = bk.capture_rx_pwr();
+    let _ = bk.begin_tone_sequence();
+    assert!(bk.bus.is_held_by(pa_owner::TONE));
+    bk.bus.regs[REG_STATUS as usize] = 0x0002; // Spurious squelch-open bit while RX DSP is off
+    assert!(
+        !bk.is_squelch_open(),
+        "is_squelch_open must stay false while ToneSequencer owns REG_30"
+    );
+
+    let ch = ChannelRecord::new(433_500_000);
+    bk.configure_channel(&ch);
+    assert_eq!(
+        bk.bus.regs[REG_SYS_POWER as usize], 0x0302,
+        "configure_channel must not power on RX while pa_owner::TONE holds PA open at beep gain"
+    );
+
+    // 3. Tone teardown restores exact RX AF level, keeps RX muted, and releases all PA claims.
+    bk.prepare_tone_teardown();
+    bk.finish_tone_teardown(pwr);
+    assert_eq!(bk.bus.regs[REG_AF_LEVEL as usize], rx_af);
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);
+    assert_eq!(bk.bus.claims(), 0);
+}

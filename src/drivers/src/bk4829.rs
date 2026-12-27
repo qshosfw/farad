@@ -203,13 +203,17 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.write_pll_words(low, high);
         self.update_gpio_reg(0x000C, if uhf_path { 0x0008 } else { 0x0004 });
         // Trigger BK4829 VCO tank re-calibration (REG_30 bit 15 rising edge) so PLL always locks.
-        let reg30 = self.read_reg(REG_SYS_POWER);
-        if reg30 != 0 && reg30 != 0xFFFF {
-            self.write_reg(
-                REG_SYS_POWER,
-                if band_jump { 0x0000 } else { reg30 & !0x8000 },
-            );
-            self.write_reg(REG_SYS_POWER, reg30 | 0x8000);
+        // Skip while ToneSequencer holds `pa_owner::TONE` (`REG_30 = 0x0302`, speaker PA open at
+        // beep gain): `finish_tone_teardown` pulses VCO calib cleanly after restoring AF gain.
+        if !self.bus.is_held_by(pa_owner::TONE) {
+            let reg30 = self.read_reg(REG_SYS_POWER);
+            if reg30 != 0 && reg30 != 0xFFFF {
+                self.write_reg(
+                    REG_SYS_POWER,
+                    if band_jump { 0x0000 } else { reg30 & !0x8000 },
+                );
+                self.write_reg(REG_SYS_POWER, reg30 | 0x8000);
+            }
         }
         if old_uhf != new_uhf && self.squelch_level > 0 {
             <Self as kernel::service::radio::RfSquelch>::set_squelch_level(
@@ -637,6 +641,11 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub fn is_squelch_open(&mut self) -> bool {
+        // While ToneSequencer owns the transceiver (`REG_30 = 0x0302`, RX DSP off, speaker PA open),
+        // `REG_0C[1]` is invalid and must never falsely open RX squelch onto loud static.
+        if self.bus.is_held_by(pa_owner::TONE) {
+            return false;
+        }
         self.poll_interrupts();
         if self.squelch_level == 0 {
             true

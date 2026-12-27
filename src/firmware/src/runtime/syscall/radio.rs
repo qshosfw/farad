@@ -160,6 +160,8 @@ pub fn radio_prop_set(id: u8, val: usize) -> usize {
         }
         prop::RF_TX => {
             if val != 0 {
+                crate::services::abort_tones_on(r);
+                crate::services::abort_dac_tone();
                 let (actor, env) = tx_begin();
                 let perm = r.request_tx_start(actor, tier::FG, TxPayload::Voice, &env);
                 tx_end(if perm.is_granted() {

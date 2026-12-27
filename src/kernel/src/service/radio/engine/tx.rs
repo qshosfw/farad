@@ -60,7 +60,7 @@ impl<R: RadioService> Radio<R> {
             self.tone_burst_rem_ms = 0;
         }
         self.chip.send_css_tail(CssTailMode::None);
-        self.chip.mute_mic(false);
+        self.chip.mute_mic(true);
         self.chip.tx_mute();
         self.chip.tx_ramp_down();
         self.chip.tx_conclude();
@@ -70,6 +70,10 @@ impl<R: RadioService> Radio<R> {
         self.thermal_folded = false;
         self.tot_elapsed_10ms = 0;
         self.tot_warned = false;
+        self.carrier_open = false;
+        self.tone_matched = false;
+        self.ste.reset();
+        self.ste_muted = false;
         self.watch.on_tx_done();
         self.claims.revoke_intent(ClaimIntent::Tx);
         if matches!(
@@ -78,7 +82,8 @@ impl<R: RadioService> Radio<R> {
         ) {
             self.listening_vfo = self.active_vfo;
         }
-        // Force full RX channel re-apply after TX.
+        // Force explicit mute convergence + full RX channel re-apply after TX.
+        self.applied.audio_muted = false;
         self.commit_rx();
     }
 
