@@ -66,9 +66,13 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
 
         let nl = name_len(&cur.name);
         let mut fb = [b' '; 7];
-        fmt_freq(api, cur.rx_frequency_hz, &mut fb);
-        api.draw_text(hx + 40, hy + 24, if nl > 0 { &cur.name[..nl.min(11)] } else { &fb }, FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
-        api.draw_text(hx + 40, hy + 33, &fb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        let title: &[u8] = if nl > 0 {
+            &cur.name[..nl.min(11)]
+        } else {
+            fmt_freq(api, cur.rx_frequency_hz, &mut fb);
+            &fb
+        };
+        api.draw_text(hx + 40, hy + 24, title, FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
     }
 
     let vis = st.view_total.min(7);
@@ -83,7 +87,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             i += 1;
         }
     }
-    queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 1);
+    queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 2);
     1
 }
 
