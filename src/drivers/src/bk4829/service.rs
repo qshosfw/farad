@@ -243,23 +243,21 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
         } else if (p.flags & ::abi::RF_PROF_ZERO_IF) != 0 {
             self.set_if_mode(true);
         }
-        let mod_ctrl = ((p.compander != 0) as u16) << 3 | ((p.scrambler != 0) as u16) << 1;
-        if mod_ctrl != 0 {
-            self.update_reg_bits(REG_MOD_CTRL, 0, mod_ctrl);
+        if p.compander != 0 {
+            self.rmw_reg_bit(REG_MOD_CTRL, 1 << 3, true);
         }
-        let flt = ((p.af_filter == ::abi::RF_AF_FILT_FLAT_DATA) as u16) * 0x0101
-            | ((p.scrambler != 0) as u16);
-        if flt != 0 {
-            self.update_reg_bits(REG_FILTERS, 0, flt);
+        if p.af_filter == ::abi::RF_AF_FILT_FLAT_DATA {
+            self.update_reg_bits(REG_FILTERS, 0, 0x0101);
         }
         if p.scrambler != 0 {
-            self.write_reg(
-                REG_TONE1_FREQ,
-                0x68DCu16.wrapping_add((p.scrambler as u16) * 1032),
-            );
+            self.apply_scrambler_reg(0x68DCu16.wrapping_add((p.scrambler as u16) * 1032));
         }
         if p.deviation_hz != 0 {
-            self.update_reg_bits(REG_MODULATION, 0x0FFF, utils::math::div100_u16(p.deviation_hz).0);
+            self.update_reg_bits(
+                REG_MODULATION,
+                0x0FFF,
+                utils::math::div100_u16(p.deviation_hz).0,
+            );
         }
         if p.squelch_mode == ::abi::RF_SQL_RSSI_ONLY {
             self.apply_reg_vals_packed(&[

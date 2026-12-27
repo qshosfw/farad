@@ -201,19 +201,16 @@ fn on_handle_get(
                 put_packed(c, &m);
             }
             FACET_SYS_CALIBRATION => {
-                #[repr(C, packed)]
-                struct SysCalibWire {
-                    valid: u8,
-                    xtal_low: u16,
-                    batt_calib: u16,
-                }
                 let calib = crate::calibration_mut();
-                let out = SysCalibWire {
-                    valid: (calib.is_valid() && calib.is_device_bound()) as u8,
-                    xtal_low: calib.xtal_freq_low() as u16,
-                    batt_calib: calib.battery_calib_const(),
-                };
-                put_packed(c, &out);
+                let xl = (calib.xtal_freq_low() as u16).to_le_bytes();
+                let bc = calib.battery_calib_const().to_le_bytes();
+                c.put(&[
+                    (calib.is_valid() && calib.is_device_bound()) as u8,
+                    xl[0],
+                    xl[1],
+                    bc[0],
+                    bc[1],
+                ]);
             }
             FACET_SYS_AUDIO => {
                 let dst = c.out_slice_mut(64);
@@ -227,7 +224,7 @@ fn on_handle_get(
             let (slot, ch) = active_radio_slot(hw, handle.instance);
             match handle.facet {
                 FACET_RADIO_TUNING => {
-                    #[repr(C, packed)]
+                    #[repr(C)]
                     struct RadioTuningWire {
                         freq_hz: u32,
                         step_hz: u32,
@@ -238,19 +235,11 @@ fn on_handle_get(
                         step_hz: ch.step_setting().in_hz(),
                         active_vfo: hw.radio.active_vfo as u8,
                     };
-                    put_packed(c, &out);
+                    c.put(unsafe { core::slice::from_raw_parts((&raw const out).cast::<u8>(), 9) });
                 }
                 FACET_RADIO_MODULATION => {
-                    #[repr(C, packed)]
-                    struct RadioModWire {
-                        modulation: u8,
-                        bw_hz: u32,
-                    }
-                    let out = RadioModWire {
-                        modulation: ch.modulation,
-                        bw_hz: ch.bandwidth().in_hz(),
-                    };
-                    put_packed(c, &out);
+                    let bw = ch.bandwidth().in_hz().to_le_bytes();
+                    c.put(&[ch.modulation, bw[0], bw[1], bw[2], bw[3]]);
                 }
                 FACET_RADIO_SQUELCH => {
                     let rv = crate::services::radio::radio_view();
@@ -286,7 +275,7 @@ fn on_handle_get(
             c.put(crate::master_config_ref().config_bytes(handle.instance as usize));
         }
         DOMAIN_STORAGE => {
-            #[repr(C, packed)]
+            #[repr(C)]
             struct StorageStatsWire {
                 active_files: u16,
                 used_sectors: u16,
@@ -304,7 +293,7 @@ fn on_handle_get(
                 wear_cycles: s.wear_cycles,
                 total_sectors: s.total_sectors,
             };
-            put_packed(c, &out);
+            c.put(unsafe { core::slice::from_raw_parts((&raw const out).cast::<u8>(), 14) });
         }
         _ => return Err(Status::Unsupported),
     }

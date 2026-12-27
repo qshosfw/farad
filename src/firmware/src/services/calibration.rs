@@ -57,9 +57,9 @@ impl CalibSignature {
     }
 }
 
-/// Compute a 32-byte silicon binding signature directly into `out`.
+/// Compute a 32-byte silicon binding signature directly into `CalibSignature`.
 #[inline(never)]
-fn compute_sig_into(calib: &[u8; 512], mcu_uid: &[u8; 12], out: &mut [u8; 32]) {
+fn compute_sig(calib: &[u8; 512], mcu_uid: &[u8; 12]) -> CalibSignature {
     static NONCE: [u8; 16] = [0x5Au8; 16];
     let hw_serial = bsp::uid::get_hardware_serial64();
     #[cfg(feature = "secure_fs")]
@@ -72,11 +72,13 @@ fn compute_sig_into(calib: &[u8; 512], mcu_uid: &[u8; 12], out: &mut [u8; 32]) {
         key16[4..16].copy_from_slice(mcu_uid);
         crypto::ascon::Ascon128::new(key16).compute_mac(&NONCE, CALIB_SIG_IDENT, calib)
     };
-    out[0..4].copy_from_slice(CALIB_SIG_IDENT);
-    out[4] = 1;
-    out[5..8].fill(0);
-    out[8..16].copy_from_slice(&hw_serial.to_le_bytes());
-    out[16..32].copy_from_slice(&auth_tag);
+    CalibSignature {
+        ident: *CALIB_SIG_IDENT,
+        version: 1,
+        _reserved: [0; 3],
+        hardware_serial: hw_serial,
+        auth_tag,
+    }
 }
 
 /// Constant-time byte-slice equality to prevent timing side-channels on MAC tags.
@@ -132,9 +134,8 @@ fn sign_and_save_sig<D: BlockDevice>(
     data: &[u8; 512],
     mcu_uid: &[u8; 12],
 ) {
-    let mut sig_bytes = [0u8; 32];
-    compute_sig_into(data, mcu_uid, &mut sig_bytes);
-    let _ = write_protected_sys_file(vfs, CALIB_SIG_PATH, &sig_bytes);
+    let sig = compute_sig(data, mcu_uid);
+    let _ = write_protected_sys_file(vfs, CALIB_SIG_PATH, sig.as_bytes());
 }
 
 #[inline(never)]
@@ -225,9 +226,8 @@ pub fn load_active_calib<D: BlockDevice>(
     if let Ok(n) = vfs.read_file(CALIB_SIG_PATH, &mut sig_buf) {
         sig_present = true;
         if n >= 32 && &sig_buf[..4] == CALIB_SIG_IDENT {
-            let mut computed = [0u8; 32];
-            compute_sig_into(staging, mcu_uid, &mut computed);
-            bound = ct_eq_bytes(&sig_buf[8..32], &computed[8..32]);
+            let computed = compute_sig(staging, mcu_uid);
+            bound = ct_eq_bytes(&sig_buf[8..32], &computed.as_bytes()[8..32]);
         }
     }
     if !sig_present {

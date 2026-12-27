@@ -203,18 +203,12 @@ impl SystemPower {
         self.inactivity_secs = self.inactivity_secs.saturating_add(1);
 
         // Convert setting enum (0=Off, 1=15m, 2=30m, 3=60m) to actual minutes
-        let limit_mins: u32 = match self.auto_power_off_min {
-            1 => 15,
-            2 => 30,
-            3 => 60,
-            _ => 0,
-        };
-
-        if limit_mins > 0 {
-            let limit_secs = limit_mins * 60;
+        let apo = self.auto_power_off_min;
+        if apo > 0 && apo <= 3 {
+            let limit_secs = (900u32) << (apo - 1);
             if self.inactivity_secs >= limit_secs {
                 self.apo_triggered = true;
-            } else if self.inactivity_secs >= limit_secs.saturating_sub(10) {
+            } else if self.inactivity_secs >= limit_secs - 10 {
                 self.apo_warning_active = true;
             }
         }

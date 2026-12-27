@@ -255,12 +255,8 @@ impl BatteryDriver {
         profile: PowerProfile,
     ) -> u16 {
         // Quiescent base current for MCU and background peripherals
-        let quiescent_ma = match profile {
-            PowerProfile::Balanced => 15,
-            PowerProfile::Performance => 22,
-            PowerProfile::PowerSave => 8,
-            PowerProfile::DeepSleep => 1,
-        };
+        const QUIESCENT_MA: [u8; 4] = [15, 22, 8, 1];
+        let quiescent_ma = QUIESCENT_MA[profile as usize] as u16;
 
         let r_int = if internal_res_m_ohm >= 80 {
             internal_res_m_ohm as u32

@@ -35,9 +35,9 @@ pub const CH_DEBUG: u8 = 0x04;
 /// & COBS/CRC-32 parser for 0 B extra MCU framer overhead.
 pub const CH_COPROC: u8 = 0x05;
 
-/// Naturally aligned 8-byte RigWire v2 frame envelope (zero padding, Cortex-M0+ `ldrh`-friendly).
+/// Naturally aligned 8-byte RigWire v2 frame envelope (zero padding, Cortex-M0+ `ldr`/`str`-friendly).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
+#[repr(C, align(4))]
 pub struct WireHeader {
     pub ident_ver: u8,
     pub flags: u8,

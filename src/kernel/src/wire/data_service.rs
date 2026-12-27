@@ -309,20 +309,9 @@ fn op_transfer_chunk<D: kernfs::BlockDevice, H: WireDataHost>(
         let len = (length as usize).min(c.max_out.saturating_sub(8).min(256));
         let dst = unsafe { core::slice::from_raw_parts_mut(c.out.as_mut_ptr().add(8), len) };
         let n = fs.read_ino_at(t.ino, off, dst).unwrap_or(0);
-        #[repr(C, packed)]
-        struct ReadChunkReply {
-            tid: u16,
-            off: u32,
-            len: u16,
-        }
-        put_packed(
-            c,
-            &ReadChunkReply {
-                tid,
-                off: off as u32,
-                len: n as u16,
-            },
-        );
+        c.wr_u16(tid);
+        c.wr_u32(off as u32);
+        c.wr_u16(n as u16);
         c.pos = 8 + n;
     }
     Ok(())
@@ -362,18 +351,8 @@ fn op_transfer_close<D: kernfs::BlockDevice, H: WireDataHost>(
         }
         host.on_path_mutated(t.path_str());
     }
-    #[repr(C, packed)]
-    struct CloseReply {
-        tid: u16,
-        crc: u32,
-    }
-    put_packed(
-        c,
-        &CloseReply {
-            tid,
-            crc: actual_crc,
-        },
-    );
+    c.wr_u16(tid);
+    c.wr_u32(actual_crc);
     Ok(())
 }
 
@@ -483,20 +462,9 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             } else {
                 0
             };
-            #[repr(C, packed)]
-            struct StatReply {
-                flags: u16,
-                size: u32,
-                crc: u32,
-            }
-            put_packed(
-                c,
-                &StatReply {
-                    flags: 1 | (u16::from(is_dir) << 8),
-                    size: sz as u32,
-                    crc,
-                },
-            );
+            c.wr_u16(1 | (u16::from(is_dir) << 8));
+            c.wr_u32(sz as u32);
+            c.wr_u32(crc);
             Ok(())
         }
         OP_TRANSFER_LIST => op_transfer_list(c, fs, t, now),

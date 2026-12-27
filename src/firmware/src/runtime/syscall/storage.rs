@@ -142,10 +142,24 @@ unsafe fn fs_read_extents(
         if let Some(path_str) = unsafe { parse_str(path, path_len as usize) } {
             let mut l1 = [0u16; 12];
             if let Ok((depth, sz)) = st.file_extents(path_str, &mut l1) {
+                #[repr(C)]
+                struct ExtHdr {
+                    depth: u8,
+                    pad: [u8; 3],
+                    sz: u32,
+                }
+                let hdr = ExtHdr {
+                    depth,
+                    pad: [0; 3],
+                    sz,
+                };
                 let roots = if dst.len() >= 32 { 12 } else { 8 };
-                dst[..4].copy_from_slice(&[depth, 0, 0, 0]);
-                dst[4..8].copy_from_slice(&sz.to_le_bytes());
                 unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        (&raw const hdr).cast::<u8>(),
+                        dst.as_mut_ptr(),
+                        8,
+                    );
                     core::ptr::copy_nonoverlapping(
                         l1.as_ptr() as *const u8,
                         dst.as_mut_ptr().add(8),

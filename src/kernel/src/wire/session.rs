@@ -94,16 +94,10 @@ impl WireSession {
     }
 
     pub fn begin_session(&mut self, epoch: u32, max_payload: u16) {
+        self.reset();
         self.session_epoch = epoch.max(1);
         self.expected_seq = 1;
-        self.last_seq = 0;
-        self.last_crc = 0;
         self.negotiated_max_payload = max_payload.clamp(32, MAX_PAYLOAD_LEN as u16);
-        self.rx_highest_seq = 0;
-        self.is_authenticated = false;
-        self.rx_replay_window = 0;
-        self.session_salt = [0; 8];
-        self.session_key = [0; 16];
     }
 
     fn build_frame_nonce(&self, dir: u8, channel: u8, seq: u16) -> [u8; 16] {
@@ -140,21 +134,19 @@ impl WireSession {
                 // peer inputs + boot-zeroed µs timers can never reproduce a prior challenge.
                 self.auth_nonce_seq = self.auth_nonce_seq.wrapping_add(1);
                 let dev_ent = entropy ^ self.auth_nonce_seq.wrapping_mul(0x85EB_CA6B);
-                let mut seed = [0u8; 16];
-                seed[..4].copy_from_slice(&self.session_epoch.to_le_bytes());
-                seed[4..8].copy_from_slice(&dev_ent.to_le_bytes());
-                if let Some(cn) = payload.get(1..9) {
-                    for i in 0..8 {
-                        seed[8 + i] = cn[i] ^ self.session_salt[i];
-                    }
-                } else {
-                    seed[8..16].copy_from_slice(&self.session_salt);
+                let mut seed_w = [self.session_epoch.to_le(), dev_ent.to_le(), 0u32, 0u32];
+                let seed = unsafe { &mut *(&raw mut seed_w).cast::<[u8; 16]>() };
+                let cn = payload.get(1..9);
+                for i in 0..8 {
+                    seed[8 + i] = self.session_salt[i] ^ cn.map_or(0, |s| s[i]);
                 }
-                let tag = ascon_mac(&self.auth_key, &seed, b"RW2-SALT");
+                let tag = ascon_mac(&self.auth_key, seed, b"RW2-SALT");
                 self.session_salt.copy_from_slice(&tag[..8]);
                 self.is_authenticated = false;
                 out[0] = 0;
-                out[1..9].copy_from_slice(&self.session_salt);
+                for i in 0..8 {
+                    out[1 + i] = self.session_salt[i];
+                }
                 Ok(9)
             }
             1 => {

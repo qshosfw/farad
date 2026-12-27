@@ -117,9 +117,9 @@ pub enum ClaimIntent {
     Bench = 8,
 }
 
-/// Single active resource lease (`12 B`).
+/// Single active resource lease (`12 B`, 4-byte aligned for fast word copies).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
+#[repr(C, align(4))]
 pub struct Claim {
     pub actor: Actor,
     pub tier: u8,

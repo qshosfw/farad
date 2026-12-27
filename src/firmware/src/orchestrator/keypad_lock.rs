@@ -14,7 +14,15 @@ const SHEET_H: u8 = 36;
 pub use kernel::shell::LockToast;
 use kernel::shell::lock::{HOLD_TIMINGS, HoldKind, resolve_hold_gesture};
 
-static HOLD_ICONS: [Icon; 4] = [Icon::Moon, Icon::Keypad, Icon::Lock, Icon::Unlock];
+const OVERLAY_META: [(u8, u8, Icon); 7] = [
+    (0, 1, Icon::Moon),   // 0: HoldKind::Sleep
+    (2, 1, Icon::Keypad), // 1: HoldKind::CloseApp
+    (3, 4, Icon::Lock),   // 2: HoldKind::Unlock
+    (5, 6, Icon::Unlock), // 3: HoldKind::Lock
+    (7, 8, Icon::Unlock), // 4: LockToast::Unlocked
+    (7, 3, Icon::Lock),   // 5: LockToast::Locked
+    (3, 9, Icon::Lock),   // 6: LockToast::PromptUnlock
+];
 
 utils::static_bytes!(
     static HOLD_STRINGS = b"\
@@ -441,29 +449,20 @@ impl KeypadLockManager {
             return;
         }
 
-        let (t_idx, m_idx, show_bar, show_hint) = if self.hold_ui_open {
-            const HOLD_TM: [(u8, u8); 4] = [(0, 1), (2, 1), (3, 4), (5, 6)];
-            let (t, m) = HOLD_TM[(self.hold_kind as usize) & 3];
-            (t, m, true, false)
+        let idx = if self.hold_ui_open {
+            (self.hold_kind as usize) & 3
+        } else if self.toast != LockToast::None {
+            3 + (self.toast as usize)
         } else {
-            match self.toast {
-                LockToast::Unlocked => (7u8, 8u8, false, false),
-                LockToast::Locked => (7, 3, false, false),
-                LockToast::PromptUnlock => (3, 9, false, true),
-                LockToast::None => return,
-            }
+            return;
         };
+        let (t_idx, m_idx, icon) = OVERLAY_META[idx];
+        let show_bar = self.hold_ui_open;
+        let show_hint = idx == 6;
         let title = utils::format::nth_cstr(&HOLD_STRINGS, t_idx);
         let msg = utils::format::nth_cstr(&HOLD_STRINGS, m_idx);
         #[cfg(any(test, not(feature = "krx_native")))]
         {
-            let icon = if self.hold_ui_open {
-                HOLD_ICONS[(self.hold_kind as usize) & 3]
-            } else if self.toast == LockToast::Unlocked {
-                Icon::Unlock
-            } else {
-                Icon::Lock
-            };
             gfx::views::dialog::draw_lock_sheet(
                 canvas,
                 title,
@@ -478,13 +477,6 @@ impl KeypadLockManager {
         }
         #[cfg(all(feature = "krx_native", not(test)))]
         {
-            let icon = if self.hold_ui_open {
-                HOLD_ICONS[(self.hold_kind as usize) & 3]
-            } else if self.toast == LockToast::Unlocked {
-                Icon::Unlock
-            } else {
-                Icon::Lock
-            };
             let lv = super::compositor::KrxLockView {
                 y_offset,
                 icon_id: icon as u8,

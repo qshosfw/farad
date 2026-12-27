@@ -101,13 +101,13 @@ fn sample_ext_port_state() -> usize {
     } else {
         ext_port::USB_NONE
     };
-    const K1_MAP: [u32; 4] = [
-        ext_port::K1_RIGWIRE,
-        ext_port::K1_RAW_LEASE,
-        ext_port::K1_RAW_LEASE,
-        ext_port::K1_BRIDGE,
+    const K1_MAP: [u8; 4] = [
+        ext_port::K1_RIGWIRE as u8,
+        ext_port::K1_RAW_LEASE as u8,
+        ext_port::K1_RAW_LEASE as u8,
+        ext_port::K1_BRIDGE as u8,
     ];
-    let k1_state = K1_MAP[(uart_mode as usize) & 3];
+    let k1_state = K1_MAP[(uart_mode as usize) & 3] as u32;
     let bits = (usb_state & ext_port::USB_MASK)
         | ((k1_state & 0x0F) << ext_port::K1_SHIFT)
         | ((uart_mode & 3) << ext_port::UART_MODE_SHIFT)

@@ -66,26 +66,15 @@ fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
 }
 
 /// Bind `/sys/icons.icn` (`ICN1`, 8x8 stride=8) for zero-allocation external glyph streaming.
+/// Lazy-loads the inode & header on first external icon lookup via `stream_external_icon`.
 #[cfg(all(feature = "filesystem", not(test)))]
-pub fn bind_external_icon_pack<D: kernfs::BlockDevice>(storage: &mut kernfs::KernFS<'_, D>) {
-    let mut hdr_buf = [0u8; 16];
-    let pack = unsafe { &mut *core::ptr::addr_of_mut!(ICON_PACK) };
-    *pack = IconPack {
-        ino: 0,
-        base: 0,
-        count: 0,
-    };
-    if let Ok(ino) = storage.lookup_ino("/sys/icons.icn")
-        && storage.read_ino_at(ino, 0, &mut hdr_buf).unwrap_or(0) == 16
-    {
-        let hdr = gfx::media::IconPackHeader::from_bytes(&hdr_buf);
-        if hdr.is_valid() && hdr.record_stride == 8 && hdr.count <= 255 && hdr.base_id <= 255 {
-            *pack = IconPack {
-                ino,
-                base: hdr.base_id as u8,
-                count: hdr.count as u8,
-            };
-        }
+pub fn bind_external_icon_pack<D: kernfs::BlockDevice>(_storage: &mut kernfs::KernFS<'_, D>) {
+    unsafe {
+        *core::ptr::addr_of_mut!(ICON_PACK) = IconPack {
+            ino: 0,
+            base: 0,
+            count: 0,
+        };
     }
     gfx::icons::set_icon_hook(Some(stream_external_icon));
 }

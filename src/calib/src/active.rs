@@ -102,6 +102,17 @@ impl ActiveCalib {
         }
     }
 
+    fn set_squelch(&mut self, sq: SquelchThresholds, squelch_lvl: u8, vox_lvl: u8) {
+        self.sql_open_rssi = sq.open_rssi as u8;
+        self.sql_close_rssi = sq.close_rssi as u8;
+        self.sql_open_noise = sq.open_noise as u8;
+        self.sql_close_noise = sq.close_noise as u8;
+        self.sql_open_glitch = sq.open_glitch as u8;
+        self.sql_close_glitch = sq.close_glitch as u8;
+        self.squelch_lvl = squelch_lvl.min(9);
+        self.vox_lvl = vox_lvl.min(10);
+    }
+
     /// Populate this 64-byte active cache with honest `CalibState::Nominal` defaults
     /// (eliminates the 512 B ROM fallback blob).
     pub fn load_nominal(&mut self, freq_hz: u32, squelch_lvl: u8, vox_lvl: u8) {
@@ -109,14 +120,7 @@ impl ActiveCalib {
         self.band_idx = get_band_index(freq_hz) as u8;
         let lvl = squelch_lvl.min(9);
         let sq = self.squelch_thresholds(lvl);
-        self.sql_open_rssi = sq.open_rssi as u8;
-        self.sql_close_rssi = sq.close_rssi as u8;
-        self.sql_open_noise = sq.open_noise as u8;
-        self.sql_close_noise = sq.close_noise as u8;
-        self.sql_open_glitch = sq.open_glitch as u8;
-        self.sql_close_glitch = sq.close_glitch as u8;
-        self.squelch_lvl = lvl;
-        self.vox_lvl = vox_lvl.min(10);
+        self.set_squelch(sq, lvl, vox_lvl);
         self.state = CalibState::Nominal as u8;
         self.flags = ACTIVE_CALIB_VALID;
     }
@@ -142,19 +146,12 @@ impl ActiveCalib {
         self.xtal_trim = block.xtal_freq_low();
         self.lna_calib = block.lna_calib();
         self.mix_calib = block.mix_calib();
-        self.sql_open_rssi = sq.open_rssi as u8;
-        self.sql_close_rssi = sq.close_rssi as u8;
-        self.sql_open_noise = sq.open_noise as u8;
-        self.sql_close_noise = sq.close_noise as u8;
-        self.sql_open_glitch = sq.open_glitch as u8;
-        self.sql_close_glitch = sq.close_glitch as u8;
+        self.set_squelch(sq, squelch_lvl, vox_lvl);
         self.tx_power = [tp.low, tp.mid, tp.high];
         self.mic_gain_table = block.mic_sensitivity;
         self.volume_gain = block.volume_gain();
         self.dac_gain = block.dac_gain();
         self.band_idx = band as u8;
-        self.squelch_lvl = squelch_lvl.min(9);
-        self.vox_lvl = vox_lvl.min(10);
         self.repaired_mask = repaired_mask;
         self.state = if repaired_mask != 0 {
             CalibState::Degraded as u8

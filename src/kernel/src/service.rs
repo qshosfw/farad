@@ -178,9 +178,9 @@ pub enum PortMode {
     Bridge = 3,
 }
 
-/// Compact 4-byte runtime arbitration state for one serial port.
+/// Compact 4-byte runtime arbitration state for one serial port (`align(4)` for 1-cycle word copy).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(C)]
+#[repr(C, align(4))]
 pub struct PortLeaseState {
     pub mode: PortMode,
     pub owner_pid: u8,

@@ -269,26 +269,25 @@ impl<'a> SystemHardware<'a> {
     #[inline(never)]
     pub fn apply_dirty_configs(&mut self) {
         let config = crate::master_config();
-        if config.hw_dirty == 0 {
+        let dirty = config.hw_dirty;
+        if dirty == 0 {
             return;
         }
-        if (config.hw_dirty & crate::config::HW_DIRTY_KEYS) != 0 {
+        config.hw_dirty = 0;
+        if (dirty & crate::config::HW_DIRTY_KEYS) != 0 {
             self.key_scanner.configure(config.keys.hold_delay_ms());
-            config.hw_dirty &= !crate::config::HW_DIRTY_KEYS;
         }
-        if (config.hw_dirty & crate::config::HW_DIRTY_AUDIO) != 0 {
+        if (dirty & crate::config::HW_DIRTY_AUDIO) != 0 {
+            let _g = crate::services::AudioIrqGuard::lock();
             apply_audio_hardware(&config.audio, &mut self.audio, &mut self.radio);
-            config.hw_dirty &= !crate::config::HW_DIRTY_AUDIO;
         }
-        if (config.hw_dirty & crate::config::HW_DIRTY_DISPLAY) != 0 {
+        if (dirty & crate::config::HW_DIRTY_DISPLAY) != 0 {
             apply_display_hardware(&config.display, &mut self.lcd, &mut self.backlight);
-            config.hw_dirty &= !crate::config::HW_DIRTY_DISPLAY;
         }
-        if (config.hw_dirty & crate::config::HW_DIRTY_BATTERY) != 0 {
+        if (dirty & crate::config::HW_DIRTY_BATTERY) != 0 {
             crate::power_service().load_battery_config(&config.battery);
-            config.hw_dirty &= !crate::config::HW_DIRTY_BATTERY;
         }
-        if (config.hw_dirty & crate::config::HW_DIRTY_SYSTEM) != 0 {
+        if (dirty & crate::config::HW_DIRTY_SYSTEM) != 0 {
             let clk_idx = if cfg!(feature = "overclock_72mhz") {
                 config.system.cpu_clock
             } else {
@@ -314,12 +313,14 @@ impl<'a> SystemHardware<'a> {
                 crate::orchestrator::clear_tx_lock_icon();
             } else {
                 #[cfg(feature = "radio")]
-                if self.radio.is_tx() {
-                    self.radio.stop_tx_now();
-                    crate::TX_ACTIVE_IRQ.store(false, core::sync::atomic::Ordering::Release);
+                {
+                    let _g = crate::services::AudioIrqGuard::lock();
+                    if self.radio.is_tx() {
+                        self.radio.stop_tx_now();
+                        crate::TX_ACTIVE_IRQ.store(false, core::sync::atomic::Ordering::Release);
+                    }
                 }
             }
-            config.hw_dirty &= !crate::config::HW_DIRTY_SYSTEM;
         }
     }
 
@@ -366,6 +367,7 @@ impl<'a> SystemHardware<'a> {
     pub fn tick_radio_services(&mut self) {
         #[cfg(feature = "radio")]
         {
+            let _g = crate::services::AudioIrqGuard::lock();
             #[cfg(feature = "filesystem")]
             self.sync_radio_calibration();
             let env = crate::services::radio::radio_env();
@@ -444,9 +446,9 @@ pub fn busy_begin() {
     }
 }
 
-/// Advance the loading progress bar (`bar_px`: `0..=104`).
-/// Skipped when headless, during the first 25 ms (zero flicker on fast loads),
-/// or when `< 25 ms` has elapsed since the previous frame.
+/// Advance the compact inverted rounded progress pill (`bar_px`: `0..=54`).
+/// Skipped when headless, during the first `120 ms` (so normal loads never flash),
+/// on the final `100%` step if never shown, or when `< 40 ms` since the previous draw.
 #[inline(never)]
 pub fn busy_step(bar_px: u8) {
     #[cfg(not(test))]
@@ -456,16 +458,43 @@ pub fn busy_step(bar_px: u8) {
         }
         let now = py32_hal::delay::millis();
         let b = unsafe { &mut *core::ptr::addr_of_mut!(BUSY) };
-        if now.wrapping_sub(if b.shown { b.last_draw_ms } else { b.start_ms }) < 25 {
+        let fill_w = bar_px.min(54);
+        let (since, min_ms) = if b.shown {
+            (b.last_draw_ms, 40)
+        } else {
+            (b.start_ms, 120)
+        };
+        if (!b.shown && fill_w >= 54) || now.wrapping_sub(since) < min_ms {
             return;
         }
         b.shown = true;
         b.last_draw_ms = now;
 
         let canvas = crate::system_canvas();
-        crate::orchestrator::compositor::draw_modal_frame(canvas, 18, 28, "Loading...", "");
-        canvas.draw_rect(11, 35, 106, 5, gfx::Color::Fill);
-        canvas.fill_rect(12, 36, bar_px.min(104), 3, gfx::Color::Fill);
+        // Compact centered inverted rounded pill (68x15) with 1px rounded white halo,
+        // 58x7 rounded capsule track, and up to 54x3 progress fill (zero text/modal).
+        // Encoded as `(width, height | (fill << 7))`, centered at (64, 32).
+        const PILL: [(u8, u8); 7] = [
+            (68, 17),        // rounded white halo (horiz)
+            (70, 15),        // rounded white halo (vert)
+            (66, 15 | 0x80), // inverted rounded pill (horiz)
+            (68, 13 | 0x80), // inverted rounded pill (vert)
+            (56, 7),         // rounded capsule track (horiz)
+            (58, 5),         // rounded capsule track (vert)
+            (56, 5 | 0x80),  // track interior cutout
+        ];
+        for &(w, hc) in &PILL {
+            let h = hc & 0x7F;
+            let col = if (hc & 0x80) != 0 {
+                gfx::Color::Fill
+            } else {
+                gfx::Color::Clear
+            };
+            canvas.fill_rect((128 - w) >> 1, (65 - h) >> 1, w, h, col);
+        }
+        if fill_w > 0 {
+            canvas.fill_rect(37, 31, fill_w, 3, gfx::Color::Clear);
+        }
         crate::kern_hw().lcd.blit(canvas);
     }
     #[cfg(test)]

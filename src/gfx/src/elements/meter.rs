@@ -90,12 +90,24 @@ pub fn draw_signal(canvas: &mut Canvas, x: i16, y: i16, level: u8, color: Color)
         return SIGNAL_WIDTH;
     }
     let ux = x as u8;
+    let bars = level.min(5);
+    if y == 0 && color == Color::Fill {
+        let base = ux as usize;
+        let row = &mut canvas.buffer[0];
+        row[base] |= 0x01;
+        row[base + 1] |= 0x1E;
+        row[base + 2] |= 0x01;
+        for i in 1..=bars {
+            row[base + 1 + ((i as usize) << 1)] |= ((1u8 << i) - 1) << (5 - i);
+        }
+        canvas.mark_span(0, ux, ux + SIGNAL_WIDTH - 1);
+        return SIGNAL_WIDTH;
+    }
     let uy = y as u8;
     canvas.draw_pixel(ux, uy, color);
     canvas.draw_vertical_line(ux + 1, uy + 1, 4, color);
     canvas.draw_pixel(ux + 2, uy, color);
 
-    let bars = level.min(5);
     for i in 1..=bars {
         canvas.draw_vertical_line(ux + 1 + (i * 2), uy + 5 - i, i, color);
     }

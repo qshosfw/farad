@@ -194,7 +194,7 @@ fn load_krx_into_slot(
     }
     let (hdr_buf, summary) = super::read_krx_summary_in_scratch(storage, path)?;
     if spawn && !is_bg_path {
-        crate::hardware::busy_step(30);
+        crate::hardware::busy_step(16);
     }
     // Capture inode + file size right after summary read (0 extra path walks on flash).
     let (cached_ino, cached_fsz) = storage
@@ -356,7 +356,7 @@ fn load_krx_into_slot(
             arena_buf[dst_off + payload_read..zero_end].fill(0);
         }
         if !is_bg {
-            crate::hardware::busy_step(68);
+            crate::hardware::busy_step(36);
         }
 
         let hdr_base = hdr_buf.as_ptr() as usize;
@@ -445,7 +445,7 @@ fn load_krx_into_slot(
         super::native_runner::set_live_api_caps(required_caps.raw());
         slot.is_loaded = true;
         super::fault::note_loaded_pkg(pid, path);
-        crate::hardware::busy_step(104);
+        crate::hardware::busy_step(54);
 
         Ok(LoadedSlot::Foreground(
             required_caps,

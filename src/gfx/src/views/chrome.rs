@@ -220,7 +220,7 @@ impl<'a> StatusRightConfig<'a> {
             (Color::Fill, Color::Clear)
         };
         let work_end_x = x + 11;
-        canvas.draw_rect(x, y, 12, 5, fg);
+        canvas.fill_rect(x, y, 12, 5, fg);
         if x > 0 {
             canvas.draw_vertical_line(x - 1, y + 1, 3, fg);
         }
@@ -292,22 +292,34 @@ impl<'a> StatusRightConfig<'a> {
             right_limit = draw_status_plug(canvas, right_limit, y_icon, self.serial_active(), fg);
         }
 
-        let mut nbuf_uninit = core::mem::MaybeUninit::<[u8; 12]>::uninit();
-        let nbuf = unsafe { &mut *nbuf_uninit.as_mut_ptr() };
         let (raw, divs, dec, suf) = match self.battery_format {
-            1 | 4 => (self.voltage_mv, 1u8, 2u8, "v"),
-            6 => (self.voltage_mv, 2, 1, "v"),
-            2 | 5 | 7 => (self.percentage as u16, 0, 0, "%"),
-            8 => (self.temp_deci_c.max(0) as u16, 1, 0, "C"),
-            _ => (0, 0, 0, ""),
+            1 | 4 => (self.voltage_mv, 1u8, 2u8, b'v'),
+            6 => (self.voltage_mv, 2, 1, b'v'),
+            2 | 5 | 7 => (self.percentage as u16, 0, 0, b'%'),
+            8 => (self.temp_deci_c.max(0) as u16, 1, 0, b'C'),
+            _ => (0, 0, 0, 0),
         };
-        if !suf.is_empty() {
+        if suf != 0 {
             let mut v = raw;
             for _ in 0..divs {
                 v = utils::math::div10_u16(v).0;
             }
-            let val = v as i32;
-            let bat_str = text::format_int_fixed(val, dec, "", suf, nbuf);
+            let mut buf = [0u8; 8];
+            let mut p = buf.len() - 1;
+            buf[p] = suf;
+            let mut d = 0u8;
+            while v > 0 || d <= dec {
+                if dec != 0 && d == dec {
+                    p -= 1;
+                    buf[p] = b'.';
+                }
+                let (q, r) = utils::math::div10_u16(v);
+                v = q;
+                p -= 1;
+                buf[p] = b'0' + (r as u8);
+                d += 1;
+            }
+            let bat_str = unsafe { core::str::from_utf8_unchecked(&buf[p..]) };
             right_limit = draw_status_text(canvas, right_limit, y_text, bat_str, &TOMTHUMB, fg);
         }
 

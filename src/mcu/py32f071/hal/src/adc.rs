@@ -173,7 +173,7 @@ impl Adc {
             let mut vbat_sum = 0u32;
             let mut vref_sum = 0u32;
             let mut temp_sum = 0u32;
-            let mut samples = 0u32;
+            let mut ok = true;
             for _ in 0..4u8 {
                 adc::ADC_SR.write_volatile(!adc::SR_JEOC);
                 adc::ADC_CR2.write_volatile(
@@ -184,27 +184,21 @@ impl Adc {
                     timeout -= 1;
                 }
                 if timeout == 0 {
+                    ok = false;
                     break;
                 }
                 vbat_sum += adc::ADC_JDR1.read_volatile() & 0x0FFF;
                 vref_sum += adc::ADC_JDR2.read_volatile() & 0x0FFF;
                 temp_sum += adc::ADC_JDR3.read_volatile() & 0x0FFF;
-                samples += 1;
             }
             adc::ADC_SR.write_volatile(!adc::SR_JEOC);
             adc::ADC_CR1.write_volatile(prev_cr1);
 
-            let (vbat_raw, vref_raw, temp_raw) = if samples == 4 {
+            let (vbat_raw, vref_raw, temp_raw) = if ok {
                 (
                     (vbat_sum >> 2) as u16,
                     (vref_sum >> 2) as u16,
                     (temp_sum >> 2) as u16,
-                )
-            } else if samples > 0 {
-                (
-                    crate::div::udiv(vbat_sum, samples) as u16,
-                    crate::div::udiv(vref_sum, samples) as u16,
-                    crate::div::udiv(temp_sum, samples) as u16,
                 )
             } else {
                 (0, 0, 0)
