@@ -8,7 +8,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    Op, key, krx_entry, nth_packed_slice, sub,
+    Op, key, krx_entry, sub,
 };
 use shared::*;
 
@@ -41,9 +41,9 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.band_count == 0 {
-        api.draw_text(64, 30, b"Seeding Bands...", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 30, b"Loading...", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         queue_blk(st, PAGE_STORE, CMD_STO_SEED_BANDS, 0);
-        api.commit();
+        queue_blk(st, PAGE_LIST_HUD, CMD_SUB_ACTION, 2);
         return;
     }
     if st.band_sel >= st.band_count { st.band_sel = st.band_count - 1; }
@@ -57,19 +57,19 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
         if idx >= st.band_count { break; }
         let rec = unsafe { &mut *rec_u.as_mut_ptr() };
         if read_rng(api, idx, rec) {
-            let y = 10 + (row as i16) * 13;
+            let y = 19 + (row as i16) * 11;
             let is_sel = idx == st.band_sel;
             let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
             if is_sel {
-                api.fill_rect(1, y, 121, 12, COLOR_FILL);
-                api.clear_corners(1, y, 121, 12);
+                api.fill_rect(1, y, 121, 10, COLOR_FILL);
+                api.clear_corners(1, y, 121, 10);
                 sel_start = rec.start_freq_hz;
                 sel_end = rec.end_freq_hz;
             }
-            api.draw_bitmap_color(4, y + 2, 8, 8, &B_ICONS[band_icon(rec)], fg);
+            api.draw_bitmap_color(4, y + 1, 8, 8, &B_ICONS[band_icon(rec)], fg);
             let nl = name_len(&rec.name);
-            api.draw_text(15, y + 8, &rec.name[..nl.min(14)], FONT_TOMTHUMB, fg, ALIGN_LEFT);
-            api.draw_text(119, y + 8, nth_packed_slice(MOD_NAMES, rec.modulation), FONT_TOMTHUMB, fg, ALIGN_RIGHT);
+            api.draw_text(15, y + 7, &rec.name[..nl.min(14)], FONT_TOMTHUMB, fg, ALIGN_LEFT);
+            api.draw_text(119, y + 7, if rec.modulation == 1 { b"AM" } else { b"FM" }, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
         }
         row += 1;
     }
@@ -82,8 +82,8 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
     api.draw_text(2, 61, &sb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     kb(api, 48, key::KEY5, b"+VFO");
     kb(api, 94, key::STAR, b"Hits");
-    api.draw_scrollbar(125, 10, 39, st.band_top as u16, st.band_count as u16, 3);
-    api.commit();
+    api.draw_scrollbar(125, 19, 32, st.band_top as u16, st.band_count as u16, 3);
+    queue_blk(st, PAGE_LIST_HUD, CMD_SUB_ACTION, 2);
 }
 
 #[inline(never)]

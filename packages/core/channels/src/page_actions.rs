@@ -1,5 +1,5 @@
-//! P1 v2 Block 12 (`PAGE_ACTIONS`): Quick Actions Sheet Dispatch, On-Radio Batch Filter Sheet
-//! & Scan-Hit Blacklist Toggle (`CMD_KEY`).
+//! P1 v2 Block 15 (`PAGE_ACTIONS`): Quick Actions Sheet Dispatch, Batch Filter Sheet,
+//! Scan-Hit Blacklist Toggle & Confirmed Clear.
 #![no_std]
 #![no_main]
 
@@ -56,26 +56,37 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     let act = st.op_arg;
-    if act <= 8 && act != 5 { queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0); }
+    if matches!(act, 0 | 2 | 3 | 5 | 6 | 8 | 9 | 10) {
+        queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
+    }
     match act {
         0 => queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0),
         1 => {
+            st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 24 << 4;
+            queue_blk(st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
+            api.set_status_title(b"New Channel");
+        }
+        2 => {
             st.view = VIEW_EDIT; st.edit_sel = 0; st.edit_top = 0;
             api.set_status_title(b"Edit Channel");
         }
-        2 => {
+        3 => {
             st.icon_ret_view = VIEW_LIST; st.icon_sel = rec_icon_raw(&st.cur);
             st.view = VIEW_ICONS; api.set_status_title(b"Pick Icon");
         }
-        3 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
-        4 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
-        5 => api.show_sheet(MODAL_BATCH, b"Batch Filter", BATCH_SHEET, 0, false),
-        6 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
-        7 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
-        8 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
-        9 => api.prompt_number(MODAL_JUMP_CH, b"Jump to #", b"CH", (st.sel as i32) + 1, 1, (st.view_total.max(1)) as i32, 1, 0),
-        10 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
-        11 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Ch?", b"Remove channel?", b"Delete", b"Cancel", 500),
+        4 => {
+            let cur = &st.search_buf[..st.search_len as usize];
+            api.prompt_text(MODAL_SEARCH, b"Search Ch", cur, 12);
+        }
+        5 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
+        6 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
+        7 => api.show_sheet(MODAL_BATCH, b"Batch Filter", BATCH_SHEET, 0, false),
+        8 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
+        9 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
+        10 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
+        11 => api.prompt_number(MODAL_JUMP_CH, b"Jump to #", b"CH", (st.sel as i32) + 1, 1, (st.view_total.max(1)) as i32, 1, 0),
+        12 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
+        13 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Ch?", b"Remove channel?", b"Delete", b"Cancel", 500),
         _ => {}
     }
     1

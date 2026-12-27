@@ -20,6 +20,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
 
+    let sx = st.slide_q4 >> 4;
     let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
     let mut matched = 0u16;
     let mut phys = 0u16;
@@ -29,21 +30,21 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let raw = unsafe { core::slice::from_raw_parts_mut(rec_u.as_mut_ptr() as *mut u8, 64) };
         if api.read_file_at(CH_PATH, 16u32 + ((phys as u32) << 6), raw) == 64 {
             let rec = unsafe { &*rec_u.as_ptr() };
-            if rec_matches_filter(rec, st.filter) {
+            if rec_matches(api, rec, st) {
             if matched >= st.top {
-                let y = 10 + ((matched - st.top) as i16) * 13;
+                let y = 19 + ((matched - st.top) as i16) * 11;
                 let is_sel = matched == st.sel;
                 let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
                 if is_sel {
-                    api.fill_rect(1, y, 121, 12, COLOR_FILL);
-                    api.clear_corners(1, y, 121, 12);
+                    api.fill_rect(1 + sx, y, 121, 10, COLOR_FILL);
+                    api.clear_corners(1 + sx, y, 121, 10);
                     let dst = &mut st.cur as *mut ChannelRec as *mut u32;
                     let src = rec_u.as_ptr() as *const u32;
                     let mut w = 0usize;
                     while w < 16 { unsafe { *dst.add(w) = *src.add(w); } w += 1; }
                 }
                 let ico = effective_icon(rec) as usize;
-                api.draw_bitmap_color(4, y + 2, 8, 8, &CUSTOM_ICONS[ico & 15], fg);
+                api.draw_bitmap_color(4 + sx, y + 1, 8, 8, &CUSTOM_ICONS[ico & 15], fg);
 
                 let mut lbl = [b' '; 16];
                 let mut lp = if rec_is_fav(rec) { lbl[0] = b'*'; 2 } else { d3(matched + 1, &mut lbl[0..3], true); 4 };
@@ -69,8 +70,8 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     while i < 7 { unsafe { *lbl.get_unchecked_mut(lp + i) = *fb.get_unchecked(i); } i += 1; }
                     lp += 7;
                 }
-                api.draw_text(15, y + 8, &lbl[..lp], FONT_TOMTHUMB, fg, ALIGN_LEFT);
-                api.draw_text(119, y + 8, nth_packed_slice(MOD_NAMES, rec.modulation), FONT_TOMTHUMB, fg, ALIGN_RIGHT);
+                api.draw_text(15 + sx, y + 7, &lbl[..lp], FONT_TOMTHUMB, fg, ALIGN_LEFT);
+                api.draw_text(119 + sx, y + 7, nth_packed_slice(MOD_NAMES, rec.modulation), FONT_TOMTHUMB, fg, ALIGN_RIGHT);
                 drawn += 1;
             }
             matched += 1;
@@ -78,7 +79,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         phys += 1;
     }
-    api.draw_scrollbar(125, 10, 39, st.top, st.view_total, 3);
+    api.draw_scrollbar(125, 19, 32, st.top, st.view_total, 3);
     queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 1);
     1
 }

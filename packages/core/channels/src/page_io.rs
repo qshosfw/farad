@@ -16,14 +16,15 @@ fn read_rec(api: &KrxApiTable, phys: u16, dst: &mut ChannelRec) -> bool {
 
 #[inline(never)]
 fn resolve_phys(api: &KrxApiTable, st: &ChState, target_sel: u16) -> Option<u16> {
-    if st.filter == FILTER_ALL {
+    if st.filter == FILTER_ALL && st.search_len == 0 {
         return if target_sel < st.ch_total { Some(target_sel) } else { None };
     }
-    let mut rec: ChannelRec = unsafe { core::mem::zeroed() };
+    let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
     let mut matched = 0u16;
     let mut i = 0u16;
     while i < st.ch_total {
-        if read_rec(api, i, &mut rec) && rec_matches_filter(&rec, st.filter) {
+        let rec = unsafe { &mut *rec_u.as_mut_ptr() };
+        if read_rec(api, i, rec) && rec_matches(api, rec, st) {
             if matched == target_sel { return Some(i); }
             matched += 1;
         }
@@ -48,11 +49,12 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
         {
             st.ch_total += 1;
         }
-        let mut rec: ChannelRec = unsafe { core::mem::zeroed() };
+        let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
         let mut i = 0u16;
         while i < st.ch_total {
-            if read_rec(api, i, &mut rec) {
-                if rec_is_fav(&rec) { st.fav_count = st.fav_count.saturating_add(1); }
+            let rec = unsafe { &mut *rec_u.as_mut_ptr() };
+            if read_rec(api, i, rec) {
+                if rec_is_fav(rec) { st.fav_count = st.fav_count.saturating_add(1); }
                 let mut bit = 0usize;
                 while bit < 16 {
                     if (rec.zone_mask & (1u16 << bit)) != 0 {
@@ -60,7 +62,7 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
                     }
                     bit += 1;
                 }
-                if rec_matches_filter(&rec, st.filter) {
+                if rec_matches(api, rec, st) {
                     st.view_total = st.view_total.saturating_add(1);
                 }
             }

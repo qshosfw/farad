@@ -31,52 +31,48 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.hit_count == 0 {
-        api.draw_bitmap_color(60, 17, 8, 8, &ICO_BOLT, COLOR_FILL);
-        api.draw_text(64, 34, b"No Scan Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 34, b"No Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
         kb(api, 80, key::STAR, b"Channels");
-        api.commit();
-        return;
-    }
-    if st.hit_sel >= st.hit_count { st.hit_sel = st.hit_count - 1; }
-
-    let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
-    let mut row = 0u8;
-    while row < 3 {
-        let idx = st.hit_top + row;
-        if idx >= st.hit_count { break; }
-        let rec = unsafe { &mut *rec_u.as_mut_ptr() };
-        if read_hit(api, idx, rec) {
-            let y = 10 + (row as i16) * 13;
-            let is_sel = idx == st.hit_sel;
-            let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
-            if is_sel {
-                api.fill_rect(1, y, 121, 12, COLOR_FILL);
-                api.clear_corners(1, y, 121, 12);
+    } else {
+        if st.hit_sel >= st.hit_count { st.hit_sel = st.hit_count - 1; }
+        let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
+        let mut row = 0u8;
+        while row < 3 {
+            let idx = st.hit_top + row;
+            if idx >= st.hit_count { break; }
+            let rec = unsafe { &mut *rec_u.as_mut_ptr() };
+            if read_hit(api, idx, rec) {
+                let y = 19 + (row as i16) * 11;
+                let is_sel = idx == st.hit_sel;
+                let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
+                if is_sel {
+                    api.fill_rect(1, y, 121, 10, COLOR_FILL);
+                    api.clear_corners(1, y, 121, 10);
+                }
+                let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { &ICO_LOCK } else { &ICO_BOLT };
+                api.draw_bitmap_color(4, y + 1, 8, 8, ico, fg);
+                let mut fb = [b' '; 7];
+                fmt_freq(api, rec.freq_hz, &mut fb);
+                api.draw_text(15, y + 7, &fb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
+                let tag: &[u8] = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 {
+                    b"BLK"
+                } else if (rec.flags & HIT_FLAG_SAVED_TO_CH) != 0 {
+                    b"SAV"
+                } else {
+                    b"HIT"
+                };
+                api.draw_text(119, y + 7, tag, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
             }
-            let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { &ICO_LOCK } else { &ICO_BOLT };
-            api.draw_bitmap_color(4, y + 2, 8, 8, ico, fg);
-            let mut fb = [b' '; 7];
-            fmt_freq(api, rec.freq_hz, &mut fb);
-            api.draw_text(15, y + 8, &fb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
-            let tag: &[u8] = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 {
-                b"BLK"
-            } else if (rec.flags & HIT_FLAG_SAVED_TO_CH) != 0 {
-                b"SAV"
-            } else {
-                b"HIT"
-            };
-            api.draw_text(119, y + 8, tag, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
+            row += 1;
         }
-        row += 1;
+        api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
+        kb(api, 2, key::KEY5, b"Save");
+        kb(api, 46, key::KEY7, b"Blk");
+        kb(api, 92, key::STAR, b"Ch");
+        api.draw_scrollbar(125, 19, 32, st.hit_top as u16, st.hit_count as u16, 3);
     }
-
-    api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-    kb(api, 2, key::KEY5, b"Save");
-    kb(api, 46, key::KEY7, b"Blk");
-    kb(api, 92, key::STAR, b"Ch");
-    api.draw_scrollbar(125, 10, 39, st.hit_top as u16, st.hit_count as u16, 3);
-    api.commit();
+    queue_blk(st, PAGE_LIST_HUD, CMD_SUB_ACTION, 3);
 }
 
 #[inline(never)]

@@ -63,7 +63,10 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         key::KEY6 | key::STAR => st.icon_sel = (st.icon_sel + 1) & 15,
         key::MENU => {
             rec_set_icon(&mut st.cur, st.icon_sel);
-            if st.icon_ret_view == VIEW_EDIT {
+            if st.icon_ret_view == VIEW_WIZARD {
+                st.view = VIEW_WIZARD;
+                api.set_status_title(b"New Channel");
+            } else if st.icon_ret_view == VIEW_EDIT {
                 st.edit_dirty = 1;
                 st.view = VIEW_EDIT;
                 api.set_status_title(b"Edit Channel");
@@ -76,7 +79,12 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         key::EXIT => {
             st.view = st.icon_ret_view;
             st.exit_swallow = 1;
-            api.set_status_title(if st.view == VIEW_EDIT { b"Edit Channel" } else { b"Channels" });
+            let t: &[u8] = match st.view {
+                VIEW_WIZARD => b"New Channel",
+                VIEW_EDIT => b"Edit Channel",
+                _ => b"Channels",
+            };
+            api.set_status_title(t);
         }
         _ => {}
     }

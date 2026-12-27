@@ -1,6 +1,6 @@
-//! Farad Core Channels, Zones, Band Presets & Scan Hits Manager (`/apps/channels.pkg`, `P1 v2`).
-//! Direct $O(1)$ Flash Streaming over canonical `CHAN` (64 B), `ZONE` (32 B), `RFSC` (32 B) &
-//! `HITS` (32 B) tables (`0 B` heap).
+//! Farad Flagship Channels, Wizard, Zones, Band Presets & Scan Hits App (`/apps/channels.pkg`).
+//! Animated 4-tab workspace, Hero Card Carousel + 3x2 Grid + Kinetic List, 5-Step New Channel
+//! Wizard, Live Search, On-Radio Batch Filter, and `os.textinput` / `os.iconpicker` integration.
 #![no_std]
 #![no_main]
 
@@ -37,15 +37,19 @@ fn run_root(api: &KrxApiTable, st: &mut ChState, blk: u8, cmd: u8, arg: u8) -> u
 }
 
 #[inline(always)]
-fn view_page(v: u8, cmd: u8) -> u8 {
-    match v {
+fn view_page(st: &ChState, cmd: u8) -> u8 {
+    match st.view {
         VIEW_ZONES => PAGE_ZONES,
         VIEW_BANDS => PAGE_BANDS,
         VIEW_HITS => PAGE_HITS,
+        VIEW_WIZARD if cmd == CMD_KEY => PAGE_WIZARD_CTRL,
+        VIEW_WIZARD => PAGE_WIZARD,
         VIEW_EDIT if cmd == CMD_KEY => PAGE_EDIT_CTRL,
         VIEW_EDIT => PAGE_EDIT,
         VIEW_ICONS => PAGE_ICONS,
         _ if cmd == CMD_KEY => PAGE_LIST_CTRL,
+        _ if st.layout == LAYOUT_CARDS => PAGE_CARDS,
+        _ if st.layout == LAYOUT_GRID => PAGE_GRID,
         _ => PAGE_LIST,
     }
 }
@@ -75,6 +79,12 @@ fn handle_modal(api: &KrxApiTable, st: &mut ChState, ev: &KrxEvent) -> u32 {
             while i < 16 { st.cur.name[i] = if i < n { st.modal_buf[i] } else { 0 }; i += 1; }
             st.edit_dirty = 1;
             1
+        }
+        MODAL_SEARCH if res == MODAL_RESULT_TEXT_DONE => {
+            let n = api.get_modal_text(&mut st.search_buf).min(12);
+            st.search_len = n as u8;
+            st.sel = 0; st.top = 0;
+            run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0)
         }
         MODAL_FREQ_RX if res == MODAL_RESULT_NUMBER_DONE => {
             let khz = ev.payload;
@@ -109,10 +119,15 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = st_mut();
     match op {
         KRX_OP_START => {
-            st.q_head = 0; st.q_tail = 0; st.view = VIEW_LIST; st.filter = FILTER_ALL;
-            st.disp_mode = 0; st.exit_swallow = 0; st.hold_dir = 0; st.edit_dirty = 0;
+            st.q_head = 0; st.q_tail = 0; st.view = VIEW_LIST; st.layout = LAYOUT_LIST;
+            st.filter = FILTER_ALL; st.disp_mode = 0; st.search_len = 0;
+            st.exit_swallow = 0; st.hold_dir = 0; st.edit_dirty = 0; st.slide_q4 = 0;
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
-            if arg as usize == 2 { let _ = run_root(api, st, PAGE_STORE, CMD_STO_ADD_VFO, 0); }
+            if arg as usize == 2 {
+                st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 16 << 4;
+                let _ = run_root(api, st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
+                api.set_status_title(b"New Channel");
+            }
             1
         }
         KRX_OP_EVENT if !arg.is_null() => {
@@ -121,34 +136,41 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 KRX_EV_MODAL => handle_modal(api, st, ev),
                 KRX_EV_TICK => {
                     st.tick_div = st.tick_div.wrapping_add(1);
-                    if st.hold_dir != 0 && (st.tick_div & 1) == 0 {
-                        return run_root(api, st, view_page(st.view, CMD_KEY), CMD_KEY, st.hold_key & 0x3F);
+                    let mut dirty = 0u32;
+                    if st.slide_q4 != 0 {
+                        st.slide_q4 /= 2;
+                        if st.slide_q4.abs() < 4 { st.slide_q4 = 0; }
+                        dirty = 1;
                     }
-                    0
+                    if st.view == VIEW_LIST && st.layout == LAYOUT_CARDS && (st.tick_div & 7) == 0 {
+                        dirty = 1;
+                    }
+                    if st.hold_dir != 0 && (st.tick_div & 1) == 0 {
+                        return run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, st.hold_key & 0x3F);
+                    }
+                    dirty
                 }
                 KRX_EV_ENCODER => {
                     let d = ev.payload as i32;
                     if d == 0 { return 0; }
                     let k = if d > 0 { key::DOWN } else { key::UP };
-                    run_root(api, st, view_page(st.view, CMD_KEY), CMD_KEY, k & 0x3F)
+                    run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F)
                 }
                 KRX_EV_KEY => {
                     let k = ev.key;
                     let state = ev.payload;
-                    if state == key::STATE_PRESSED {
-                        st.exit_swallow = 0;
-                    } else if k == key::EXIT && st.exit_swallow != 0 {
+                    if k == key::EXIT && st.exit_swallow != 0 {
                         if state == key::STATE_RELEASED { st.exit_swallow = 0; }
                         return 1;
                     }
                     if state == key::STATE_RELEASED { st.hold_dir = 0; st.hold_key = 0; return 0; }
                     let packed = (k & 0x3F) | ((state as u8) << 6);
-                    run_root(api, st, view_page(st.view, CMD_KEY), CMD_KEY, packed)
+                    run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, packed)
                 }
                 _ => 0,
             }
         }
-        KRX_OP_RENDER => run_root(api, st, view_page(st.view, CMD_RENDER), CMD_RENDER, 0),
+        KRX_OP_RENDER => run_root(api, st, view_page(st, CMD_RENDER), CMD_RENDER, 0),
         _ => 0,
     }
 }

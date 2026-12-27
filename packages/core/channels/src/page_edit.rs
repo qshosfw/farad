@@ -20,7 +20,7 @@ const ROW_ARROW_RIGHT: u8 = 1 << 6;
 
 const ITEM_COUNT: u8 = 15;
 const LABELS: &[u8] =
-    b"Name\0Icon\0Fav\0RX Freq\0Offset\0Mode\0Power\0Width\0Squelch\0Zones\0Skip\0TX Lock\0BCLO\0Reverse\0Delete\0";
+    b"Name\0Icon\0Fav\0RX Freq\0Offset\0Mode\0Power\0Width\0Squelch\0Zones\0Skip\0TX Lck\0BCLO\0Rev\0Delete\0";
 const ROW_ICONS: [u8; 15] = [
     icon::EDIT, icon::APPS, icon::STAR, icon::VFO, icon::VFO, icon::VFO, icon::SIGNAL,
     icon::SIGNAL, icon::LEVELS, icon::APPS, icon::SCAN, icon::LOCK, icon::SIGNAL, icon::VFO,

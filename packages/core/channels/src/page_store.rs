@@ -37,19 +37,22 @@ fn write_hdr(api: &KrxApiTable, path: &[u8], ident: [u8; 4], rec_size: u8, count
 }
 
 #[inline(never)]
-fn append_ch(api: &KrxApiTable, st: &mut ChState, rec: &mut ChannelRec, msg: &[u8]) {
+fn append_ch(api: &KrxApiTable, st: &mut ChState, rec_ptr: *mut ChannelRec, msg: &[u8]) {
     let mut hdr = [0u8; 16];
     if !(api.read_file_at(CH_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"CHAN") {
         let _ = write_hdr(api, CH_PATH, *b"CHAN", 64, 0);
         st.ch_total = 0;
     }
+    let rec = unsafe { &mut *rec_ptr };
     rec.uid = st.ch_total.saturating_add(1);
     if rec.zone_mask == 0 { rec.zone_mask = 1; }
-    let raw = unsafe { core::slice::from_raw_parts_mut(rec as *mut ChannelRec as *mut u8, 64) };
+    let raw = unsafe { core::slice::from_raw_parts_mut(rec_ptr as *mut u8, 64) };
     let rc = crc16_ccitt(&raw[0..62]).to_le_bytes();
     raw[62] = rc[0]; raw[63] = rc[1];
     if api.append_file(CH_PATH, raw) {
         st.ch_total = st.ch_total.saturating_add(1);
+        st.sel = st.ch_total.saturating_sub(1);
+        st.top = st.sel.saturating_sub(2);
         queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
         api.show_toast(msg, 800);
     } else {
@@ -169,6 +172,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 rec.power_mw = 2000;
                 append_ch(api, st, rec, b"Hit -> Channel");
             }
+        }
+        CMD_STO_COMMIT_WIZ => {
+            st.filter = FILTER_ALL;
+            st.search_len = 0;
+            let p = &mut st.cur as *mut ChannelRec;
+            append_ch(api, st, p, b"Channel Created");
         }
         _ => {}
     }

@@ -22,8 +22,12 @@ blocks = [
     "page_store.rs",
     "page_icons.rs",
     "page_list.rs",
+    "page_cards.rs",
+    "page_grid.rs",
     "page_list_hud.rs",
     "page_list_ctrl.rs",
+    "page_wizard.rs",
+    "page_wizard_ctrl.rs",
     "page_edit.rs",
     "page_edit_ctrl.rs",
     "page_zones.rs",
@@ -46,7 +50,7 @@ label = "Channels"
 [[action]]
 id = 2
 scope = ["SHORTCUT", "DRAWER"]
-label = "Save VFO Ch"
+label = "New Channel"
 
 icon_8 = """
 ########
