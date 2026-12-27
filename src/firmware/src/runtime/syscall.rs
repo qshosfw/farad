@@ -312,7 +312,7 @@ pub static NATIVE_API_TABLE: KrxApiTable = KrxApiTable {
 mod tests {
     use super::*;
     use ::abi::{Op, prop, sub};
-    use kernel::proc::abi::{KrxIpcSendReq, KrxSysInfo};
+    use kernel::proc::abi::KrxSysInfo;
 
     #[test]
     fn operation_without_its_imported_capability_is_refused_at_dispatch() {

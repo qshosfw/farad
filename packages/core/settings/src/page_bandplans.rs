@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, icon, krx_entry};
+use kern_sdk::{KrxApiTable, icon, krx_entry, nth_packed_slice};
 use shared::*;
 
 const BP_PATH: &[u8] = b"/user/bandplans.bnd";
@@ -118,6 +118,31 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_BP_LOAD => bp_load(api, st, true),
         CMD_BP_RENDER => bp_render(api, st),
         CMD_BP_TOGGLE => bp_toggle(api, st, st.arg0),
+        9 => {
+            let nav_dst = unsafe { core::slice::from_raw_parts_mut(&mut st.view as *mut u8, 10) };
+            let restored = api.ipc_handoff_take(HANDOFF_NAV, nav_dst) >= 10;
+            st.hook_win_cat = 0xFF;
+            let mut title = b"Settings" as &[u8];
+            if restored {
+                if st.view == VIEW_CATEGORY {
+                    title = nth_packed_slice(CAT_NAMES, st.cat_idx);
+                } else if st.view == VIEW_SUBMENU {
+                    let mut si = 0usize;
+                    while si < SUB_SLICES.len() {
+                        let (a, b) = unsafe { *SUB_SLICES.get_unchecked(si) };
+                        if a == st.slice_start && b == st.slice_count {
+                            title = nth_packed_slice(SUB_TITLES, si as u8);
+                            break;
+                        }
+                        si += 1;
+                    }
+                }
+            }
+            set_status_title(api, st, title);
+            if st.view != VIEW_HOME {
+                return chain_page(PAGE_CHOICES, CMD_CH_HYDRATE, 0);
+            }
+        }
         _ => {}
     }
     0

@@ -25,6 +25,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import cli_ui  # noqa: E402
 import pack_krx  # noqa: E402
+import stackcheck  # noqa: E402
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 ROOT = os.path.join(REPO_ROOT, "packages")
@@ -141,32 +142,28 @@ def ensure_rust_sdk_rlibs(*, force: bool = False) -> tuple[str, str, str, str]:
 
 
 DEFAULT_STACK_MAX = 288
+DEFAULT_CALL_STACK_MAX = 544
+DEFAULT_BG_CALL_STACK_MAX = 320
+DEFAULT_COMBINED_STACK_MAX = 768
 
 
-def measure_max_stack(elf: str) -> tuple[int, str]:
-    """Compute worst-case single-function Cortex-M0+ stack frame (`sub sp` + `push` regs)."""
-    out = run("arm-none-eabi-objdump", "-d", elf)
-    cur_fn = ""
-    fn_sp: dict[str, int] = {}
-    fn_push: dict[str, int] = {}
-    for line in out.splitlines():
-        m = re.match(r"^[0-9a-f]+ <(.+)>:", line)
-        if m:
-            cur_fn = m.group(1)
-            continue
-        m_sub = re.search(r"\bsub\s+sp,\s+#(\d+)", line)
-        if m_sub:
-            fn_sp[cur_fn] = fn_sp.get(cur_fn, 0) + int(m_sub.group(1))
-        m_push = re.search(r"\bpush\s+\{([^}]+)\}", line)
-        if m_push:
-            regs = len([r for r in m_push.group(1).split(",") if r.strip()])
-            fn_push[cur_fn] = max(fn_push.get(cur_fn, 0), regs * 4)
-    best_sz, best_fn = 0, ""
-    for fn in set(fn_sp) | set(fn_push):
-        tot = fn_sp.get(fn, 0) + fn_push.get(fn, 0)
-        if tot > best_sz:
-            best_sz, best_fn = tot, fn
-    return best_sz, best_fn
+def measure_max_stack(elf: str) -> tuple[int, str, int, str]:
+    """Compute worst-case single-function frame AND cumulative call-graph stack depth across ALL entry/callback roots."""
+    funcs = stackcheck.parse_functions(elf)
+    best_frame, best_fn = 0, ""
+    for f in funcs.values():
+        if f["frame"] > best_frame:
+            best_frame, best_fn = f["frame"], f["name"]
+    if not funcs:
+        return 0, "", 0, ""
+    # Scan every function as a potential root so indirect service/hook callbacks (e.g. `svc_handler`) are caught too.
+    call_depth, best_path = 0, []
+    for addr in funcs:
+        d, path = stackcheck.deepest_path(funcs, addr)
+        if d > call_depth:
+            call_depth, best_path = d, path
+    chain = " -> ".join(f"{funcs[a]['name'].split('::')[-1]}({funcs[a]['frame']})" for a in best_path)
+    return best_frame, best_fn, call_depth, chain
 
 
 def build_unit(
@@ -175,10 +172,11 @@ def build_unit(
     source: str,
     limit: int | None,
     stack_max: int = DEFAULT_STACK_MAX,
+    call_stack_max: int = DEFAULT_CALL_STACK_MAX,
     *,
     force_sdk: bool = False,
     quiet: bool = False,
-) -> tuple[str, int]:
+) -> tuple[str, int, int]:
     """Compile one flat PIC unit (C or Rust) and enforce the loader's invariants on it."""
     stem = os.path.splitext(os.path.basename(source))[0]
     elf = os.path.join(out_dir, stem + ".elf")
@@ -224,9 +222,9 @@ def build_unit(
     symbols = [line.split() for line in run("arm-none-eabi-nm", elf).splitlines()]
     entry = [s[2] for s in symbols if len(s) == 3 and s[1] in "Tt" and int(s[0], 16) & ~1 == 0]
     got = any(s[2] == "_GLOBAL_OFFSET_TABLE_" for s in symbols if len(s) == 3)
-    max_stk, max_stk_fn = measure_max_stack(elf)
+    max_stk, max_stk_fn, call_stk, call_chain = measure_max_stack(elf)
     if not quiet:
-        print(f"  {stem}: {size} B (stack <= {max_stk} B)")
+        print(f"  {stem}: {size} B (frame <= {max_stk} B, call <= {call_stk} B)")
     if undefs or relocs or got:
         fail(f"{stem}: must have 0 undefined symbols, 0 non-PIC relocations and no GOT (undefs={undefs}, relocs={relocs})")
     if not entry:
@@ -235,7 +233,12 @@ def build_unit(
         fail(f"{stem}: {size} B exceeds its {limit} B window")
     if stack_max > 0 and max_stk > stack_max:
         fail(f"{stem}: max stack frame {max_stk} B ({max_stk_fn}) exceeds {stack_max} B ceiling (move buffers to SharedState!)")
-    return elf[:-4] + ".bin", max_stk
+    if call_stack_max > 0 and call_stk > call_stack_max:
+        fail(
+            f"{stem}: call-graph stack {call_stk} B exceeds {call_stack_max} B ceiling "
+            f"[{call_chain}] (move locals to SharedState or flatten call chain!)"
+        )
+    return elf[:-4] + ".bin", max_stk, call_stk
 
 
 def discover_packages() -> dict[str, str]:
@@ -360,11 +363,25 @@ def build_package(
         builder.page_size = page_size
         if "cache_blocks" in m:
             builder.cache_blocks = int(m["cache_blocks"])
+    pkg_type_name = m.get("type", "app")
+    is_bg_pkg = pkg_type_name in ("driver", "service", "daemon")
     stack_max = int(m.get("stack_max", DEFAULT_STACK_MAX))
+    call_stack_max = int(
+        m.get("call_stack_max", DEFAULT_BG_CALL_STACK_MAX if is_bg_pkg else DEFAULT_CALL_STACK_MAX)
+    )
+    combined_stack_max = int(
+        m.get("combined_stack_max", DEFAULT_BG_CALL_STACK_MAX if is_bg_pkg else DEFAULT_COMBINED_STACK_MAX)
+    )
     peak_stack = 0
+    root_call_stk = 0
+    max_page_call_stk = 0
+    worst_page_name = ""
     if "root" in m:
         root_limit = m.get("root_max", None)
-        bin_p, stk = build_unit(src_dir, out_dir, m["root"], root_limit, stack_max, force_sdk=force, quiet=quiet)
+        bin_p, stk, root_call_stk = build_unit(
+            src_dir, out_dir, m["root"], root_limit, stack_max, call_stack_max,
+            force_sdk=force, quiet=quiet,
+        )
         peak_stack = max(peak_stack, stk)
         with open(bin_p, "rb") as f:
             builder.set_payload(f.read())
@@ -373,10 +390,25 @@ def build_package(
     blocks = m.get("blocks", [])
     if blocks:
         for block_id, source in enumerate(blocks, start=1 if "root" in m else 0):
-            bin_p, stk = build_unit(src_dir, out_dir, source, builder.page_size, stack_max, force_sdk=force, quiet=quiet)
+            bin_p, stk, page_call_stk = build_unit(
+                src_dir, out_dir, source, builder.page_size, stack_max, call_stack_max,
+                force_sdk=force, quiet=quiet,
+            )
             peak_stack = max(peak_stack, stk)
+            if page_call_stk > max_page_call_stk:
+                max_page_call_stk = page_call_stk
+                worst_page_name = os.path.splitext(os.path.basename(source))[0]
             builder.add_block_file(block_id, bin_p)
-    elif profile == pack_krx.PROFILE_P1_PAGED:
+    combined_stack = root_call_stk + max_page_call_stk
+    if blocks and not quiet:
+        print(f"  stack total: root({root_call_stk}) + {worst_page_name}({max_page_call_stk}) = {combined_stack} B (limit {combined_stack_max} B)")
+    if combined_stack_max > 0 and combined_stack > combined_stack_max:
+        fail(
+            f"{rel_name}: combined call-graph stack {combined_stack} B "
+            f"(root {root_call_stk} B + {worst_page_name or 'page'} {max_page_call_stk} B) "
+            f"exceeds {combined_stack_max} B ceiling (move buffers to SharedState!)"
+        )
+    if not blocks and profile == pack_krx.PROFILE_P1_PAGED:
         if len(builder.payload) > builder.page_size and not m.get("auto_page", False):
             fail(
                 f"{rel_name}: paged root ({len(builder.payload)} B) exceeds page_size ({builder.page_size} B); "
@@ -467,7 +499,10 @@ def build_package(
         fail(f"{rel_name}: {exc}")
     with open(output, "wb") as f:
         f.write(image)
-    Path(stamp_path).write_text(json.dumps({"fp": fp, "max_stack": peak_stack}) + "\n", encoding="utf-8")
+    Path(stamp_path).write_text(
+        json.dumps({"fp": fp, "max_stack": peak_stack, "combined_stack": combined_stack}) + "\n",
+        encoding="utf-8",
+    )
     if not quiet:
         print(f"  -> {m['output']} ({len(image)} B)")
     return {

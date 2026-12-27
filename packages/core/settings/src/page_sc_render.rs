@@ -57,43 +57,42 @@ fn push_sc_entry(
 fn sc_load(api: &KrxApiTable, st: &mut SharedState) {
     let _ = api.read_file(b"/pref/keys.cfg", &mut st.sc_mut().keys_cfg);
     st.sc_mut().app_is_action = 0;
-    let mut ent_slot = core::mem::MaybeUninit::<KrxDirEntry>::uninit();
-    let ent = unsafe { ent_slot.assume_init_mut() };
-    let mut pbuf_slot = core::mem::MaybeUninit::<[u8; 32]>::uninit();
-    let pbuf = unsafe { pbuf_slot.assume_init_mut() };
     let mut n = 0usize;
     let mut off = 0u32;
+    let sb_ptr = st.sheet_buf.as_mut_ptr();
     while n < MAX_SC_APPS {
+        let ent = unsafe { &mut *(sb_ptr.add(48) as *mut KrxDirEntry) };
         if api.list_dir_page(b"/apps", off, core::slice::from_mut(ent)) == 0 {
             break;
         }
         off += 1;
+        let ino = ent.ino;
+        let pbuf = unsafe { core::slice::from_raw_parts_mut(sb_ptr.add(88), 32) };
         let short = strip_apps_prefix(cstr_slice(&ent.name));
         let pl = copy_bytes(pbuf, 0, b"/apps/");
         let pl = copy_bytes(pbuf, pl, short);
-        let full = subslice(pbuf, 0, pl);
+        let full = unsafe { core::slice::from_raw_parts(sb_ptr.add(88), pl) };
 
         let mut aicon = icon::APPS;
         let mut found_act = false;
-        let hdr = subslice_mut(&mut st.sheet_buf, 0, 32);
-        if api.read_file_at(full, 0, hdr) >= 24 && rd16(hdr, 0) == 0xDEC0 {
+        let hdr = unsafe { core::slice::from_raw_parts_mut(sb_ptr, 32) };
+        if api.read_ino_at(ino, 0, hdr) >= 24 && rd16(hdr, 0) == 0xDEC0 {
             let hdr_len = (rd16(hdr, 8) as usize).min(2048);
             let mut act_off = 0u32;
             let mut act_sz = 0usize;
             let mut soff = 24usize;
             while soff + 4 <= hdr_len {
-                let thdr = subslice_mut(&mut st.sheet_buf, 0, 32);
-                let nr = api.read_file_at(full, soff as u32, thdr) as usize;
+                let nr = api.read_ino_at(ino, soff as u32, hdr);
                 if nr < 4 {
                     break;
                 }
-                let sid = rd16(thdr, 0);
-                let slen = rd16(thdr, 2) as usize;
+                let sid = rd16(hdr, 0);
+                let slen = rd16(hdr, 2) as usize;
                 if slen < 4 || soff + slen > hdr_len {
                     break;
                 }
                 if sid == 1 && nr >= 29 {
-                    let ic = byte_at(thdr, 27);
+                    let ic = byte_at(hdr, 27);
                     if ic != 0 {
                         aicon = ic;
                     }
@@ -104,14 +103,13 @@ fn sc_load(api: &KrxApiTable, st: &mut SharedState) {
                 soff += slen;
             }
             if act_sz >= 16 {
-                let abuf = subslice_mut(&mut st.sheet_buf, 0, act_sz.min(192));
-                let alen = api.read_file_at(full, act_off, abuf) as usize;
+                let abuf = unsafe { core::slice::from_raw_parts_mut(sb_ptr, act_sz.min(80)) };
+                let alen = api.read_ino_at(ino, act_off, abuf);
                 if alen >= 16 {
                     let cnt = alen >> 4;
                     let mut k = 0usize;
                     while k < cnt && n < MAX_SC_APPS {
                         let eb = k * 16;
-                        // Only user-facing SHORTCUT actions; exclude internal SYSTEM_PAGE/SYSTEM_ACTION/HOOK entries
                         if (byte_at(abuf, eb + 2) & 0x1D) == 1 {
                             let lbl = cstr_slice(subslice(abuf, eb + 4, eb + 16));
                             let sc = unsafe { &mut st.cache.sc };

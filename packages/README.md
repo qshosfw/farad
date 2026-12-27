@@ -71,7 +71,8 @@ Instead of baking every radio UI, maintenance utility, and diagnostic screen int
 | Package | Artifact | Runtime | Description |
 |---|---|---|---|
 | [`sys/bk1080/`](sys/bk1080/krx.toml) | `bk1080.drv` | `resident` | BK1080 broadcast FM receiver driver |
-| [`sys/bt/`](sys/bt/krx.toml) | `bt.mod` | `resident` | Bluetooth serial &amp; companion module |
+| [`sys/bluetooth/`](sys/bluetooth/krx.toml) | `bluetooth.mod` | `paged` | PHY6235SC BLE 5.4 control, name sync &amp; link status |
+| [`sys/si4732/`](sys/si4732/krx.toml) | `si4732.drv` | `resident` | Si4732-A10 all-band AM/FM/SW/LW/SSB tuner driver (`SVC_RF_TUNER`) |
 | [`sys/calib/`](sys/calib/krx.toml) | `calib.mod` | `paged` | Factory RF, XTAL, TX PA, audio &amp; Auto-SQL calibration inspector (`/sys/calib.dat`) |
 | [`sys/cw_suite/`](sys/cw_suite/krx.toml) | `cw_suite.mod` | `resident` | CW keyer, training &amp; decoder suite |
 | [`sys/dfu/`](sys/dfu/README.md) | `dfu.mod` | `paged` | Visual USB-C / UART DFU updater with hardware quiescing and SRAM flash hook |

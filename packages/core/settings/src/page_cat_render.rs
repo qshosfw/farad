@@ -8,7 +8,10 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, SEC_FLAG_IS_SET, icon, krx_entry, nth_packed_slice, prop};
+use kern_sdk::{
+    COLOR_CLEAR, COLOR_FILL, KrxApiTable, Op, SEC_FLAG_IS_SET, icon, krx_entry, nth_packed_slice,
+    pack_xy, prop, sub,
+};
 use shared::*;
 
 const UNIT_RAW: u8 = 0;
@@ -153,7 +156,7 @@ const NUM_BOUNDS: [[u8; 4]; 6] = {
     out
 };
 
-#[inline(never)]
+#[inline(always)]
 fn num_bounds_u8(id: u8) -> (u8, u8, u8) {
     let mut i = 0usize;
     while i < NUM_BOUNDS.len() {
@@ -166,13 +169,16 @@ fn num_bounds_u8(id: u8) -> (u8, u8, u8) {
     (0, 100, 1)
 }
 
-#[inline(never)]
+#[inline(always)]
 fn fmt_num<'a>(val: u16, unit: u8, buf: &'a mut [u8; 20]) -> &'a [u8] {
     let mut pos = push_u16_dec(buf, 0, val, 0);
     if unit == UNIT_PCT {
-        pos = copy_bytes(buf, pos, b"%");
+        set_byte(buf, pos, b'%');
+        pos += 1;
     } else if unit == UNIT_DB {
-        pos = copy_bytes(buf, pos, b"dB");
+        set_byte(buf, pos, b'd');
+        set_byte(buf, pos + 1, b'B');
+        pos += 2;
     }
     subslice(buf, 0, pos)
 }
@@ -232,33 +238,47 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     while idx < total {
         let y = ROW_START_Y + (idx as i16) * ROW_STEP_Y - sy;
         let is_hook = if hooks_first { idx < hcount } else { idx >= count };
-        if is_hook {
-            if y > -ROW_STEP_Y && y < 64 {
-                let slot = if hooks_first { idx } else { idx - count };
-                let base = st.hook_win_base;
-                let lbl: &[u8] = if slot >= base && (slot - base) < HOOK_WIN as u8 {
-                    unsafe { st.hook_win.get_unchecked((slot - base) as usize) }.label_bytes()
-                } else {
-                    b"..."
-                };
-                let is_sel = idx == sel;
-                let flags = u8::from(is_sel) | FLAG_CHEVRON;
-                draw_row(api, y, lbl, b"", (flags as u16) << 8, anim);
+        if y <= -ROW_STEP_Y || y >= 64 {
+            if !is_hook {
+                let item_idx = if hooks_first { idx - hcount } else { idx };
+                let gidx = ((start as usize) + (item_idx as usize)).min(ITEM_COUNT - 1);
+                if (unsafe { *ITEMS.get_unchecked(gidx) }[1] >> 6) == KIND_CHOICE {
+                    ch_ord += 1;
+                }
             }
             idx += 1;
             continue;
         }
-        let item_idx = if hooks_first { idx - hcount } else { idx };
-        let gidx = ((start as usize) + (item_idx as usize)).min(ITEM_COUNT - 1);
-        let [p_or_a, km] = unsafe { *ITEMS.get_unchecked(gidx) };
-        let kind = km >> 6;
-        let meta = km & 0x3F;
-        if y > -ROW_STEP_Y && y < 64 {
-            let is_sel = idx == sel;
-            let mut flags = u8::from(is_sel);
-            let vstr: &[u8] = if kind == KIND_TOGGLE {
+        let is_sel = idx == sel;
+        let mut flags = u8::from(is_sel);
+        let mut lbl: &[u8] = b"...";
+        let mut vstr: &[u8] = b"";
+        let mut ic: u8 = 0;
+        let mut bmp: *const u8 = core::ptr::null();
+
+        if is_hook {
+            flags |= FLAG_CHEVRON;
+            let slot = if hooks_first { idx } else { idx - count };
+            let rel = slot.wrapping_sub(st.hook_win_base);
+            if rel < HOOK_WIN as u8 {
+                let h = unsafe { st.hook_win.get_unchecked(rel as usize) };
+                lbl = h.label_bytes();
+                if h.has_icon_8 != 0 {
+                    ic = 0xFE;
+                    bmp = h.icon_8.as_ptr();
+                } else {
+                    ic = h.icon_id;
+                }
+            }
+        } else {
+            let item_idx = if hooks_first { idx - hcount } else { idx };
+            let gidx = ((start as usize) + (item_idx as usize)).min(ITEM_COUNT - 1);
+            let [p_or_a, km] = unsafe { *ITEMS.get_unchecked(gidx) };
+            let kind = km >> 6;
+            let meta = km & 0x3F;
+            lbl = nth_packed_slice(&LABELS, gidx as u8);
+            if kind == KIND_TOGGLE {
                 flags |= FLAG_TOGGLE | if api.prop_get(p_or_a) != 0 { FLAG_TOGGLE_ON } else { 0 };
-                b""
             } else if kind == KIND_NUM {
                 let (a, b, _) = num_bounds_u8(p_or_a);
                 let val = api.prop_get(p_or_a);
@@ -267,44 +287,39 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if val > a { flags |= FLAG_ARROW_LEFT; }
                     if val < b { flags |= FLAG_ARROW_RIGHT; }
                 }
-                fmt_num(val as u16, meta, &mut st.fmt_buf)
+                vstr = fmt_num(val as u16, meta, &mut st.fmt_buf);
             } else if kind == KIND_CHOICE {
-                nth_packed_slice(choice_cache, ch_ord)
+                vstr = nth_packed_slice(choice_cache, ch_ord);
+                ch_ord += 1;
             } else if p_or_a >= ACT_SEC_EXPOSE && p_or_a <= ACT_SEC_DIGITS {
                 flags |= FLAG_TOGGLE
                     | if (sec & (1u32 << (p_or_a - ACT_SEC_PASSCODE))) != 0 { FLAG_TOGGLE_ON } else { 0 };
-                b""
             } else {
                 if p_or_a <= ACT_SYS_USB || p_or_a == ACT_SYS_BT {
                     flags |= FLAG_CHEVRON;
                 }
                 if p_or_a >= ACT_ASSET_SPLASH && p_or_a <= ACT_DEV_RADIO_ID {
-                    cstr_slice(unsafe { st.str_fields.get_unchecked((p_or_a - ACT_ASSET_SPLASH) as usize) })
+                    vstr = cstr_slice(unsafe { st.str_fields.get_unchecked((p_or_a - ACT_ASSET_SPLASH) as usize) });
                 } else if p_or_a == ACT_SEC_MAX_TRIES {
-                    fmt_num(((sec >> 16) & 0xFF) as u16, UNIT_RAW, &mut st.fmt_buf)
+                    vstr = fmt_num(((sec >> 16) & 0xFF) as u16, UNIT_RAW, &mut st.fmt_buf);
                 } else if p_or_a == ACT_SEC_PASSCODE {
-                    if (sec & SEC_FLAG_IS_SET) != 0 { b"Set" } else { b"None" }
-                } else {
-                    b""
+                    vstr = if (sec & SEC_FLAG_IS_SET) != 0 { b"Set" } else { b"None" };
                 }
-            };
-            let ic: u8 = if kind == KIND_ACTION {
                 if p_or_a == ACT_SYS_TIME {
-                    icon::CLOCK
+                    ic = icon::CLOCK;
                 } else if p_or_a == ACT_SYS_USB {
-                    icon::USB
+                    ic = icon::USB;
                 } else if p_or_a == ACT_SYS_BT {
-                    icon::BLUETOOTH
-                } else {
-                    0
+                    ic = icon::BLUETOOTH;
                 }
-            } else {
-                0
-            };
-            draw_row(api, y, nth_packed_slice(&LABELS, gidx as u8), vstr, (ic as u16) | ((flags as u16) << 8), anim);
+            }
         }
-        if kind == KIND_CHOICE {
-            ch_ord += 1;
+        draw_row(api, y, lbl, vstr, (ic as u16) | ((flags as u16) << 8), anim);
+        if !bmp.is_null() {
+            let a0 = (sub::gfx_draw::BITMAP as usize)
+                | ((if is_sel { COLOR_CLEAR } else { COLOR_FILL } as usize) << 8)
+                | 0x0808_0000;
+            let _ = api.call_op(Op::GfxDraw, a0, pack_xy(5, y + 2), bmp as usize);
         }
         idx += 1;
     }

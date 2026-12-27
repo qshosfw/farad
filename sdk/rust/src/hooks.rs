@@ -9,12 +9,17 @@
 
 use crate::{KrxApiTable, KrxDirEntry, scope};
 
-/// Discovered extension hook entry (`48 B`, zero heap, C-layout).
+/// Discovered extension hook entry (`56 B`, zero heap, C-layout).
+///
+/// Carries the package's declared `icon_id` (`SECTION_IDENTITY`) and self-contained 8x8
+/// monochrome `icon_8` bitmap (`SECTION_ASSETS` `ASSET_ICON_8`) so host apps (e.g. Settings)
+/// can render every hooked module's own icon without relying on ROM icon tables.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct KrxHookEntry {
     pub path: [u8; 28],
     pub label: [u8; 12],
+    pub icon_8: [u8; 8],
     pub hook_id: u16,
     pub arg: u8,
     pub icon_id: u8,
@@ -22,7 +27,8 @@ pub struct KrxHookEntry {
     pub label_len: u8,
     /// `KrxPreamble.app_type` (`0 = App`, `1 = Service`, `2 = Daemon`, `3 = Driver`, `4 = Module`).
     pub pkg_type: u8,
-    pub _pad: u8,
+    /// Non-zero when `icon_8` holds a self-contained 8x8 bitmap from `SECTION_ASSETS`.
+    pub has_icon_8: u8,
 }
 
 impl KrxHookEntry {
@@ -30,13 +36,14 @@ impl KrxHookEntry {
         Self {
             path: [0; 28],
             label: [0; 12],
+            icon_8: [0; 8],
             hook_id: 0,
             arg: 0,
             icon_id: 0,
             path_len: 0,
             label_len: 0,
             pkg_type: 0,
-            _pad: 0,
+            has_icon_8: 0,
         }
     }
 
@@ -108,20 +115,35 @@ pub fn scan_hooks(api: &KrxApiTable, target_hook_id: u16, out: &mut [KrxHookEntr
     scan_hooks_window(api, target_hook_id, 0, out).0
 }
 
-/// Fast-path single-hook lookup: stops scanning `/apps` as soon as the first match is found.
+/// Fast-path single-hook lookup using caller-provided scratch buffer `hbuf`.
+/// Skips `SECTION_IDENTITY` / `SECTION_ASSETS` icon parsing for minimal code size and stack.
 #[inline]
-pub fn scan_hook_first(api: &KrxApiTable, target_hook_id: u16, out: &mut KrxHookEntry) -> bool {
-    let mut hbuf = core::mem::MaybeUninit::<[u8; 48]>::uninit();
-    let hbuf = unsafe { hbuf.assume_init_mut() };
-    scan_hooks_buf(
+pub fn scan_hook_first_buf(
+    api: &KrxApiTable,
+    target_hook_id: u16,
+    out: &mut KrxHookEntry,
+    hbuf: &mut [u8],
+) -> bool {
+    scan_hooks_step_impl::<false>(
         api,
         target_hook_id,
         0,
         core::slice::from_mut(out),
         hbuf,
         true,
+        0,
+        255,
     )
     .0 > 0
+}
+
+/// Fast-path single-hook lookup: stops scanning `/apps` as soon as the first match is found.
+/// Skips `SECTION_IDENTITY` / `SECTION_ASSETS` icon parsing for minimal code size and stack.
+#[inline]
+pub fn scan_hook_first(api: &KrxApiTable, target_hook_id: u16, out: &mut KrxHookEntry) -> bool {
+    let mut hbuf = core::mem::MaybeUninit::<[u8; 48]>::uninit();
+    let hbuf = unsafe { hbuf.assume_init_mut() };
+    scan_hook_first_buf(api, target_hook_id, out, hbuf)
 }
 
 /// Unbounded streaming hook scanner with sliding viewport window.
@@ -156,14 +178,7 @@ pub fn scan_hooks_buf(
     (r.0, r.1)
 }
 
-/// Resumable scanner: processes at most `max_pages` directory pages (3 entries each) starting
-/// at inode cursor `start_off` (`0` = from the beginning). Returns `(found, total, next_off, done)` so callers can spread
-/// a full `/apps` scan across UI ticks (gradual, lag-free) with zero extra buffers.
-///
-/// Package headers are read through the listing's inode number (`KrxApiTable::read_ino_at`), so a
-/// non-matching package costs only its header page reads — never a path resolution. The
-/// `/apps/<name>` path is materialized solely for matched entries.
-#[inline(never)]
+#[inline(always)]
 pub fn scan_hooks_step(
     api: &KrxApiTable,
     target_hook_id: u16,
@@ -174,130 +189,160 @@ pub fn scan_hooks_step(
     start_off: u32,
     max_pages: u8,
 ) -> (usize, usize, u32, bool) {
-    let mut ents = core::mem::MaybeUninit::<[KrxDirEntry; 3]>::uninit();
-    let ents = unsafe { ents.assume_init_mut() };
+    scan_hooks_step_impl::<true>(
+        api,
+        target_hook_id,
+        skip,
+        out,
+        hbuf,
+        stop_when_full,
+        start_off,
+        max_pages,
+    )
+}
+
+#[inline(never)]
+fn scan_hooks_step_impl<const WITH_ICONS: bool>(
+    api: &KrxApiTable,
+    target_hook_id: u16,
+    skip: usize,
+    out: &mut [KrxHookEntry],
+    hbuf: &mut [u8],
+    stop_when_full: bool,
+    start_off: u32,
+    max_pages: u8,
+) -> (usize, usize, u32, bool) {
+    let mut ent_slot = core::mem::MaybeUninit::<KrxDirEntry>::uninit();
+    let ent = unsafe { ent_slot.assume_init_mut() };
     let mut found = 0usize;
     let mut total = 0usize;
     let mut dir_off = start_off;
-    let mut pages = 0u8;
+    let max_entries = (max_pages as usize).saturating_mul(3);
+    let mut seen = 0usize;
     let mut done = false;
 
-    while pages < max_pages {
-        pages += 1;
-        let got = api.list_dir_from(b"/apps", dir_off as u16, ents);
-        if got == 0 {
+    while seen < max_entries {
+        seen += 1;
+        if api.list_dir_from(b"/apps", dir_off as u16, core::slice::from_mut(ent)) == 0 {
             done = true;
             break;
         }
-        dir_off = unsafe { ents.get_unchecked(got - 1) }.ino as u32 + 1;
-        done = got < ents.len();
-        let mut ei = 0usize;
-        while ei < got {
-            let ent = unsafe { ents.get_unchecked(ei) };
-            ei += 1;
-            if ent.is_dir != 0 || ent.size < 64 {
-                continue;
-            }
-            let mut nlen = 0usize;
-            while nlen < 24 && byte_at(&ent.name, nlen) != 0 {
-                nlen += 1;
-            }
-            // Only `.pkg` / `.mod` packages can declare KRX hooks; `/apps/` + name must fit 28 B.
-            if nlen < 5 || nlen > 22 {
-                continue;
-            }
-            let d3 = byte_at(&ent.name, nlen - 1);
-            if byte_at(&ent.name, nlen - 4) != b'.' || (d3 != b'g' && d3 != b'd') {
-                continue;
-            }
-            let ino = ent.ino;
-
-            // Single chunk read covers preamble + manifest + caps + actions for most pkgs.
-            let mut win_off = 0usize;
-            let mut win_len = api.read_ino_at(ino, 0, hbuf);
-            if win_len < 24
-                || byte_at(hbuf, 0) != 0xC0
-                || byte_at(hbuf, 1) != 0xDE
-                || byte_at(hbuf, 2) != 0x01
-                || byte_at(hbuf, 3) != 0xFE
-            {
-                continue;
-            }
-            let pkg_type = byte_at(hbuf, 4);
-            let hdr_len = rd_u16_le(hbuf, 8) as usize;
-            let mut off = 24usize;
-            let mut act_off = 0usize;
-            let mut act_end = 0usize;
-
-            while off + 4 <= hdr_len {
-                if off < win_off || off + 4 > win_off + win_len {
-                    win_off = off;
-                    win_len = api.read_ino_at(ino, win_off as u32, hbuf);
-                    if win_len < 4 {
-                        break;
-                    }
-                }
-                let lo = off - win_off;
-                let sid = rd_u16_le(hbuf, lo);
-                let slen = rd_u16_le(hbuf, lo + 2) as usize;
-                if slen < 4 || off + slen > hdr_len {
-                    break;
-                }
-                if sid == 0x000B && slen >= 20 {
-                    act_off = off + 4;
-                    act_end = off + slen;
-                    break;
-                }
-                off += slen;
-            }
-
-            let mut pos = act_off;
-            while act_off != 0 && pos + 16 <= act_end {
-                if pos < win_off || pos + 16 > win_off + win_len {
-                    win_off = pos;
-                    win_len = api.read_ino_at(ino, win_off as u32, hbuf);
-                    if win_len < 16 {
-                        break;
-                    }
-                }
-                let lo = pos - win_off;
-                let aid = rd_u16_le(hbuf, lo);
-                let smask = byte_at(hbuf, lo + 2);
-                let flags = byte_at(hbuf, lo + 3);
-                if (smask & scope::HOOK) != 0 && (target_hook_id == 0 || aid == target_hook_id) {
-                    if total >= skip && found < out.len() {
-                        let dst = unsafe { out.get_unchecked_mut(found) };
-                        zero_raw(
-                            dst as *mut KrxHookEntry as *mut u8,
-                            core::mem::size_of::<KrxHookEntry>(),
-                        );
-                        copy_raw(&mut dst.path, 0, b"/apps/");
-                        copy_raw(&mut dst.path, 6, slice_at(&ent.name, 0, nlen));
-                        dst.path_len = (6 + nlen) as u8;
-                        let mut llen = 0usize;
-                        while llen < 12 && byte_at(hbuf, lo + 4 + llen) != 0 {
-                            unsafe {
-                                *dst.label.as_mut_ptr().add(llen) = byte_at(hbuf, lo + 4 + llen);
-                            }
-                            llen += 1;
-                        }
-                        dst.label_len = llen as u8;
-                        dst.hook_id = aid;
-                        dst.arg = flags;
-                        dst.icon_id = crate::icon::APPS;
-                        dst.pkg_type = pkg_type;
-                        found += 1;
-                        if stop_when_full && found >= out.len() {
-                            return (found, total + 1, dir_off, false);
-                        }
-                    }
-                    total += 1;
-                }
-                pos += 16;
-            }
+        dir_off = ent.ino as u32 + 1;
+        if ent.is_dir != 0 || ent.size < 64 {
+            continue;
         }
-        if done {
-            break;
+        let mut nlen = 0usize;
+        while nlen < 24 && byte_at(&ent.name, nlen) != 0 {
+            nlen += 1;
+        }
+        if nlen < 5 || nlen > 22 {
+            continue;
+        }
+        let d3 = byte_at(&ent.name, nlen - 1);
+        if byte_at(&ent.name, nlen - 4) != b'.' || (d3 != b'g' && d3 != b'd') {
+            continue;
+        }
+        let ino = ent.ino;
+
+        let mut win_off = 0usize;
+        let mut win_len = api.read_ino_at(ino, 0, hbuf);
+        if win_len < 24 || rd_u16_le(hbuf, 0) != 0xDEC0 || rd_u16_le(hbuf, 2) != 0xFE01 {
+            continue;
+        }
+        let pkg_type = byte_at(hbuf, 4);
+        let hdr_len = rd_u16_le(hbuf, 8) as usize;
+        let mut off = 24usize;
+        let mut act_off = 0usize;
+        let mut act_end = 0usize;
+        let mut pkg_icon_id = crate::icon::APPS;
+        let mut icon8_off = 0usize;
+
+        while off + 4 <= hdr_len {
+            if off < win_off || off + 8 > win_off + win_len {
+                win_off = off;
+                win_len = api.read_ino_at(ino, off as u32, hbuf);
+                if win_len < 4 {
+                    break;
+                }
+            }
+            let lo = off - win_off;
+            let sid = rd_u16_le(hbuf, lo);
+            let slen = rd_u16_le(hbuf, lo + 2) as usize;
+            if slen < 4 || off + slen > hdr_len {
+                break;
+            }
+            if WITH_ICONS && sid == 0x0001 && slen >= 28 {
+                let mut ic = 0u8;
+                if off + 28 <= win_off + win_len {
+                    ic = byte_at(hbuf, lo + 27);
+                } else {
+                    let _ = api.read_ino_at(ino, (off + 27) as u32, core::slice::from_mut(&mut ic));
+                }
+                if ic != 0 {
+                    pkg_icon_id = ic;
+                }
+            } else if WITH_ICONS && sid == 0x0004 && slen >= 16 && off + 8 <= win_off + win_len {
+                // `ASSET_ICON_8` (`kind = 1`, `blen = 8`) is emitted first in `SECTION_ASSETS`.
+                if byte_at(hbuf, lo + 4) == 1 && byte_at(hbuf, lo + 7) == 8 {
+                    icon8_off = off + 8;
+                }
+            } else if sid == 0x000B && slen >= 20 {
+                act_off = off + 4;
+                act_end = off + slen;
+                break;
+            }
+            off += slen;
+        }
+
+        let mut pos = act_off;
+        while act_off != 0 && pos + 16 <= act_end {
+            if pos < win_off || pos + 16 > win_off + win_len {
+                win_off = pos;
+                win_len = api.read_ino_at(ino, pos as u32, hbuf);
+                if win_len < 16 {
+                    break;
+                }
+            }
+            let lo = pos - win_off;
+            let aid = rd_u16_le(hbuf, lo);
+            let smask = byte_at(hbuf, lo + 2);
+            let flags = byte_at(hbuf, lo + 3);
+            if (smask & scope::HOOK) != 0 && (target_hook_id == 0 || aid == target_hook_id) {
+                if total >= skip && found < out.len() {
+                    let dst = unsafe { out.get_unchecked_mut(found) };
+                    zero_raw(
+                        dst as *mut KrxHookEntry as *mut u8,
+                        core::mem::size_of::<KrxHookEntry>(),
+                    );
+                    copy_raw(&mut dst.path, 0, b"/apps/");
+                    copy_raw(&mut dst.path, 6, slice_at(&ent.name, 0, nlen));
+                    dst.path_len = (6 + nlen) as u8;
+                    let mut llen = 0usize;
+                    while llen < 12 && byte_at(hbuf, lo + 4 + llen) != 0 {
+                        unsafe {
+                            *dst.label.as_mut_ptr().add(llen) = byte_at(hbuf, lo + 4 + llen);
+                        }
+                        llen += 1;
+                    }
+                    dst.label_len = llen as u8;
+                    dst.hook_id = aid;
+                    dst.arg = flags;
+                    dst.icon_id = pkg_icon_id;
+                    dst.pkg_type = pkg_type;
+                    if WITH_ICONS
+                        && icon8_off != 0
+                        && api.read_ino_at(ino, icon8_off as u32, &mut dst.icon_8) == 8
+                    {
+                        dst.has_icon_8 = 1;
+                    }
+                    found += 1;
+                    if stop_when_full && found >= out.len() {
+                        return (found, total + 1, dir_off, false);
+                    }
+                }
+                total += 1;
+            }
+            pos += 16;
         }
     }
     (found, total, dir_off, done)

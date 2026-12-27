@@ -115,8 +115,8 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if st.view == VIEW_CATEGORY || st.view == VIEW_SUBMENU {
         return chain_page(PAGE_CHOICES, CMD_CH_HYDRATE, 0);
     }
-    // Delegate 0-stack NavFrame restore + status title to PAGE_HOOKS(cmd=1) (0 /apps/* scan on cold start!)
-    chain_page(PAGE_HOOKS, 1, 0)
+    // Delegate 0-stack NavFrame restore + status title to PAGE_BANDPLANS(cmd=9) (0 /apps/* scan on cold start!)
+    chain_page(PAGE_BANDPLANS, 9, 0)
 }
 
 krx_entry!(page_entry);

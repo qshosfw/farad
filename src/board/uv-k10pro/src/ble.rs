@@ -57,11 +57,12 @@ pub const PHY6235SC_DESC: CoprocDescriptor = CoprocDescriptor {
     reserved: [0; 3],
 };
 
-/// Empirical stock-firmware pacing guardrails (verified on hardware by Olafi `k10_ble.c`):
-/// - Stock PHY6235SC drops MCU->BLE bytes while servicing a phone write -> require >=30 ms RX quiet.
-/// - Stock PHY6235SC disconnects above ~31 fps -> enforce >=60 ms inter-frame gap, <=148 B batches.
-pub const STOCK_RX_QUIET_MS: u16 = 30;
-pub const STOCK_TX_GAP_MS: u16 = 60;
+/// Empirical stock-firmware pacing guardrails (verified on hardware by Olafi & f0c v1.3.8 on iOS):
+/// - Stock PHY6235SC drops MCU->BLE bytes while servicing a phone write (iOS 30 ms conn interval)
+///   -> require >=80 ms RX quiet before transmitting a reply.
+/// - Stock PHY6235SC disconnects above ~16 fps -> enforce >=70 ms inter-frame gap, <=148 B batches.
+pub const STOCK_RX_QUIET_MS: u16 = 80;
+pub const STOCK_TX_GAP_MS: u16 = 70;
 pub const STOCK_MAX_FRAME_PAYLOAD: usize = 148;
 
 /// Maximum control frame size (`AB CD` + `len(2)` + `type(2)` + `mlen(2)` + `22 B` + `crc(2)` + `DC BA` = `34 B`).
@@ -453,17 +454,20 @@ mod tests {
         let mut link = Phy6235Link::new();
         assert!(link.can_tx());
         let _ = link.push_byte(0x00);
-        assert!(!link.can_tx(), "RX activity must hold stock TX for 30 ms");
-        link.tick_ms(29);
+        assert!(
+            !link.can_tx(),
+            "RX activity must hold stock TX for STOCK_RX_QUIET_MS"
+        );
+        link.tick_ms(STOCK_RX_QUIET_MS - 1);
         assert!(!link.can_tx());
         link.tick_ms(1);
         assert!(link.can_tx());
         link.note_tx_sent();
         assert!(
             !link.can_tx(),
-            "TX must wait 60 ms inter-frame gap on stock"
+            "TX must wait STOCK_TX_GAP_MS inter-frame gap on stock"
         );
-        link.tick_ms(60);
+        link.tick_ms(STOCK_TX_GAP_MS);
         assert!(link.can_tx());
 
         // Switching to Farad-BT banner unlocks immediate TX; DFU OTA hold silences TX.

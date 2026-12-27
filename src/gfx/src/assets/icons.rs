@@ -60,10 +60,10 @@ pub fn resolve_icon_8<'a>(id: u8, scratch: &'a mut [u8; 8]) -> Option<&'a [u8; 8
     None
 }
 
-/// Compact Tier-0 ROM core glyph IDs (29 glyphs = 232 B `.rodata`, saving ~590 B vs full
+/// Compact Tier-0 ROM core glyph IDs (32 glyphs = 256 B `.rodata`, saving ~590 B vs full
 /// 106-glyph `SYSTEM_ICONS_8` table). All remaining `abi::icon` glyphs stream from `/sys/icons.icn`.
 #[cfg(not(test))]
-const TIER0_IDS: [u8; 29] = [
+const TIER0_IDS: [u8; 32] = [
     icon::FOLDER,
     icon::CH,
     icon::VFO,
@@ -93,6 +93,9 @@ const TIER0_IDS: [u8; 29] = [
     icon::HOME,
     icon::SLEEP,
     icon::MISSING,
+    icon::BLUETOOTH,
+    icon::USB,
+    icon::CLOCK,
 ];
 
 #[cfg(not(test))]

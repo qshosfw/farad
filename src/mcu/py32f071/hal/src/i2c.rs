@@ -174,6 +174,12 @@ impl<SCL: OutputPin + InputPin, SDA: OutputPin + InputPin> BitbangI2c<SCL, SDA> 
     }
 
     /// Direct register write/read avoiding generic `embedded_hal::i2c::Operation` trait machinery.
+    ///
+    /// Addressing conventions:
+    /// - Standard register write/read: `addr` = 7-bit I2C address, `reg` = register/command byte.
+    /// - Single-START read (`BK1080`): `addr | 0x80`, `reg = (r << 1) | 1`, `tx = None`, `rx = Some(...)`.
+    /// - Pure read (`Si4732` CTS/response): `addr | 0x80`, `reg = 0xFF`, `tx = None`, `rx = Some(...)`
+    ///   emits `START | ((addr & 0x7F) << 1) | 1 | read N bytes | STOP`.
     pub fn xfer_reg(
         &mut self,
         addr: u8,
@@ -182,6 +188,17 @@ impl<SCL: OutputPin + InputPin, SDA: OutputPin + InputPin> BitbangI2c<SCL, SDA> 
         rx: Option<&mut [u8]>,
     ) -> Result<(), BitbangI2cError> {
         let res = (|| {
+            if (addr & 0x80) != 0 && reg == 0xFF && tx.is_none() {
+                if let Some(buf) = rx {
+                    self.start()?;
+                    self.write_byte(((addr & 0x7F) << 1) | 1)?;
+                    let len = buf.len();
+                    for (i, dst) in buf.iter_mut().enumerate() {
+                        *dst = self.read_byte(i + 1 < len)?;
+                    }
+                }
+                return Ok(());
+            }
             self.start()?;
             self.write_byte(addr << 1)?;
             self.write_byte(reg)?;

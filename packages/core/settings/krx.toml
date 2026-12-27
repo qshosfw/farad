@@ -4,6 +4,8 @@ runtime = "paged"
 page_size = 2048
 cache_blocks = 0
 root_max = 3328
+call_stack_max = 320
+combined_stack_max = 480
 icon = "APP_SETTINGS"
 caps = [
     "DISPLAY_DIRECT",

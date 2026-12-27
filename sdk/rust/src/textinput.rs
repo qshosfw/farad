@@ -4,7 +4,7 @@
 //! `textinput.mod` and returning results causes **0 SPI NOR Flash writes** and leaves
 //! zero temporary files on the filesystem.
 
-use crate::hooks::scan_hooks;
+use crate::hooks::scan_hook_first_buf;
 use crate::util::{byte_at, copy_bytes, set_byte, subslice};
 use abi::hook_id;
 use abi::types::KrxApiTable;
@@ -70,13 +70,13 @@ pub fn launch_with_scratch(
     flags: u8,
     return_path: &[u8],
 ) -> bool {
-    let mut hooks = [crate::hooks::KrxHookEntry::empty(); 1];
-    if scan_hooks(api, hook_id(HOOK_POINT), &mut hooks) == 0 {
+    let mut hook = crate::hooks::KrxHookEntry::empty();
+    if !scan_hook_first_buf(api, hook_id(HOOK_POINT), &mut hook, scratch) {
         return false;
     }
     launch_at_path(
         api,
-        hooks[0].path_bytes(),
+        hook.path_bytes(),
         scratch,
         tag,
         title,
