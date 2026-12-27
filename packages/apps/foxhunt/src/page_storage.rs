@@ -19,12 +19,12 @@ fn cfg_defaults(cfg: &mut HuntCfg) {
     fill_bytes(cfg_bytes_mut(cfg), 0);
     cfg.fourcc = CFG_FOURCC;
     cfg.ver = CFG_VER;
-    cfg.audio_mode = 0;  // Geiger
-    cfg.tone_mode = 0;   // Rate + Pitch
+    cfg.audio_mode = 0; // Geiger
+    cfg.tone_mode = 0; // Rate + Pitch
     cfg.smooth_mode = 1; // Balanced
-    cfg.agc_lock = 0;    // AGC Auto so RSSI drops immediately when fox unkeys
-    cfg.unit_dbm = 0;    // S-Unit
-    cfg.span_idx = 1;    // 30s
+    cfg.agc_lock = 0; // AGC Auto so RSSI drops immediately when fox unkeys
+    cfg.unit_dbm = 0; // S-Unit
+    cfg.span_idx = 1; // 30s
     cfg.gate_dbm = -105; // Silence floor safely above BK4829 noise floor
 }
 
@@ -72,18 +72,30 @@ fn cfg_load(api: &KrxApiTable, st: &mut State) {
         && st.cfg.ver == CFG_VER
         && st.cfg.crc32 == api.crc32(subslice(cfg_bytes(&st.cfg), 0, 28));
     if ok {
-        if st.cfg.audio_mode > 2 { st.cfg.audio_mode = 0; }
-        if st.cfg.tone_mode > 3 { st.cfg.tone_mode = 0; }
-        if st.cfg.smooth_mode > 2 { st.cfg.smooth_mode = 1; }
-        if st.cfg.agc_lock > 5 { st.cfg.agc_lock = 0; }
-        if st.cfg.ant_type > 4 { st.cfg.ant_type = 0; }
+        if st.cfg.audio_mode > 2 {
+            st.cfg.audio_mode = 0;
+        }
+        if st.cfg.tone_mode > 3 {
+            st.cfg.tone_mode = 0;
+        }
+        if st.cfg.smooth_mode > 2 {
+            st.cfg.smooth_mode = 1;
+        }
+        if st.cfg.agc_lock > 5 {
+            st.cfg.agc_lock = 0;
+        }
+        if st.cfg.ant_type > 4 {
+            st.cfg.ant_type = 0;
+        }
         st.cfg.ant_offset_idx &= 3;
         st.cfg.rgb_grad &= 1;
         st.cfg.wake_close &= 1;
         st.cfg.unit_dbm &= 1;
         st.cfg.peak_decay &= 1;
         st.cfg.auto_sweep &= 1;
-        if st.cfg.span_idx > 3 { st.cfg.span_idx = 1; }
+        if st.cfg.span_idx > 3 {
+            st.cfg.span_idx = 1;
+        }
         st.cfg.gate_dbm = st.cfg.gate_dbm.clamp(-125, -65);
     } else {
         cfg_defaults(&mut st.cfg);
@@ -92,14 +104,22 @@ fn cfg_load(api: &KrxApiTable, st: &mut State) {
 
 fn log_bearing(api: &KrxApiTable, st: &mut State) {
     st.log_seq = st.log_seq.saturating_add(1);
-    let head = if (st.log_head as usize) < BEARING_MAX { st.log_head as usize } else { 0 };
+    let head = if (st.log_head as usize) < BEARING_MAX {
+        st.log_head as usize
+    } else {
+        0
+    };
     let slot = unsafe { st.logs.get_unchecked_mut(head) };
     slot.deg = st.heading_deg;
     slot.dbm = st.cur_dbm;
     slot.seq = st.log_seq;
     slot.snr = st.snr;
     slot.noise = st.noise;
-    st.log_head = if head + 1 >= BEARING_MAX { 0 } else { (head + 1) as u8 };
+    st.log_head = if head + 1 >= BEARING_MAX {
+        0
+    } else {
+        (head + 1) as u8
+    };
     if (st.log_cnt as usize) < BEARING_MAX {
         st.log_cnt += 1;
     }
@@ -109,7 +129,8 @@ fn log_bearing(api: &KrxApiTable, st: &mut State) {
     let mut info_raw = core::mem::MaybeUninit::<kern_sdk::KrxSysInfo>::uninit();
     let has_gnss = u8::from(
         api.sys_info(unsafe { info_raw.assume_init_mut() })
-            && (unsafe { info_raw.assume_init_ref().flags } & kern_sdk::KRX_SYS_INFO_FLAG_HAS_GNSS) != 0,
+            && (unsafe { info_raw.assume_init_ref().flags } & kern_sdk::KRX_SYS_INFO_FLAG_HAS_GNSS)
+                != 0,
     );
 
     if st.log_seq == 1 {
@@ -130,6 +151,27 @@ fn log_bearing(api: &KrxApiTable, st: &mut State) {
         });
     }
 
+    // Geo-tag bearing record via 0-Flash SVC_GNSS daemon when a valid fix is available.
+    let (lat_e6, lon_e6) = match kern_sdk::gnss::get_fix(api) {
+        Some(fix) if fix.valid != 0 => (
+            api.call_op(
+                kern_sdk::Op::SysDiv,
+                fix.lat_e7.unsigned_abs() as usize,
+                10,
+                0,
+            ) as i32
+                * if fix.lat_e7 < 0 { -1 } else { 1 },
+            api.call_op(
+                kern_sdk::Op::SysDiv,
+                fix.lon_e7.unsigned_abs() as usize,
+                10,
+                0,
+            ) as i32
+                * if fix.lon_e7 < 0 { -1 } else { 1 },
+        ),
+        _ => (0, 0),
+    };
+
     let mut rec = HuntLogRecord {
         seq: st.log_seq,
         deg: st.heading_deg,
@@ -141,14 +183,12 @@ fn log_bearing(api: &KrxApiTable, st: &mut State) {
         agc_lock: st.cfg.agc_lock.min(5),
         flags: (st.carrier & 1) | (u8::from(st.cur_dbm >= -62) << 1),
         _res: 0,
-        lat_e6: 0,
-        lon_e6: 0,
+        lat_e6,
+        lon_e6,
         ts_ms: api.ticks_ms(),
         crc32: 0,
     };
-    let rb = unsafe {
-        core::slice::from_raw_parts(&rec as *const HuntLogRecord as *const u8, 32)
-    };
+    let rb = unsafe { core::slice::from_raw_parts(&rec as *const HuntLogRecord as *const u8, 32) };
     rec.crc32 = api.crc32(subslice(rb, 0, 28));
     let _ = api.append_file(LOG_PATH, unsafe {
         core::slice::from_raw_parts(&rec as *const HuntLogRecord as *const u8, 32)
@@ -161,9 +201,18 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut State) };
     match cmd {
-        STO_LOAD => { cfg_load(api, st); 1 }
-        STO_SAVE_CFG => { cfg_save(api, st); 1 }
-        STO_LOG_BEARING => { log_bearing(api, st); 1 }
+        STO_LOAD => {
+            cfg_load(api, st);
+            1
+        }
+        STO_SAVE_CFG => {
+            cfg_save(api, st);
+            1
+        }
+        STO_LOG_BEARING => {
+            log_bearing(api, st);
+            1
+        }
         STO_CLEAR_LOGS => {
             unsafe {
                 core::ptr::write_volatile(&mut st.log_head, 0);
