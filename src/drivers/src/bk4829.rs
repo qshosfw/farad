@@ -763,6 +763,8 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub fn sleep(&mut self) {
+        self.rx_demod_active = false;
+        self.bus.release(pa_owner::RX | pa_owner::TONE);
         self.apply_reg_vals_packed(&[
             r3(REG_SYS_POWER, 0x0000),
             r3(REG_POWER_CTRL, POWER_CTRL_SLEEP),
@@ -770,6 +772,8 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub fn wake(&mut self) {
+        self.rx_demod_active = false;
+        self.bus.release(pa_owner::RX | pa_owner::TONE);
         // 1. Restore crystal oscillator and 2.7V RX RF LDO reference (REG_37 = 0x9F1F)
         self.write_reg(REG_POWER_CTRL, POWER_CTRL_RX);
         self.bus.delay_ms(5); // Essential 5ms startup delay for 26 MHz crystal oscillator to stabilize

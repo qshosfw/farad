@@ -286,6 +286,16 @@ fn monitor_audio_survives_key_beep_teardown_and_channel_retune() {
     bk.set_volume_level(5);
     assert!(bk.bus.is_held_by(pa_owner::RX));
 
+    // Sleep must release pa_owner::RX and clear rx_demod_active; wake stays muted until reconcile.
+    bk.mute_audio(false);
+    assert!(bk.bus.is_held_by(pa_owner::RX));
+    bk.sleep();
+    assert!(!bk.bus.is_held_by(pa_owner::RX));
+    assert!(!bk.rx_demod_active);
+    bk.wake();
+    assert!(!bk.bus.is_held_by(pa_owner::RX));
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);
+
     // Explicit mute_audio(true) cleanly mutes and releases pa_owner::RX.
     bk.mute_audio(true);
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);

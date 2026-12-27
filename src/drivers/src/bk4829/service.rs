@@ -269,9 +269,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
             ]);
         }
         self.silent_pa = (p.flags & ::abi::RF_PROF_SILENT_PA) != 0;
-        if self.silent_pa {
-            self.bus.release(pa_owner::RX);
-        }
+        self.sync_rx_pa();
         let tap = if p.demod_tap != 0 {
             Some(p.demod_tap - 1)
         } else {
@@ -289,8 +287,13 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
         if let Some(m) = tap {
             if m == AfType::Mute as u8 {
                 self.active_demod_af = AfType::Mute;
+                self.apply_demod_af(false);
+            } else {
+                <Self as kernel::service::RadioService>::set_af_mode_raw(self, m);
+                if !self.rx_demod_active {
+                    self.set_af(AfType::Mute);
+                }
             }
-            <Self as kernel::service::RadioService>::set_af_mode_raw(self, m);
         }
     }
 
