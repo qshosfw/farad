@@ -62,6 +62,21 @@ unsafe fn widget_str(p: *const u8, len: u16) -> &'static str {
 static mut TOGGLE_ANIM_Y: i16 = 0;
 static mut TOGGLE_ANIM_POS: u8 = 0;
 
+/// Zero-bitmap-overhead semantic fallback when `/sys/icons.icn` is not yet installed on Flash.
+#[inline]
+fn tier0_fallback_icon(id: u8) -> &'static [u8; 8] {
+    use ::abi::icon;
+    let mapped = match id {
+        53..=61 | 97..=110 => icon::FILE_DOC,
+        62..=64 | 67..=68 => icon::AUDIO,
+        52 | 65..=66 | 73..=75 => icon::VFO,
+        94..=96 => icon::DISPLAY,
+        80 | 89 => icon::SECURITY,
+        _ => icon::GEAR,
+    };
+    gfx::icons::system_icon(mapped).unwrap_or(&gfx::icons::ICON_NONE)
+}
+
 unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     use gfx::elements::*;
     let row_h = if d.h >= 12 { 13 } else { 10 };
@@ -93,7 +108,7 @@ unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     spec.flags = d.a;
     spec.value = s1;
     spec.icon = if d.b != kernel::proc::abi::KRX_ICON_NONE {
-        gfx::icons::resolve_icon_8(d.b, &mut ext).or(Some(&gfx::icons::ICON_NONE))
+        Some(gfx::icons::resolve_icon_8(d.b, &mut ext).unwrap_or_else(|| tier0_fallback_icon(d.b)))
     } else {
         None
     };

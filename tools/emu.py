@@ -513,10 +513,13 @@ def _provision_core_packages_if_present(emu: Emulator) -> list[str]:
     for rel in (
         Path("packages/core/home/home.pkg"),
         Path("packages/core/vfo/vfo.pkg"),
+        Path("packages/core/channels/channels.pkg"),
         Path("packages/core/settings/settings.pkg"),
         Path("packages/sys/pkgman/pkgman.mod"),
         Path("packages/sys/recovery/recovery.mod"),
         Path("packages/sys/dfu/dfu.mod"),
+        Path("packages/sys/textinput/textinput.mod"),
+        Path("packages/sys/iconpicker/iconpicker.mod"),
         Path("packages/sys/notifyd/notifyd.dmn"),
         Path("packages/sys/modald/modald.dmn"),
         Path("packages/sys/swap/swap.dmn"),
@@ -526,6 +529,18 @@ def _provision_core_packages_if_present(emu: Emulator) -> list[str]:
             try:
                 emu.sideload(full, verify=True, force=True)
                 installed.append(rel.name)
+            except Exception:
+                pass
+    # Also deploy canonical .icn icon packs to KernFS so all 106 system + 192 kit symbols stream live
+    for src_rel, dst_path in (
+        (Path("assets/media/sys_icons.icn"), "/sys/icons.icn"),
+        (Path("assets/media/kern_kit.icn"), "/sys/icons/kern_kit.icn"),
+    ):
+        full = REPO_ROOT / src_rel
+        if full.is_file():
+            try:
+                emu.wire().fs_write(dst_path, full.read_bytes())
+                installed.append(src_rel.name)
             except Exception:
                 pass
     return installed

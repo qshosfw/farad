@@ -49,6 +49,7 @@ RELEASE_MODULES: list[tuple[str, str, str]] = [
     ("packages/sys/pkgman/pkgman.mod", "/apps/pkgman.mod", "always"),
     ("packages/sys/power/power.mod", "/apps/power.mod", "always"),
     ("packages/sys/textinput/textinput.mod", "/apps/textinput.mod", "always"),
+    ("packages/sys/iconpicker/iconpicker.mod", "/apps/iconpicker.mod", "always"),
     ("packages/sys/dfu/dfu.mod", "/apps/dfu.mod", "always"),
     ("packages/sys/panic/panic.mod", "/apps/panic.mod", "always"),
     ("packages/sys/recovery/recovery.mod", "/apps/recovery.mod", "always"),
@@ -56,6 +57,8 @@ RELEASE_MODULES: list[tuple[str, str, str]] = [
     ("packages/sys/storage/storage.mod", "/apps/storage.mod", "always"),
     ("packages/sys/sysinfo/sysinfo.mod", "/apps/sysinfo.mod", "always"),
     ("packages/sys/rtc/rtc.mod", "/apps/rtc.mod", "always"),
+    ("assets/media/sys_icons.icn", "/sys/icons.icn", "always"),
+    ("assets/media/kern_kit.icn", "/sys/icons/kern_kit.icn", "always"),
 ]
 
 

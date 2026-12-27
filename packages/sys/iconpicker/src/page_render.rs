@@ -71,9 +71,15 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     idb[1] = num[0]; idb[2] = num[1]; idb[3] = num[2];
     api.draw_text(110, 41, &idb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
 
-    let mut pb = [b'P', b'0', b'/', b'0'];
-    pb[1] = b'0' + (page + 1).min(9);
-    pb[3] = b'0' + total_pages.min(9);
+    let (p1, p0) = div_rem_10(page + 1);
+    let (t1, t0) = div_rem_10(total_pages);
+    let pb = [
+        if p1 > 0 { b'0' + p1 } else { b' ' },
+        b'0' + p0,
+        b'/',
+        if t1 > 0 { b'0' + t1 } else { b'0' + t0 },
+        if t1 > 0 { b'0' + t0 } else { b' ' },
+    ];
     if page > 0 { api.draw_icon(92, 43, icon::ARROW_LEFT, COLOR_FILL); }
     api.draw_text(110, 49, &pb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     if page + 1 < total_pages { api.draw_icon(120, 43, icon::ARROW_RIGHT, COLOR_FILL); }

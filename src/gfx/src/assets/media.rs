@@ -1628,9 +1628,9 @@ mod tests {
         let kit = include_bytes!("../../../../assets/media/kern_kit.icn");
         let hdr = IconPackHeader::from_bytes(kit[..16].try_into().unwrap());
         assert!(hdr.is_valid());
-        assert_eq!(hdr.count, 128);
+        assert_eq!(hdr.count, 192);
         assert_eq!(hdr.record_stride, 8);
-        assert_eq!(kit.len(), 16 + 128 * 8);
+        assert_eq!(kit.len(), 16 + 192 * 8);
 
         let mut canvas = Canvas::new();
         assert!(draw_pack_icon(
@@ -1645,6 +1645,28 @@ mod tests {
             Color::Fill
         ));
         assert!(px(&canvas, 3, 1)); // Heart body lit
+        assert!(draw_pack_icon(
+            &mut canvas,
+            8,
+            0,
+            kit,
+            160, // SATELLITE_ORB
+            8,
+            8,
+            FallbackStyle::EmptyBox,
+            Color::Fill
+        ));
+        assert!(draw_pack_icon(
+            &mut canvas,
+            16,
+            0,
+            kit,
+            191, // BRIDGE_ROAD
+            8,
+            8,
+            FallbackStyle::EmptyBox,
+            Color::Fill
+        ));
 
         let apps16 = include_bytes!("../../../../assets/media/kern_apps_16.icn");
         let ahdr = IconPackHeader::from_bytes(apps16[..16].try_into().unwrap());

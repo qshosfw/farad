@@ -17,26 +17,47 @@ pub fn system_icon_8(icon_id: u8) -> Option<&'static [u8; 8]> {
 }
 
 #[cfg(all(feature = "filesystem", not(test)))]
-static mut ICON_PACK_INO: u16 = 0;
+#[repr(C)]
+struct IconPack {
+    ino: u16,
+    base: u8,
+    count: u8,
+}
+
 #[cfg(all(feature = "filesystem", not(test)))]
-static mut ICON_PACK_BASE: u8 = 0;
-#[cfg(all(feature = "filesystem", not(test)))]
-static mut ICON_PACK_COUNT: u8 = 0;
+static mut ICON_PACK: IconPack = IconPack {
+    ino: 0,
+    base: 0,
+    count: 0,
+};
 
 #[cfg(all(feature = "filesystem", not(test)))]
 fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
-    let ino = unsafe { ICON_PACK_INO };
-    if ino < 2 {
-        return false;
+    let pack = unsafe { &mut *core::ptr::addr_of_mut!(ICON_PACK) };
+    if pack.ino < 2 {
+        let mut hdr_buf = [0u8; 16];
+        if let Ok(ino) = crate::kern_fs().lookup_ino("/sys/icons.icn")
+            && crate::kern_fs().read_ino_at(ino, 0, &mut hdr_buf).unwrap_or(0) == 16
+        {
+            let hdr = gfx::media::IconPackHeader::from_bytes(&hdr_buf);
+            if hdr.is_valid() && hdr.record_stride == 8 && hdr.count <= 255 && hdr.base_id <= 255 {
+                *pack = IconPack {
+                    ino,
+                    base: hdr.base_id as u8,
+                    count: hdr.count as u8,
+                };
+            }
+        }
+        if pack.ino < 2 {
+            return false;
+        }
     }
-    let base = unsafe { ICON_PACK_BASE };
-    let count = unsafe { ICON_PACK_COUNT };
-    let slot = id.wrapping_sub(base);
-    if slot >= count {
+    let slot = id.wrapping_sub(pack.base);
+    if slot >= pack.count {
         return false;
     }
     crate::kern_fs()
-        .read_ino_at(ino, 16 + ((slot as usize) << 3), out)
+        .read_ino_at(pack.ino, 16 + ((slot as usize) << 3), out)
         .unwrap_or(0)
         == 8
 }
@@ -45,26 +66,25 @@ fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
 #[cfg(all(feature = "filesystem", not(test)))]
 pub fn bind_external_icon_pack<D: kernfs::BlockDevice>(storage: &mut kernfs::KernFS<'_, D>) {
     let mut hdr_buf = [0u8; 16];
-    let mut hook: Option<gfx::icons::IconHookFn> = None;
-    unsafe {
-        ICON_PACK_INO = 0;
-        ICON_PACK_BASE = 0;
-        ICON_PACK_COUNT = 0;
-    }
+    let pack = unsafe { &mut *core::ptr::addr_of_mut!(ICON_PACK) };
+    *pack = IconPack {
+        ino: 0,
+        base: 0,
+        count: 0,
+    };
     if let Ok(ino) = storage.lookup_ino("/sys/icons.icn")
         && storage.read_ino_at(ino, 0, &mut hdr_buf).unwrap_or(0) == 16
     {
         let hdr = gfx::media::IconPackHeader::from_bytes(&hdr_buf);
         if hdr.is_valid() && hdr.record_stride == 8 && hdr.count <= 255 && hdr.base_id <= 255 {
-            unsafe {
-                ICON_PACK_INO = ino;
-                ICON_PACK_BASE = hdr.base_id as u8;
-                ICON_PACK_COUNT = hdr.count as u8;
-            }
-            hook = Some(stream_external_icon);
+            *pack = IconPack {
+                ino,
+                base: hdr.base_id as u8,
+                count: hdr.count as u8,
+            };
         }
     }
-    gfx::icons::set_icon_hook(hook);
+    gfx::icons::set_icon_hook(Some(stream_external_icon));
 }
 
 #[cfg(any(test, not(feature = "filesystem")))]
