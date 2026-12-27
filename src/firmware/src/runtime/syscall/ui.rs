@@ -107,7 +107,7 @@ unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     let mut spec = ListRowSpec::new(2, d.y, 120, row_h, s0);
     spec.flags = d.a;
     spec.value = s1;
-    spec.icon = if d.b != kernel::proc::abi::KRX_ICON_NONE {
+    spec.icon = if d.b != 0 && d.b != kernel::proc::abi::KRX_ICON_NONE {
         Some(gfx::icons::resolve_icon_8(d.b, &mut ext).unwrap_or_else(|| tier0_fallback_icon(d.b)))
     } else {
         None
