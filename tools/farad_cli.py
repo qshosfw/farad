@@ -19,16 +19,20 @@ REPO_ROOT = TOOLS_DIR.parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import boards  # noqa: E402
 import cli_ui  # noqa: E402
+import toolchain  # noqa: E402
 
-CLI_VERSION = "2.0.0"
+CLI_VERSION = "2.1.0"
 
 COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Firmware & Build",
         [
-            ("build", "Build firmware using farad.toml configuration (default)"),
+            ("build", "Build firmware (--profile release|fast|dev, --target UV-K1|all)"),
             ("check", "Fast type and syntax check without emitting binary"),
+            ("watch", "Live watch mode — auto-check or --fast rebuild on save"),
+            ("boards", "List or validate declarative hardware platforms (--check, --json)"),
             ("size", "Display Flash and SRAM section memory breakdown"),
             ("info", "Display target MCU, device, and active feature gates"),
             ("flash", "Build and flash firmware to radio via bootloader"),
@@ -39,8 +43,9 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Quality & Analysis",
         [
-            ("verify", "Run standardized modular verification suite (--all, --suite, --json)"),
+            ("verify", "Run parallel modular verification suite (--all, --suite, --json)"),
             ("test", "Run native host unit tests across the workspace"),
+            ("clippy", "Run Clippy static analysis on firmware or --host workspace"),
             ("stack", "Run Cortex-M0+ static worst-case & nested-IRQ stack analyzer"),
             ("fmt", "Format all Rust code in the workspace (alias: format)"),
             ("lint", "Run static architectural linter (tools/archlint.py)"),
@@ -62,30 +67,17 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Packages, Assets & Diagnostics",
         [
-            ("pkg", "Build or list KRX packages under packages/ (--list, --help)"),
+            ("pkg", "Build or list KRX packages in parallel with caching (--list, -f, -j)"),
             ("abi", "Regenerate or verify sdk/c/krx_ops.h from src/abi"),
             ("xfw", "Pack, inspect, verify, sign, trust, or extract .xfw release containers"),
             ("release", "Build, sign, verify, and publish multi-target release bundles"),
             ("upgrade", "Safe 2-phase radio upgrade & signed update checker (.xfw)"),
             ("media", "Compile & inspect .icn / .fnt / .lng binary asset packs"),
-            ("doctor", "Check cross-platform toolchain, Python, Dock & USB health"),
+            ("doctor", "Check cross-platform toolchain, LLVM tools, boards & USB health"),
+            ("completions", "Generate shell completions (bash, zsh, fish)"),
         ],
     ),
 ]
-
-
-def _host_rust_target() -> str:
-    res = subprocess.run(
-        ["rustc", "-vV"],
-        capture_output=True,
-        text=True,
-        env=cli_ui.cargo_env(),
-        check=True,
-    )
-    for line in res.stdout.splitlines():
-        if line.startswith("host:"):
-            return line.split(":", 1)[1].strip()
-    raise RuntimeError("Could not determine host Rust target from `rustc -vV`")
 
 
 def _run_py(script: str, args: list[str], extra_env: dict[str, str] | None = None) -> int:
@@ -94,7 +86,7 @@ def _run_py(script: str, args: list[str], extra_env: dict[str, str] | None = Non
 
 
 def _run_exec(cmd: list[str], extra_env: dict[str, str] | None = None) -> int:
-    env = cli_ui.cargo_env(extra_env)
+    env = toolchain.build_env(extra_env)
     return subprocess.call(cmd, cwd=str(REPO_ROOT), env=env)
 
 
@@ -104,20 +96,127 @@ def _print_help() -> int:
     for group, items in COMMAND_GROUPS:
         cli_ui.section(group)
         for cmd, desc in items:
-            print(f"    {cli_ui.cyan(f'{cmd:<10}')}  {desc}")
+            print(f"    {cli_ui.cyan(f'{cmd:<12}')}  {desc}")
     cli_ui.section("Global Flags & Builder Options")
     for flag, desc in (
         ("-h, --help", "Show this help message (or `<cmd> --help` for subcommand help)"),
         ("-V, --version", "Show CLI version"),
         ("--no-color", "Disable ANSI colors (also respects NO_COLOR=1)"),
-        ("--target, -t", "Override device target (UV-K1, UV-K5v3, UV-K10Pro)"),
+        ("--target, -t", "Override device target (UV-K1, UV-K5v3, UV-K10Pro, all)"),
+        ("--profile", "Cargo profile ('release', 'fast', 'dev') or --fast / --dev"),
         ("--preset", "Build preset ('full', 'lean', 'security')"),
+        ("--reproducible", "Pin SOURCE_DATE_EPOCH to HEAD commit for deterministic builds"),
         ("--port, -p", "Serial device port (e.g. /dev/ttyACM0, COM3, /dev/cu.usbmodem*)"),
         ("--json FILE", "Export structured Flash/SRAM telemetry to JSON"),
     ):
         print(f"    {cli_ui.gray(f'{flag:<14}')}  {desc}")
     print("")
     return cli_ui.EXIT_OK
+
+
+def _run_boards(args: list[str]) -> int:
+    if "-h" in args or "--help" in args:
+        print("Usage: ./farad boards [--check] [--json]\n\nList or validate all declarative src/board/*/board.toml platforms.")
+        return cli_ui.EXIT_OK
+    if "--check" in args:
+        return _run_py("check_boards.py", [])
+
+    all_boards = boards.discover_boards(REPO_ROOT)
+    if "--json" in args:
+        print(json.dumps([b.to_dict() for b in all_boards], indent=2))
+        return cli_ui.EXIT_OK
+
+    cli_ui.header(f"Farad Hardware Platforms ({len(all_boards)})", "Discovered declaratively from src/board/*/board.toml")
+    cli_ui.table(
+        ("Target", "ID", "MCU", "ISA", "Flash", "SRAM", "RF Chain", "Status"),
+        (
+            (
+                cli_ui.cyan(b.display),
+                b.id,
+                b.mcu.split(".")[-1],
+                b.isa,
+                f"{b.flash_budget // 1024} KB",
+                f"{b.ram_budget // 1024} KB",
+                ", ".join(c.split(".")[-1] for c in b.rf_chips) or "—",
+                cli_ui.green(b.evidence_build) if b.buildable else cli_ui.yellow(b.evidence_build),
+            )
+            for b in all_boards
+        ),
+        right_align=(4, 5),
+    )
+    return cli_ui.EXIT_OK
+
+
+def _run_completions(args: list[str]) -> int:
+    if not args or args[0] in ("-h", "--help"):
+        print("Usage: ./farad completions <bash|zsh|fish>\n\nPrint shell completion script to stdout.")
+        return cli_ui.EXIT_OK
+    shell = args[0].lower()
+    cmds = [c for _, grp in COMMAND_GROUPS for c, _ in grp]
+    cmd_str = " ".join(cmds)
+    targets = " ".join([b.display for b in boards.buildable_boards(REPO_ROOT)] + ["all"])
+
+    if shell == "bash":
+        print(f"""_farad_complete() {{
+    local cur prev
+    COMPREPLY=()
+    cur="${{COMP_WORDS[COMP_CWORD]}}"
+    prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+    if [[ ${{COMP_CWORD}} -eq 1 ]]; then
+        COMPREPLY=( $(compgen -W "{cmd_str}" -- "${{cur}}") )
+        return 0
+    fi
+    case "${{prev}}" in
+        --target|-t) COMPREPLY=( $(compgen -W "{targets}" -- "${{cur}}") ); return 0 ;;
+        --profile)   COMPREPLY=( $(compgen -W "release fast dev" -- "${{cur}}") ); return 0 ;;
+        --preset)    COMPREPLY=( $(compgen -W "full lean security" -- "${{cur}}") ); return 0 ;;
+    esac
+}}
+complete -F _farad_complete farad ./farad""")
+        return cli_ui.EXIT_OK
+    if shell == "zsh":
+        pairs = "\n        ".join(f"'{c}:{d.replace(chr(39), '')}'" for _, grp in COMMAND_GROUPS for c, d in grp)
+        print(f"""#compdef farad ./farad
+_farad() {{
+    local -a commands
+    commands=(
+        {pairs}
+    )
+    _arguments '1: :->cmd' '*::arg:->args'
+    case $state in
+        cmd) _describe 'farad command' commands ;;
+    esac
+}}
+compdef _farad farad ./farad""")
+        return cli_ui.EXIT_OK
+    if shell == "fish":
+        lines = [
+            f"complete -c farad -n '__fish_use_subcommand' -a '{c}' -d '{d.replace(chr(39), '')}'"
+            for _, grp in COMMAND_GROUPS
+            for c, d in grp
+        ]
+        print("\n".join(lines))
+        return cli_ui.EXIT_OK
+    cli_ui.err(f"Unsupported shell '{shell}' (choose: bash, zsh, fish).")
+    return cli_ui.EXIT_USAGE
+
+
+def _run_clippy(args: list[str]) -> int:
+    if "-h" in args or "--help" in args:
+        print("Usage: ./farad clippy [--host] [cargo clippy args...]\n\nRun Clippy on Cortex-M0+ firmware (default) or host workspace (--host).")
+        return cli_ui.EXIT_OK
+    if "--host" in args:
+        rest = [a for a in args if a != "--host"]
+        target = toolchain.host_rust_target()
+        return _run_exec(["cargo", "clippy", "--target", target, "--workspace", "--all-targets", *rest, "--", "-D", "warnings"])
+    return _run_exec([
+        "cargo", "clippy", "--release", "-p", "firmware",
+        "--target", "thumbv6m-none-eabi",
+        "-Zbuild-std=core,compiler_builtins",
+        "-Zbuild-std-features=optimize_for_size",
+        *args,
+        "--", "-D", "warnings",
+    ])
 
 
 def _run_ports(args: list[str]) -> int:
@@ -180,7 +279,7 @@ def _check_cmd_ver(cmd: list[str]) -> tuple[bool, str]:
 def _run_doctor(args: list[str]) -> int:
     as_json = "--json" in args
     if "-h" in args or "--help" in args:
-        print("Usage: ./farad doctor [--json]\n\nVerify Rust, ARM GCC, Python, GTK4/Dock, and OS mount prerequisites.")
+        print("Usage: ./farad doctor [--json]\n\nVerify Rust, LLVM sysroot tools, ARM GCC, Python, boards, GTK4/Dock & OS mount health.")
         return cli_ui.EXIT_OK
 
     checks: list[dict[str, object]] = []
@@ -197,14 +296,36 @@ def _run_doctor(args: list[str]) -> int:
     ok_cg, cg_ver = _check_cmd_ver(["cargo", "--version"])
     add("Cargo", ok_cg, cg_ver)
 
-    ok_t, targets_out = _check_cmd_ver(["rustup", "target", "list", "--installed"])
-    has_m0 = ok_t and ("thumbv6m-none-eabi" in subprocess.run(
+    targets_proc = subprocess.run(
         ["rustup", "target", "list", "--installed"], capture_output=True, text=True, env=cli_ui.cargo_env()
-    ).stdout) if ok_t else False
+    ) if shutil.which("rustup") else None
+    installed_targets = targets_proc.stdout.splitlines() if (targets_proc and targets_proc.returncode == 0) else []
+    has_m0 = "thumbv6m-none-eabi" in installed_targets
     add("Cortex-M0+ target", has_m0, "thumbv6m-none-eabi installed" if has_m0 else "run: rustup target add thumbv6m-none-eabi")
+
+    llvm_sz = toolchain.find_llvm_tool("llvm-size")
+    llvm_oc = toolchain.find_llvm_tool("llvm-objcopy")
+    has_llvm = bool(llvm_sz and llvm_oc)
+    add(
+        "LLVM binutils",
+        has_llvm,
+        "rustup llvm-tools-preview ready (fast direct ELF size/objcopy)" if has_llvm else "run: rustup component add llvm-tools-preview",
+    )
+
+    ok_clippy, clippy_ver = _check_cmd_ver(["cargo", "clippy", "--version"])
+    add("Clippy", ok_clippy, clippy_ver if ok_clippy else "run: rustup component add clippy", required=False)
+
+    sccache_path = shutil.which("sccache")
+    add("sccache (build cache)", bool(sccache_path), sccache_path or "optional — install sccache for instant cross-branch caching", required=False)
 
     ok_gcc, gcc_ver = _check_cmd_ver(["arm-none-eabi-gcc", "--version"])
     add("ARM GCC (KRX pkgs)", ok_gcc, gcc_ver, required=False)
+
+    # Validate declarative board.toml descriptors
+    import check_boards  # noqa: E402
+    b_errs = check_boards.check_all_boards()
+    b_count = len(boards.discover_boards(REPO_ROOT))
+    add("Board descriptors", len(b_errs) == 0, f"{b_count} board.toml validated" if not b_errs else f"{len(b_errs)} error(s) — run ./farad boards --check")
 
     try:
         import serial  # type: ignore[import-not-found]
@@ -237,16 +358,15 @@ def _run_doctor(args: list[str]) -> int:
         return cli_ui.EXIT_OK if all(c["ok"] or not c["required"] for c in checks) else cli_ui.EXIT_ERR
 
     cli_ui.header("Farad Toolchain Doctor", f"{platform.system()} {platform.release()} ({platform.machine()})")
+
+    def _badge_status(ok: bool, req: bool) -> str:
+        if ok:
+            return cli_ui.green("OK")
+        return cli_ui.red("FAIL") if req else cli_ui.yellow("OPT")
+
     cli_ui.table(
         ("Component", "Status", "Details"),
-        (
-            (
-                c["check"],
-                "OK" if c["ok"] else ("FAIL" if c["required"] else "OPT"),
-                c["detail"],
-            )
-            for c in checks
-        ),
+        ((c["check"], _badge_status(bool(c["ok"]), bool(c["required"])), c["detail"]) for c in checks),
     )
     missing_req = [c for c in checks if c["required"] and not c["ok"]]
     if missing_req:
@@ -276,12 +396,22 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("builder.py", rest)
     if cmd == "check":
         return _run_py("builder.py", ["--check", *rest])
+    if cmd == "watch":
+        has_mode = any(f in rest for f in ("--fast", "--dev", "--profile", "--check"))
+        extra = [] if has_mode else ["--check"]
+        return _run_py("builder.py", ["--watch", *extra, *rest])
     if cmd in ("dry-run", "info"):
         return _run_py("builder.py", ["--dry-run", *rest])
     if cmd == "flash":
         return _run_py("builder.py", ["--flash", *rest])
     if cmd == "size":
         return _run_py("builder.py", ["--size", *rest])
+    if cmd == "boards":
+        return _run_boards(rest)
+    if cmd == "completions":
+        return _run_completions(rest)
+    if cmd == "clippy":
+        return _run_clippy(rest)
     if cmd in ("pkg", "packages"):
         return _run_py("pkg.py", rest)
     if cmd == "bloat":
@@ -326,10 +456,10 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "test":
         if not rest or all(a in ("-v", "--verbose", "--json") for a in rest):
             return _run_py("verify/runner.py", ["--suite", "unit", *rest])
-        target = _host_rust_target()
+        target = toolchain.host_rust_target()
         return _run_exec(["cargo", "test", "--target", target, "--workspace", *rest])
     if cmd == "abi":
-        target = _host_rust_target()
+        target = toolchain.host_rust_target()
         return _run_exec([
             "cargo", "run", "--quiet", "--profile", "host", "--target", target,
             "-p", "abi", "--features", "describe", "--bin", "abigen", "--",
@@ -338,6 +468,10 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in ("fmt", "format"):
         return _run_exec(["cargo", "fmt", "--all", *rest])
     if cmd == "disasm":
+        elf = REPO_ROOT / "target" / "thumbv6m-none-eabi" / "release" / "firmware"
+        objdump = toolchain.find_llvm_tool("llvm-objdump", ("arm-none-eabi-objdump",))
+        if objdump and elf.is_file():
+            return _run_exec([objdump, "-d", "--no-show-raw-insn", str(elf), *rest])
         return _run_exec(["cargo", "objdump", "--release", "-p", "firmware", "--", "-d", "--no-show-raw-insn", *rest])
     if cmd in ("clean", "distclean"):
         rc = _run_exec(["cargo", "clean"])

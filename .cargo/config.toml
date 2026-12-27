@@ -1,6 +1,10 @@
 [build]
 target = "thumbv6m-none-eabi"
 
+# Cortex-M0+ (PY32F071xB — UV-K1, UV-K5 v3, UV-K10 Pro)
+# Empirically benchmarked for minimum Flash on Thumb-1:
+#   - mir-opt-level=0 avoids premature MIR inlining before LLVM opt-level=z + ICF.
+#   - Optimization level is controlled per Cargo profile (release/fast/dev), not forced globally.
 [target.thumbv6m-none-eabi]
 rustflags = [
   "-C", "link-arg=-Tlink.x",
@@ -8,13 +12,31 @@ rustflags = [
   "-C", "link-arg=--icf=all",
   "-C", "target-cpu=cortex-m0plus",
   "-C", "no-vectorize-loops",
-  "-C", "opt-level=z",
   "-Z", "mir-opt-level=0",
   "-Z", "location-detail=none",
   "-Z", "fmt-debug=none",
 ]
 
-#[unstable]
-#build-std = ["core", "compiler_builtins"]
-#build-std-features = ["optimize_for_size"]
+# Cortex-M3 / ARMv7-M (AP8048 — TK11 & future ARMv7-M targets)
+[target.thumbv7m-none-eabi]
+rustflags = [
+  "-C", "link-arg=-Tlink.x",
+  "-C", "link-arg=--gc-sections",
+  "-C", "link-arg=--icf=all",
+  "-C", "target-cpu=cortex-m3",
+  "-C", "no-vectorize-loops",
+  "-Z", "mir-opt-level=0",
+  "-Z", "location-detail=none",
+  "-Z", "fmt-debug=none",
+]
+
+[alias]
+fw       = ["build", "--release", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+fw-fast  = ["build", "--profile", "fast", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+fw-check = ["check", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+fw-clippy = ["clippy", "--release", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+
+[net]
+git-fetch-with-cli = true
+retry = 3
 

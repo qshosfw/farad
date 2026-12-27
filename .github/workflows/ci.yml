@@ -49,7 +49,7 @@ jobs:
         run: python3 -m py_compile tools/*.py tools/verify/*.py
 
       - name: Validate declarative board.toml descriptors
-        run: python3 tools/check_boards.py
+        run: ./farad boards --check
 
       - name: Verify architectural, P0-retirement & TX-gate invariants
         run: python3 tools/check_firmware_invariants.py
@@ -175,13 +175,8 @@ jobs:
         with:
           key: fw-${{ matrix.target }}
 
-      - name: Install ARM binutils (objcopy & size)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends binutils-arm-none-eabi
-
       - name: Build release firmware & enforce 0 warnings
-        run: ./farad build --target ${{ matrix.target }} --deny-warnings --json target/size-${{ matrix.target }}.json
+        run: ./farad build --target ${{ matrix.target }} --deny-warnings --reproducible --json target/size-${{ matrix.target }}.json
 
       - name: Publish memory budget summary
         run: |

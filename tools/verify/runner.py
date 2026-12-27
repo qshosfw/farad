@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import sys
 import time
@@ -36,7 +37,8 @@ def _print_help() -> int:
         ("--suite A,B", "Run only the specified comma-separated suites"),
         ("--list", "List available verification suites and exit"),
         ("--build", "Force a fresh Cortex-M0+ release build before budget/stack check"),
-        ("--fail-fast", "Stop immediately after the first failing suite"),
+        ("--serial", "Run suites sequentially instead of in parallel"),
+        ("--fail-fast", "Stop immediately after the first failing suite (implies --serial)"),
         ("--json", "Emit machine-readable JSON report to stdout"),
         ("-v, --verbose", "Print captured logs for all suites (failures always show logs)"),
     ):
@@ -65,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     as_json = "--json" in args
     verbose = "-v" in args or "--verbose" in args
     fail_fast = "--fail-fast" in args
+    serial = "--serial" in args or fail_fast
     run_all = "--all" in args
     force_build = "--build" in args
 
@@ -94,11 +97,27 @@ def main(argv: list[str] | None = None) -> int:
 
     t_start = time.monotonic()
     results: list[SuiteResult] = []
-    for spec in to_run:
-        res = spec.runner(build=force_build)
-        results.append(res)
-        if fail_fast and res.status == FAIL:
-            break
+    if serial or len(to_run) <= 1:
+        for spec in to_run:
+            with cli_ui.LiveStep("TEST", f"Running suite '{spec.name}'", quiet=as_json) as live:
+                res = spec.runner(build=force_build)
+                live.finish(res.status != FAIL, f"{spec.name}: {res.summary}")
+            results.append(res)
+            if fail_fast and res.status == FAIL:
+                break
+    else:
+        order = {spec.name: idx for idx, spec in enumerate(to_run)}
+        completed: dict[str, SuiteResult] = {}
+        with cli_ui.LiveStep("TEST", f"Running {len(to_run)} verification suites in parallel", quiet=as_json) as live:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(to_run))) as pool:
+                futs = {pool.submit(spec.runner, build=force_build): spec.name for spec in to_run}
+                for fut in concurrent.futures.as_completed(futs):
+                    res = fut.result()
+                    completed[res.name] = res
+                    live.update(f"{len(completed)}/{len(to_run)} done · {res.name} ({res.status})")
+            n_fail = sum(1 for r in completed.values() if r.status == FAIL)
+            live.finish(n_fail == 0, f"{len(to_run)} suites finished ({len(to_run) - n_fail} ok, {n_fail} failed)")
+        results = [completed[spec.name] for spec in sorted(to_run, key=lambda s: order[s.name])]
 
     # Include skipped opt-in suites in summary table when running default gate
     if selected_names is None and not run_all:

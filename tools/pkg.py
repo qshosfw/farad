@@ -6,12 +6,16 @@ position-independence guards for every unit of every package.
 """
 
 import argparse
+import concurrent.futures
+import hashlib
 import json
 import os
 import re
 import struct
 import subprocess
 import sys
+import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -67,29 +71,73 @@ def objcopy(elf: str) -> bytes:
         return f.read()
 
 
-_RUST_SDK_CACHE: tuple[str, str, str] | None = None
+_RUST_SDK_CACHE: tuple[str, str, str, str] | None = None
+_RUST_SDK_LOCK = threading.Lock()
 
 
-def ensure_rust_sdk_rlibs() -> tuple[str, str, str]:
+def _hash_paths(paths: list[str]) -> str:
+    h = hashlib.sha256()
+    for p in sorted(set(paths)):
+        if os.path.isfile(p):
+            h.update(p.encode("utf-8"))
+            h.update(b"\x00")
+            with open(p, "rb") as fh:
+                while chunk := fh.read(65536):
+                    h.update(chunk)
+            h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _collect_rs_files(directory: str) -> list[str]:
+    out: list[str] = []
+    if not os.path.isdir(directory):
+        return out
+    for root, _, files in os.walk(directory):
+        for fn in files:
+            if fn.endswith(".rs"):
+                out.append(os.path.join(root, fn))
+    return out
+
+
+def ensure_rust_sdk_rlibs(*, force: bool = False) -> tuple[str, str, str, str]:
     """Compile cached `libabi.rlib` and `libkern_sdk.rlib` for thumbv6m-none-eabi PIC packages."""
     global _RUST_SDK_CACHE
-    if _RUST_SDK_CACHE is not None:
+    with _RUST_SDK_LOCK:
+        if _RUST_SDK_CACHE is not None and not force:
+            return _RUST_SDK_CACHE
+        sdk_out = os.path.join(BUILD_ROOT, "_rust_sdk")
+        os.makedirs(sdk_out, exist_ok=True)
+        abi_rlib = os.path.join(sdk_out, "libabi.rlib")
+        sdk_rlib = os.path.join(sdk_out, "libkern_sdk.rlib")
+        stamp_path = os.path.join(sdk_out, ".stamp.json")
+
+        sdk_inputs = (
+            _collect_rs_files(os.path.join(REPO_ROOT, "src", "abi", "src"))
+            + _collect_rs_files(os.path.join(SDK, "rust", "src"))
+        )
+        digest = _hash_paths(sdk_inputs)
+
+        if not force and os.path.isfile(abi_rlib) and os.path.isfile(sdk_rlib) and os.path.isfile(stamp_path):
+            try:
+                prev = json.loads(Path(stamp_path).read_text(encoding="utf-8"))
+                if prev.get("digest") == digest:
+                    _RUST_SDK_CACHE = (sdk_out, abi_rlib, sdk_rlib, digest)
+                    return _RUST_SDK_CACHE
+            except Exception:
+                pass
+
+        common = [
+            "rustc", "--edition", "2024", "--target", "thumbv6m-none-eabi",
+            "-C", "opt-level=z", "-C", "panic=abort", "-C", "relocation-model=pic",
+            "-C", "codegen-units=1", "-C", "debuginfo=0", "-C", "embed-bitcode=yes",
+            "--crate-type", "rlib",
+        ]
+        run(*common, "--crate-name", "abi", os.path.join(REPO_ROOT, "src", "abi", "src", "lib.rs"), "-o", abi_rlib)
+        run(*common, "--crate-name", "kern_sdk", "-L", f"dependency={sdk_out}", "--extern", f"abi={abi_rlib}",
+            os.path.join(SDK, "rust", "src", "lib.rs"), "-o", sdk_rlib)
+        Path(stamp_path).write_text(json.dumps({"digest": digest}) + "\n", encoding="utf-8")
+        _RUST_SDK_CACHE = (sdk_out, abi_rlib, sdk_rlib, digest)
         return _RUST_SDK_CACHE
-    sdk_out = os.path.join(BUILD_ROOT, "_rust_sdk")
-    os.makedirs(sdk_out, exist_ok=True)
-    abi_rlib = os.path.join(sdk_out, "libabi.rlib")
-    sdk_rlib = os.path.join(sdk_out, "libkern_sdk.rlib")
-    common = [
-        "rustc", "--edition", "2024", "--target", "thumbv6m-none-eabi",
-        "-C", "opt-level=z", "-C", "panic=abort", "-C", "relocation-model=pic",
-        "-C", "codegen-units=1", "-C", "debuginfo=0", "-C", "embed-bitcode=yes",
-        "--crate-type", "rlib",
-    ]
-    run(*common, "--crate-name", "abi", os.path.join(REPO_ROOT, "src", "abi", "src", "lib.rs"), "-o", abi_rlib)
-    run(*common, "--crate-name", "kern_sdk", "-L", f"dependency={sdk_out}", "--extern", f"abi={abi_rlib}",
-        os.path.join(SDK, "rust", "src", "lib.rs"), "-o", sdk_rlib)
-    _RUST_SDK_CACHE = (sdk_out, abi_rlib, sdk_rlib)
-    return _RUST_SDK_CACHE
 
 
 DEFAULT_STACK_MAX = 288
@@ -121,13 +169,22 @@ def measure_max_stack(elf: str) -> tuple[int, str]:
     return best_sz, best_fn
 
 
-def build_unit(src_dir: str, out_dir: str, source: str, limit: int | None, stack_max: int = DEFAULT_STACK_MAX) -> str:
+def build_unit(
+    src_dir: str,
+    out_dir: str,
+    source: str,
+    limit: int | None,
+    stack_max: int = DEFAULT_STACK_MAX,
+    *,
+    force_sdk: bool = False,
+    quiet: bool = False,
+) -> tuple[str, int]:
     """Compile one flat PIC unit (C or Rust) and enforce the loader's invariants on it."""
     stem = os.path.splitext(os.path.basename(source))[0]
     elf = os.path.join(out_dir, stem + ".elf")
     src_path = os.path.join(src_dir, source)
     if source.endswith(".rs"):
-        sdk_out, abi_rlib, sdk_rlib = ensure_rust_sdk_rlibs()
+        sdk_out, abi_rlib, sdk_rlib, _sdk_digest = ensure_rust_sdk_rlibs(force=force_sdk)
         ld_script = os.path.join(SDK, "krx.ld")
         run(
             "rustc", "--edition", "2024", "--crate-type", "bin",
@@ -168,7 +225,8 @@ def build_unit(src_dir: str, out_dir: str, source: str, limit: int | None, stack
     entry = [s[2] for s in symbols if len(s) == 3 and s[1] in "Tt" and int(s[0], 16) & ~1 == 0]
     got = any(s[2] == "_GLOBAL_OFFSET_TABLE_" for s in symbols if len(s) == 3)
     max_stk, max_stk_fn = measure_max_stack(elf)
-    print(f"  {stem}: {size} B (stack <= {max_stk} B)")
+    if not quiet:
+        print(f"  {stem}: {size} B (stack <= {max_stk} B)")
     if undefs or relocs or got:
         fail(f"{stem}: must have 0 undefined symbols, 0 non-PIC relocations and no GOT (undefs={undefs}, relocs={relocs})")
     if not entry:
@@ -177,7 +235,7 @@ def build_unit(src_dir: str, out_dir: str, source: str, limit: int | None, stack
         fail(f"{stem}: {size} B exceeds its {limit} B window")
     if stack_max > 0 and max_stk > stack_max:
         fail(f"{stem}: max stack frame {max_stk} B ({max_stk_fn}) exceeds {stack_max} B ceiling (move buffers to SharedState!)")
-    return elf[:-4] + ".bin"
+    return elf[:-4] + ".bin", max_stk
 
 
 def discover_packages() -> dict[str, str]:
@@ -199,7 +257,37 @@ def discover_packages() -> dict[str, str]:
     return found
 
 
-def build_package(name: str, pkg_map: dict[str, str] | None = None):
+def _pkg_fingerprint(pkg_dir: str, m: dict) -> str:
+    """Compute a content hash of all package inputs + shared SDK headers for incremental caching."""
+    files: list[str] = [
+        os.path.join(pkg_dir, "krx.toml"),
+        os.path.join(SDK, "krx.ld"),
+        os.path.join(SDK, "c", "krx_ops.h"),
+        os.path.join(TOOLS_DIR, "pkg.py"),
+        os.path.join(TOOLS_DIR, "pack_krx.py"),
+    ]
+    uses_rust = False
+    for root, _, fnames in os.walk(pkg_dir):
+        for fn in fnames:
+            if fn.endswith((".c", ".h", ".rs", ".s", ".S", ".inc", ".txt", ".bin", ".icn", ".fnt", ".lng")):
+                p = os.path.join(root, fn)
+                files.append(p)
+                if fn.endswith(".rs"):
+                    uses_rust = True
+    if uses_rust:
+        files.extend(_collect_rs_files(os.path.join(REPO_ROOT, "src", "abi", "src")))
+        files.extend(_collect_rs_files(os.path.join(SDK, "rust", "src")))
+    return _hash_paths(files)
+
+
+def build_package(
+    name: str,
+    pkg_map: dict[str, str] | None = None,
+    *,
+    force: bool = False,
+    quiet: bool = False,
+) -> dict[str, object]:
+    t0 = time.monotonic()
     if pkg_map is None:
         pkg_map = discover_packages()
     pkg_dir = pkg_map.get(name) or os.path.join(ROOT, name)
@@ -209,11 +297,34 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
     with open(manifest_path, "rb") as f:
         m = tomllib.load(f)
     rel_name = os.path.relpath(pkg_dir, ROOT)
-    print(f"==> {rel_name}")
     default_src = "src" if os.path.isdir(os.path.join(pkg_dir, "src")) else "."
     src_dir = os.path.join(pkg_dir, m.get("src", default_src))
     out_dir = os.path.join(BUILD_ROOT, rel_name)
     os.makedirs(out_dir, exist_ok=True)
+    output = os.path.join(pkg_dir, m["output"])
+    stamp_path = os.path.join(out_dir, ".build.stamp")
+
+    fp = _pkg_fingerprint(pkg_dir, m)
+    if not force and os.path.isfile(output) and os.path.isfile(stamp_path):
+        try:
+            prev = json.loads(Path(stamp_path).read_text(encoding="utf-8"))
+            if prev.get("fp") == fp:
+                sz = os.path.getsize(output)
+                if not quiet:
+                    print(f"==> {rel_name} (cached · {sz} B)")
+                return {
+                    "pkg": rel_name,
+                    "output": m["output"],
+                    "size": sz,
+                    "max_stack": int(prev.get("max_stack", 0)),
+                    "status": "cached",
+                    "duration_s": time.monotonic() - t0,
+                }
+        except Exception:
+            pass
+
+    if not quiet:
+        print(f"==> {rel_name}")
 
     for blob in m.get("blob", []):
         source = os.path.join(pkg_dir, blob["src"])
@@ -221,7 +332,8 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
         run("arm-none-eabi-gcc", *CPU, "-Wl,--build-id=none", f"-Wl,-e,{blob['entry']}", "-Ttext=0",
             f"-Wa,-I{os.path.dirname(source)}", source, "-o", elf)
         size = len(objcopy(elf))
-        print(f"  {os.path.basename(elf)[:-4]}: {size} B (limit {blob['max']} B)")
+        if not quiet:
+            print(f"  {os.path.basename(elf)[:-4]}: {size} B (limit {blob['max']} B)")
         if size > blob["max"]:
             fail(f"{blob['src']}: {size} B exceeds {blob['max']} B")
 
@@ -249,16 +361,21 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
         if "cache_blocks" in m:
             builder.cache_blocks = int(m["cache_blocks"])
     stack_max = int(m.get("stack_max", DEFAULT_STACK_MAX))
+    peak_stack = 0
     if "root" in m:
         root_limit = m.get("root_max", None)
-        with open(build_unit(src_dir, out_dir, m["root"], root_limit, stack_max), "rb") as f:
+        bin_p, stk = build_unit(src_dir, out_dir, m["root"], root_limit, stack_max, force_sdk=force, quiet=quiet)
+        peak_stack = max(peak_stack, stk)
+        with open(bin_p, "rb") as f:
             builder.set_payload(f.read())
     else:
         builder.set_payload(b"\x70\x47")  # Thumb `bx lr`: paged images enter through block 0
     blocks = m.get("blocks", [])
     if blocks:
         for block_id, source in enumerate(blocks, start=1 if "root" in m else 0):
-            builder.add_block_file(block_id, build_unit(src_dir, out_dir, source, builder.page_size, stack_max))
+            bin_p, stk = build_unit(src_dir, out_dir, source, builder.page_size, stack_max, force_sdk=force, quiet=quiet)
+            peak_stack = max(peak_stack, stk)
+            builder.add_block_file(block_id, bin_p)
     elif profile == pack_krx.PROFILE_P1_PAGED:
         if len(builder.payload) > builder.page_size and not m.get("auto_page", False):
             fail(
@@ -266,7 +383,7 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
                 "set `auto_page = true` for single-crate paging or declare explicit `blocks`"
             )
         builder.auto_page = True
-        if m.get("auto_page", False):
+        if m.get("auto_page", False) and not quiet:
             step = builder.page_size if builder.page_size in (512, 1024) else 1024
             n_pages = (len(builder.payload) + step - 1) // step
             print(f"  auto_page: {len(builder.payload)} B -> {n_pages} x {step} B demand pages")
@@ -348,10 +465,19 @@ def build_package(name: str, pkg_map: dict[str, str] | None = None):
         pack_krx.verify_package(image)
     except ValueError as exc:
         fail(f"{rel_name}: {exc}")
-    output = os.path.join(pkg_dir, m["output"])
     with open(output, "wb") as f:
         f.write(image)
-    print(f"  -> {m['output']} ({len(image)} B)")
+    Path(stamp_path).write_text(json.dumps({"fp": fp, "max_stack": peak_stack}) + "\n", encoding="utf-8")
+    if not quiet:
+        print(f"  -> {m['output']} ({len(image)} B)")
+    return {
+        "pkg": rel_name,
+        "output": m["output"],
+        "size": len(image),
+        "max_stack": peak_stack,
+        "status": "built",
+        "duration_s": time.monotonic() - t0,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -361,7 +487,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("packages", nargs="*", help="Package name(s) (e.g. core/settings, dfu, or 'all')")
     ap.add_argument("-l", "--list", action="store_true", help="List all discovered KRX packages")
-    ap.add_argument("--json", action="store_true", help="Output package list as JSON (with --list)")
+    ap.add_argument("-f", "--force", action="store_true", help="Force rebuild even when cached inputs are unchanged")
+    ap.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 4, 8), help="Parallel build workers (default: CPU count)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="Print per-unit compiler details (runs serially)")
+    ap.add_argument("--json", action="store_true", help="Output package list or build summary as JSON")
     args = ap.parse_args(argv)
 
     pkg_map = discover_packages()
@@ -398,12 +527,62 @@ def main(argv: list[str] | None = None) -> int:
             if "/" in k and pdir not in seen:
                 seen.add(pdir)
                 names.append(k)
+
+    t_all = time.monotonic()
+    results: list[dict[str, object]] = []
+    use_parallel = (len(names) > 1) and (args.jobs > 1) and (not args.verbose)
+
     try:
-        for name in names:
-            build_package(name, pkg_map)
+        if not use_parallel:
+            for name in names:
+                results.append(build_package(name, pkg_map, force=args.force, quiet=args.json))
+        else:
+            # Pre-warm Rust SDK rlibs once before fanning out across worker threads
+            if any(
+                any(fn.endswith(".rs") for _, _, fns in os.walk(pkg_map.get(n, "")) for fn in fns)
+                for n in names
+            ):
+                ensure_rust_sdk_rlibs(force=args.force)
+
+            done = 0
+            total = len(names)
+            with cli_ui.LiveStep("PKG", f"Building {total} KRX packages ({args.jobs} jobs)", quiet=args.json) as live:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                    futs = {
+                        pool.submit(build_package, n, pkg_map, force=args.force, quiet=True): n
+                        for n in names
+                    }
+                    for fut in concurrent.futures.as_completed(futs):
+                        res = fut.result()
+                        results.append(res)
+                        done += 1
+                        live.update(f"{done}/{total} · {res['pkg']} ({res['status']})")
+                built_n = sum(1 for r in results if r["status"] == "built")
+                cached_n = total - built_n
+                live.finish(True, f"{total} packages ready ({built_n} built, {cached_n} cached)")
     except subprocess.CalledProcessError as e:
         sys.stderr.write(e.stderr or "")
         fail(f"`{' '.join(e.cmd[:1])}` failed")
+
+    results.sort(key=lambda r: str(r["pkg"]))
+    total_s = time.monotonic() - t_all
+    if args.json:
+        print(json.dumps({"duration_s": round(total_s, 3), "packages": results}, indent=2))
+    elif use_parallel:
+        cli_ui.table(
+            ("Package", "Status", "Size", "Stack", "Output"),
+            (
+                (
+                    r["pkg"],
+                    cli_ui.green("built") if r["status"] == "built" else cli_ui.gray("cached"),
+                    f"{int(r['size']):,} B",
+                    f"<= {int(r['max_stack'])} B",
+                    r["output"],
+                )
+                for r in results
+            ),
+            right_align=(2, 3),
+        )
     return cli_ui.EXIT_OK
 
 

@@ -1,15 +1,33 @@
-.PHONY: all build check test pkg abi size bloat lint fmt flash info clean distclean doctor ports dock mount wire provision media help
+.PHONY: all build fast check watch matrix boards test verify clippy pkg abi size bloat lint fmt flash info clean distclean doctor ports dock mount wire provision media help
 
 all: build
 
 build:
 	@./farad build
 
+fast:
+	@./farad build --fast
+
 check:
 	@./farad check
 
+watch:
+	@./farad watch
+
+matrix:
+	@./farad build --target all
+
+boards:
+	@./farad boards
+
 test:
 	@./farad test
+
+verify:
+	@./farad verify
+
+clippy:
+	@./farad clippy
 
 pkg:
 	@./farad pkg

@@ -26,15 +26,15 @@ REPO_ROOT = TOOLS_DIR.parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import boards  # noqa: E402
 import cli_ui  # noqa: E402
 import xfw  # noqa: E402
 
 cli_ui.init_console()
 
-# Canonical release firmware targets: (cli_target, xfw_slug, artifact_slug)
+# Dynamically discovered from `src/board/*/board.toml`: (cli_target, xfw_slug, artifact_slug)
 RELEASE_TARGETS: list[tuple[str, str, str]] = [
-    ("UV-K1", "uv-k1", "uv-k1-k5v3"),
-    ("UV-K10Pro", "uv-k10pro", "uv-k10pro"),
+    (b.display, b.xfw_slug, b.artifact_slug) for b in boards.buildable_boards(REPO_ROOT)
 ]
 
 # Core & System KRX packages bundled in every universal release `.xfw`
@@ -198,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
                         sys.executable, str(TOOLS_DIR / "builder.py"),
                         "--target", cli_tgt,
                         "--deny-warnings",
+                        "--reproducible",
                         "--version", ver_clean,
                         "--sec-cnt", str(args.sec_cnt),
                         "--json", str(size_json),

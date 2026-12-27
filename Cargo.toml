@@ -37,16 +37,27 @@ lto = "fat"
 codegen-units = 1
 panic = "immediate-abort"
 overflow-checks = false
-debug = 0
+debug = "line-tables-only"
 strip = false
 incremental = false
 
+# Fast iterative firmware profile: thin LTO + parallel codegen + incremental caching.
+# Fits lean/emu/high-flash targets (full UV-K1 @ 117.5 KB requires release fat LTO until <112 KB).
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 4
+incremental = true
+
 [profile.dev]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 lto = "off"
 codegen-units = 16
 panic = "immediate-abort"
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.dev.package.crypto]
 opt-level = 2
@@ -56,9 +67,12 @@ opt-level = 2
 
 [profile.test]
 opt-level = 0
-debug = 1
+debug = "line-tables-only"
 lto = "off"
 codegen-units = 16
+
+[profile.test.package."*"]
+debug = false
 
 [profile.test.package.crypto]
 opt-level = 2
