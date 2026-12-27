@@ -730,4 +730,47 @@ mod tests {
             "Genuine +250 mV charger voltage must detect charging"
         );
     }
+
+    #[test]
+    fn monkey_test_battery_adc_droops_temps_and_profiles() {
+        let mut bat = BatteryDriver::new();
+        let mut rng: u32 = 0xBA77_E471;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+        const PROFILES: [PowerProfile; 3] = [
+            PowerProfile::PowerSave,
+            PowerProfile::Balanced,
+            PowerProfile::Performance,
+        ];
+        const TYPES: [BatteryType; 3] = [
+            BatteryType::Type1600mAh,
+            BatteryType::Type2200mAh,
+            BatteryType::Type3500mAh,
+        ];
+
+        for _step in 0..2500usize {
+            let r = next_u32();
+            if (r & 0x3F) == 0 {
+                bat.set_battery_type(TYPES[((r >> 6) as usize) % TYPES.len()]);
+            }
+            let raw_adc = ((r >> 8) & 0x0FFF) as u16;
+            let vdda = 2600 + (((r >> 20) % 900) as u16);
+            let temp = -200 + (((r >> 12) % 1200) as i16);
+            let load = PeripheralState {
+                backlight_level: ((r >> 3) % 11) as u8,
+                tx_active: (r & 1) != 0,
+                tx_power_level: ((r >> 10) % 3) as u8,
+                rx_active: (r & 0x80) != 0,
+                audio_active: (r & 2) != 0,
+                keypad_led: (r & 4) != 0,
+            };
+            let prof = PROFILES[((r >> 16) as usize) % PROFILES.len()];
+            let snap = bat.sample(raw_adc, vdda, temp, &load, prof);
+            assert!(snap.percentage <= 100, "battery percentage {} > 100", snap.percentage);
+        }
+    }
 }

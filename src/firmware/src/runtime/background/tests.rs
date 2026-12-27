@@ -987,3 +987,65 @@ fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
     reg.unbind_provider(Pid(33));
     reg.unbind_provider(Pid(35));
 }
+
+#[test]
+fn monkey_test_bg_daemon_wakes_service_bindings_and_parked_hooks() {
+    let _g = BgTestGuard::lock();
+    BgManager::reset();
+    let reg = crate::runtime::syscall::service_registry_mut();
+
+    let mut rng: u32 = 0xDA34_0401;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+    const HOOKS: [u16; 4] = [0x1101, 0x2202, 0x3303, 0x4404];
+    const WAKE_MASKS: [u8; 4] = [
+        ::abi::sub::wake::RF_RX,
+        ::abi::sub::wake::USB_EP,
+        ::abi::sub::wake::SERIAL_PROTO,
+        ::abi::sub::wake::AUD_DMA,
+    ];
+
+    for _step in 0..2500usize {
+        let r = next_u32();
+        let pid = Pid(((r % 10) + 1) as u8);
+        let hid = HOOKS[((r >> 8) as usize) % HOOKS.len()];
+        let mask = WAKE_MASKS[((r >> 12) as usize) % WAKE_MASKS.len()];
+        match (r >> 16) % 6 {
+            0 => {
+                let _ = reg.register(hid, 1, pid, ((r >> 20) as usize) & 0xFFFF, false);
+            }
+            1 => {
+                reg.unbind_provider(pid);
+                for &h in &HOOKS {
+                    if let Some((owner, _)) = reg.peek_entry(h) {
+                        assert_ne!(owner, pid, "unbound pid {:?} still owned hook 0x{:04x}", pid, h);
+                    }
+                }
+            }
+            2 => {
+                let _ = BgManager::notify_mask(mask);
+            }
+            3 => {
+                let _ = BgManager::notify_pid(pid.0, mask);
+            }
+            4 => {
+                let _ = BgManager::take_parked_hook(hid);
+                // Single-consume invariant: immediate second take must return 0
+                assert_eq!(BgManager::take_parked_hook(hid), 0);
+            }
+            _ => {
+                let _ = BgManager::has_pending_wakes();
+            }
+        }
+    }
+
+    BgManager::reset();
+    assert!(!BgManager::has_pending_wakes());
+    for p in 1..=10u8 {
+        reg.unbind_provider(Pid(p));
+    }
+}

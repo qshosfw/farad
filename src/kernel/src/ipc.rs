@@ -513,4 +513,70 @@ mod tests {
         assert_eq!(launch.kind, IntentKind::LaunchPackage);
         assert_eq!(launch.payload_str(), "/apps/calib.mod");
     }
+
+    #[test]
+    fn monkey_test_ipc_channel_multiplex_purge_and_ring_wraparound() {
+        let mut mb: IpcChannel<8> = IpcChannel::new();
+        let ring: EventRing<u32, 8> = EventRing::new();
+        let mut rng: u32 = 0x1BC_F00D;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        let mut expected_ring: [u32; 8] = [0; 8];
+        let mut r_head = 0usize;
+        let mut r_len = 0usize;
+        let mut sent_seq = [0u8; 7];
+        let mut last_seen = [0u8; 7];
+
+        for _step in 0..3000usize {
+            let r = next_u32();
+            let pid = ((r % 6) + 1) as u8;
+            match (r >> 8) % 5 {
+                0..=1 => {
+                    let s = sent_seq[pid as usize].wrapping_add(1).max(1);
+                    if mb.send(KrxIpcMessage::new(1, pid, s as u16, &[s])) {
+                        sent_seq[pid as usize] = s;
+                    }
+                    if r_len < 7 {
+                        assert!(ring.push(r));
+                        expected_ring[(r_head + r_len) % 8] = r;
+                        r_len += 1;
+                    }
+                }
+                2 => {
+                    if let Some(msg) = mb.poll(pid) {
+                        assert_eq!(msg.target_pid, pid);
+                        let v = msg.payload[0];
+                        if last_seen[pid as usize] != 0 && v > last_seen[pid as usize] {
+                            last_seen[pid as usize] = v;
+                        }
+                    }
+                    if r_len > 0 {
+                        assert_eq!(ring.pop(), Some(expected_ring[r_head]));
+                        r_head = (r_head + 1) % 8;
+                        r_len -= 1;
+                    } else {
+                        assert_eq!(ring.pop(), None);
+                    }
+                }
+                3 => {
+                    mb.purge_pid(pid);
+                    assert_eq!(mb.poll(pid), None, "purge_pid({pid}) left stale IPC message");
+                    last_seen[pid as usize] = 0;
+                }
+                _ => {
+                    while let Some(v) = ring.pop() {
+                        assert_eq!(v, expected_ring[r_head]);
+                        r_head = (r_head + 1) % 8;
+                        r_len -= 1;
+                    }
+                    assert_eq!(r_len, 0);
+                }
+            }
+        }
+    }
 }

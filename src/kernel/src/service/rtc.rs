@@ -586,4 +586,39 @@ mod tests {
         );
         assert_eq!(clk.drift_p20(), prev_drift);
     }
+
+    #[test]
+    fn monkey_test_rtc_drift_wraparound_and_calendar_bounds() {
+        let mut clk = KernelClock::new(false);
+        let mut up_ms: u32 = u32::MAX - 25_000;
+        let mut unix: u32 = 1_709_164_790; // 2024-02-28 23:59:50 UTC (leap year!)
+        clk.sync(unix, up_ms, TimeSource::RigWire);
+
+        let mut rng: u32 = 0xC10C_4001;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for _step in 0..2500usize {
+            let r = next_u32();
+            let dt_ms = ((r & 0x3FFF) + 1) as u32;
+            up_ms = up_ms.wrapping_add(dt_ms);
+            let tz_min = ((((r >> 16) % 1560) as i32) - 720) as i16; // -12h .. +14h
+            clk.set_tz_offset_min(tz_min);
+            let now = clk.now_unix(up_ms);
+            let dt = clk.now_civil(up_ms);
+            assert!((1..=12).contains(&dt.month), "bad month {}", dt.month);
+            assert!((1..=31).contains(&dt.day), "bad day {}", dt.day);
+            assert!(dt.hour < 24 && dt.min < 60 && dt.sec < 60);
+            assert!(dt.weekday < 7);
+
+            if (r & 0x7F) == 0 {
+                unix = now.saturating_add(((r >> 24) % 5) as u32);
+                clk.sync(unix, up_ms, TimeSource::RigWire);
+            }
+        }
+    }
 }

@@ -501,4 +501,81 @@ mod tests {
             assert_eq!(current_rgb_duties(), [0, 0, 0]);
         }
     }
+
+    #[test]
+    fn monkey_test_backlight_modes_fades_hold_dark_and_rgb() {
+        #[derive(Default)]
+        struct MockBlOut {
+            last_lvl: u8,
+        }
+        impl BacklightOutput for MockBlOut {
+            fn set_pwm(&mut self, level: u8, _rgb: [u16; 3]) {
+                assert!(level <= DUTY_MAX, "PWM duty {level} exceeded DUTY_MAX");
+                self.last_lvl = level;
+            }
+        }
+
+        let mut bl = BacklightController::new(MockBlOut::default());
+        bl.init();
+        let mut rng: u32 = 0xB1_C0DE_01;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for _step in 0..3000usize {
+            let r = next_u32();
+            match r % 9 {
+                0 => bl.wake(),
+                1 => {
+                    let _ = bl.tick(((r >> 8) % 120 + 1) as u16);
+                }
+                2 => bl.start_fade_off(),
+                3 => {
+                    bl.turn_off();
+                    assert_eq!(bl.output.last_lvl, 0);
+                    assert!(!bl.is_active());
+                }
+                4 => {
+                    let dark = (r & 0x100) != 0;
+                    bl.hold_dark(dark);
+                    if dark {
+                        assert_eq!(bl.output.last_lvl, 0);
+                    }
+                }
+                5 => {
+                    let mode = match (r >> 8) % 3 {
+                        0 => BacklightMode::Off,
+                        1 => BacklightMode::On,
+                        _ => BacklightMode::Auto(((r >> 12) % 30 + 1) as u16 * 1000),
+                    };
+                    bl.set_mode(mode);
+                }
+                6 => bl.set_levels(((r >> 8) % 11) as u8, ((r >> 12) % 11) as u8),
+                7 => bl.set_keypad_mode(((r >> 8) % 3) as u8),
+                _ => {
+                    set_rgb_color(
+                        ((r >> 8) % 8) as u8,
+                        [((r >> 12) & 7) as u8, ((r >> 15) & 7) as u8, ((r >> 18) & 7) as u8],
+                    );
+                    let d = current_rgb_duties();
+                    assert!(d[0] <= 256 && d[1] <= 256 && d[2] <= 256);
+                }
+            }
+            assert!(bl.output.last_lvl <= DUTY_MAX);
+        }
+
+        // Fade-off must always converge cleanly to !is_fading() within 300 ms
+        bl.hold_dark(false);
+        bl.set_mode(BacklightMode::Auto(10_000));
+        bl.wake();
+        bl.start_fade_off();
+        for _ in 0..25 {
+            let _ = bl.tick(16);
+        }
+        assert!(!bl.is_fading(), "backlight fade failed to converge");
+        assert_eq!(bl.output.last_lvl, 0);
+    }
 }
