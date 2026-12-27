@@ -377,7 +377,12 @@ pub unsafe fn op_rf_bulk(a0: usize, a1: usize, a2: usize) -> usize {
                 core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut i16, req.count as usize)
             };
             let mut done = 0usize;
-            let total = slice.len();
+            let streaming = crate::system::is_wire_streaming();
+            let total = if streaming {
+                slice.len().min(16)
+            } else {
+                slice.len()
+            };
             while done < total {
                 let chunk = (total - done).min(8);
                 let n = r.sweep_rssi(
@@ -387,7 +392,7 @@ pub unsafe fn op_rf_bulk(a0: usize, a1: usize, a2: usize) -> usize {
                     &mut slice[done..done + chunk],
                 );
                 done += n;
-                if n < chunk || crate::system::should_yield_sweep() {
+                if n < chunk || crate::system::has_pending_wire_io() {
                     break;
                 }
             }

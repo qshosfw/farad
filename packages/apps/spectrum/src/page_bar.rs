@@ -10,6 +10,16 @@ use kern_sdk::{
 };
 use shared::*;
 
+#[inline(never)]
+fn cp(dst: &mut [u8], off: usize, src: &[u8]) -> usize {
+    copy_bytes(dst, off, src)
+}
+
+#[inline(never)]
+fn ftxt(api: &KrxApiTable, x: i16, s: &[u8], align: i16) {
+    api.draw_text(x, 63, s, FONT_TOMTHUMB, COLOR_FILL, align);
+}
+
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if param.is_null() {
         return 0;
@@ -25,14 +35,14 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
 
         // Top row: S-unit + dBm + CTCSS on left, Speaker/Mute icon + 9-seg S-meter on right
         let mut mbuf = [0u8; 22];
-        let mut mp = copy_bytes(&mut mbuf, 0, b"S");
+        let mut mp = cp(&mut mbuf, 0, b"S");
         mbuf[mp] = b'0' + s_unit;
         mp += 1;
-        mp = copy_bytes(&mut mbuf, mp, b" ");
+        mp = cp(&mut mbuf, mp, b" ");
         mp = push_i16(&mut mbuf, mp, dbm);
         if st.mon_ctcss >= 600 {
             let (q, r) = kern_sdk::div_rem_10_u16(st.mon_ctcss);
-            mp = copy_bytes(&mut mbuf, mp, b" CT");
+            mp = cp(&mut mbuf, mp, b" CT");
             mp = push_i16(&mut mbuf, mp, q as i16);
             if mp + 2 < mbuf.len() {
                 mbuf[mp] = b'.';
@@ -40,13 +50,13 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 mp += 2;
             }
         } else {
-            mp = copy_bytes(&mut mbuf, mp, b"dB");
+            mp = cp(&mut mbuf, mp, b"dB");
         }
         api.draw_text(5, 50, &mbuf[..mp], FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
 
         // Crisp 8x7 Speaker / Muted-Speaker symbol (x = 74, y = 44)
         const SPK_ON: [u8; 7] = [0x12, 0x31, 0xF5, 0xF5, 0xF5, 0x31, 0x12];
-        const SPK_MUTE: [u8; 7] = [0x10, 0x35, 0xF2, 0xF5, 0xF0, 0x30, 0x10];
+        const SPK_MUTE: [u8; 7] = [0x10, 0x30, 0xF5, 0xF2, 0xF5, 0x30, 0x10];
         api.draw_bitmap_color(
             74,
             44,
@@ -61,12 +71,12 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         while seg < 9 {
             let sx = 86 + (seg as i16) * 4;
             let sh = 2 + (seg >> 2);
-            let sy = 50 - (sh as i16);
-            if seg < s_unit {
-                api.fill_rect(sx, sy, 3, sh, COLOR_FILL);
+            let (by, bh) = if seg < s_unit {
+                (50 - (sh as i16), sh)
             } else {
-                api.fill_rect(sx, 49, 3, 1, COLOR_FILL);
-            }
+                (49, 1)
+            };
+            api.fill_rect(sx, by, 3, bh, COLOR_FILL);
             seg += 1;
         }
 
@@ -75,34 +85,47 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         api.draw_key_badge(4, 54, b"0", if st.muted != 0 { b"Unmt" } else { b"Mute" });
         api.draw_key_badge(46, 54, b"7", b"Skip");
         api.draw_key_badge(86, 54, b"EX", b"Scan");
-    } else if st.cfg.show_scale == 2 {
+    } else if st.cfg.show_scale != 0 {
         api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
         api.fill_rect(0, 55, 128, 1, COLOR_FILL);
-        api.draw_key_badge(2, 57, b"OK", b"Hear");
-        api.draw_key_badge(45, 57, b"*", b"View");
-        api.draw_key_badge(85, 57, b"#", b"Menu");
-    } else if st.cfg.show_scale == 1 {
-        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
-        api.fill_rect(0, 55, 128, 1, COLOR_FILL);
-        let mut sbuf = [0u8; 12];
-        let l1 = fmt_freq_mhz(api, start_hz(st), &mut sbuf);
-        api.draw_text(2, 62, &sbuf[..l1], FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-        let l2 = fmt_freq_mhz(api, start_hz(st) + span_hz(st), &mut sbuf);
-        api.draw_text(126, 62, &sbuf[..l2], FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
+        if st.cfg.show_scale == 2 {
+            api.draw_key_badge(2, 57, b"M", b"Hear");
+            api.draw_key_badge(45, 57, b"*", b"View");
+            api.draw_key_badge(85, 57, b"#", b"Menu");
+        } else {
+            let mut sbuf = [0u8; 12];
+            let l2 = if st.cfg.scan_mode == SCAN_MEM {
+                let p0 = cp(&mut sbuf, 0, b"CH");
+                let p = push_i16(&mut sbuf, p0, (st.cur_bin as i16) + 1);
+                ftxt(api, 2, &sbuf[..p], ALIGN_LEFT);
+                let p1 = push_i16(&mut sbuf, 0, st.ch_count as i16);
+                cp(&mut sbuf, p1, b"CH")
+            } else {
+                let sp = span_hz(st);
+                let lo = if st.cfg.scan_mode == SCAN_BAND && st.band_end_hz > st.band_start_hz {
+                    st.band_start_hz
+                } else {
+                    st.center_hz.saturating_sub(sp >> 1)
+                };
+                let n1 = fmt_freq_mhz(api, lo, &mut sbuf);
+                ftxt(api, 2, &sbuf[..n1], ALIGN_LEFT);
+                fmt_freq_mhz(api, lo.saturating_add(sp), &mut sbuf)
+            };
+            ftxt(api, 126, &sbuf[..l2], ALIGN_RIGHT);
 
-        // Centered passband bandwidth readout
-        api.draw_text(
-            64,
-            62,
-            nth_packed_slice(b"6.25k\012.5k\025k\050k\0", st.cfg.bw_idx.min(3)),
-            FONT_TOMTHUMB,
-            COLOR_FILL,
-            ALIGN_CENTER,
-        );
-    }
-
-    if st.view_wipe < 12 {
-        api.fill_rect_dither(0, 8, 128, 56, (16 - st.view_wipe) << 4);
+            // Dynamic center readout: Saved Channel Name > Active Bandplan > Passband BW
+            let center_lbl: &[u8] = if st.cur_ch_name[0] != 0 || st.band_name[0] != 0 {
+                let raw: &[u8] = if st.cur_ch_name[0] != 0 {
+                    &st.cur_ch_name
+                } else {
+                    &st.band_name
+                };
+                cstr(raw)
+            } else {
+                nth_packed_slice(b"6.25k\012.5k\025k\050k\0", st.cfg.bw_idx & 3)
+            };
+            ftxt(api, 64, center_lbl, ALIGN_CENTER);
+        }
     }
     0
 }

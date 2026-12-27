@@ -28,7 +28,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let is_sel = idx == st.set_sel;
             let mut flags = u8::from(is_sel);
             let (title, val): (&[u8], &[u8]) = if cat == CAT_SIGNAL {
-                if is_sel && idx != 2 && idx != 4 && idx != 8 {
+                if is_sel && idx != 2 && idx != 4 {
                     flags |= FLAG_CHEVRON;
                 }
                 let v: &[u8] = match idx {
@@ -56,15 +56,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     5 => nth_packed_slice(REF_NAMES, st.cfg.ref_mode.min(2)),
                     6 => nth_packed_slice(FLOOR_NAMES, st.cfg.floor_mode.min(4)),
                     7 => nth_packed_slice(RANGE_NAMES, st.cfg.range_idx.min(4)),
-                    8 => {
-                        flags |= FLAG_TOGGLE
-                            | if st.cfg.show_grid != 0 {
-                                FLAG_TOGGLE_ON
-                            } else {
-                                0
-                            };
-                        b""
-                    }
+                    8 => nth_packed_slice(GRID_NAMES, st.cfg.show_grid.min(2)),
                     _ => {
                         if st.spur_mask != 0 {
                             b"Active"

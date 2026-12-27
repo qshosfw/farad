@@ -25,6 +25,9 @@ pub const BLK_FFT: usize = 13;
 pub const BLK_SETTINGS2: usize = 14;
 pub const BLK_SHEETS2: usize = 15;
 pub const BLK_HITS: usize = 16;
+pub const BLK_FREQ: usize = 17;
+pub const BLK_BAND: usize = 18;
+pub const BLK_CHAN: usize = 19;
 
 pub const CMD_SWEEP_SLICE: u32 = 1;
 pub const CMD_MONITOR_TICK: u32 = 2;
@@ -50,6 +53,18 @@ pub const CMD_PEAK_NEXT: u32 = 21;
 pub const CMD_LOG_HIT: u32 = 22;
 pub const CMD_HITS_ACT: u32 = 23;
 pub const CMD_REF_CAPTURE: u32 = 24;
+pub const CMD_FREQ_KEY: u32 = 25;
+pub const CMD_BAND_SYNC: u32 = 26;
+pub const CMD_BAND_APPLY: u32 = 27;
+pub const CMD_BAND_CUR: u32 = 28;
+
+pub const SCAN_FREE: u8 = 0;
+pub const SCAN_BAND: u8 = 1;
+pub const SCAN_MEM: u8 = 2;
+
+pub const GRID_OFF: u8 = 0;
+pub const GRID_TICKS: u8 = 1;
+pub const GRID_FULL: u8 = 2;
 
 pub const VIEW_SPLIT: u8 = 0;
 pub const VIEW_SPEC: u8 = 1;
@@ -90,7 +105,7 @@ pub const PEAK_FAST: u8 = 1;
 pub const PEAK_SLOW: u8 = 2;
 pub const PEAK_MAX: u8 = 3;
 
-pub const BASE_MENU_ITEMS: u8 = 15;
+pub const BASE_MENU_ITEMS: u8 = 16;
 
 pub const MODAL_BAND: u8 = 1;
 pub const MODAL_VIEW: u8 = 2;
@@ -116,6 +131,8 @@ pub const MODAL_SWEEP_SPD: u8 = 21;
 pub const MODAL_WF_GAMMA: u8 = 22;
 pub const MODAL_SCOPE_GAIN: u8 = 23;
 pub const MODAL_REF_MODE: u8 = 24;
+pub const MODAL_SCAN_MODE: u8 = 25;
+pub const MODAL_GRID: u8 = 26;
 
 pub const FLAG_SELECTED: u8 = 1 << 0;
 pub const FLAG_CHEVRON: u8 = 1 << 1;
@@ -123,11 +140,11 @@ pub const FLAG_TOGGLE: u8 = 1 << 3;
 pub const FLAG_TOGGLE_ON: u8 = 1 << 4;
 
 pub const CFG_PATH: &[u8] = b"/user/spectrum.cfg";
+pub const BP_PATH: &[u8] = b"/user/bandplans.bnd";
+pub const CH_PATH: &[u8] = b"/user/channels.ch";
 pub const CFG_FOURCC: [u8; 4] = *b"SPC3";
 
-pub const SPANS_HZ: [u32; 7] = [
-    128_000, 320_000, 640_000, 1_280_000, 2_560_000, 5_120_000, 10_240_000,
-];
+pub const SPANS_KHZ: [u16; 9] = [64, 160, 320, 800, 1_600, 3_200, 6_400, 12_800, 25_600];
 pub const BW_HZ: [u32; 4] = [6_250, 12_500, 25_000, 50_000];
 pub const BW_TUNE_CODE: [usize; 4] = [2, 0, 1, 3]; // Op::RfTune a1: 2=6k25, 0=12k5, 1=25k, 3=Wide
 pub const SPLIT_Y_TABLE: [i16; 5] = [25, 31, 37, 43, 49];
@@ -136,7 +153,9 @@ pub const FLOOR_VALS: [u8; 5] = [0, 35, 45, 55, 65];
 pub const SLICE_TABLE: [usize; 4] = [8, 16, 32, 64];
 
 pub const SPAN_NAMES: &[u8] =
-    b"128 kHz\0320 kHz\0640 kHz\01.28 MHz\02.56 MHz\05.12 MHz\010.2 MHz\0";
+    b"64 kHz\0160 kHz\0320 kHz\0800 kHz\01.6 MHz\03.2 MHz\06.4 MHz\012.8 MHz\025.6 MHz\0";
+pub const SCAN_NAMES: &[u8] = b"Free Sweep\0Band Clamp\0Mem Scan\0";
+pub const GRID_NAMES: &[u8] = b"Off\0Axis Ticks\0Full Grid\0";
 pub const BW_NAMES: &[u8] = b"6.25 kHz\012.5 kHz\025 kHz\0Wide 50k\0";
 pub const VIEW_NAMES: &[u8] = b"Split View\0Full Spectrum\0Full Waterfall\0Audio Scope\0";
 pub const DITHER_NAMES: &[u8] =
@@ -160,19 +179,7 @@ pub const GAIN_NAMES: &[u8] = b"Auto AGC\01x Fixed\02x Boost\04x High\0";
 pub const FOOTER_NAMES: &[u8] = b"Off\0Freq Scale\0Key Hints\0";
 pub const REF_NAMES: &[u8] = b"Off\0Overlay\0Subtract\0";
 pub const BAND_NAMES: &[u8] = b"\
-2m Amateur\070cm Amateur\0PMR446\0FRS / GMRS\0Airband AM\0NOAA Weather\0Marine VHF\0ISM 433 MHz\0";
-pub const BAND_CENTERS: [u32; 8] = [
-    145_500_000,
-    433_500_000,
-    446_100_000,
-    462_625_000,
-    121_500_000,
-    162_475_000,
-    156_800_000,
-    433_920_000,
-];
-pub const BAND_SPANS: [u8; 8] = [4, 5, 1, 3, 5, 1, 4, 2];
-pub const BAND_MODS: [u8; 8] = [0, 0, 0, 0, 1, 0, 0, 0];
+2m Amateur\070cm Amateur\0PMR446\0FRS / GMRS\0Airband AM\0NOAA Weather\0Marine VHF\0ISM 433 MHz\0CB 27 MHz\0MURS VHF\0";
 
 pub const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 pub const HALFTONE4: [u8; 16] = [12, 5, 6, 13, 4, 0, 1, 7, 11, 3, 2, 8, 15, 10, 9, 14];
@@ -209,8 +216,22 @@ pub struct SpecConfig {
     pub scope_gain: u8, // 0=Auto, 1=1x, 2=2x, 3=4x
     pub auto_log: u8,   // 1=auto-record squelch hits into live Hits table
     pub ref_mode: u8,   // 0=Off, 1=Overlay, 2=Subtract
+    pub scan_mode: u8,  // 0=Free Sweep, 1=Band Clamp, 2=Mem Scan
     pub sql_dbm: i8,
     pub crc32: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ScopeAux {
+    pub buf: [i16; 96],
+    pub trail: [u8; 64],
+}
+
+#[repr(C)]
+pub union AuxBuf {
+    pub scope: ScopeAux,
+    pub mem_freqs: [u32; NUM_BINS],
 }
 
 #[repr(C)]
@@ -230,6 +251,7 @@ pub struct State {
     pub center_hz: u32,
     pub saved_freq_hz: u32,
     pub saved_mod: u8,
+    pub saved_bw_code: u8,
     pub active_view: u8,
     pub prev_view: u8,
     pub launched_from_hook: u8,
@@ -259,9 +281,11 @@ pub struct State {
     pub nf_val: u8,
     pub dyn_rng: u8,
     pub wf_head: u8,
-    pub mon_noise: u8,
-    pub mon_glitch: u8,
-    pub view_wipe: u8,
+    pub pill_side: u8,
+    pub band_idx: u8,
+    pub band_x0: u8,
+    pub band_x1: u8,
+    pub ch_count: u8,
     pub plugin_cnt: u8,
     pub exit_arm: u8,
     pub hit_cnt: u8,
@@ -269,16 +293,27 @@ pub struct State {
     pub hit_top: u8,
     pub ref_valid: u8,
     pub held_key: u8,
+    pub m_down: u8,
+    pub freq_edit: u8,
+    pub freq_len: u8,
+    pub freq_buf: [u8; 8],
     pub repeat_ms: u16,
+    pub band_flags: u16,
+    pub band_start_hz: u32,
+    pub band_end_hz: u32,
+    pub band_step_hz: u32,
+    pub band_name: [u8; 8],
+    pub cur_ch_name: [u8; 10],
     pub spur_mask: u64,
+    pub ch_mask: u64,
     pub mon_ctcss: u16, // deci-Hz (e.g. 885 = 88.5 Hz)
     pub scope_vpp: u16,
     pub scope_hz: u16,
     // Q4 fixed-point animation coordinates
     pub cur_x_q4: i16,
+    pub pill_x_q4: i16,
     pub split_y_q4: i16,
     pub menu_x_q4: i16,
-    pub menu_pill_q4: i16,
     pub mon_rssi: i16,
     pub plugins: [KrxHookEntry; MAX_PLUGINS],
     pub hits: [HitEntry; MAX_HITS],
@@ -288,14 +323,13 @@ pub struct State {
     pub ref_trace: [u8; NUM_BINS],
     pub fft_peak: [u8; 32],
     pub wf_ring: [u8; WF_ROWS * WF_ROW_BYTES],
-    pub scope_buf: [i16; 96],
-    pub scope_trail: [u8; 64],
+    pub aux: AuxBuf,
 }
 
 #[inline(always)]
 pub fn cat_item_count(cat: u8) -> u8 {
     match cat {
-        CAT_RADIO => 8,
+        CAT_RADIO => 9,
         CAT_DISPLAY => 10,
         CAT_SIGNAL => 10,
         CAT_SCOPE => 4,
@@ -303,9 +337,13 @@ pub fn cat_item_count(cat: u8) -> u8 {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 pub fn span_hz(st: &State) -> u32 {
-    SPANS_HZ[(st.cfg.span_idx as usize).min(SPANS_HZ.len() - 1)]
+    if st.cfg.scan_mode == SCAN_BAND && st.band_end_hz > st.band_start_hz {
+        (st.band_end_hz - st.band_start_hz).max(64_000)
+    } else {
+        (SPANS_KHZ[(st.cfg.span_idx as usize).min(SPANS_KHZ.len() - 1)] as u32) * 1_000
+    }
 }
 
 #[inline(always)]
@@ -315,12 +353,38 @@ pub fn bin_step_hz(st: &State) -> u32 {
 
 #[inline(always)]
 pub fn start_hz(st: &State) -> u32 {
-    st.center_hz.saturating_sub(span_hz(st) >> 1)
+    if st.cfg.scan_mode == SCAN_BAND && st.band_end_hz > st.band_start_hz {
+        st.band_start_hz
+    } else {
+        st.center_hz.saturating_sub(span_hz(st) >> 1)
+    }
+}
+
+#[inline(never)]
+pub fn bin_freq_hz(st: &State, bin: u8) -> u32 {
+    if st.cfg.scan_mode == SCAN_MEM && st.ch_count > 0 {
+        let idx = (bin as usize).min((st.ch_count as usize).saturating_sub(1)) & 63;
+        let f = unsafe { st.aux.mem_freqs[idx] };
+        if f >= 18_000_000 {
+            return f;
+        }
+    }
+    let sp = span_hz(st);
+    let lo = if st.cfg.scan_mode == SCAN_BAND && st.band_end_hz > st.band_start_hz {
+        st.band_start_hz
+    } else {
+        st.center_hz.saturating_sub(sp >> 1)
+    };
+    lo.saturating_add((bin as u32) * (sp >> 6))
 }
 
 #[inline(always)]
-pub fn bin_freq_hz(st: &State, bin: u8) -> u32 {
-    start_hz(st).saturating_add((bin as u32) * bin_step_hz(st))
+pub fn active_tune_step(st: &State) -> u32 {
+    if st.band_step_hz >= 2_500 {
+        st.band_step_hz
+    } else {
+        12_500
+    }
 }
 
 #[inline(always)]
@@ -348,22 +412,16 @@ pub fn dbm_to_val(dbm: i16) -> u8 {
     (dbm + 160).clamp(0, 160) as u8
 }
 
-/// Apply waterfall perceptual gamma curve to 0..=15 level (0 PIC relocations).
+/// Apply waterfall perceptual gamma curve to 0..=15 level (0 PIC relocations, 0 LUT bytes).
 #[inline(always)]
 pub fn wf_apply_gamma(lvl: u8, gamma: u8) -> u8 {
-    let v = lvl.min(15) as usize;
-    if gamma == 0 || gamma > 3 {
-        return v as u8;
+    let v = lvl.min(15);
+    match gamma {
+        1 => if v == 0 { 0 } else { (v + ((15 - v) >> 1)).min(15) },
+        2 => ((v.saturating_sub(2) * 5) >> 2).min(15),
+        3 => if v < 3 { 0 } else { (v + 1).min(15) },
+        _ => v,
     }
-    const LUT: [u8; 48] = [
-        // 1: Weak Boost (lifts faint DX signals)
-        0, 3, 5, 7, 8, 9, 10, 11, 12, 13, 13, 14, 14, 15, 15, 15,
-        // 2: High Contrast (suppresses floor, punches peaks)
-        0, 0, 0, 1, 2, 4, 6, 8, 10, 12, 13, 14, 15, 15, 15, 15,
-        // 3: Thermal Edge (crisp peak core)
-        0, 0, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 15, 15, 15, 15,
-    ];
-    LUT[((gamma as usize - 1) << 4) | v]
 }
 
 /// 5-engine perceptual dither + STN ghosting FRC threshold (`level` 0..=15).
@@ -418,7 +476,8 @@ pub unsafe fn fb_xor(fb: *mut u8, x: usize, y: usize) {
 #[inline(always)]
 pub fn wf_get_nibble(st: &State, row: usize, bin: usize) -> u8 {
     let r = if row >= WF_ROWS { row - WF_ROWS } else { row };
-    let byte = st.wf_ring[r * WF_ROW_BYTES + (bin >> 1)];
+    let idx = (r << 5) + ((bin & 63) >> 1);
+    let byte = unsafe { *st.wf_ring.get_unchecked(idx) };
     if (bin & 1) == 0 {
         byte & 0x0F
     } else {
@@ -429,12 +488,13 @@ pub fn wf_get_nibble(st: &State, row: usize, bin: usize) -> u8 {
 #[inline(always)]
 pub fn wf_set_nibble(st: &mut State, row: usize, bin: usize, lvl: u8) {
     let r = if row >= WF_ROWS { row - WF_ROWS } else { row };
-    let idx = r * WF_ROW_BYTES + (bin >> 1);
+    let idx = (r << 5) + ((bin & 63) >> 1);
     let v = lvl & 0x0F;
+    let p = unsafe { st.wf_ring.get_unchecked_mut(idx) };
     if (bin & 1) == 0 {
-        st.wf_ring[idx] = (st.wf_ring[idx] & 0xF0) | v;
+        *p = (*p & 0xF0) | v;
     } else {
-        st.wf_ring[idx] = (st.wf_ring[idx] & 0x0F) | (v << 4);
+        *p = (*p & 0x0F) | (v << 4);
     }
 }
 

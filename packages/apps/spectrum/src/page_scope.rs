@@ -11,8 +11,7 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, krx_entry,
-    sub,
+    ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, krx_entry, sub,
 };
 use shared::*;
 
@@ -36,25 +35,37 @@ fn stop_dma(api: &KrxApiTable, st: &mut State) {
     }
 }
 
-fn poll_dma(api: &KrxApiTable, st: &mut State) {
+fn poll_dma(api: &KrxApiTable, st: &mut State) -> u32 {
     if st.dma_active == 0 {
         start_dma(api, st);
-        return;
+        return 0;
     }
     let a0 = (sub::aud::RX_DMA_READ as usize) | (1usize << 8); // bit 8 = signed i16
-    let got = api.call_op(Op::Aud, a0, st.scope_buf.as_mut_ptr() as usize, 96);
-    if got < 32 {
-        return;
+    let buf = unsafe { &mut st.aux.scope.buf };
+    let got = api.call_op(Op::Aud, a0, buf.as_mut_ptr() as usize, 96);
+    if got < 32 || got > 96 {
+        return 0;
     }
+
+    // Remove per-frame PA4 DC bias so trigger, waveform, Hz counter & FFT stay centered
+    let mut sum = 0i32;
+    let mut i = 0usize;
+    while i < got {
+        sum += buf[i] as i32;
+        i += 1;
+    }
+    let mean = api.udivmod(sum.unsigned_abs(), got as u32) as i32;
+    let dc = if sum < 0 { -mean } else { mean };
 
     // Compute Peak-to-Peak amplitude & zero-crossing frequency estimate
     let mut lo = 32767i32;
     let mut hi = -32768i32;
     let mut crossings = 0u32;
-    let mut prev = st.scope_buf[0] as i32;
-    let mut i = 0usize;
+    let mut prev = (buf[0] as i32) - dc;
+    i = 0;
     while i < got {
-        let s = st.scope_buf[i] as i32;
+        let s = ((buf[i] as i32) - dc).clamp(-32768, 32767);
+        buf[i] = s as i16;
         if s < lo {
             lo = s;
         }
@@ -68,7 +79,12 @@ fn poll_dma(api: &KrxApiTable, st: &mut State) {
         i += 1;
     }
     st.scope_vpp = ((hi - lo).clamp(0, 65535) >> 4) as u16;
-    st.scope_hz = api.udivmod(crossings * (SCOPE_RATE_HZ as u32), got as u32) as u16;
+    st.scope_hz = if st.scope_vpp < 24 {
+        0
+    } else {
+        api.udivmod(crossings * (SCOPE_RATE_HZ as u32), got as u32) as u16
+    };
+    1
 }
 
 fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
@@ -80,15 +96,11 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
     // Left-axis trigger arrow indicator when edge trigger is active
     if st.cfg.scope_trig != 2 {
         unsafe {
-            fb_set(fb, 0, mid - 2);
             fb_set(fb, 0, mid - 1);
-            fb_set(fb, 1, mid - 1);
             fb_set(fb, 0, mid);
             fb_set(fb, 1, mid);
             fb_set(fb, 2, mid);
             fb_set(fb, 0, mid + 1);
-            fb_set(fb, 1, mid + 1);
-            fb_set(fb, 0, mid + 2);
         }
     }
 
@@ -108,16 +120,17 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
         gx += 32;
     }
 
-    // Configurable edge trigger (Rising / Falling / Free Run) in first 48 samples
+    // Configurable edge trigger (Rising / Falling / Free Run) in first 20 samples
+    let sbuf = unsafe { &st.aux.scope.buf };
     let mut trig = 0usize;
     if st.cfg.scope_trig != 2 {
         let falling = st.cfg.scope_trig == 1;
         let mut i = 1usize;
-        while i < 48 {
+        while i < 20 {
             let hit = if falling {
-                st.scope_buf[i - 1] > 0 && st.scope_buf[i] <= 0
+                sbuf[i - 1] > 0 && sbuf[i] <= 0
             } else {
-                st.scope_buf[i - 1] < 0 && st.scope_buf[i] >= 0
+                sbuf[i - 1] < 0 && sbuf[i] >= 0
             };
             if hit {
                 trig = i;
@@ -136,7 +149,7 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
             let mut p = 256i32;
             let mut k = 0usize;
             while k < 96 {
-                let a = (st.scope_buf[k] as i32).abs();
+                let a = (sbuf[k] as i32).abs();
                 if a > p {
                     p = a;
                 }
@@ -153,25 +166,30 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
     let frame = st.frame as usize;
     let mut tx = 0usize;
     while tx < 64 {
-        let ty = st.scope_trail[tx] as usize;
+        let ty = unsafe { st.aux.scope.trail[tx] } as usize;
         if ty >= top && ty <= bot && ((tx + ty + frame) & 1) == 0 {
             unsafe { fb_set(fb, tx << 1, ty) };
         }
         tx += 1;
     }
 
-    // Draw crisp connected live waveform
-    let step_shift = st.cfg.scope_tbase.min(2) as usize;
+    // Draw crisp connected live waveform (full 128px span without right-edge clamping)
+    let tb = st.cfg.scope_tbase.min(2);
     let mut prev_y = mid;
     let mut sx = 0usize;
     while sx < 128 {
-        let idx = (trig + (sx >> step_shift)).min(95);
-        let s = st.scope_buf[idx] as i32;
+        let off = if tb == 0 {
+            (sx * 9) >> 4
+        } else {
+            sx >> (tb as usize)
+        };
+        let idx = (trig + off).min(95);
+        let s = unsafe { st.aux.scope.buf[idx] } as i32;
         let mag = api.udivmod((s.unsigned_abs()) * (half_h as u32), peak as u32) as i32;
         let dy = if s < 0 { -mag } else { mag };
         let y = (mid as i32 - dy).clamp(top as i32, bot as i32) as usize;
         if (sx & 1) == 0 {
-            st.scope_trail[sx >> 1] = y as u8;
+            unsafe { st.aux.scope.trail[sx >> 1] = y as u8 };
         }
         let y0 = if sx == 0 { y } else { y.min(prev_y) };
         let y1 = if sx == 0 { y } else { y.max(prev_y) };
@@ -185,6 +203,14 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
     }
 }
 
+#[inline(never)]
+fn scope_pill(api: &KrxApiTable, right: bool, s: &[u8]) {
+    let w = ((s.len() as u8) * 4 + 4).min(72);
+    let x = if right { 126 - (w as i16) } else { 2 };
+    api.fill_rect(x, 10, w, 7, COLOR_FILL);
+    api.draw_text(x + 2, 15, s, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+}
+
 fn render_scope(api: &KrxApiTable, st: &mut State) {
     let fb = api.framebuffer_ptr();
     if fb.is_null() {
@@ -192,34 +218,34 @@ fn render_scope(api: &KrxApiTable, st: &mut State) {
     }
     render_waveform(api, fb, st);
 
-    // Top-left live frequency & peak pill
-    let mut buf = [0u8; 16];
+    // Inverted Farad top-left live frequency & Vpp pill
+    let mut buf = [0u8; 18];
     let mut p = push_i16(&mut buf, 0, st.scope_hz as i16);
-    p = copy_bytes(&mut buf, p, b" Hz  Pk ");
+    p = copy_bytes(&mut buf, p, b"Hz Pk");
     p = push_i16(&mut buf, p, st.scope_vpp as i16);
-    api.draw_text(2, 15, &buf[..p], FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    scope_pill(api, false, &buf[..p]);
 
-    let tb = [b'0' + (1u8 << st.cfg.scope_tbase.min(2)), b'x'];
-    api.draw_text(126, 15, &tb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
+    // Inverted Farad top-right timebase + trigger/mute pill
+    let tag: &[u8] = if st.muted != 0 {
+        b"MT "
+    } else if st.cfg.scope_trig == 1 {
+        b"FL "
+    } else if st.cfg.scope_trig == 2 {
+        b"FR "
+    } else {
+        b"RS "
+    };
+    let mut rp = copy_bytes(&mut buf, 0, tag);
+    buf[rp] = b'0' + (1u8 << st.cfg.scope_tbase.min(2));
+    buf[rp + 1] = b'x';
+    rp += 2;
+    scope_pill(api, true, &buf[..rp]);
 
     // Native Farad Key-Badge Soft Bar (y = 56..63)
     api.fill_rect(0, 55, 128, 1, COLOR_FILL);
-    api.draw_key_badge(
-        2,
-        57,
-        b"OK",
-        if st.cfg.scope_fft != 0 {
-            b"Wave"
-        } else {
-            b"FFT"
-        },
-    );
-    api.draw_key_badge(46, 57, b"*", b"View");
+    api.draw_key_badge(2, 57, b"M", b"FFT");
+    api.draw_key_badge(44, 57, b"*", b"View");
     api.draw_key_badge(86, 57, b"#", b"Menu");
-
-    if st.view_wipe < 12 {
-        api.fill_rect_dither(0, 8, 128, 56, (16 - st.view_wipe) << 4);
-    }
 }
 
 fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
@@ -230,7 +256,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     match cmd & 0xFF {
         CMD_SCOPE_START => start_dma(api, st),
         CMD_SCOPE_STOP => stop_dma(api, st),
-        CMD_SCOPE_TICK => poll_dma(api, st),
+        CMD_SCOPE_TICK => return poll_dma(api, st),
         CMD_RENDER => render_scope(api, st),
         _ => {}
     }

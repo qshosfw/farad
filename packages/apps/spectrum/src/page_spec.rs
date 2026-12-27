@@ -8,6 +8,11 @@ use kern_sdk::{KrxApiTable, krx_entry};
 use shared::*;
 
 #[inline(never)]
+fn px(fb: *mut u8, x: usize, y: usize) {
+    unsafe { fb_set(fb, x, y) };
+}
+
+#[inline(never)]
 fn val_to_y(api: &KrxApiTable, val: u8, nf: u8, rng: u8, top: usize, h: usize) -> usize {
     let rel = val.saturating_sub(nf).min(rng) as u32;
     let dy = api.udivmod(rel * (h as u32), rng.max(1) as u32) as usize;
@@ -19,19 +24,62 @@ fn render_spectrum_area(api: &KrxApiTable, fb: *mut u8, st: &State, top: usize, 
     let nf = st.nf_val;
     let rng = st.dyn_rng.max(24);
     let dmode = st.cfg.dither_mode;
-    let style = st.cfg.trace_style;
-    let frame = st.frame;
+    let mem = st.cfg.scan_mode == SCAN_MEM && st.ch_count > 0;
+    let style = if mem { STYLE_BARS } else { st.cfg.trace_style };
+    let frame = if (st.frozen | st.menu_open | st.freq_edit) != 0 {
+        0
+    } else {
+        st.frame
+    };
 
-    if st.cfg.show_grid != 0 {
-        let mut gy = top + 9;
-        while gy < bot {
-            let mut gx = 2usize;
-            while gx < 126 {
-                unsafe { fb_set(fb, gx, gy) };
-                gx += 6;
+    // Organic quarter-span graticule: Axis Ticks (1) or Full dB + Span Grid (2)
+    if st.cfg.show_grid >= GRID_TICKS {
+        let mut qx = 32usize;
+        while qx < 128 {
+            px(fb, qx, top);
+            px(fb, qx, bot);
+            if st.cfg.show_grid >= GRID_FULL {
+                let mut gy = top + 3;
+                while gy < bot {
+                    px(fb, qx, gy);
+                    gy += 4;
+                }
             }
-            gy += 10;
+            qx += 32;
         }
+        if h >= 16 {
+            let mut q = 1usize;
+            while q <= 3 {
+                let gy = top + ((h * q) >> 2);
+                px(fb, 0, gy);
+                px(fb, 1, gy);
+                px(fb, 126, gy);
+                px(fb, 127, gy);
+                if st.cfg.show_grid >= GRID_FULL {
+                    let mut gx = 8usize;
+                    while gx < 124 {
+                        px(fb, gx, gy);
+                        gx += 8;
+                    }
+                }
+                q += 1;
+            }
+        }
+    }
+
+    // Precomputed bandplan edge markers (zero division per frame!)
+    let edges = [st.band_x0, st.band_x1];
+    let mut ei = 0usize;
+    while ei < 2 {
+        let ex = edges[ei] as usize;
+        if ex < 128 {
+            let mut ey = top;
+            while ey <= bot {
+                px(fb, ex, ey);
+                ey += 2;
+            }
+        }
+        ei += 1;
     }
 
     let mut prev_y = bot;
@@ -53,7 +101,7 @@ fn render_spectrum_area(api: &KrxApiTable, fb: *mut u8, st: &State, top: usize, 
                 while yy <= bot {
                     let lvl = if yy == y { 15u8 } else { 9u8 };
                     if dither_on(lvl, x, yy, dmode, frame) {
-                        unsafe { fb_set(fb, x, yy) };
+                        px(fb, x, yy);
                     }
                     yy += 1;
                 }
@@ -62,37 +110,35 @@ fn render_spectrum_area(api: &KrxApiTable, fb: *mut u8, st: &State, top: usize, 
             let mut yy = pk_y;
             while yy < y {
                 if dither_on(5, x, yy, dmode, frame) {
-                    unsafe { fb_set(fb, x, yy) };
+                    px(fb, x, yy);
                 }
                 yy += 1;
             }
-            unsafe { fb_set(fb, x, y) };
+            px(fb, x, y);
             if y + 1 <= bot {
-                unsafe { fb_set(fb, x, y + 1) };
+                px(fb, x, y + 1);
             }
         } else {
             let y0 = if x == 0 { y } else { y.min(prev_y) };
             let y1 = if x == 0 { y } else { y.max(prev_y) };
             let mut yy = y0;
             while yy <= y1 {
-                unsafe { fb_set(fb, x, yy) };
+                px(fb, x, yy);
                 yy += 1;
             }
             if style == STYLE_FILL {
                 let mut fy = y + 1;
                 while fy <= bot {
                     let dist = fy - y;
-                    let lvl = if dist < 3 {
-                        10u8
-                    } else if dist < 8 {
-                        7u8
-                    } else if dist < 16 {
-                        5u8
+                    let lvl = if dist < 4 {
+                        6u8
+                    } else if dist < 12 {
+                        4u8
                     } else {
-                        3u8
+                        2u8
                     };
                     if dither_on(lvl, x, fy, dmode, frame) {
-                        unsafe { fb_set(fb, x, fy) };
+                        px(fb, x, fy);
                     }
                     fy += 1;
                 }
@@ -100,7 +146,7 @@ fn render_spectrum_area(api: &KrxApiTable, fb: *mut u8, st: &State, top: usize, 
         }
 
         if st.cfg.peak_mode != PEAK_OFF && pk_y < y {
-            unsafe { fb_set(fb, x, pk_y) };
+            px(fb, x, pk_y);
         }
         // Optional dotted Baseline Reference overlay
         if st.ref_valid != 0 && st.cfg.ref_mode == REF_OVERLAY && (x & 1) == 0 {
@@ -114,10 +160,9 @@ fn render_spectrum_area(api: &KrxApiTable, fb: *mut u8, st: &State, top: usize, 
     if st.cfg.sql_dbm > -128 {
         let sv = dbm_to_val(st.cfg.sql_dbm as i16);
         let sy = val_to_y(api, sv, nf, rng, top, h);
-        let phase = if st.frozen != 0 { 0usize } else { (frame >> 2) as usize & 3 };
         let mut sx = 0usize;
         while sx < 128 {
-            if ((sx + phase) & 3) < 2 {
+            if (sx & 3) == 0 {
                 unsafe { fb_xor(fb, sx, sy) };
             }
             sx += 1;
@@ -142,7 +187,11 @@ fn render_split_waterfall(api: &KrxApiTable, fb: *mut u8, st: &State, split_y: u
         return;
     }
     let dmode = st.cfg.dither_mode;
-    let frame = st.frame;
+    let frame = if (st.frozen | st.menu_open | st.freq_edit) != 0 {
+        0
+    } else {
+        st.frame
+    };
     let mut dy = 0usize;
     while dy < wf_h {
         let y = if st.cfg.wf_up != 0 {
@@ -161,10 +210,10 @@ fn render_split_waterfall(api: &KrxApiTable, fb: *mut u8, st: &State, split_y: u
             let lvl = wf_get_nibble(st, ring_r, b);
             if lvl > 0 {
                 let x0 = b << 1;
-                if dither_on(lvl, x0, y, dmode, frame) {
+                if dither_on(lvl, x0, ring_r, dmode, frame) {
                     unsafe { fb_set(fb, x0, y) };
                 }
-                if dither_on(lvl, x0 + 1, y, dmode, frame) {
+                if dither_on(lvl, x0 + 1, ring_r, dmode, frame) {
                     unsafe { fb_set(fb, x0 + 1, y) };
                 }
             }

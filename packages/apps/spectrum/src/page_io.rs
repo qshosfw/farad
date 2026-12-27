@@ -9,34 +9,35 @@ use shared::*;
 
 const DEFAULT_CFG: SpecConfig = SpecConfig {
     fourcc: CFG_FOURCC,
-    version: 3,
+    version: 5,
     view_mode: VIEW_SPLIT,
-    span_idx: 3, // 1.28 MHz
+    span_idx: 4, // 1.60 MHz (exact 25 kHz/bin)
     bw_idx: 1,   // 12.5 kHz FM channel passband
-    dither_mode: DITHER_FRC2,
+    dither_mode: DITHER_BAYER4,
     trace_style: STYLE_FILL,
     cursor_style: CUR_SDR_BW,
     split_ratio: 2, // 50% / 50%
     smooth_lvl: 2,  // STN Balanced
     peak_mode: PEAK_SLOW,
     wf_div: 0,
-    wf_gamma: 1,    // Weak Boost (DX-friendly waterfall!)
+    wf_gamma: 0,    // Linear high-contrast waterfall
     wf_up: 0,       // Scroll Down (newest at top)
-    lcd_refresh: 3, // Ultra 83 Hz caller-scoped override for silky ghosting FRC!
-    sweep_spd: 2,   // Fast 32 bins/tick (~20 ms/slice -> ~25 full sweeps/sec, 0 lag)
-    auto_listen: 0,
+    lcd_refresh: 0, // OS Default (smooth RigWire streaming)
+    sweep_spd: 2,   // Fast 32 bins/tick
+    auto_listen: 1, // Peak AutoRX enabled by default
     mod_mode: 0,
     agc_on: 1,
     floor_mode: 0, // Auto Track
     range_idx: 2,  // 56 dB
-    show_grid: 1,
+    show_grid: GRID_TICKS,
     show_scale: 1, // Freq Scale
     scope_fft: 0,
     scope_tbase: 0,
     scope_trig: 0,
     scope_gain: 0, // Auto AGC
-    auto_log: 1,   // Auto-record squelch hits into live Hits list
+    auto_log: 1,   // Auto-record squelch hits
     ref_mode: 0,   // Baseline Off
+    scan_mode: SCAN_FREE,
     sql_dbm: -102,
     crc32: 0,
 };
@@ -56,7 +57,7 @@ fn load_and_scan(api: &KrxApiTable, st: &mut State) {
     if api.read_file(CFG_PATH, &mut raw) == raw.len() {
         let cfg = unsafe { &*(raw.as_ptr() as *const SpecConfig) };
         if cfg.fourcc == CFG_FOURCC
-            && cfg.version == 3
+            && cfg.version == 5
             && cfg.crc32 == api.crc32(&raw[..raw.len() - 4])
         {
             st.cfg = *cfg;
@@ -78,7 +79,7 @@ fn load_and_scan(api: &KrxApiTable, st: &mut State) {
 
 fn save_cfg(api: &KrxApiTable, st: &mut State) {
     st.cfg.fourcc = CFG_FOURCC;
-    st.cfg.version = 3;
+    st.cfg.version = 5;
     let sz = core::mem::size_of::<SpecConfig>();
     let bytes =
         unsafe { core::slice::from_raw_parts_mut(&mut st.cfg as *mut SpecConfig as *mut u8, sz) };

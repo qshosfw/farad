@@ -6,8 +6,8 @@ mod shared;
 
 use kern_sdk::{
     KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
-    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_NUMBER_DONE,
-    MODAL_RESULT_SHEET_SELECTED, Op, krx_entry, prop, sub,
+    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_SHEET_SELECTED, Op,
+    krx_entry, prop, sub,
 };
 use shared::*;
 
@@ -26,6 +26,12 @@ fn call_block(api: &KrxApiTable, blk: usize, cmd: u32, st: *mut State) -> u32 {
 }
 
 #[inline(never)]
+fn sync_band(api: &KrxApiTable, st: *mut State, cmd: u32) {
+    call_block(api, BLK_BAND, cmd, st);
+    call_block(api, BLK_CHAN, CMD_BAND_SYNC, st);
+}
+
+#[inline(never)]
 fn update_status_bar(api: &KrxApiTable, st: *mut State) {
     call_block(api, BLK_STATUS, CMD_STATUS_BAR, st);
 }
@@ -35,7 +41,7 @@ fn apply_refresh_override(api: &KrxApiTable, st: &State) {
     // Caller-scoped live override: boosts LCD refresh up to 83 Hz for silky FRC ghosting
     // without touching user prefs or slowing down other apps (auto-reverted on exit!).
     if st.cfg.lcd_refresh > 0 {
-        let _ = api.prop_set(prop::REFRESH_RATE, st.cfg.lcd_refresh.min(3));
+        let _ = api.prop_set(prop::REFRESH_RATE, st.cfg.lcd_refresh & 3);
     }
 }
 
@@ -49,29 +55,24 @@ fn set_view(api: &KrxApiTable, st: &mut State, next_view: u8) {
     }
     if prev == VIEW_SCOPE && st.active_view != VIEW_SCOPE {
         call_block(api, BLK_SCOPE, CMD_SCOPE_STOP, st);
+        sync_band(api, st, CMD_BAND_SYNC);
+        call_block(api, BLK_SWEEP, CMD_SET_MONITOR, st);
     } else if prev != VIEW_SCOPE && st.active_view == VIEW_SCOPE {
-        if st.monitoring != 0 {
-            call_block(api, BLK_SWEEP, CMD_SET_MONITOR, st);
-        }
+        call_block(api, BLK_SWEEP, CMD_SET_MONITOR | (2 << 8), st);
         call_block(api, BLK_SCOPE, CMD_SCOPE_START, st);
     }
-    st.view_wipe = if st.ui_anim != 0 && st.active_view < VIEW_SETTINGS {
-        0
-    } else {
-        16
-    };
 }
 
 #[inline(never)]
-fn dispatch_key_cmd(api: &KrxApiTable, st: &mut State, cmd: u32) -> u32 {
-    let rc = call_block(api, BLK_INPUT, cmd, st);
+fn dispatch_key_cmd(api: &KrxApiTable, st: &mut State, blk: usize, cmd: u32) -> u32 {
+    let rc = call_block(api, blk, cmd, st);
     let action = rc >> 8;
-    const ACT_TBL: [(u8, u8, u8, u8); 17] = [
+    const ACT_TBL: [(u8, u8, u8, u8); 24] = [
         (4, BLK_SWEEP as u8, CMD_SET_MONITOR as u8, 1),
         (5, BLK_SWEEP as u8, CMD_SET_MONITOR as u8, 0),
         (6, BLK_CFG as u8, CMD_SHIFT_CENTER as u8, 1),
         (7, BLK_CFG as u8, CMD_SHIFT_CENTER as u8, 2),
-        (8, BLK_INPUT as u8, CMD_PEAK_NEXT as u8, 0),
+        (8, BLK_MENU as u8, CMD_PEAK_NEXT as u8, 0),
         (9, BLK_STATUS as u8, CMD_LOG_HIT as u8, 0),
         (10, BLK_CFG as u8, CMD_STEP_MENU as u8, 2),
         (11, BLK_CFG as u8, CMD_STEP_MENU as u8, 1),
@@ -84,13 +85,25 @@ fn dispatch_key_cmd(api: &KrxApiTable, st: &mut State, cmd: u32) -> u32 {
         (23, BLK_HITS as u8, CMD_HITS_ACT as u8, 5),
         (24, BLK_HITS as u8, CMD_HITS_ACT as u8, 6),
         (25, BLK_HITS as u8, CMD_HITS_ACT as u8, 7),
+        (26, BLK_CFG as u8, CMD_MENU_BAND as u8, 0xFF),
+        (27, BLK_CFG as u8, CMD_REF_CAPTURE as u8, 0),
+        (29, BLK_BAND as u8, CMD_BAND_SYNC as u8, 0),
+        (30, BLK_CHAN as u8, CMD_BAND_CUR as u8, 0),
+        (31, BLK_BAND as u8, CMD_BAND_SYNC as u8, 1), // Zoom In centered on cursor
+        (32, BLK_BAND as u8, CMD_BAND_SYNC as u8, 2), // Zoom Out
+        (33, BLK_BAND as u8, CMD_BAND_SYNC as u8, 3), // Cycle Scan Mode (Free/Band/MemCh)
     ];
     let mut handled = false;
     let mut ti = 0usize;
     while ti < ACT_TBL.len() {
         let (aid, blk, op, arg) = ACT_TBL[ti];
         if action == aid as u32 {
-            call_block(api, blk as usize, (op as u32) | ((arg as u32) << 8), st);
+            let c = (op as u32) | ((arg as u32) << 8);
+            if blk == BLK_BAND as u8 {
+                sync_band(api, st, c);
+            } else {
+                call_block(api, blk as usize, c, st);
+            }
             handled = true;
             break;
         }
@@ -105,24 +118,26 @@ fn dispatch_key_cmd(api: &KrxApiTable, st: &mut State, cmd: u32) -> u32 {
             let dir = if action == 15 { 2u32 } else { 1u32 };
             let prev_v = st.active_view;
             let mr = call_block(api, BLK_CFG, CMD_MENU_ACT | (dir << 8), st);
-            if mr == 3 {
+            if mr == 3 || mr == 6 {
                 st.menu_open = 0;
                 st.menu_x_q4 = 128 << 4;
-                st.set_cat = CAT_HUB;
-                st.set_sel = 0;
-                st.set_scroll_y = 0;
-                st.set_target_y = 0;
-                set_view(api, st, VIEW_SETTINGS);
+                if mr == 3 {
+                    st.set_cat = CAT_HUB;
+                    st.set_sel = 0;
+                    st.set_scroll_y = 0;
+                    st.set_target_y = 0;
+                    set_view(api, st, VIEW_SETTINGS);
+                } else {
+                    st.set_target_y = (st.hit_top as i16) * 11;
+                    st.set_scroll_y = st.set_target_y;
+                    set_view(api, st, VIEW_HITS);
+                }
             } else if mr == 4 {
                 call_block(api, BLK_STATUS, CMD_LOG_HIT, st);
             } else if mr == 5 {
                 call_block(api, BLK_CFG, CMD_REF_CAPTURE, st);
-            } else if mr == 6 {
-                st.menu_open = 0;
-                st.menu_x_q4 = 128 << 4;
-                st.set_target_y = (st.hit_top as i16) * 11;
-                st.set_scroll_y = st.set_target_y;
-                set_view(api, st, VIEW_HITS);
+            } else if mr == 7 {
+                sync_band(api, st, CMD_BAND_SYNC);
             } else if st.cfg.view_mode != prev_v {
                 set_view(api, st, st.cfg.view_mode);
             }
@@ -152,6 +167,11 @@ fn dispatch_key_cmd(api: &KrxApiTable, st: &mut State, cmd: u32) -> u32 {
                 call_block(api, BLK_SWEEP, CMD_SET_MONITOR | (1 << 8), st);
             }
         }
+        28 => {
+            st.set_target_y = (st.hit_top as i16) * 11;
+            st.set_scroll_y = st.set_target_y;
+            set_view(api, st, VIEW_HITS);
+        }
         _ => {}
         }
     }
@@ -167,6 +187,9 @@ fn dispatch_key_cmd(api: &KrxApiTable, st: &mut State, cmd: u32) -> u32 {
 fn on_tick(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
     st.tick = st.tick.wrapping_add(1);
     st.frame = st.frame.wrapping_add(1);
+    if st.freq_edit != 0 {
+        return u32::from((st.frame & 7) == 0);
+    }
 
     let mut repeated = false;
     if st.held_key != 0 {
@@ -179,9 +202,14 @@ fn on_tick(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
                 | ((k as u32) << 8)
                 | ((kern_sdk::key::STATE_PRESSED as u32) << 16)
                 | (1 << 24);
-            let _ = dispatch_key_cmd(api, st, cmd);
+            let _ = dispatch_key_cmd(api, st, BLK_INPUT, cmd);
             let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
-            st.repeat_ms = unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16;
+            let mut ms = unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16;
+            if api.prop_get(prop::FAST_SCROLL) != 0 && st.sweep_cnt >= 4 {
+                ms = (ms >> 1).max(35);
+            }
+            st.sweep_cnt = st.sweep_cnt.saturating_add(1);
+            st.repeat_ms = ms;
             repeated = true;
         }
     }
@@ -192,39 +220,49 @@ fn on_tick(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
             st.set_scroll_y += if d > 0 { (d + 1) >> 1 } else { (d - 1) >> 1 };
             return 1;
         }
-        return u32::from(repeated || st.held_key != 0);
+        return u32::from(repeated);
     }
 
-    // Smooth Q4 cursor, live split-ratio resize, VFO-style sidebar slide & vertical list scroll
-    let tgt_cx = ((st.cur_bin as i16) * 2 + 1) << 4;
-    st.cur_x_q4 = ease_q4(st.cur_x_q4, tgt_cx, st.ui_anim);
-    let tgt_sy = split_target_y(st) << 4;
-    st.split_y_q4 = ease_q4(st.split_y_q4, tgt_sy, st.ui_anim);
-    let tgt_mx = if st.menu_open != 0 { 46 << 4 } else { 128 << 4 };
-    st.menu_x_q4 = ease_q4(st.menu_x_q4, tgt_mx, st.ui_anim);
-    let tgt_ms = (st.menu_top as i16) * 10;
-    let prev_ms = st.menu_pill_q4;
-    st.menu_pill_q4 = ease_q4(prev_ms, tgt_ms, st.ui_anim);
-    if st.view_wipe < 16 {
-        st.view_wipe = st.view_wipe.saturating_add(3).min(16);
+    // Smooth Q4 cursor, hysteresis-gliding tag pill, split-ratio resize & sidebar slide
+    let cx_px = (st.cur_bin as i16) * 2 + 1;
+    let tgt_cx = cx_px << 4;
+    if cx_px > 82 {
+        st.pill_side = 1;
+    } else if cx_px < 46 {
+        st.pill_side = 0;
     }
+    let tgt_px = (if st.pill_side != 0 {
+        (cx_px - 38).max(2)
+    } else {
+        (cx_px + 5).min(90)
+    }) << 4;
+    let tgt_sy = split_target_y(st) << 4;
+    let tgt_mx = if st.menu_open == 1 { 46 << 4 } else { 128 << 4 };
+    st.cur_x_q4 = ease_q4(st.cur_x_q4, tgt_cx, st.ui_anim);
+    st.pill_x_q4 = ease_q4(st.pill_x_q4, tgt_px, st.ui_anim);
+    st.split_y_q4 = ease_q4(st.split_y_q4, tgt_sy, st.ui_anim);
+    st.menu_x_q4 = ease_q4(st.menu_x_q4, tgt_mx, st.ui_anim);
+    let mut dirty =
+        repeated || st.menu_x_q4 != tgt_mx || st.cur_x_q4 != tgt_cx || st.pill_x_q4 != tgt_px;
 
     // Pause RF sweep slice while navigating sidebar or repeating keys so UI stays 0-lag.
     let live = st.frozen == 0 && st.menu_open == 0 && !repeated;
     if live {
         if st.active_view == VIEW_SCOPE {
-            call_block(api, BLK_SCOPE, CMD_SCOPE_TICK, st);
+            dirty |= call_block(api, BLK_SCOPE, CMD_SCOPE_TICK, st) != 0;
         } else if st.monitoring != 0 {
             call_block(api, BLK_SWEEP, CMD_MONITOR_TICK, st);
+            dirty |= (st.tick & 1) == 0;
         } else {
             call_block(api, BLK_SWEEP, CMD_SWEEP_SLICE, st);
+            dirty |= st.sweep_pos == 0;
         }
     }
 
-    if (st.tick & 15) == 0 && live {
+    if (st.tick & 15) == 0 && dirty {
         update_status_bar(api, st);
     }
-    u32::from(live || repeated || st.held_key != 0 || st.menu_x_q4 != tgt_mx || st.menu_pill_q4 != prev_ms)
+    u32::from(dirty)
 }
 
 fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
@@ -238,29 +276,16 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     core::mem::size_of::<State>(),
                 );
             }
-            st.saved_freq_hz = api.prop_get32(prop::RF_FREQ).max(145_500_000);
-            st.saved_mod = api.prop_get(prop::RF_MODULATION);
-            st.center_hz = st.saved_freq_hz;
-            st.ui_anim = api.prop_get(prop::UI_ANIMATIONS);
-            st.cur_bin = (NUM_BINS / 2) as u8;
-            st.cur_x_q4 = 65 << 4;
-            st.menu_x_q4 = 128 << 4;
-            st.nf_val = 40;
-            st.dyn_rng = 56;
-            st.view_wipe = 16;
             call_block(api, BLK_IO, CMD_MENU_LOAD, st);
+            sync_band(api, st, CMD_BAND_SYNC);
             apply_refresh_override(api, st);
-            st.split_y_q4 = split_target_y(st) << 4;
             let vm = st.cfg.view_mode.min(VIEW_SCOPE);
             st.prev_view = vm;
             if ((param as usize) & 0xFF) == 1 {
                 st.launched_from_hook = 1;
                 st.active_view = VIEW_SETTINGS;
             } else {
-                st.active_view = vm;
-                if vm == VIEW_SCOPE {
-                    call_block(api, BLK_SCOPE, CMD_SCOPE_START, st);
-                }
+                set_view(api, st, vm);
             }
             update_status_bar(api, st);
             0
@@ -269,8 +294,13 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let ev = unsafe { &*(param as *const KrxEvent) };
             match ev.kind {
                 KRX_EV_KEY => {
-                    let cmd = CMD_INPUT_KEY | ((ev.key as u32) << 8) | ((ev.payload & 0xFF) << 16);
-                    dispatch_key_cmd(api, st, cmd)
+                    let kp = ((ev.key as u32) << 8) | ((ev.payload & 0xFF) << 16);
+                    let (blk, op) = if st.freq_edit != 0 {
+                        (BLK_FREQ, CMD_FREQ_KEY)
+                    } else {
+                        (BLK_INPUT, CMD_INPUT_KEY)
+                    };
+                    dispatch_key_cmd(api, st, blk, op | kp)
                 }
                 KRX_EV_ENCODER => {
                     let d = (ev.payload as i32).clamp(-4, 4) as i16;
@@ -291,25 +321,21 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                             for _ in 0..steps {
                                 call_block(api, blk, scmd, st);
                             }
-                        } else if st.active_view == VIEW_SCOPE {
-                            st.cfg.scope_tbase = if d > 0 {
-                                if st.cfg.scope_tbase >= 2 { 0 } else { st.cfg.scope_tbase + 1 }
-                            } else if st.cfg.scope_tbase == 0 {
-                                2
-                            } else {
-                                st.cfg.scope_tbase - 1
-                            };
                         } else {
-                            let raw = st.cur_bin as i16 + d;
-                            if raw < 0 || raw >= NUM_BINS as i16 {
-                                let shift_dir = if raw < 0 { 2u32 } else { 1u32 };
-                                call_block(api, BLK_CFG, CMD_SHIFT_CENTER | (shift_dir << 8), st);
-                                st.cur_bin = if raw < 0 { 15 } else { (NUM_BINS as u8) - 16 };
+                            let k = if st.active_view == VIEW_SCOPE {
+                                if d > 0 { kern_sdk::key::UP } else { kern_sdk::key::DOWN }
+                            } else if d > 0 {
+                                kern_sdk::key::KEY6
                             } else {
-                                st.cur_bin = raw as u8;
-                            }
-                            if st.monitoring != 0 {
-                                call_block(api, BLK_SWEEP, CMD_SET_MONITOR | (2 << 8), st);
+                                kern_sdk::key::KEY4
+                            };
+                            for _ in 0..steps {
+                                let _ = dispatch_key_cmd(
+                                    api,
+                                    st,
+                                    BLK_INPUT,
+                                    CMD_INPUT_KEY | ((k as u32) << 8),
+                                );
                             }
                         }
                         update_status_bar(api, st);
@@ -322,18 +348,15 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     st.held_key = 0;
                     let res = (ev.payload & 0xFF) as u8;
                     let tag = ev.key;
-                    if tag == MODAL_FREQ && res == MODAL_RESULT_NUMBER_DONE {
-                        let khz = (ev.payload >> 8) as u32;
-                        st.center_hz = khz.saturating_mul(1_000).clamp(18_000_000, 1_299_000_000);
-                        st.sweep_pos = 0;
-                    } else if res == MODAL_RESULT_SHEET_SELECTED {
+                    if res == MODAL_RESULT_SHEET_SELECTED {
                         let sel = ((ev.payload >> 8) & 0xFF) as u32;
                         if tag == MODAL_BAND {
-                            call_block(api, BLK_CFG, CMD_MENU_BAND | (sel << 8), st);
+                            sync_band(api, st, CMD_BAND_APPLY | (sel << 8));
                         } else {
                             let packed = ((tag as u32) << 8) | (sel << 16);
                             if call_block(api, BLK_SHEETS2, CMD_SET_SHEET | packed, st) == 2 {
                                 call_block(api, BLK_IO, CMD_MENU_SAVE, st);
+                                sync_band(api, st, CMD_BAND_SYNC);
                                 apply_refresh_override(api, st);
                             }
                             if st.active_view != VIEW_SETTINGS && st.cfg.view_mode != st.active_view
@@ -367,11 +390,12 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     call_block(api, BLK_BAR, CMD_RENDER, st);
                 }
                 VIEW_SCOPE => {
-                    if st.cfg.scope_fft != 0 {
-                        call_block(api, BLK_FFT, CMD_RENDER, st);
+                    let b = if st.cfg.scope_fft != 0 {
+                        BLK_FFT
                     } else {
-                        call_block(api, BLK_SCOPE, CMD_RENDER, st);
-                    }
+                        BLK_SCOPE
+                    };
+                    call_block(api, b, CMD_RENDER, st);
                 }
                 _ => {
                     call_block(api, BLK_SPEC, CMD_RENDER, st);
@@ -379,8 +403,17 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     call_block(api, BLK_BAR, CMD_RENDER, st);
                 }
             }
-            if st.active_view < VIEW_SETTINGS && (st.menu_open != 0 || (st.menu_x_q4 >> 4) < 127) {
-                call_block(api, BLK_MENU, CMD_RENDER, st);
+            if st.active_view < VIEW_SETTINGS {
+                let ov = if st.freq_edit != 0 {
+                    BLK_FREQ
+                } else if st.menu_open != 0 || (st.menu_x_q4 >> 4) < 127 {
+                    BLK_MENU
+                } else {
+                    0
+                };
+                if ov != 0 {
+                    call_block(api, ov, CMD_RENDER, st);
+                }
             }
             0
         }
@@ -392,7 +425,12 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 let _ = api.prop_set(prop::RF_MONITOR, 0);
             }
             let _ = api.prop_set(prop::RF_MODULATION, st.saved_mod);
-            let _ = api.call_op(Op::RfTune, st.saved_freq_hz as usize, 1, 12_500);
+            let _ = api.call_op(
+                Op::RfTune,
+                st.saved_freq_hz as usize,
+                st.saved_bw_code as usize,
+                12_500,
+            );
             0
         }
         _ => 0,

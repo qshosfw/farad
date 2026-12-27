@@ -19,10 +19,10 @@ pub fn note_wire_activity(now: u32) {
     LAST_WIRE_ACTIVITY_MS.store(now.max(1), Ordering::Relaxed);
 }
 
-/// `true` when RigWire, USB, or UART has recent or pending traffic so blocking RF sweeps
-/// yield after a short sub-chunk (`<= 5 ms`) and keep video streaming & serial I/O glitch-free.
+/// `true` when an inbound UART byte or pending USB transfer is waiting right now so a
+/// blocking RF sweep yields immediately (`<= 4.4 ms`).
 #[inline(always)]
-pub fn should_yield_sweep() -> bool {
+pub fn has_pending_wire_io() -> bool {
     #[cfg(not(test))]
     {
         #[cfg(feature = "uart")]
@@ -33,6 +33,21 @@ pub fn should_yield_sweep() -> bool {
         if crate::kern_hw().usb.has_pending_transfer() {
             return true;
         }
+        false
+    }
+    #[cfg(test)]
+    {
+        false
+    }
+}
+
+/// `true` when RigWire has been active within the last 2 seconds (e.g. live screen sharing
+/// or remote control), so high-FPS apps dynamically pace rendering to ~30 FPS and keep
+/// sweeps cooperative.
+#[inline(always)]
+pub fn is_wire_streaming() -> bool {
+    #[cfg(not(test))]
+    {
         let last = LAST_WIRE_ACTIVITY_MS.load(Ordering::Relaxed);
         last != 0 && py32_hal::delay::millis().wrapping_sub(last) < 2_000
     }

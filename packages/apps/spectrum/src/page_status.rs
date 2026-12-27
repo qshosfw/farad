@@ -44,33 +44,40 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     sb[0] = KRX_STATUS_VISIBLE | KRX_STATUS_DIVIDER | KRX_STATUS_CUSTOM_TITLE;
     if st.active_view == VIEW_HITS {
         let _ = copy_bytes(&mut sb, 12, b"Found Signals");
-        unsafe { api.set_status_bar(&*(sb.as_ptr() as *const KrxStatusBar)) };
-        return 0;
-    }
-    if st.active_view == VIEW_SETTINGS {
-        let t = nth_packed_slice(CAT_TITLES, st.set_cat.min(4));
-        let _ = copy_bytes(&mut sb, 12, t);
-        unsafe { api.set_status_bar(&*(sb.as_ptr() as *const KrxStatusBar)) };
-        return 0;
-    }
-    let mut fbuf = [0u8; 16];
-    let flen = fmt_freq_mhz(api, bin_freq_hz(st, st.cur_bin), &mut fbuf);
-    let mut p = copy_bytes(&mut sb, 12, &fbuf[..flen]);
-    p = copy_bytes(&mut sb, p, b" ");
-    let tag: &[u8] = if st.monitoring != 0 {
-        if st.muted != 0 { b"MUTE" } else { b"RX" }
-    } else if st.frozen != 0 {
-        b"Hold"
-    } else if st.active_view == VIEW_SCOPE {
-        if st.cfg.scope_fft != 0 {
-            b"Audio FFT"
-        } else {
-            b"Scope"
-        }
+    } else if st.active_view == VIEW_SETTINGS {
+        let _ = copy_bytes(&mut sb, 12, nth_packed_slice(CAT_TITLES, st.set_cat.min(4)));
     } else {
-        nth_packed_slice(SPAN_NAMES, st.cfg.span_idx)
-    };
-    let _ = copy_bytes(&mut sb, p, tag);
+        let mut fbuf = [0u8; 16];
+        let flen = fmt_freq_mhz(api, bin_freq_hz(st, st.cur_bin), &mut fbuf);
+        let mut p = copy_bytes(&mut sb, 12, &fbuf[..flen]);
+        p = copy_bytes(&mut sb, p, b" ");
+        p = copy_bytes(&mut sb, p, nth_packed_slice(MOD_NAMES, st.cfg.mod_mode.min(2)));
+        p = copy_bytes(&mut sb, p, b" ");
+        let tag: &[u8] = if st.monitoring != 0 {
+            if st.muted != 0 { b"MUTE" } else { b"RX" }
+        } else if st.frozen != 0 {
+            b"Hold"
+        } else if st.active_view == VIEW_SCOPE {
+            if st.cfg.scope_fft != 0 {
+                b"Audio FFT"
+            } else {
+                b"Scope"
+            }
+        } else if st.cfg.scan_mode == SCAN_MEM {
+            b"MemCh"
+        } else if st.cfg.scan_mode == SCAN_BAND {
+            b"Band"
+        } else if st.ref_valid != 0 && st.cfg.ref_mode == REF_SUBTRACT {
+            b"-REF"
+        } else if st.cfg.auto_listen == 1 {
+            b"AutoRX"
+        } else if st.cfg.auto_listen == 2 {
+            b"Track"
+        } else {
+            nth_packed_slice(SPAN_NAMES, st.cfg.span_idx.min(8))
+        };
+        let _ = copy_bytes(&mut sb, p, tag);
+    }
     unsafe { api.set_status_bar(&*(sb.as_ptr() as *const KrxStatusBar)) };
     0
 }

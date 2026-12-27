@@ -20,7 +20,10 @@ pub use headless::{
 pub use power::WAKE_EXTI_FLAGS;
 #[cfg(feature = "target_k10pro")]
 pub use power::on_systick_k10pro_power_sense;
-pub use remote::{SleepBlock, note_wire_activity, set_wire_tx, should_yield_sweep, sleep_block_now};
+pub use remote::{
+    SleepBlock, has_pending_wire_io, is_wire_streaming, note_wire_activity, set_wire_tx,
+    sleep_block_now,
+};
 
 use crate::hardware::SystemHardware;
 use crate::services::power::PowerService;
@@ -549,7 +552,13 @@ fn poll_periodic_services(
 
     #[cfg(feature = "animations")]
     let ui_tick_interval = if is_anim {
-        crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate)
+        let base =
+            crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate);
+        if is_wire_streaming() {
+            base.max(33)
+        } else {
+            base
+        }
     } else if is_ui_live {
         100u32
     } else {

@@ -7,30 +7,40 @@ mod shared;
 use kern_sdk::{KrxApiTable, KrxSweepReq, Op, krx_entry, prop, sub};
 use shared::*;
 
-fn update_monitor(api: &KrxApiTable, st: &mut State, enable: bool) {
+fn sql_thr(st: &State) -> i16 {
+    if st.cfg.sql_dbm > -128 {
+        st.cfg.sql_dbm as i16
+    } else {
+        val_to_dbm(st.nf_val.saturating_add(10))
+    }
+}
+
+#[inline(never)]
+fn update_monitor(api: &KrxApiTable, st: &mut State, mode: u8) {
+    let enable = mode != 0;
+    let _ = api.prop_set(prop::RF_MODULATION, st.cfg.mod_mode);
     if enable {
         let freq = bin_freq_hz(st, st.cur_bin);
-        let bw_code = BW_TUNE_CODE[(st.cfg.bw_idx as usize).min(3)];
-        let _ = api.prop_set(prop::RF_MODULATION, st.cfg.mod_mode);
+        let bw_code = [2u8, 0, 1, 3][(st.cfg.bw_idx & 3) as usize] as usize;
         let _ = api.prop_set(prop::RF_AGC, st.cfg.agc_on);
-        let _ = api.call_op(Op::RfTune, freq as usize, bw_code, 12_500);
-        let _ = api.prop_set(prop::RF_MONITOR, u8::from(st.muted == 0));
-        st.monitoring = 1;
+        let _ = api.call_op(Op::RfTune, freq as usize, bw_code, active_tune_step(st) as usize);
         st.mon_ctcss = 0;
-    } else {
-        let _ = api.prop_set(prop::RF_MONITOR, 0);
-        st.monitoring = 0;
+        st.sweep_cnt = 0;
     }
+    let mon = enable && st.muted == 0;
+    let _ = api.prop_set(prop::RF_MONITOR, u8::from(mon));
+    if enable && st.muted != 0 {
+        let _ = api.prop_set(prop::RF_AF_MODE, 0);
+    }
+    st.monitoring = mode;
 }
 
 fn tick_monitor(api: &KrxApiTable, st: &mut State) {
     let rssi = api.prop_get32(prop::RF_RSSI) as i32 as i16;
     st.mon_rssi = rssi;
-    st.mon_noise = api.prop_get(prop::RF_NOISE);
-    st.mon_glitch = api.prop_get(prop::RF_GLITCH);
     if (st.frame & 3) == 0 {
         let ct = api.prop_get32(prop::RF_CTCSS_SCAN) as u16;
-        if ct >= 600 && ct <= 2600 {
+        if ct.wrapping_sub(600) <= 2000 {
             st.mon_ctcss = ct;
             if st.cfg.auto_log != 0 {
                 record_hit(st, bin_freq_hz(st, st.cur_bin), rssi, ct);
@@ -39,23 +49,26 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
     }
 
     let v = dbm_to_val(rssi);
-    let idx = st.cur_bin as usize;
+    let idx = (st.cur_bin & 63) as usize;
     st.raw[idx] = v;
     st.smooth_q4[idx] = (v as u16) << 4;
     if v > st.peak[idx] {
         st.peak[idx] = v;
     }
 
-    let sql_thr = if st.cfg.sql_dbm > -128 {
-        st.cfg.sql_dbm as i16
-    } else {
-        val_to_dbm(st.nf_val.saturating_add(10))
-    };
-    if st.cfg.auto_listen == 1 && rssi < sql_thr - 3 {
-        update_monitor(api, st, false);
+    if st.monitoring == 2 && st.cfg.auto_listen == 1 {
+        if rssi >= sql_thr(st) - 3 {
+            st.sweep_cnt = 0;
+        } else {
+            st.sweep_cnt = st.sweep_cnt.saturating_add(1);
+            if st.sweep_cnt > 12 {
+                update_monitor(api, st, 0);
+            }
+        }
     }
 }
 
+#[inline(never)]
 fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
     let mask = (1u8 << st.cfg.wf_div.min(3)) - 1;
     st.sweep_cnt = st.sweep_cnt.wrapping_add(1);
@@ -69,12 +82,12 @@ fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
     };
     st.wf_head = head;
     let nf = st.nf_val as i16;
-    let rng = (st.dyn_rng as i16).max(24) as u32;
+    let rng = ((st.dyn_rng as i16) >> 1).max(20) as u32;
     let gamma = st.cfg.wf_gamma;
     let mut b = 0usize;
     while b < NUM_BINS {
         let v = (st.smooth_q4[b] >> 4) as i16;
-        let rel = (v - nf).clamp(0, rng as i16) as u32;
+        let rel = (v - nf - 3).clamp(0, rng as i16) as u32;
         let raw_lvl = api.udivmod(rel * 15, rng) as u8;
         let lvl = wf_apply_gamma(raw_lvl, gamma);
         wf_set_nibble(st, head as usize, b, lvl);
@@ -84,19 +97,18 @@ fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
 
 #[inline(never)]
 fn record_hit(st: &mut State, freq_hz: u32, dbm: i16, ctcss: u16) {
-    let tol = bin_step_hz(st).max(10_000);
-    let mut i = 0usize;
     let cnt = (st.hit_cnt as usize).min(MAX_HITS);
+    let mut i = 0usize;
     while i < cnt {
-        let diff = freq_hz.abs_diff(st.hits[i].freq_hz);
-        if diff <= tol {
-            if dbm > st.hits[i].peak_dbm {
-                st.hits[i].peak_dbm = dbm;
+        let h = unsafe { st.hits.get_unchecked_mut(i) };
+        if freq_hz.abs_diff(h.freq_hz) <= 10_000 {
+            if dbm > h.peak_dbm {
+                h.peak_dbm = dbm;
             }
             if ctcss >= 600 {
-                st.hits[i].ctcss = ctcss;
+                h.ctcss = ctcss;
             }
-            st.hits[i].count = st.hits[i].count.saturating_add(1);
+            h.count = h.count.saturating_add(1);
             return;
         }
         i += 1;
@@ -105,45 +117,50 @@ fn record_hit(st: &mut State, freq_hz: u32, dbm: i16, ctcss: u16) {
         st.hit_cnt = (cnt + 1) as u8;
         cnt
     } else {
-        // Shift down so newest/active hits stay at top
-        let mut k = MAX_HITS - 1;
-        while k > 0 {
-            st.hits[k] = st.hits[k - 1];
-            k -= 1;
-        }
-        0
+        (st.frame as usize) & 7
     };
-    st.hits[slot] = HitEntry {
-        freq_hz,
-        peak_dbm: dbm,
-        ctcss,
-        count: 1,
-        mod_mode: st.cfg.mod_mode,
-        bw_idx: st.cfg.bw_idx,
-    };
+    let h = unsafe { st.hits.get_unchecked_mut(slot) };
+    h.freq_hz = freq_hz;
+    h.peak_dbm = dbm;
+    h.ctcss = ctcss;
+    h.count = 1;
+    h.mod_mode = st.cfg.mod_mode;
+    h.bw_idx = st.cfg.bw_idx;
 }
 
 fn sweep_slice(api: &KrxApiTable, st: &mut State) {
-    let slice = SLICE_TABLE[(st.cfg.sweep_spd as usize).min(3)];
-    let pos = (st.sweep_pos as usize).min(NUM_BINS - 1);
-    let count = slice.min(NUM_BINS - pos);
-    let mut rssi_buf = [-130i16; 64];
-    let step = bin_step_hz(st);
-    let req = KrxSweepReq {
-        start_hz: start_hz(st).saturating_add((pos as u32) * step),
-        step_hz: step,
-        count: count as u16,
-        _pad: 0,
-        out_rssi: rssi_buf.as_mut_ptr(),
-    };
-    let got = api
-        .call_op(
+    let mem = st.cfg.scan_mode == SCAN_MEM && st.ch_count > 0;
+    let limit = if mem { (st.ch_count as usize).min(NUM_BINS) } else { NUM_BINS };
+    let slice = 8usize << (st.cfg.sweep_spd & 3);
+    let pos = (st.sweep_pos as usize).min(limit - 1);
+    let count = slice.min(limit - pos);
+    let mut rssi_buf = core::mem::MaybeUninit::<[i16; 64]>::uninit();
+    let buf_ptr = rssi_buf.as_mut_ptr() as *mut i16;
+    let mut k = 0usize;
+    let step = if mem { 0 } else { bin_step_hz(st) };
+    while k < count {
+        let req = KrxSweepReq {
+            start_hz: bin_freq_hz(st, (pos + k) as u8),
+            step_hz: step,
+            count: if mem { 1 } else { count as u16 },
+            _pad: 0,
+            out_rssi: unsafe { buf_ptr.add(k) },
+        };
+        let n = api.call_op(
             Op::RfBulk,
             sub::rf_bulk::SWEEP as usize,
             &req as *const KrxSweepReq as usize,
             0,
-        )
-        .min(count);
+        );
+        if n == 0 {
+            break;
+        }
+        k += n.min(count - k);
+        if !mem {
+            break;
+        }
+    }
+    let got = k;
     if got == 0 {
         return;
     }
@@ -152,13 +169,10 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     let sub_ref = st.ref_valid != 0 && st.cfg.ref_mode == REF_SUBTRACT;
     let mut i = 0usize;
     while i < got {
-        let bin = pos + i;
-        let dbm = rssi_buf[i];
-        let mut v = dbm_to_val(dbm);
+        let bin = (pos + i) & 63;
+        let mut v = dbm_to_val(unsafe { *buf_ptr.add(i) });
         if sub_ref {
-            // Baseline subtraction: suppresses static QRM/birdies so only new signals spike!
-            let delta = v.saturating_sub(st.ref_trace[bin]);
-            v = st.nf_val.saturating_add(delta).min(160);
+            v = st.nf_val.saturating_add(v.saturating_sub(st.ref_trace[bin])).min(160);
         }
         st.raw[bin] = v;
 
@@ -170,30 +184,20 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
             let atk = if sm >= 4 { 2 } else { 1 };
             cur + ((tgt - cur + ((1 << atk) - 1)) >> atk)
         } else {
-            let rel = match sm {
-                1 => 1,
-                2 => 2,
-                3 => 3,
-                _ => 4,
-            };
-            cur - ((cur - tgt + ((1 << rel) - 1)) >> rel)
+            cur - ((cur - tgt + ((1 << sm) - 1)) >> sm)
         };
 
-        if st.cfg.peak_mode == PEAK_OFF {
+        let pm = st.cfg.peak_mode;
+        if pm == PEAK_OFF || v >= st.peak[bin] {
             st.peak[bin] = v;
-        } else if v >= st.peak[bin] {
-            st.peak[bin] = v;
-        } else if st.cfg.peak_mode != PEAK_MAX {
-            let decay_mask = if st.cfg.peak_mode == PEAK_FAST { 1 } else { 7 };
-            if (st.frame & decay_mask) == 0 && st.peak[bin] > 0 {
-                st.peak[bin] -= 1;
-            }
+        } else if pm != PEAK_MAX && (st.frame & if pm == PEAK_FAST { 1 } else { 7 }) == 0 && st.peak[bin] > 0 {
+            st.peak[bin] -= 1;
         }
         i += 1;
     }
 
     let next_pos = pos + got;
-    if next_pos < NUM_BINS {
+    if next_pos < limit {
         st.sweep_pos = next_pos as u8;
         return;
     }
@@ -203,24 +207,15 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     let mut min_v = 255u8;
     let mut pk_v = 0u8;
     let mut pk_b = 0u8;
-    let mut m_lo = st.spur_mask as u32;
-    let mut m_hi = (st.spur_mask >> 32) as u32;
+    let mask_ptr = (&raw const st.spur_mask) as *const u32;
     let mut b = 0usize;
-    while b < NUM_BINS {
-        let v = st.raw[b];
+    while b < limit {
+        let v = st.raw[b & 63];
         sum += v as u32;
         if v < min_v {
             min_v = v;
         }
-        let masked = if b < 32 {
-            let r = (m_lo & 1) != 0;
-            m_lo >>= 1;
-            r
-        } else {
-            let r = (m_hi & 1) != 0;
-            m_hi >>= 1;
-            r
-        };
+        let masked = ((unsafe { *mask_ptr.add((b >> 5) & 1) } >> (b & 31)) & 1) != 0;
         if !masked && v > pk_v {
             pk_v = v;
             pk_b = b as u8;
@@ -230,39 +225,33 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     st.peak_bin = pk_b;
     st.peak_val = pk_v;
 
-    let fm = (st.cfg.floor_mode as usize).min(FLOOR_VALS.len() - 1);
+    let fm = st.cfg.floor_mode.min(4);
     if fm == 0 {
-        let avg = (sum >> 6) as u8;
-        let target_nf = ((min_v as u16 * 3 + avg as u16) >> 2) as u8;
+        let target_nf = ((min_v as u16 * 3 + (sum >> 6) as u16) >> 2) as u8;
         if target_nf > st.nf_val {
-            st.nf_val = st.nf_val.saturating_add(1);
+            st.nf_val += 1;
         } else if target_nf < st.nf_val {
-            st.nf_val = st.nf_val.saturating_sub(1);
+            st.nf_val -= 1;
         }
     } else {
-        st.nf_val = FLOOR_VALS[fm];
+        st.nf_val = 25 + fm * 10;
     }
-    st.dyn_rng = RANGE_TABLE[(st.cfg.range_idx as usize).min(RANGE_TABLE.len() - 1)];
+    st.dyn_rng = 32 + st.cfg.range_idx.min(4) * 12;
 
     push_waterfall_row(api, st);
 
     // Auto-Peak Focus (`Track` / `AutoRX`), Adaptive Auto-Squelch & Auto-Log Hits
     let pk_dbm = val_to_dbm(st.peak_val);
-    let trig_dbm = if st.cfg.sql_dbm > -128 {
-        st.cfg.sql_dbm as i16
-    } else {
-        val_to_dbm(st.nf_val.saturating_add(10))
-    };
-    if st.cfg.auto_listen != 0 && st.peak_val >= st.nf_val.saturating_add(6) {
-        st.cur_bin = st.peak_bin;
-    }
+    let trig_dbm = sql_thr(st);
     if pk_dbm >= trig_dbm {
         if st.cfg.auto_log != 0 {
             record_hit(st, bin_freq_hz(st, st.peak_bin), pk_dbm, 0);
         }
-        if st.cfg.auto_listen == 1 {
+        if st.cfg.auto_listen == 2 {
             st.cur_bin = st.peak_bin;
-            update_monitor(api, st, true);
+        } else if st.cfg.auto_listen == 1 {
+            st.cur_bin = st.peak_bin;
+            update_monitor(api, st, 2);
         }
     }
 }
@@ -276,18 +265,12 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         CMD_SWEEP_SLICE => sweep_slice(api, st),
         CMD_MONITOR_TICK => tick_monitor(api, st),
         CMD_SET_MONITOR => {
-            let mode = cmd >> 8;
-            update_monitor(
-                api,
-                st,
-                if mode == 2 {
-                    true
-                } else if mode == 1 {
-                    st.monitoring == 0
-                } else {
-                    false
-                },
-            );
+            let next = match cmd >> 8 {
+                2 => st.monitoring.max(1),
+                1 => u8::from(st.monitoring == 0),
+                _ => 0,
+            };
+            update_monitor(api, st, next);
         }
         _ => {}
     }

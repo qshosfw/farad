@@ -11,6 +11,16 @@ mod shared;
 use kern_sdk::{ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, krx_entry};
 use shared::*;
 
+#[inline(never)]
+fn pill(api: &KrxApiTable, x: i16, y: i16, s: &[u8]) {
+    let w = (api.measure_text(s, FONT_TOMTHUMB) + 4).clamp(11, 60) as u8;
+    let px = x.clamp(2, 126 - w as i16);
+    api.fill_rect(px - 1, y - 1, w + 2, 9, COLOR_CLEAR);
+    api.fill_rect(px, y, w, 7, COLOR_FILL);
+    api.clear_corners(px, y, w, 7);
+    api.draw_text(px + 2, y + 5, s, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+}
+
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if param.is_null() {
         return 0;
@@ -55,10 +65,10 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let lvl = wf_get_nibble(st, ring_r, bin);
             if lvl > 0 {
                 let x0 = bin << 1;
-                if dither_on(lvl, x0, y, dmode, frame) {
+                if dither_on(lvl, x0, ring_r, dmode, frame) {
                     unsafe { fb_set(fb, x0, y) };
                 }
-                if dither_on(lvl, x0 + 1, y, dmode, frame) {
+                if dither_on(lvl, x0 + 1, ring_r, dmode, frame) {
                     unsafe { fb_set(fb, x0 + 1, y) };
                 }
             }
@@ -71,7 +81,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let cx = ((st.cur_x_q4 >> 4) as i16).clamp(0, 127) as usize;
     let mut y = 9usize;
     while y < 55 {
-        if (y & 1) == 0 {
+        if (y & 3) == 0 {
             unsafe { fb_xor(fb, cx, y) };
         }
         y += 1;
@@ -85,29 +95,36 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
             my += 1;
         }
+        pill(api, (mx as i16) - 5, 18, b"M1");
     }
 
-    // 4. Auto-flipping floating dBm + Dither badge
-    let cv = st.raw[st.cur_bin as usize];
-    let mut pbuf = [0u8; 14];
+    // 4. Auto-flipping floating dBm + SNR pill (smoothed, Farad inverted halo)
+    let cv = (st.smooth_q4[st.cur_bin as usize] >> 4) as u8;
+    let mut pbuf = [0u8; 16];
     let mut p = push_i16(&mut pbuf, 0, val_to_dbm(cv));
-    p = copy_bytes(&mut pbuf, p, b"dBm");
-    let pw = ((p as u8) * 4 + 4).min(48);
-    let px = if cx > 72 {
-        (cx as i16) - (pw as i16) - 3
+    let snr = (cv as i16) - (st.nf_val as i16);
+    if snr >= 6 {
+        p = copy_bytes(&mut pbuf, p, b" +");
+        p = push_i16(&mut pbuf, p, snr);
     } else {
-        (cx as i16) + 3
+        p = copy_bytes(&mut pbuf, p, b" dBm");
     }
-    .clamp(1, 127 - pw as i16);
-    api.fill_rect(px, 18, pw, 7, COLOR_FILL);
-    api.draw_text(
-        px + 2,
-        24,
-        &pbuf[..p],
-        FONT_TOMTHUMB,
-        COLOR_CLEAR,
-        ALIGN_LEFT,
-    );
+    let px = (st.pill_x_q4 >> 4).clamp(2, 124);
+    pill(api, px, 18, &pbuf[..p]);
+
+    // Inverted status tag on opposite corner when Frozen / AutoRX / -REF
+    let stag: &[u8] = if st.frozen != 0 {
+        b"HOLD"
+    } else if st.ref_valid != 0 && st.cfg.ref_mode == REF_SUBTRACT {
+        b"-REF"
+    } else if st.cfg.auto_listen == 1 {
+        b"AUTO"
+    } else {
+        b""
+    };
+    if !stag.is_empty() {
+        pill(api, if cx > 64 { 104 } else { 2 }, 46, stag);
+    }
     0
 }
 

@@ -77,7 +77,7 @@ fn render_hits(api: &KrxApiTable, st: &State) {
     }
 
     api.fill_rect(0, 55, 128, 1, COLOR_FILL);
-    api.draw_key_badge(2, 57, b"OK", b"RX");
+    api.draw_key_badge(2, 57, b"M", b"RX");
     api.draw_key_badge(32, 57, b"7", b"Del");
     api.draw_key_badge(64, 57, b"0", b"Clr");
     api.draw_key_badge(96, 57, b"EX", b"Back");

@@ -36,6 +36,9 @@ blocks = [
     "page_settings2.rs",
     "page_sheets2.rs",
     "page_hits.rs",
+    "page_freq.rs",
+    "page_band.rs",
+    "page_chan.rs",
 ]
 
 [[action]]

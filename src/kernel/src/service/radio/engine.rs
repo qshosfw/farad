@@ -653,6 +653,10 @@ impl<R: RadioService> Radio<R> {
             return;
         }
         self.sweep_hold_ticks = 0;
+        if enabled {
+            self.listening_vfo = self.active_vfo;
+            self.applied.audio_muted = true;
+        }
         self.monitor = enabled;
         self.reconcile();
     }

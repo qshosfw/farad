@@ -4,23 +4,8 @@
 
 mod shared;
 
-use kern_sdk::{HANDOFF_VFO, KrxApiTable, Op, VfoHandoff, krx_entry, prop};
+use kern_sdk::{HANDOFF_VFO, KrxApiTable, Op, VfoHandoff, krx_entry};
 use shared::*;
-
-fn apply_band(api: &KrxApiTable, st: &mut State, idx: usize) {
-    if idx < BAND_CENTERS.len() {
-        st.center_hz = BAND_CENTERS[idx];
-        st.cfg.span_idx = BAND_SPANS[idx];
-        st.cfg.mod_mode = BAND_MODS[idx];
-        let _ = api.prop_set(prop::RF_MODULATION, st.cfg.mod_mode);
-        st.sweep_pos = 0;
-        let mut i = 0;
-        while i < NUM_BINS {
-            st.peak[i] = 0;
-            i += 1;
-        }
-    }
-}
 
 fn cycle(cur: u8, max: u8, dec: bool) -> u8 {
     if dec {
@@ -35,51 +20,30 @@ fn cycle(cur: u8, max: u8, dec: bool) -> u8 {
 fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
     let dec = dir == 2;
     match st.menu_sel {
-        0 => st.cfg.view_mode = cycle(st.cfg.view_mode, 4, dec),
-        1 => st.cfg.auto_listen = cycle(st.cfg.auto_listen, 3, dec),
-        2 => return 6, // Open Found Signals (Hits) browser!
-        3 => {
+        0 => {
             st.menu_open = 0;
-            let khz = api.udivmod(st.center_hz, 1_000) as i32;
-            api.prompt_number(
-                MODAL_FREQ,
-                b"Center Freq",
-                b"kHz",
-                khz,
-                18_000,
-                1_299_000,
-                25,
-                0,
-            );
+            st.freq_edit = 1;
+            st.freq_len = 0;
         }
-        4 => {
+        1 => {
+            st.cfg.span_idx = cycle(st.cfg.span_idx, SPANS_KHZ.len() as u8, dec);
+            st.sweep_pos = 0;
+            return 7;
+        }
+        2 => {
+            st.cfg.scan_mode = cycle(st.cfg.scan_mode, 3, dec);
+            st.sweep_pos = 0;
+            return 7;
+        }
+        3 => {
             st.menu_open = 0;
             api.show_sheet(MODAL_BAND, b"Band Preset", BAND_NAMES, 0, true);
         }
-        5 => {
-            st.cfg.span_idx = cycle(st.cfg.span_idx, SPANS_HZ.len() as u8, dec);
-            st.sweep_pos = 0;
-        }
-        6 => st.cfg.bw_idx = cycle(st.cfg.bw_idx, 4, dec),
-        7 => st.cfg.split_ratio = cycle(st.cfg.split_ratio, 5, dec),
-        8 => st.cfg.dither_mode = cycle(st.cfg.dither_mode, 5, dec),
-        9 => st.cfg.lcd_refresh = cycle(st.cfg.lcd_refresh, 4, dec),
-        10 => {
-            if st.ref_valid == 0 {
-                return 5; // Capture baseline now
-            }
-            st.cfg.ref_mode = cycle(st.cfg.ref_mode, 3, dec);
-        }
-        11 => {
-            st.spur_mask ^= 1u64 << (st.cur_bin & 63);
-            let on = ((st.spur_mask >> (st.cur_bin & 63)) & 1) != 0;
-            api.show_toast(if on { b"Spur Masked" } else { b"Spur Unmasked" }, 700);
-        }
-        12 => {
-            st.menu_open = 0;
-            return 4;
-        }
-        13 => {
+        4 => st.cfg.view_mode = cycle(st.cfg.view_mode, 4, dec),
+        5 => st.cfg.bw_idx = cycle(st.cfg.bw_idx, 4, dec),
+        6 => st.cfg.auto_listen = cycle(st.cfg.auto_listen, 3, dec),
+        7 => return 6, // Open Found Signals (Hits) browser!
+        8 => {
             let freq = bin_freq_hz(st, st.cur_bin);
             let mut h: VfoHandoff = unsafe { core::mem::zeroed() };
             h.ident = u32::from_le_bytes(*b"VFOH");
@@ -87,7 +51,7 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
             h.mod_mode = st.cfg.mod_mode;
             h.bandwidth = st.cfg.bw_idx;
             h.freq_hz = freq;
-            h.step_hz = 12_500;
+            h.step_hz = active_tune_step(st);
             h.flags = 1;
             let _ = copy_bytes(&mut h.return_pkg, 0, b"/apps/spectrum.pkg");
             let sz = core::mem::size_of::<VfoHandoff>();
@@ -97,10 +61,28 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
             h.crc32 = api.crc32(&hbytes[..sz - 4]);
             let _ = api.ipc_handoff_put(HANDOFF_VFO, hbytes);
             let bw_code = BW_TUNE_CODE[(st.cfg.bw_idx as usize).min(3)];
-            let _ = api.call_op(Op::RfTune, freq as usize, bw_code, 12_500);
+            let _ = api.call_op(Op::RfTune, freq as usize, bw_code, active_tune_step(st) as usize);
             api.launch_pkg(b"/apps/vfo.pkg");
         }
-        14 => return 3, // Open Categorized Settings Hub
+        9 => {
+            st.spur_mask ^= 1u64 << (st.cur_bin & 63);
+            let on = ((st.spur_mask >> (st.cur_bin & 63)) & 1) != 0;
+            api.show_toast(if on { b"Spur Masked" } else { b"Spur Unmasked" }, 700);
+        }
+        10 => {
+            if st.ref_valid == 0 {
+                return 5; // Capture baseline now
+            }
+            st.cfg.ref_mode = cycle(st.cfg.ref_mode, 3, dec);
+        }
+        11 => {
+            st.menu_open = 0;
+            return 4;
+        }
+        12 => st.cfg.split_ratio = cycle(st.cfg.split_ratio, 5, dec),
+        13 => st.cfg.dither_mode = cycle(st.cfg.dither_mode, 5, dec),
+        14 => st.cfg.lcd_refresh = cycle(st.cfg.lcd_refresh, 4, dec),
+        15 => return 3, // Open Categorized Settings Hub
         idx => {
             let pi = (idx - BASE_MENU_ITEMS) as usize;
             if pi < (st.plugin_cnt as usize) {
@@ -186,7 +168,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     match cmd & 0xFF {
         CMD_MENU_ACT => handle_act(api, st, cmd >> 8),
         CMD_MENU_BAND => {
-            apply_band(api, st, (cmd >> 8) as usize);
+            api.show_sheet(MODAL_BAND, b"Band Preset", BAND_NAMES, 0, true);
             0
         }
         CMD_SHIFT_CENTER => {

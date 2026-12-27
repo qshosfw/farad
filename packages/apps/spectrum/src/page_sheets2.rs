@@ -80,10 +80,13 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
                 RANGE_NAMES,
                 st.cfg.range_idx.min(4),
             ),
-            8 => {
-                st.cfg.show_grid ^= 1;
-                return 2;
-            }
+            8 => sheet(
+                api,
+                MODAL_GRID,
+                b"Graticule Grid",
+                GRID_NAMES,
+                st.cfg.show_grid.min(2),
+            ),
             _ => {
                 st.spur_mask = 0;
                 api.show_toast(b"Spurs Cleared", 800);
@@ -125,9 +128,14 @@ fn handle_sheet(api: &KrxApiTable, st: &mut State, tag: u8, sel: u8) -> u32 {
     match tag {
         MODAL_VIEW => st.cfg.view_mode = sel.min(3),
         MODAL_SPAN => {
-            st.cfg.span_idx = sel.min(6);
+            st.cfg.span_idx = sel.min(8);
             st.sweep_pos = 0;
         }
+        MODAL_SCAN_MODE => {
+            st.cfg.scan_mode = sel.min(2);
+            st.sweep_pos = 0;
+        }
+        MODAL_GRID => st.cfg.show_grid = sel.min(2),
         MODAL_BW => st.cfg.bw_idx = sel.min(3),
         MODAL_SPLIT => st.cfg.split_ratio = sel.min(4),
         MODAL_REFRESH => st.cfg.lcd_refresh = sel.min(3),

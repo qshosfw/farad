@@ -40,35 +40,42 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 MODAL_SPAN,
                 b"Frequency Span",
                 SPAN_NAMES,
-                st.cfg.span_idx.min(6),
+                st.cfg.span_idx.min(8),
             ),
             1 => sheet(
+                api,
+                MODAL_SCAN_MODE,
+                b"Scan Mode",
+                SCAN_NAMES,
+                st.cfg.scan_mode.min(2),
+            ),
+            2 => sheet(
                 api,
                 MODAL_BW,
                 b"Channel Bandwidth",
                 BW_NAMES,
                 st.cfg.bw_idx.min(3),
             ),
-            2 => sheet(
+            3 => sheet(
                 api,
                 MODAL_MOD,
                 b"Modulation",
                 MOD_NAMES,
                 st.cfg.mod_mode.min(2),
             ),
-            3 => {
+            4 => {
                 st.cfg.agc_on ^= 1;
                 return 2;
             }
-            4 => sheet(
+            5 => sheet(
                 api,
                 MODAL_SWEEP_SPD,
                 b"Sweep Speed",
                 SWEEP_SPD_NAMES,
                 st.cfg.sweep_spd.min(3),
             ),
-            5 => sheet(api, MODAL_BAND, b"Band Preset", BAND_NAMES, 0),
-            6 => {
+            6 => sheet(api, MODAL_BAND, b"Band Preset", BAND_NAMES, 0),
+            7 => {
                 let khz = api.udivmod(st.center_hz, 1_000) as i32;
                 api.prompt_number(
                     MODAL_FREQ,
