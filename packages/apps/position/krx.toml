@@ -1,0 +1,61 @@
+name = "Position"
+output = "position.pkg"
+author = "FARAD-APP"
+type = "app"
+runtime = "paged"
+page_size = 2048
+cache_blocks = 0
+root_max = 4096
+icon = "GPS"
+caps = [
+    "DISPLAY_DIRECT",
+    "KEYPAD",
+    "PREFERENCES",
+    "GNSS_LOCATION",
+    "SERVICE_REGISTRY",
+]
+src = "src"
+root = "main.rs"
+blocks = [
+    "page_pos.rs",
+    "page_sky.rs",
+    "page_bars.rs",
+    "page_compass.rs",
+    "page_shell.rs",
+    "page_diag.rs",
+]
+
+icon_8 = """
+...##...
+..#..#..
+.#.##.#.
+##.##.##
+.#.##.#.
+..#..#..
+...##...
+........
+"""
+
+icon_16 = """
+................
+.......##.......
+......####......
+....##....##....
+...#...##...#...
+..#...####...#..
+..#..##..##..#..
+.####..##..####.
+.####..##..####.
+..#..##..##..#..
+..#...####...#..
+...#...##...#...
+....##....##....
+......####......
+.......##.......
+................
+"""
+
+[[action]]
+id = 1
+scope = ["SHORTCUT", "DRAWER"]
+label = "Position"

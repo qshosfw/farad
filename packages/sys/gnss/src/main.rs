@@ -10,14 +10,16 @@
 use kern_sdk::util::subslice;
 use kern_sdk::{
     GNSS_CONST_BEIDOU, GNSS_CONST_GLONASS, GNSS_CONST_GPS, GNSS_CONST_QZSS, GNSS_CONST_SBAS,
-    GNSS_OP_COLD_START, GNSS_OP_GET_FIX, GNSS_OP_GET_INFO, GNSS_OP_GET_SATS,
-    GNSS_OP_SET_CONSTELLATION, GNSS_OP_SET_RATE, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
-    KRX_OP_START, KRX_SYS_INFO_FLAG_HAS_GNSS, KrxApiTable, KrxEvent, KrxGnssFix, KrxGnssSatSummary,
-    KrxSysInfo, Op, SVC_GNSS, ext_port, krx_entry, prop, sub,
+    GNSS_OP_COLD_START, GNSS_OP_GET_FIX, GNSS_OP_GET_INFO, GNSS_OP_GET_LAST_LINE, GNSS_OP_GET_SATS,
+    GNSS_OP_GET_SKY, GNSS_OP_SEND_RAW, GNSS_OP_SET_CONSTELLATION, GNSS_OP_SET_RATE, KRX_EV_TICK,
+    KRX_OP_EVENT, KRX_OP_EXIT, KRX_OP_START, KRX_SYS_INFO_FLAG_HAS_GNSS, KrxApiTable, KrxEvent,
+    KrxGnssFix, KrxGnssSat, KrxGnssSatSummary, KrxSysInfo, Op, SVC_GNSS, ext_port, krx_entry, prop,
+    sub,
 };
 
 const LINE_CAP: usize = 96;
 const INFO_CAP: usize = 64;
+const SKY_CAP: usize = 12;
 
 #[repr(C)]
 struct GnssDaemon {
@@ -25,10 +27,15 @@ struct GnssDaemon {
     in_sentence: u8,
     line_len: u8,
     info_len: u8,
+    sky_cnt: u8,
+    _pad: [u8; 3],
     last_rtc_sync_s: u32,
+    line_seq: u32,
     fix: KrxGnssFix,
     sats: KrxGnssSatSummary,
+    sky: [KrxGnssSat; SKY_CAP],
     line: [u8; LINE_CAP],
+    last_line: [u8; INFO_CAP],
     info: [u8; INFO_CAP],
 }
 
@@ -235,6 +242,15 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
         return;
     }
     let b: &[u8] = unsafe { core::slice::from_raw_parts(s.line.as_ptr(), star) };
+    // Snapshot latest valid sentence for live shell/terminal viewers
+    let copy_n = star.min(INFO_CAP - 1);
+    let mut ci = 0;
+    while ci < copy_n {
+        unsafe { *s.last_line.get_unchecked_mut(ci) = at(b, ci) };
+        ci += 1;
+    }
+    unsafe { *s.last_line.get_unchecked_mut(copy_n) = 0 };
+    s.line_seq = s.line_seq.wrapping_add(1);
     let tag = ((at(b, 2) as u32) << 16) | ((at(b, 3) as u32) << 8) | (at(b, 4) as u32);
 
     if tag == 0x524D43 {
@@ -320,6 +336,8 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
         let mut fi = 4usize;
         while fi < 20 {
             let (prn, ok_p) = parse_num(field(b, fi), 0, 3);
+            let (el, _) = parse_num(field(b, fi + 1), 0, 2);
+            let (az, _) = parse_num(field(b, fi + 2), 0, 3);
             let (snr, ok_s) = parse_num(field(b, fi + 3), 0, 2);
             if ok_p && ok_s && snr > 0 {
                 let snr_u8 = snr.min(99) as u8;
@@ -336,6 +354,49 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
                 } else {
                     base_idx
                 };
+                // Normalize PRN to unambiguous constellation range for 4 B KrxGnssSat
+                let norm_prn = match idx {
+                    1 if prn <= 52 => (140 + prn) as u8,
+                    3 if prn <= 36 => (100 + prn) as u8,
+                    2 if prn <= 32 => (64 + prn) as u8,
+                    _ => prn.min(255) as u8,
+                };
+                // Upsert into 12-slot skyplot table (prefer strongest satellites)
+                let mut slot = SKY_CAP;
+                let mut weakest = 0usize;
+                let mut weakest_snr = 100u8;
+                let mut si = 0usize;
+                while si < SKY_CAP {
+                    let cur = unsafe { *s.sky.get_unchecked(si) };
+                    if cur.prn == norm_prn || cur.prn == 0 {
+                        slot = si;
+                        break;
+                    }
+                    if cur.snr_db < weakest_snr {
+                        weakest_snr = cur.snr_db;
+                        weakest = si;
+                    }
+                    si += 1;
+                }
+                let dst_i = if slot < SKY_CAP {
+                    slot
+                } else if snr_u8 > weakest_snr {
+                    weakest
+                } else {
+                    SKY_CAP
+                };
+                if dst_i < SKY_CAP {
+                    let sat = KrxGnssSat {
+                        prn: norm_prn,
+                        elev_deg: el.min(90) as u8,
+                        azim_2deg: (az.min(359) >> 1) as u8,
+                        snr_db: snr_u8,
+                    };
+                    unsafe { *s.sky.get_unchecked_mut(dst_i) = sat };
+                    if dst_i >= s.sky_cnt as usize {
+                        s.sky_cnt = (dst_i + 1) as u8;
+                    }
+                }
                 unsafe {
                     let tr = s.sats.tracked.get_unchecked_mut(idx);
                     *tr = tr.saturating_add(1);
@@ -459,8 +520,46 @@ unsafe extern "C" fn service(op: u32, api_ptr: *const KrxApiTable, arg: *const (
             unsafe { *dst.add(len) = 0 };
             len as u32
         }
+        GNSS_OP_GET_SKY if !arg.is_null() => {
+            unsafe { copy_u32(arg as *mut u32, s.sky.as_ptr() as *const u32, SKY_CAP) };
+            s.sky_cnt as u32
+        }
+        GNSS_OP_SEND_RAW if s.active != 0 && !arg.is_null() => {
+            let p = arg as *const u8;
+            let mut len = 0usize;
+            while len < 25 && unsafe { *p.add(len) } != 0 {
+                len += 1;
+            }
+            if len > 0 {
+                send_nmea(api, unsafe { core::slice::from_raw_parts(p, len) });
+                0
+            } else {
+                1
+            }
+        }
+        GNSS_OP_GET_LAST_LINE if !arg.is_null() => {
+            let dst = arg as *mut u8;
+            let mut i = 0;
+            while i < INFO_CAP - 1 {
+                let c = unsafe { *s.last_line.get_unchecked(i) };
+                unsafe { *dst.add(i) = c };
+                if c == 0 {
+                    break;
+                }
+                i += 1;
+            }
+            unsafe { *dst.add(INFO_CAP - 1) = 0 };
+            s.line_seq
+        }
         _ => 1,
     }
+}
+
+#[inline(never)]
+fn has_gnss_hw(api: &KrxApiTable) -> bool {
+    let mut si = core::mem::MaybeUninit::<KrxSysInfo>::uninit();
+    api.sys_info(unsafe { si.assume_init_mut() })
+        && (unsafe { si.assume_init_ref().flags } & KRX_SYS_INFO_FLAG_HAS_GNSS) != 0
 }
 
 fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -469,10 +568,7 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         KRX_OP_START => {
             s.fix.hdop_e2 = 9999;
             s.sats.hdop_e2 = 9999;
-            let mut si = core::mem::MaybeUninit::<KrxSysInfo>::uninit();
-            let has_gnss = api.sys_info(unsafe { si.assume_init_mut() })
-                && (unsafe { si.assume_init_ref().flags } & KRX_SYS_INFO_FLAG_HAS_GNSS) != 0;
-            if has_gnss {
+            if has_gnss_hw(api) {
                 let gnss_mode = ((ext_port::PORT_K1 << 4) | ext_port::MODE_GNSS_FEED) as u8;
                 if api.prop_set(prop::EXT_PORT_MODE, gnss_mode) {
                     s.active = 1;

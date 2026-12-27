@@ -2127,6 +2127,12 @@ pub const GNSS_OP_SET_RATE: u32 = 4;
 pub const GNSS_OP_COLD_START: u32 = 5;
 /// Copy NUL-terminated receiver identity (`IC=/SW=/MO=`, up to 64 B) into caller buffer (`len` returned).
 pub const GNSS_OP_GET_INFO: u32 = 6;
+/// Copy up to 12 live tracked satellites (`[KrxGnssSat; 12]`, `48 B`) into caller buffer (`count` returned).
+pub const GNSS_OP_GET_SKY: u32 = 7;
+/// Send a raw NUL-terminated NMEA/CASIC body (without `$`/`*XX`, e.g. `"PCAS06,1"`) to receiver (`0` = ok).
+pub const GNSS_OP_SEND_RAW: u32 = 8;
+/// Copy latest raw NMEA sentence (`up to 64 B`, NUL-terminated) into caller buffer (`seq` returned).
+pub const GNSS_OP_GET_LAST_LINE: u32 = 9;
 
 pub const GNSS_CONST_GPS: u8 = 1 << 0;
 pub const GNSS_CONST_BEIDOU: u8 = 1 << 1;
@@ -2188,8 +2194,26 @@ pub struct KrxGnssSatSummary {
     pub hdop_e2: u16,
 }
 
+/// Compact `4 B` ($2^2$) satellite skyplot entry returned by `SVC_GNSS` `GNSS_OP_GET_SKY`.
+///
+/// Normalized `prn` encodes constellation unambiguously:
+/// `1..=32` GPS, `33..=51` SBAS, `65..=96` GLONASS, `101..=136` Galileo, `141..=192` BeiDou, `193..=202` QZSS.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KrxGnssSat {
+    /// Normalized PRN / slot (`0` = empty slot).
+    pub prn: u8,
+    /// Elevation angle in degrees (`0..=90`).
+    pub elev_deg: u8,
+    /// Azimuth divided by 2 (`0..=179` -> `0..=358°`).
+    pub azim_2deg: u8,
+    /// Carrier-to-noise ratio C/N0 in dB-Hz (`0..=99`).
+    pub snr_db: u8,
+}
+
 const _: () = assert!(core::mem::size_of::<KrxGnssFix>() == 32);
 const _: () = assert!(core::mem::size_of::<KrxGnssSatSummary>() == 16);
+const _: () = assert!(core::mem::size_of::<KrxGnssSat>() == 4);
 /// `notifyd` op: post/update the `KrxNotify` at `param` (returns `0` on success).
 pub const NOTIFY_OP_POST: u32 = 1;
 /// `notifyd` op: dismiss the banner whose `tag_id` equals `param as u16` (`0` = any).
