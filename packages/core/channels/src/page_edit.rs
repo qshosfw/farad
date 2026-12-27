@@ -33,8 +33,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     api.clear();
     let ch = &st.cur;
 
-    let ico = effective_icon(ch) as usize;
-    api.draw_bitmap_color(2, 10, 8, 8, &CUSTOM_ICONS[ico & 15], COLOR_FILL);
+    draw_ch_icon_raw(api, 2, 10, ch, COLOR_FILL);
     let nl = name_len(&ch.name);
     let mut fb = [b' '; 7];
     fmt_freq(api, ch.rx_frequency_hz, &mut fb);

@@ -33,6 +33,7 @@ pub const PAGE_ZONES: u8 = 15;
 pub const PAGE_BANDS: u8 = 16;
 pub const PAGE_HITS: u8 = 17;
 pub const PAGE_ACTIONS: u8 = 18;
+pub const PAGE_TEXT_IPC: u8 = 19;
 
 pub const VIEW_HUB: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -292,6 +293,19 @@ pub fn rec_set_kit_icon(rec: &mut ChannelRec, kit_id: u8) {
     rec.user_tag[5] = fav;
     rec.user_tag[6] = 0;
     rec.user_tag[7] = 0;
+}
+
+/// Compact variant without `resolve_auto_icon` for tight editor/wizard blocks.
+#[inline(never)]
+pub fn draw_ch_icon_raw(api: &kern_sdk::KrxApiTable, x: i16, y: i16, rec: &ChannelRec, fg: u8) {
+    if has_kit_tag(rec) {
+        let mut bits = [0u8; 8];
+        if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
+            api.draw_bitmap_color(x, y, 8, 8, &bits, fg);
+            return;
+        }
+    }
+    api.draw_bitmap_color(x, y, 8, 8, &CUSTOM_ICONS[rec_icon_raw(rec) as usize & 15], fg);
 }
 
 /// Draw a channel's 8x8 icon: streams from `/sys/icons/kern_kit.icn` when `KIT\x01` is set,

@@ -87,7 +87,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
                 }
                 _ => {
                     st.filter = FILTER_ALL; st.view = VIEW_LIST;
-                    api.prompt_text(MODAL_SEARCH, b"Search Ch", &st.search_buf[..st.search_len as usize], 12);
+                    queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH);
                 }
             }
         }

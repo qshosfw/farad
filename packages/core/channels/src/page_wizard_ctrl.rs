@@ -66,14 +66,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
         }
         key::MENU => match st.wiz_step {
-            0 => {
-                let khz = api.udivmod(st.cur.rx_frequency_hz, 1_000) as i32;
-                api.prompt_number(MODAL_FREQ_RX, b"RX Freq (kHz)", b"kHz", khz, 18_000, 1_300_000, 5, 0);
-            }
-            1 => {
-                let nl = name_len(&st.cur.name);
-                api.prompt_text(MODAL_RENAME_CH, b"Channel Name", &st.cur.name[..nl], 16);
-            }
+            0 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_FREQ_RX),
+            1 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH),
             2 => {
                 st.icon_ret_view = VIEW_WIZARD;
                 queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);

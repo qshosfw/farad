@@ -86,14 +86,8 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     match k {
         key::UP | key::KEY2 => st.zone_sel = if st.zone_sel == 0 { total - 1 } else { st.zone_sel - 1 },
         key::DOWN | key::KEY8 => st.zone_sel = if st.zone_sel + 1 >= total { 0 } else { st.zone_sel + 1 },
-        key::KEY5 | key::HASH => {
-            api.prompt_text(MODAL_ADD_ZONE, b"New Zone", b"", 12);
-        }
-        key::KEY7 if st.zone_sel >= FILTER_ZONE_BASE => {
-            let zi = (st.zone_sel - FILTER_ZONE_BASE) as usize;
-            let nl = name_len(&st.zone_names[zi]);
-            api.prompt_text(MODAL_RENAME_ZONE, b"Rename Zone", &st.zone_names[zi][..nl], 12);
-        }
+        key::KEY5 | key::HASH => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_ADD_ZONE),
+        key::KEY7 if st.zone_sel >= FILTER_ZONE_BASE => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_ZONE),
         key::STAR => {
             st.view = VIEW_BANDS;
             api.set_status_title(b"Band Presets");

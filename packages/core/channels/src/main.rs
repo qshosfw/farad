@@ -125,7 +125,8 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.hub_sel = 0; st.hub_top = 0; st.filter = FILTER_ALL; st.disp_mode = 0;
             st.search_len = 0; st.exit_swallow = 0; st.hold_dir = 0; st.edit_dirty = 0; st.slide_q4 = 0;
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
-            if run_root(api, st, PAGE_ICON_IPC, 3, 0) == 0 && arg as usize == 2 {
+            let restored = run_root(api, st, PAGE_ICON_IPC, 3, 0) | run_root(api, st, PAGE_EDIT_CTRL, CMD_SUB_ACTION, 0);
+            if restored == 0 && arg as usize == 2 {
                 st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 20 << 4;
                 let _ = run_root(api, st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
                 api.set_status_title(b"New Channel");

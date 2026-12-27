@@ -36,6 +36,7 @@ blocks = [
     "page_bands.rs",
     "page_hits.rs",
     "page_actions.rs",
+    "page_text_ipc.rs",
 ]
 
 [[action]]

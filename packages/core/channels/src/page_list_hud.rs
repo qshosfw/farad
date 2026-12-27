@@ -11,9 +11,19 @@ use kern_sdk::{
 };
 use shared::*;
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &*(arg as *const ChState) };
+    if cmd as u8 == CMD_SUB_ACTION {
+        let (x, y) = if st.op_arg == 0 {
+            (2i16, 10i16)
+        } else {
+            (22i16 + (st.slide_q4 >> 4), 30i16)
+        };
+        draw_ch_icon_raw(api, x, y, &st.cur, COLOR_FILL);
+        api.commit();
+        return 1;
+    }
     if st.op_arg == 0 {
         api.draw_rect(10, 14, 108, 32, COLOR_FILL);
         api.clear_corners(10, 14, 108, 32);

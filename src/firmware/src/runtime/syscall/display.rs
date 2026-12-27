@@ -98,8 +98,6 @@ fn draw_icon(canvas: &mut gfx::Canvas, x: i16, y: i16, icon_id: u8, col: gfx::Co
     let mut ext = [0u8; 8];
     if let Some(bits) = gfx::icons::resolve_icon_8(icon_id, &mut ext) {
         gfx::icons::draw_icon_8(canvas, x, y, bits, col);
-    } else if let Some(icon) = kernel::ui::Icon::from_u8(icon_id) {
-        gfx::icons::draw_icon(canvas, x, y, icon, col);
     } else {
         gfx::icons::draw_icon_8(canvas, x, y, gfx::icons::FALLBACK_QMARK_8, col);
     }

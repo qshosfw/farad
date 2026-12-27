@@ -74,10 +74,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
             queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0);
         }
-        key::KEY9 => {
-            let cur = &st.search_buf[..st.search_len as usize];
-            api.prompt_text(MODAL_SEARCH, b"Search Ch", cur, 12);
-        }
+        key::KEY9 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
         key::MENU => {
             if st.view_total == 0 { start_wizard(api, st); }
             else { queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0); }

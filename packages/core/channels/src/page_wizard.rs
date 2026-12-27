@@ -61,10 +61,10 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             api.draw_text(cx + 58, cy + 27, sub, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         }
         2 => {
-            let raw = rec_icon_raw(ch);
             api.draw_rect(cx + 10, cy + 6, 20, 20, COLOR_FILL);
-            api.draw_bitmap_color(cx + 16, cy + 12, 8, 8, &CUSTOM_ICONS[raw as usize & 15], COLOR_FILL);
-            api.draw_text(cx + 38, cy + 16, nth_packed_slice(ICON_NAMES, raw), FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
+            let lbl: &[u8] = if has_kit_tag(ch) { b"Custom" } else if rec_icon_raw(ch) == 0 { b"Auto" } else { b"Preset" };
+            api.draw_text(cx + 38, cy + 14, lbl, FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
+            api.draw_text(cx + 38, cy + 25, b"M: Symbols", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
         }
         3 => {
             let m = nth_packed_slice(MOD_NAMES, ch.modulation);
@@ -87,7 +87,12 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     kb(api, 2, key::STAR, b"Prev");
     kb(api, 42, key::HASH, b"Next");
     kb(api, 86, key::MENU, if st.wiz_step == 4 { b"Save" } else { b"Edit" });
-    api.commit();
+    if st.wiz_step == 2 {
+        let st_m = unsafe { &mut *(arg as *mut ChState) };
+        queue_blk(st_m, PAGE_LIST_HUD, CMD_SUB_ACTION, 1);
+    } else {
+        api.commit();
+    }
     1
 }
 

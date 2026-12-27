@@ -74,17 +74,14 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.icon_ret_view = VIEW_LIST;
             queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
         }
-        4 => {
-            let cur = &st.search_buf[..st.search_len as usize];
-            api.prompt_text(MODAL_SEARCH, b"Search Ch", cur, 12);
-        }
+        4 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
         5 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
         6 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
         7 => api.show_sheet(MODAL_BATCH, b"Batch Filter", BATCH_SHEET, 0, false),
         8 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
         9 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
         10 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
-        11 => api.prompt_number(MODAL_JUMP_CH, b"Jump to #", b"CH", (st.sel as i32) + 1, 1, (st.view_total.max(1)) as i32, 1, 0),
+        11 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_JUMP_CH),
         12 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
         13 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Ch?", b"Remove channel?", b"Delete", b"Cancel", 500),
         _ => {}
