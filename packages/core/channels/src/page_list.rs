@@ -58,25 +58,26 @@ fn fmt_right_meta(api: &KrxApiTable, rec: &ChannelRec, has_name: bool, out: *mut
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut ChState) };
-    api.clear();
 
     if st.view_total == 0 {
         queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 0);
         return 1;
     }
 
+    let sx = st.slide_q4 >> 4;
+    let first_row = api.udivmod(st.cur_y.max(0) as u32, 11) as u16;
     let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
     let mut matched = 0u16;
     let mut phys = 0u16;
     let mut drawn = 0u16;
 
-    while phys < st.ch_total && drawn < 4 {
+    while phys < st.ch_total && drawn < 5 {
         let raw = unsafe { core::slice::from_raw_parts_mut(rec_u.as_mut_ptr() as *mut u8, 64) };
         if api.read_file_at(CH_PATH, 16u32 + ((phys as u32) << 6), raw) == 64 {
             let rec = unsafe { &*rec_u.as_ptr() };
             if rec_matches(api, rec, st) {
-                if matched >= st.top {
-                    let y = 10 + (drawn as i16) * 11;
+                if matched >= first_row {
+                    let y = 10 + (matched as i16) * 11 - st.cur_y;
                     let is_sel = matched == st.sel;
                     if is_sel {
                         let dst = &mut st.cur as *mut ChannelRec as *mut u32;
@@ -84,46 +85,40 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         let mut w = 0usize;
                         while w < 16 { unsafe { *dst.add(w) = *src.add(w); } w += 1; }
                     }
+                    if y >= 0 && y < 55 {
+                        let nl = name_len(&rec.name);
+                        let mut fb_u = core::mem::MaybeUninit::<[u8; 7]>::uninit();
+                        let title: &[u8] = if nl > 0 {
+                            &rec.name[..nl.min(12)]
+                        } else {
+                            let fb = unsafe { &mut *fb_u.as_mut_ptr() };
+                            fmt_freq(api, rec.rx_frequency_hz, fb);
+                            let mut s = 0usize;
+                            while s < 3 && fb[s] == b' ' { s += 1; }
+                            &fb[s..7]
+                        };
 
-                    let nl = name_len(&rec.name);
-                    let mut fb_u = core::mem::MaybeUninit::<[u8; 7]>::uninit();
-                    let title: &[u8] = if nl > 0 {
-                        &rec.name[..nl.min(12)]
-                    } else {
-                        let fb = unsafe { &mut *fb_u.as_mut_ptr() };
-                        fmt_freq(api, rec.rx_frequency_hz, fb);
-                        let mut s = 0usize;
-                        while s < 3 && fb[s] == b' ' { s += 1; }
-                        &fb[s..7]
-                    };
+                        let mut vbuf_u = core::mem::MaybeUninit::<[u8; 12]>::uninit();
+                        let vp = vbuf_u.as_mut_ptr() as *mut u8;
+                        let vlen = fmt_right_meta(api, rec, nl > 0, vp);
+                        let w = KrxWidget {
+                            x: 2 + sx, y, w: 120, h: 11,
+                            a: u8::from(is_sel),
+                            b: rec_sys_icon(rec),
+                            extra: 0, _pad: [0; 2],
+                            p0: title.as_ptr(), len0: title.len() as u16,
+                            p1: vp, len1: vlen as u16,
+                        };
+                        let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
 
-                    let mut vbuf_u = core::mem::MaybeUninit::<[u8; 12]>::uninit();
-                    let vp = vbuf_u.as_mut_ptr() as *mut u8;
-                    let vlen = fmt_right_meta(api, rec, nl > 0, vp);
-                    let w = KrxWidget {
-                        x: 2,
-                        y,
-                        w: 120,
-                        h: 11,
-                        a: u8::from(is_sel),
-                        b: rec_sys_icon(rec),
-                        extra: 0,
-                        _pad: [0; 2],
-                        p0: title.as_ptr(),
-                        len0: title.len() as u16,
-                        p1: vp,
-                        len1: vlen as u16,
-                    };
-                    let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
-
-                    if has_kit_tag(rec) {
-                        let mut bits = [0u8; 8];
-                        if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
-                            api.fill_rect(5, y + 1, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
-                            api.draw_bitmap_color(5, y + 1, 8, 8, &bits, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                        if has_kit_tag(rec) {
+                            let mut bits = [0u8; 8];
+                            if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
+                                api.fill_rect(5 + sx, y + 1, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                                api.draw_bitmap_color(5 + sx, y + 1, 8, 8, &bits, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                            }
                         }
                     }
-
                     drawn += 1;
                 }
                 matched += 1;

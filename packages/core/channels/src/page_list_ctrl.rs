@@ -15,10 +15,10 @@ use kern_sdk::{KrxApiTable, key, krx_entry};
 use shared::*;
 
 const ACTIONS_SHEET: &[u8] =
-    b"Tune to VFO\0Edit Channel\0New Channel\0Quick +VFO\0Toggle Fav\0Toggle Skip\0Pick Symbol\0Zones\0Band Presets\0Scan Hits\0Batch Filter\0Duplicate\0Move Up\0Move Down\0Delete Ch\0";
+    b"Tune to VFO\0Edit Channel\0New Channel\0Quick +VFO\0Toggle Fav\0Toggle Skip\0Pick Symbol\0Search Text\0Zones\0Band Presets\0Scan Hits\0Batch Edit\0Duplicate\0Move Up\0Move Down\0Delete Ch\0";
 
 const FILTER_SHEET: &[u8] =
-    b"All Memories\0Favorites\0Zones...\0VHF (2m)\0UHF (70cm)\0Airband (AM)\0Repeaters\0Scan Active\0Search Text...\0";
+    b"All Channels\0Favorites Only\0Repeaters (+/-)\0Simplex Only\0Active (No Skip)\0VHF Band\0UHF Band\0Airband (AM)\0";
 
 #[inline(never)]
 fn start_wizard(api: &KrxApiTable, st: &mut ChState) {
@@ -61,46 +61,21 @@ fn digit_of(k: u8) -> u8 {
 
 #[inline(always)]
 fn filter_sheet_sel(f: u8) -> u8 {
-    match f {
-        FILTER_ALL => 0,
-        FILTER_FAVS => 1,
-        FILTER_VHF => 3,
-        FILTER_UHF => 4,
-        FILTER_AIR => 5,
-        FILTER_SPLIT => 6,
-        FILTER_ACTIVE => 7,
-        x if x >= FILTER_ZONE_BASE => 2,
-        _ => 0,
-    }
+    if f < 8 { f } else { 0 }
 }
 
 #[inline(never)]
-fn apply_filter(api: &KrxApiTable, st: &mut ChState, idx: u8) {
-    match idx {
-        0 => st.filter = FILTER_ALL,
-        1 => st.filter = FILTER_FAVS,
-        2 => {
-            st.view = VIEW_ZONES;
-            st.zone_sel = if st.filter >= FILTER_ZONE_BASE { st.filter - FILTER_ZONE_BASE + 2 } else { 0 };
-            api.set_status_title(b"Zones");
-            return;
-        }
-        3 => st.filter = FILTER_VHF,
-        4 => st.filter = FILTER_UHF,
-        5 => st.filter = FILTER_AIR,
-        6 => st.filter = FILTER_SPLIT,
-        7 => st.filter = FILTER_ACTIVE,
-        8 => {
-            queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH);
-            return;
-        }
-        _ => return,
-    }
+fn apply_filter(_api: &KrxApiTable, st: &mut ChState, idx: u8) {
+    if idx >= 8 { return; }
+    st.filter = idx;
     st.sel = 0;
     st.top = 0;
+    st.cur_y = 0;
+    st.target_y = 0;
     st.search_len = 0;
     st.view = VIEW_LIST;
     queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+    queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -123,10 +98,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     if state == key::STATE_HELD {
-        if k == key::UP || k == key::DOWN {
-            st.hold_dir = if k == key::UP { -1 } else { 1 };
-            st.hold_key = k;
-        } else if k == key::MENU {
+        if k == key::MENU {
             st.menu_latch = 0;
             api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
         }
@@ -141,7 +113,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.search_len += 1;
             st.sel = 0;
             st.top = 0;
+            st.cur_y = 0;
+            st.target_y = 0;
             queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+            queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
         }
         return 1;
     }
@@ -163,21 +138,24 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.menu_latch = 0;
             if st.search_len > 0 {
                 st.search_len -= 1;
-                st.sel = 0;
-                st.top = 0;
+                st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
                 st.exit_swallow = 1;
                 queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+                queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
                 return 1;
             }
             if st.filter != FILTER_ALL {
                 st.filter = FILTER_ALL;
-                st.sel = 0;
-                st.top = 0;
+                st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
                 st.exit_swallow = 1;
                 queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+                queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
                 return 1;
             }
             st.view = VIEW_HUB;
+            st.cur_y = (st.hub_top as i16) * 11;
+            st.target_y = st.cur_y;
+            st.slide_q4 = -(20 << 4);
             st.exit_swallow = 1;
             api.set_status_title(b"Memories");
             return 1;
@@ -186,6 +164,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     if st.sel < st.top { st.top = st.sel; }
     else if st.sel >= st.top + 4 { st.top = st.sel - 3; }
+    st.target_y = (st.top as i16) * 11;
     1
 }
 

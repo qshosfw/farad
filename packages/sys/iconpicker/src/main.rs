@@ -110,7 +110,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if d == 0 { return 0; }
                     if d > 0 { key::DOWN } else { key::UP }
                 }
-                KRX_EV_KEY if ev.payload == key::STATE_PRESSED => ev.key,
+                KRX_EV_KEY if ev.payload == key::STATE_PRESSED || ev.payload == key::STATE_HELD => ev.key,
                 _ => return 0,
             };
             if st.count == 0 {

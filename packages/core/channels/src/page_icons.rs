@@ -12,7 +12,6 @@ use shared::*;
 
 #[inline(never)]
 fn render_picker(api: &KrxApiTable, st: &ChState) {
-    api.clear();
     let mut i = 0u8;
     while i < ICON_COUNT {
         let col = (i & 3) as i16;
@@ -39,7 +38,6 @@ fn render_picker(api: &KrxApiTable, st: &ChState) {
     api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
     draw_nav_badge(api, 2, 56, false, b"Move");
     draw_key_code_badge_right(api, 126, 56, key::MENU, b"Set");
-    api.commit();
 }
 
 #[inline(never)]

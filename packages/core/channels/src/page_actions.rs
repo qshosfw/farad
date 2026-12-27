@@ -56,17 +56,17 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     let act = st.op_arg;
-    if matches!(act, 0 | 1 | 4 | 5 | 6 | 11 | 12 | 13) {
+    if matches!(act, 0 | 1 | 4 | 5 | 6 | 12 | 13 | 14) {
         queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
     }
     match act {
         0 => queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0),
         1 => {
-            st.view = VIEW_EDIT; st.edit_sel = 0; st.edit_top = 0;
+            st.view = VIEW_EDIT; st.edit_sel = 0; st.edit_top = 0; st.cur_y = 0; st.target_y = 0;
             api.set_status_title(b"Edit Channel");
         }
         2 => {
-            st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 24 << 4;
+            st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 20 << 4;
             queue_blk(st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
             api.set_status_title(b"New Channel");
         }
@@ -77,25 +77,24 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.icon_ret_view = VIEW_LIST;
             queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
         }
-        7 => {
-            st.view = VIEW_ZONES;
-            st.zone_sel = 0;
-            st.zone_top = 0;
+        7 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
+        8 => {
+            st.view = VIEW_ZONES; st.zone_sel = 0; st.zone_top = 0; st.cur_y = 0; st.target_y = 0;
             api.set_status_title(b"Zones");
         }
-        8 => {
-            st.view = VIEW_BANDS;
+        9 => {
+            st.view = VIEW_BANDS; st.band_sel = 0; st.band_top = 0; st.cur_y = 0; st.target_y = 0;
             api.set_status_title(b"Band Presets");
         }
-        9 => {
-            st.view = VIEW_HITS;
+        10 => {
+            st.view = VIEW_HITS; st.hit_sel = 0; st.hit_top = 0; st.cur_y = 0; st.target_y = 0;
             api.set_status_title(b"Scan Hits");
         }
-        10 => api.show_sheet(MODAL_BATCH, b"Batch Filter", BATCH_SHEET, 0, false),
-        11 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
-        12 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
-        13 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
-        14 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Ch?", b"Remove channel?", b"Delete", b"Cancel", 500),
+        11 => api.show_sheet(MODAL_BATCH, b"Batch Edit", BATCH_SHEET, 0, false),
+        12 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
+        13 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
+        14 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
+        15 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Ch?", b"Remove channel?", b"Delete", b"Cancel", 500),
         _ => {}
     }
     1

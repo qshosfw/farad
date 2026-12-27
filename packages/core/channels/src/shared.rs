@@ -76,11 +76,12 @@ pub const CMD_SUB_ACTION: u8 = 2;
 
 pub const FILTER_ALL: u8 = 0;
 pub const FILTER_FAVS: u8 = 1;
-pub const FILTER_VHF: u8 = 2;
-pub const FILTER_UHF: u8 = 3;
-pub const FILTER_AIR: u8 = 4;
-pub const FILTER_SPLIT: u8 = 5;
-pub const FILTER_ACTIVE: u8 = 6;
+pub const FILTER_SPLIT: u8 = 2;
+pub const FILTER_SIMPLEX: u8 = 3;
+pub const FILTER_ACTIVE: u8 = 4;
+pub const FILTER_VHF: u8 = 5;
+pub const FILTER_UHF: u8 = 6;
+pub const FILTER_AIR: u8 = 7;
 pub const FILTER_ZONE_BASE: u8 = 8;
 
 pub const USER_TAG_IDENT: [u8; 4] = [b'I', b'C', b'O', 1];
@@ -215,7 +216,9 @@ pub struct ChState {
     pub hold_dir: i8,
     pub hold_key: u8,
     pub op_arg: u8,
-    pub slide_q4: i16,     // smooth horizontal/vertical spring physics (Q4 fixed-point)
+    pub slide_q4: i16,     // smooth horizontal view transition (Q4 fixed-point)
+    pub cur_y: i16,        // smooth kinetic vertical scroll offset (px)
+    pub target_y: i16,     // target vertical scroll offset (px)
     pub ch_total: u16,
     pub view_total: u16,
     pub fav_count: u16,
@@ -393,14 +396,16 @@ pub fn rec_sys_icon(rec: &ChannelRec) -> u8 {
 #[inline(never)]
 pub fn rec_matches_filter(rec: &ChannelRec, filter: u8) -> bool {
     let f = rec.rx_frequency_hz;
+    let is_split = rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != f;
     match filter {
         FILTER_ALL => true,
         FILTER_FAVS => rec_is_fav(rec),
+        FILTER_SPLIT => is_split,
+        FILTER_SIMPLEX => !is_split,
+        FILTER_ACTIVE => (rec.flags & CH_FLAG_SKIP) == 0,
         FILTER_VHF => f >= 136_000_000 && f < 174_000_000,
         FILTER_UHF => f >= 400_000_000 && f < 480_000_000,
         FILTER_AIR => rec.modulation == 1 || (f >= 108_000_000 && f < 137_000_000),
-        FILTER_SPLIT => rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != f,
-        FILTER_ACTIVE => (rec.flags & CH_FLAG_SKIP) == 0,
         _ if filter >= FILTER_ZONE_BASE => {
             let zbit = 1u16 << ((filter - FILTER_ZONE_BASE) & 15);
             (rec.zone_mask & zbit) != 0

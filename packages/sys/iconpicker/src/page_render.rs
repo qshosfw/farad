@@ -88,7 +88,6 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
     draw_nav_badge(api, 2, 56, false, b"Move");
     draw_key_code_badge_right(api, 126, 56, key::MENU, b"Pick");
-    api.commit();
     1
 }
 

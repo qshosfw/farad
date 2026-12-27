@@ -29,7 +29,6 @@ const ROW_ICONS: [u8; 15] = [
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &*(arg as *const ChState) };
-    api.clear();
     let ch = &st.cur;
 
     let nl = name_len(&ch.name);
@@ -89,7 +88,6 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         row += 1;
     }
     api.draw_scrollbar(126, 9, 53, st.edit_top as u16, ITEM_COUNT as u16, 4);
-    api.commit();
     1
 }
 

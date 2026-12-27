@@ -12,7 +12,7 @@ use kern_sdk::{
 use shared::*;
 
 const FILTER_TITLES: &[u8] =
-    b"Memories\0Favorites\0VHF 2m\0UHF 70cm\0Airband\0Repeaters\0Scan Active\0";
+    b"Memories\0Favorites\0Repeaters\0Simplex\0Scan Active\0VHF Band\0UHF Band\0Airband\0";
 
 #[inline(never)]
 fn sync_title(api: &KrxApiTable, st: &ChState) {
@@ -36,6 +36,10 @@ fn sync_title(api: &KrxApiTable, st: &ChState) {
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &*(arg as *const ChState) };
+    if cmd as u8 == CMD_KEY {
+        sync_title(api, st);
+        return 1;
+    }
     if cmd as u8 == CMD_SUB_ACTION {
         let (x, y) = if st.op_arg == 0 {
             (2i16, 10i16)
@@ -43,10 +47,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             (22i16 + (st.slide_q4 >> 4), 30i16)
         };
         draw_ch_icon_raw(api, x, y, &st.cur, COLOR_FILL);
-        api.commit();
         return 1;
     }
-    sync_title(api, st);
+    api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
     if st.op_arg == 0 {
         api.draw_rect(10, 12, 108, 38, COLOR_FILL);
         api.clear_corners(10, 12, 108, 38);
@@ -71,13 +74,17 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     } else {
         api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
         if st.view_total > 4 {
-            api.draw_scrollbar(125, 10, 44, st.top, st.view_total, 4);
+            let total_px = (st.view_total as u32) * 11;
+            if total_px <= 65535 {
+                api.draw_scrollbar(125, 10, 44, st.cur_y.max(0) as u16, total_px as u16, 44);
+            } else {
+                api.draw_scrollbar(125, 10, 44, st.top, st.view_total, 4);
+            }
         }
         draw_key_code_badge(api, 2, 56, key::STAR, b"Filter");
         draw_key_code_badge(api, 48, 56, key::HASH, b"Menu");
         draw_key_code_badge_right(api, 126, 56, key::MENU, b"Tune");
     }
-    api.commit();
     1
 }
 

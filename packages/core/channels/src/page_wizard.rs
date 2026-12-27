@@ -28,7 +28,6 @@ fn wiz_row(api: &KrxApiTable, x: i16, y: i16, sel: bool, lbl: &[u8], val: &[u8])
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &*(arg as *const ChState) };
-    api.clear();
     let ch = &st.cur;
     let sx = st.slide_q4 >> 4;
 
@@ -90,8 +89,6 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if st.wiz_step == 2 {
         let st_m = unsafe { &mut *(arg as *mut ChState) };
         queue_blk(st_m, PAGE_LIST_HUD, CMD_SUB_ACTION, 1);
-    } else {
-        api.commit();
     }
     1
 }
