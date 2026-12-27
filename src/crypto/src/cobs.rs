@@ -341,4 +341,51 @@ mod tests {
         let mut inplace2 = [0x05, 0x11, 0x22];
         assert_eq!(Cobs::decode_inplace(&mut inplace2, 3), Err(()));
     }
+
+    #[test]
+    fn monkey_test_cobs_encode_decode_inplace_and_garbage_fuzz() {
+        let mut rng: u32 = 0xC0B5_F022;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        let mut raw = [0u8; 255];
+        let mut enc = [0u8; 260];
+        let mut dec = [0u8; 260];
+        let mut inp = [0u8; 260];
+
+        // 1,500 lossless roundtrips (biasing 0x00 runs to stress delimiter boundaries)
+        for _ in 0..1500usize {
+            let len = (next_u32() as usize) % 256;
+            for b in &mut raw[..len] {
+                let v = next_u32();
+                *b = if (v & 7) == 0 { 0 } else { (v >> 8) as u8 };
+            }
+            let elen = Cobs::encode(&raw[..len], &mut enc).unwrap();
+            assert!(!enc[..elen].contains(&0), "COBS output contained 0x00 byte");
+            let dlen = Cobs::decode(&enc[..elen], &mut dec).unwrap();
+            assert_eq!(&dec[..dlen], &raw[..len]);
+            inp[..elen].copy_from_slice(&enc[..elen]);
+            let ilen = Cobs::decode_inplace(&mut inp, elen).unwrap();
+            assert_eq!(&inp[..ilen], &raw[..len]);
+        }
+
+        // 1,000 adversarial garbage slices must never panic and decode/decode_inplace must agree
+        for _ in 0..1000usize {
+            let len = (next_u32() as usize) % 64;
+            for b in &mut enc[..len] {
+                *b = next_u32() as u8;
+            }
+            inp[..len].copy_from_slice(&enc[..len]);
+            let r1 = Cobs::decode(&enc[..len], &mut dec);
+            let r2 = Cobs::decode_inplace(&mut inp, len);
+            assert_eq!(r1, r2, "decode vs decode_inplace diverged on malformed input");
+            if let Ok(n) = r1 {
+                assert_eq!(&dec[..n], &inp[..n]);
+            }
+        }
+    }
 }

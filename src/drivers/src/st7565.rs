@@ -453,4 +453,57 @@ mod tests {
         lcd.blit(&mut fb);
         assert_eq!(lcd.bus.data_bytes, 1024);
     }
+
+    #[test]
+    fn monkey_test_st7565_tile_diff_blit_contrast_and_sleep() {
+        let mut lcd = St7565::new(MockBus {
+            data_bytes: 0,
+            cmd_bytes: 0,
+            is_data: false,
+            turbo: false,
+        });
+        lcd.shading_mode = 2;
+        let mut fb = MockCanvas {
+            dirty: 0xFF,
+            pages: [[0; LCD_WIDTH]; 8],
+        };
+        lcd.blit(&mut fb);
+        let mut rng: u32 = 0x5775_6501;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for _ in 0..1500usize {
+            let r = next_u32();
+            match r % 7 {
+                0..=2 => {
+                    let page = ((r >> 8) & 7) as usize;
+                    let col = ((r >> 12) & 127) as usize;
+                    fb.pages[page][col] = (r >> 20) as u8;
+                    fb.dirty |= 1u8 << page;
+                    lcd.blit(&mut fb);
+                    assert_eq!(fb.dirty, 0, "blit must clear dirty mask");
+                }
+                3 => {
+                    // Identical redraw with dirty=0xFF must emit 0 SPI data bytes
+                    fb.dirty = 0xFF;
+                    lcd.bus.data_bytes = 0;
+                    lcd.blit(&mut fb);
+                    assert_eq!(lcd.bus.data_bytes, 0, "tile-diff sent redundant bytes on identical frame");
+                }
+                4 => lcd.set_contrast((r >> 8) as u8),
+                5 => lcd.set_inverted((r & 0x100) != 0),
+                _ => {
+                    lcd.invalidate_sync();
+                    fb.dirty = 0xFF;
+                    lcd.bus.data_bytes = 0;
+                    lcd.blit(&mut fb);
+                    assert_eq!(lcd.bus.data_bytes, 1024);
+                }
+            }
+        }
+    }
 }

@@ -647,4 +647,67 @@ mod tests {
         assert_ne!(out2, [0u8; 32]);
         assert_ne!(out1, out2);
     }
+
+    #[test]
+    fn monkey_test_ascon_aead_roundtrip_and_single_bit_tamper() {
+        let mut rng: u32 = 0xA5C0_4128;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for _step in 0..500usize {
+            let mut key = [0u8; 16];
+            let mut nonce = [0u8; 16];
+            for b in &mut key { *b = next_u32() as u8; }
+            for b in &mut nonce { *b = next_u32() as u8; }
+            let pt_len = (next_u32() as usize) % 97;
+            let ad_len = (next_u32() as usize) % 33;
+            let mut pt = [0u8; 96];
+            let mut ad = [0u8; 32];
+            for b in &mut pt[..pt_len] { *b = next_u32() as u8; }
+            for b in &mut ad[..ad_len] { *b = next_u32() as u8; }
+
+            let cipher = Ascon128::new(key);
+            let mut buf = pt;
+            let tag = cipher.encrypt_in_place_detached(&nonce, &ad[..ad_len], &mut buf[..pt_len]);
+
+            // 1. Valid decrypt must recover exact plaintext
+            let mut dec = buf;
+            assert!(
+                cipher.decrypt_in_place_detached(&nonce, &ad[..ad_len], &mut dec[..pt_len], &tag).is_ok()
+            );
+            assert_eq!(&dec[..pt_len], &pt[..pt_len]);
+
+            // 2. Flip 1 bit in tag, ciphertext, AD, or nonce -> MUST reject!
+            let bit = 1u8 << (next_u32() & 7);
+            match next_u32() % 4 {
+                0 => {
+                    let mut bad_tag = tag;
+                    bad_tag[(next_u32() as usize) % 16] ^= bit;
+                    let mut d2 = buf;
+                    assert!(cipher.decrypt_in_place_detached(&nonce, &ad[..ad_len], &mut d2[..pt_len], &bad_tag).is_err());
+                }
+                1 if pt_len > 0 => {
+                    let mut bad_ct = buf;
+                    bad_ct[(next_u32() as usize) % pt_len] ^= bit;
+                    assert!(cipher.decrypt_in_place_detached(&nonce, &ad[..ad_len], &mut bad_ct[..pt_len], &tag).is_err());
+                }
+                2 if ad_len > 0 => {
+                    let mut bad_ad = ad;
+                    bad_ad[(next_u32() as usize) % ad_len] ^= bit;
+                    let mut d2 = buf;
+                    assert!(cipher.decrypt_in_place_detached(&nonce, &bad_ad[..ad_len], &mut d2[..pt_len], &tag).is_err());
+                }
+                _ => {
+                    let mut bad_nonce = nonce;
+                    bad_nonce[(next_u32() as usize) % 16] ^= bit;
+                    let mut d2 = buf;
+                    assert!(cipher.decrypt_in_place_detached(&bad_nonce, &ad[..ad_len], &mut d2[..pt_len], &tag).is_err());
+                }
+            }
+        }
+    }
 }

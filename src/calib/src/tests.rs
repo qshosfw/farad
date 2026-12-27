@@ -388,3 +388,39 @@ fn k10pro_factory_calibration_detection_and_translation() {
     let mut blank = [0xFFu8; 512];
     assert_eq!(normalize_any_factory_calib(&mut blank), None);
 }
+
+#[test]
+fn monkey_test_factory_calib_parser_and_tx_power_bounds() {
+    let mut rng: u32 = 0xCA11_B001;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+    const FREQS: [u32; 6] = [18_000_000, 52_000_000, 145_500_000, 223_500_000, 435_000_000, 1_296_000_000];
+
+    for step in 0..1000usize {
+        let mut raw = [0u8; 512];
+        match step {
+            0 => {}
+            1 => raw.fill(0xFF),
+            _ => {
+                for b in &mut raw {
+                    *b = next_u32() as u8;
+                }
+            }
+        }
+        let _ = normalize_any_factory_calib(&mut raw);
+        let blk = CalibrationBlock::from_k10pro_factory(&raw);
+        let f = FREQS[step % FREQS.len()];
+        let sql = (step % 10) as u8;
+        let _ = blk.get_squelch_thresholds(f, sql);
+        let _ = blk.pa_gain_nibble(f);
+        let mut act = ActiveCalib::empty();
+        act.load_nominal(f, sql, (step % 10) as u8);
+        let _ = act.tx_power_bias(f, (step % 3) as u8);
+        let _ = act.raw_rssi_to_dbm((next_u32() & 0x01FF) as u16);
+        let _ = act.squelch_thresholds(sql);
+    }
+}

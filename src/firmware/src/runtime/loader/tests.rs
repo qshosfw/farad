@@ -367,3 +367,50 @@ fn modald_validates_over_occupied_zone_a_for_dormant_parking() {
         "modald payload must stay within ZONE_A_MAX_BYTES"
     );
 }
+
+#[test]
+fn monkey_test_krx2_header_and_layout_adversarial_fuzzer() {
+    const MODALD: &[u8] = include_bytes!("../../../../../packages/sys/modald/modald.dmn");
+    let mut rng: u32 = 0xC0DE_01FE;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+    let mut buf = [0u8; 256];
+
+    for step in 0..2000usize {
+        let len = if (step & 1) == 0 {
+            // Mutate real KRX2 header bytes
+            let n = MODALD.len().min(buf.len());
+            buf[..n].copy_from_slice(&MODALD[..n]);
+            let muts = (next_u32() % 4) + 1;
+            for _ in 0..muts {
+                let idx = (next_u32() as usize) % n;
+                buf[idx] ^= (next_u32() as u8).max(1);
+            }
+            ((next_u32() as usize) % n).max(1)
+        } else {
+            // Pure random garbage (sometimes with valid KRX2 format ID prefix)
+            let n = (next_u32() as usize) % buf.len();
+            for b in &mut buf[..n] {
+                *b = next_u32() as u8;
+            }
+            if n >= 4 && (step & 2) == 0 {
+                buf[0..4].copy_from_slice(&[0xC0, 0xDE, 0x01, 0xFE]);
+            }
+            n
+        };
+
+        if let Ok(summary) = kernel::runtime::KrxPreamble::summarize(&buf[..len]) {
+            let zone_a_used = (next_u32() as usize) % (crate::data::arena::ZONE_A_MAX_BYTES + 256);
+            if let Ok((exec, _)) = validate_krx_layout(&summary, (step % 4) as u8, zone_a_used, None) {
+                assert!(
+                    (exec.payload_size as usize) <= crate::data::arena::TRANSIENT_ARENA_BYTES,
+                    "validated KRX layout exceeded TRANSIENT_ARENA_BYTES at step {step}"
+                );
+            }
+        }
+    }
+}
