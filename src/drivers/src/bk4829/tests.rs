@@ -245,3 +245,36 @@ fn fast_sweep_elides_pll_high_and_vco_recal_in_band() {
 
     bk.end_fast_sweep();
 }
+
+#[test]
+fn monitor_audio_survives_key_beep_teardown_and_channel_retune() {
+    use kernel::service::radio::{ChannelRecord, RfAudioPath, RfChannel};
+
+    let mut bk = Bk4829::new(MockBkBus::new());
+    bk.init().unwrap();
+
+    // Squelch is CLOSED (no carrier), then Monitor mode unmutes RX audio.
+    bk.bus.regs[REG_STATUS as usize] = 0x0000;
+    bk.mute_audio(false);
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0x3B18);
+    assert!(bk.bus.is_held_by(pa_owner::RX));
+
+    // A key-beep sequence + teardown must NOT mute Monitor audio or release pa_owner::RX!
+    let _ = bk.begin_tone_sequence();
+    let pwr = bk.capture_rx_pwr();
+    bk.prepare_tone_teardown();
+    bk.finish_tone_teardown(pwr);
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0x3B18);
+    assert!(bk.bus.is_held_by(pa_owner::RX));
+
+    // Retuning / reconfiguring channel while Monitor is active must also keep RX unmuted!
+    let ch = ChannelRecord::new(433_512_500);
+    bk.configure_channel(&ch);
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0x3B18);
+    assert!(bk.bus.is_held_by(pa_owner::RX));
+
+    // Explicit mute_audio(true) cleanly mutes and releases pa_owner::RX.
+    bk.mute_audio(true);
+    assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);
+    assert!(!bk.bus.is_held_by(pa_owner::RX));
+}

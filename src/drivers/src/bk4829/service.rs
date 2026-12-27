@@ -50,11 +50,9 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
             &kernel::service::radio::AfResponse::default(),
         );
         if was_rx_active {
-            if self.is_squelch_open() {
-                self.set_af(self.active_demod_af);
+            self.apply_demod_af(true);
+            if !self.silent_pa && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0 {
                 self.bus.claim(pa_owner::RX);
-            } else {
-                self.rx_demod_active = false;
             }
         }
     }

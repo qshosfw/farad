@@ -470,9 +470,9 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.write_reg(REG_SYS_POWER, 0x0000);
         self.write_reg(REG_SYS_POWER, rx_pwr | 0x8000);
         self.restore_af_level();
-        let unmuted = self.rx_demod_active && self.is_squelch_open();
+        let unmuted = self.rx_demod_active;
         self.apply_demod_af(unmuted);
-        if unmuted && !self.silent_pa {
+        if unmuted && !self.silent_pa && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0 {
             self.bus.claim(pa_owner::RX);
         } else {
             self.bus.release(pa_owner::RX);
