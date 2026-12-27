@@ -45,7 +45,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
 
     match st.view {
         VIEW_MAIN => {
-            let live = rtc_read(api);
+            let live = st.live_rtc;
             let sync = api.prop_get(prop::RTC_SYNC);
             let tz = api.prop_get(prop::TZ_QUARTER);
             let total = 4 + st.has_gnss;
@@ -96,7 +96,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let live_sec = if st.sec_touched != 0 {
                 st.ed_sec
             } else {
-                byte_at(&rtc_read(api), 6).min(59)
+                byte_at(&st.live_rtc, 6).min(59)
             };
             let vals = [st.ed_hr, st.ed_min, live_sec];
             let maxs = [23i16, 59, 59];

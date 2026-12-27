@@ -156,7 +156,6 @@ pub unsafe fn op_ui_modal(a0: usize, a1: usize, a2: usize) -> usize {
             }
             0
         }
-        ui_modal::GET_TEXT => 0,
         ui_modal::SET_BAR => {
             if a1 == 0 || super::guest_range_valid(a1, 64, false) {
                 crate::runtime::native_runner::set_slot_status_bar(a1 as *const KrxStatusBar);
@@ -164,12 +163,6 @@ pub unsafe fn op_ui_modal(a0: usize, a1: usize, a2: usize) -> usize {
             } else {
                 0
             }
-        }
-        ui_modal::GET_BAR => {
-            if super::guest_range_valid(a1, 64, true) {
-                crate::runtime::native_runner::get_slot_status_bar(a1 as *mut KrxStatusBar);
-            }
-            0
         }
         _ => ::abi::Status::Unsupported.to_raw(),
     }

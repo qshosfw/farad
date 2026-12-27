@@ -90,6 +90,7 @@ pub struct RtcState {
     pub tz_idx: u8,
     pub tz_cur_x: i16,
     pub tz_tgt_x: i16,
+    pub live_rtc: [u8; 7],
     pub fmt_buf: [u8; 24],
 }
 
@@ -98,38 +99,26 @@ pub const fn clamp_i16(v: i16, lo: i16, hi: i16) -> i16 {
     if v < lo { lo } else if v > hi { hi } else { v }
 }
 
-pub fn days_in_mon(api: &KrxApiTable, y: u16, m: u8) -> u8 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        2 => {
-            if (y & 3) != 0 {
-                return 28;
-            }
-            let y100 = udiv32(api, y as u32, 100);
-            if y100 * 100 != y as u32 {
-                return 29;
-            }
-            let y400 = udiv32(api, y as u32, 400);
-            if y400 * 400 == y as u32 { 29 } else { 28 }
-        }
-        _ => 30,
+pub fn days_in_mon(_api: &KrxApiTable, y: u16, m: u8) -> u8 {
+    if m == 2 {
+        28 + (((y & 3) == 0 && y != 2100) as u8)
+    } else if (1..=12).contains(&m) {
+        30 + (((0x15AAu16 >> m) & 1) as u8)
+    } else {
+        30
     }
 }
 
+#[inline(never)]
 pub fn rtc_read(api: &KrxApiTable) -> [u8; 7] {
     let mut rtc = [0u8; 7];
-    let _ = api.call_op(
-        Op::SysQuery,
-        sub::sys_query::RTC_GET as usize,
-        rtc.as_mut_ptr() as usize,
-        0,
-    );
+    let _ = call_paged(api, 2, &mut rtc, 0);
     rtc
 }
 
+#[inline(never)]
 pub fn rtc_write(api: &KrxApiTable, yr: u16, mon: u8, day: u8, hr: u8, min: u8, sec: u8) {
-    let rtc = [
+    let mut rtc = [
         (yr & 0xFF) as u8,
         (yr >> 8) as u8,
         mon,
@@ -138,12 +127,7 @@ pub fn rtc_write(api: &KrxApiTable, yr: u16, mon: u8, day: u8, hr: u8, min: u8, 
         min,
         sec,
     ];
-    let _ = api.call_op(
-        Op::SysQuery,
-        sub::sys_query::RTC_SET as usize,
-        rtc.as_ptr() as usize,
-        0,
-    );
+    let _ = call_paged(api, 2, &mut rtc, 1);
 }
 
 #[inline(never)]

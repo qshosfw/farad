@@ -53,15 +53,7 @@ fn sync_status_bar(api: &KrxApiTable, st: &State) {
 
 fn sync_rtc_anchor(api: &KrxApiTable, st: &mut State, now_ms: u32) -> bool {
     let mut rtc = [0u8; 7];
-    if api.call_op(
-        Op::SysQuery,
-        sub::sys_query::RTC_GET as usize,
-        rtc.as_mut_ptr() as usize,
-        0,
-    ) != 0
-    {
-        return false;
-    }
+    call_block(api, 4, 0, rtc.as_mut_ptr() as *const State);
     let yr = ((byte_at(&rtc, 0) as u16) | ((byte_at(&rtc, 1) as u16) << 8)).max(2026);
     let mon = byte_at(&rtc, 2).clamp(1, 12);
     let day = byte_at(&rtc, 3).clamp(1, 31);
@@ -140,12 +132,7 @@ fn commit_edit_anchor(api: &KrxApiTable, st: &mut State) {
         st.cur_min,
         st.cur_sec,
     ];
-    let _ = api.call_op(
-        Op::SysQuery,
-        sub::sys_query::RTC_SET as usize,
-        rtc.as_ptr() as usize,
-        0,
-    );
+    call_block(api, 4, 1, rtc.as_ptr() as *const State);
 }
 
 fn switch_tab(api: &KrxApiTable, st: &mut State, next: u8, dir: i16) {

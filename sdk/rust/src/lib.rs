@@ -9,6 +9,7 @@ pub mod hooks;
 pub mod iconpicker;
 pub mod modal;
 pub mod notify;
+pub mod rtc;
 pub mod svc;
 pub mod swap;
 pub mod textinput;

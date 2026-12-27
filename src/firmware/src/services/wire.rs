@@ -13,7 +13,6 @@ use kernel::wire::*;
 
 pub static mut CURRENT_TRANSFER: ActiveTransfer = ActiveTransfer::empty();
 static mut NEXT_TRANSFER_ID: u16 = 0;
-pub static mut ACTIVE_SUBSCRIPTION: EventSubscription = EventSubscription::empty();
 
 /// Returns `true` while a RigWire `CH_DATA` write transfer owns `KERNEL_IO_SCRATCH` (`staging_buf()`).
 #[inline(always)]
@@ -72,6 +71,7 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
         let calib = crate::calibration_mut();
         crate::services::calibration::commit_calib_slice(calib, fs, staging)
             .map_err(|_| Status::SafetyBlocked)?;
+        let _g = crate::services::AudioIrqGuard::lock();
         crate::hardware::apply_active_calibration(&mut self.hw.radio);
         self.hw.radio.set_xtal_freq_trim(calib.xtal_freq_low());
         Ok(crypto::crc::CrcEngine::crc32(staging))
@@ -186,7 +186,10 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
                     .err()
                     .unwrap_or(Status::Ok),
             ),
-            CH_CONTROL => control::handle_control_service(header.op, &mut c, hw, now),
+            CH_CONTROL => {
+                let _g = crate::services::AudioIrqGuard::lock();
+                control::handle_control_service(header.op, &mut c, hw, now)
+            }
             CH_DATA => {
                 let t = unsafe { &mut *core::ptr::addr_of_mut!(CURRENT_TRANSFER) };
                 let next_tid = unsafe { &mut *core::ptr::addr_of_mut!(NEXT_TRANSFER_ID) };
@@ -202,10 +205,6 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
                 };
                 let mut host = FirmwareDataHost { hw };
                 dispatch_data_op(header.op, &mut c, fs, t, next_tid, now, &mut host)
-            }
-            CH_EVENTS => {
-                let sub = unsafe { &mut *core::ptr::addr_of_mut!(ACTIVE_SUBSCRIPTION) };
-                sub.handle_op(header.op, &mut c)
             }
             _ => {
                 if let Some(st) = dispatch_wire_hook(

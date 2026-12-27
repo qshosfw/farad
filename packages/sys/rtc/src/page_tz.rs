@@ -130,7 +130,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     api.draw_text(4, 53, subslice(&st.fmt_buf, 0, p), FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
 
     // Live local time preview = live_local - current_tz + preview_tz
-    let live = rtc_read(api);
+    let live = st.live_rtc;
     let saved_q = api.prop_get(prop::TZ_QUARTER).min(104);
     let mut prev_local = (byte_at(&live, 4).min(23) as i16) * 60
         + (byte_at(&live, 5).min(59) as i16)

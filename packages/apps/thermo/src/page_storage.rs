@@ -112,24 +112,8 @@ fn cfg_load_and_detect(api: &KrxApiTable, st: &mut State) {
     }
 }
 
-fn read_hms(api: &KrxApiTable, st: &State) -> (u8, u8, u8) {
-    let mut rtc_raw = core::mem::MaybeUninit::<[u8; 7]>::uninit();
-    let rtc = unsafe { rtc_raw.assume_init_mut() };
-    if api.call_op(
-        Op::SysQuery,
-        sub::sys_query::RTC_GET as usize,
-        rtc.as_mut_ptr() as usize,
-        0,
-    ) == 0
-    {
-        return (byte_at(rtc, 4), byte_at(rtc, 5), byte_at(rtc, 6));
-    }
-    let tot = st.uptime_s;
-    let hr = udiv32(api, tot, 3600);
-    let rem = tot - hr * 3600;
-    let mn = udiv32(api, rem, 60);
-    let sc = rem - mn * 60;
-    ((hr & 0xFF) as u8, mn as u8, sc as u8)
+fn read_hms(api: &KrxApiTable, _st: &State) -> (u8, u8, u8) {
+    kern_sdk::rtc::read_local_hms(api)
 }
 
 fn record_log(api: &KrxApiTable, st: &mut State, tag: u8) {

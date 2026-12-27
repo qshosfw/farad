@@ -13,15 +13,20 @@ pub use prop::{live_prop_get, live_prop_set, op_sys_prop};
 #[cfg(feature = "passcode")]
 use super::slice_or_empty;
 use super::{parse_str, ptr_ref_mut, ptr_slice, ptr_slice_mut};
-use kernel::ipc::IpcChannel;
 use kernel::proc::abi::{
     KRX_QS1_INVALID, KRX_QS1_UNVERIFIED, KRX_SYS_INFO_FLAG_CALIB_VALID, KRX_SYS_INFO_FLAG_HAS_CERT,
     KRX_SYS_INFO_FLAG_HAS_FLASHLIGHT, KRX_SYS_INFO_FLAG_RDP_PROTECTED, KrxProcInfo, KrxSysInfo,
 };
 pub use kernel::proc::service_registry::ServiceRegistry;
 
+pub struct IpcStub;
+impl IpcStub {
+    #[inline(always)]
+    pub fn purge_pid(&mut self, _pid: u8) {}
+}
+
 pub static mut SERVICE_REGISTRY: ServiceRegistry<6> = ServiceRegistry::new();
-pub static mut KERNEL_IPC_CHANNEL: IpcChannel<2> = IpcChannel::new();
+static mut KERNEL_IPC_STUB: IpcStub = IpcStub;
 
 static mut PENDING_LAUNCH: utils::format::InlineStr<31> = utils::format::InlineStr::new();
 static mut PENDING_LAUNCH_ARG: u32 = 0;
@@ -43,8 +48,9 @@ pub fn take_pending_launch() -> Option<(&'static str, u32)> {
     }
 }
 
-pub fn ipc_channel_mut() -> &'static mut IpcChannel<2> {
-    unsafe { &mut *core::ptr::addr_of_mut!(KERNEL_IPC_CHANNEL) }
+#[inline(always)]
+pub fn ipc_channel_mut() -> &'static mut IpcStub {
+    unsafe { &mut *core::ptr::addr_of_mut!(KERNEL_IPC_STUB) }
 }
 
 pub fn service_registry_mut() -> &'static mut ServiceRegistry<6> {
@@ -371,57 +377,29 @@ pub unsafe fn op_sys_query(a0: usize, a1: usize, a2: usize) -> usize {
     use ::abi::sub::sys_query;
     match a0 as u8 {
         sys_query::INFO => unsafe { fill_sys_info(a1 as *mut KrxSysInfo) },
-        sys_query::DEVICE_UID | sys_query::RTC_GET => {
-            let is_uid = a0 as u8 == sys_query::DEVICE_UID;
-            let n = if is_uid { 12 } else { 7 };
-            let Some(dst) = (unsafe { ptr_slice_mut(a1 as *mut u8, n) }) else {
+        sys_query::DEVICE_UID => {
+            let Some(dst) = (unsafe { ptr_slice_mut(a1 as *mut u8, 12) }) else {
                 return 1;
             };
-            if is_uid {
-                dst.copy_from_slice(&bsp::uid::read_mcu_uid());
-            } else {
-                dst.copy_from_slice(
-                    &crate::services::rtc::now_civil(py32_hal::delay::millis()).to_abi_bytes(),
-                );
-            }
+            dst.copy_from_slice(&bsp::uid::read_mcu_uid());
             0
         }
-        sys_query::CRC32 | sys_query::CRC16 => {
+        sys_query::RTC_GET => crate::services::rtc::now_unix(py32_hal::delay::millis()) as usize,
+        sys_query::CRC32 => {
             let Some(s) = (unsafe { ptr_slice(a1 as *const u8, (a2 as u16) as usize) }) else {
                 return 0;
             };
-            if a0 as u8 == sys_query::CRC32 {
-                crypto::crc::CrcEngine::crc32(s) as usize
-            } else {
-                crypto::crc::CrcEngine::crc16_ccitt(s) as usize
-            }
+            crypto::crc::CrcEngine::crc32(s) as usize
         }
         sys_query::RTC_SET => {
             if !super::has_cap(::abi::Cap::RealTimeClock) {
                 return 1;
             }
-            let now = py32_hal::delay::millis();
-            let ok = if a2 == 1 {
-                crate::services::rtc::sync_clock(
-                    a1 as u32,
-                    now,
-                    kernel::service::rtc::TimeSource::Manual,
-                )
-            } else {
-                let Some(src) = (unsafe { ptr_slice(a1 as *const u8, 7) }) else {
-                    return 1;
-                };
-                let dt = kernel::service::rtc::CivilDateTime {
-                    year: u16::from_le_bytes([src[0], src[1]]),
-                    month: src[2],
-                    day: src[3],
-                    hour: src[4],
-                    min: src[5],
-                    sec: src[6],
-                    weekday: 0,
-                };
-                crate::services::rtc::set_civil_time(&dt, now)
-            };
+            let ok = crate::services::rtc::sync_clock(
+                a1 as u32,
+                py32_hal::delay::millis(),
+                kernel::service::rtc::TimeSource::Manual,
+            );
             usize::from(!ok)
         }
         sys_query::FLUSH | sys_query::RELOAD | sys_query::RESET => {
@@ -454,10 +432,6 @@ pub unsafe fn op_sys_ctl(a0: usize, a1: usize, a2: usize) -> usize {
             while rem > 0 {
                 let step = rem.min(8);
                 bsp::Board::wdt_feed();
-                crate::services::tick_tones_on(
-                    crate::services::radio_mut(),
-                    py32_hal::delay::millis(),
-                );
                 crate::kern_hw().backlight.tick(step as u16);
                 py32_hal::delay::delay_ms(step);
                 rem -= step;
@@ -581,7 +555,7 @@ unsafe fn op_proc_kill_or_launch(is_kill: bool, target: u8, a1: usize, start_arg
         return 1;
     }
     #[cfg(feature = "krx_native")]
-    if !path.ends_with(".drv") && !path.ends_with(".dmn") && !path.ends_with(".svc") {
+    if !super::super::loader::is_bg_pkg_path(path) {
         let caller = super::super::native_runner::active_pkg_path();
         if !caller.is_empty() && caller != path && caller != "/apps/home.pkg" {
             let nav = take_ipc_nav_slice();
@@ -646,25 +620,17 @@ pub unsafe fn op_proc_ctl(a0: usize, a1: usize, a2: usize) -> usize {
 }
 
 pub unsafe fn op_proc_exec(a0: usize, a1: usize, a2: usize) -> usize {
-    use ::abi::sub::proc_exec;
-    let sub = a0 as u8;
     #[cfg(feature = "krx_paged")]
     {
-        match sub {
-            proc_exec::PAGED_CALL => {
-                super::super::native_runner::krx_call_paged(a1 as u16, (a1 >> 16) as u16, a2 as u16)
-            }
-            proc_exec::PAGED_RET => super::super::native_runner::krx_return_thunk(),
-            proc_exec::PAGED_FAULT => {
-                super::super::native_runner::krx_page_fault(a1 as u16, a2 as u16)
-            }
-            proc_exec::CALL_VFP => super::super::native_runner::krx_call_vfp(a1 as u32, a2 as u16),
-            _ => 0,
+        if a0 as u8 == ::abi::sub::proc_exec::PAGED_FAULT {
+            super::super::native_runner::krx_page_fault(a1 as u16, a2 as u16)
+        } else {
+            0
         }
     }
     #[cfg(not(feature = "krx_paged"))]
     {
-        let _ = (sub, a1, a2);
+        let _ = (a0, a1, a2);
         0
     }
 }

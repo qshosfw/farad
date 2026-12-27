@@ -283,7 +283,17 @@ pub unsafe extern "C" fn kern_call(op: u32, a0: usize, a1: usize, a2: usize) -> 
         return ::abi::Status::InvalidArg.to_raw();
     }
 
+    // Guard syscalls that touch `hw.radio` or `dac_seq` (`op_sys_prop`, `op_rf_*`, `op_aud`, `op_io_bus`).
+    const AUDIO_IRQ_LOCK_OPS: u32 =
+        (1 << 0) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14) | (1 << 21);
+    let lock_audio = ((AUDIO_IRQ_LOCK_OPS >> op_idx) & 1) != 0;
+    if lock_audio {
+        crate::services::audio_irq_lock();
+    }
     let ret = unsafe { (*OP_HANDLERS.get_unchecked(op_idx))(a0, a1, a2) };
+    if lock_audio {
+        crate::services::audio_irq_unlock();
+    }
     unsafe {
         ACTIVE_GUEST_BOUNDS = prev_bounds;
     }
@@ -422,30 +432,29 @@ mod tests {
         } as u8;
         assert_eq!(non_existent, 0);
 
-        let msg = kernel::ipc::KrxIpcMessage::new(
-            aprs_pid,
-            1,
-            kernel::ipc::ipc_msg_type::SERVICE_REQUEST,
-            b"GET_CONFIG",
+        let payload = b"HANDOFF_OK";
+        assert_eq!(
+            unsafe {
+                api.invoke(
+                    Op::Ipc,
+                    (sub::ipc::HANDOFF_PUT as usize) | (0x41 << 8),
+                    payload.as_ptr() as usize,
+                    payload.len(),
+                )
+            },
+            0
         );
-        assert!(api.ipc_send(&msg));
-
-        let mut received = kernel::ipc::KrxIpcMessage::empty();
-        assert!(api.ipc_recv(&mut received));
-        assert_eq!(received.sender_pid, aprs_pid);
-        assert_eq!(received.target_pid, 1);
-        assert_eq!(&received.payload[..10], b"GET_CONFIG");
-
-        assert!(api.ipc_reply(&received, b"CONFIG_DATA"));
-
-        let sreq = KrxIpcSendReq {
-            target: b"AprsSvc".as_ptr(),
-            msg: b"CMD_SET_FREQ".as_ptr(),
-            target_len: 7,
-            msg_len: 12,
-            _pad: [0; 2],
+        let mut got = [0u8; 16];
+        let got_len = unsafe {
+            api.invoke(
+                Op::Ipc,
+                (sub::ipc::HANDOFF_TAKE as usize) | (0x41 << 8),
+                got.as_mut_ptr() as usize,
+                got.len(),
+            )
         };
-        assert!(api.ipc_send_str(&sreq));
+        assert_eq!(got_len, payload.len());
+        assert_eq!(&got[..got_len], payload);
 
         let mut info = core::mem::MaybeUninit::<KrxSysInfo>::uninit();
         assert_eq!(

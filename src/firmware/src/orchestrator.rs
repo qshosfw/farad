@@ -37,9 +37,6 @@ use compositor::OsCompositor;
 use gfx::Canvas;
 use kernel::app::EventResult;
 use kernel::event::{Event, KeyCode, KeyState};
-use kernel::ipc::ipc_target;
-#[cfg(feature = "krx_native")]
-use kernel::ipc::{ipc_flags, ipc_msg_type};
 use kernel::nav::NavStack;
 use kernel::proc::{ExecType, ProcState, ProcessTable};
 use keypad_lock::KeypadLockManager;
@@ -297,6 +294,7 @@ impl Orchestrator {
         // The BK4829 bit-banged bus has no host twin; lifecycle tests exercise the rest.
         #[cfg(not(test))]
         {
+            let _g = crate::services::AudioIrqGuard::lock();
             let radio = crate::services::radio_mut();
             if radio.is_tx() {
                 radio.request_tx_stop();
@@ -946,43 +944,7 @@ impl Orchestrator {
 
     #[inline(never)]
     fn handle_kernel_sys_event(&mut self, sys_evt: kernel::ipc::SysEvent) -> bool {
-        if sys_evt.target == ipc_target::KERNEL {
-            #[cfg(feature = "krx_native")]
-            {
-                let mut msg = kernel::ipc::KrxIpcMessage::empty();
-                if crate::runtime::syscall::service::ipc_channel_mut()
-                    .poll_into(ipc_target::KERNEL, &mut msg)
-                {
-                    let mut ack_byte = [0u8; 1];
-                    let ack: Option<&[u8]> = match msg.msg_type {
-                        ipc_msg_type::APP_SWITCH if msg.payload_len > 0 => {
-                            let target_app = msg.payload[0] as usize;
-                            self.switch_app(target_app);
-                            ack_byte[0] = target_app as u8;
-                            Some(&ack_byte)
-                        }
-                        ipc_msg_type::PING => Some(b"PONG"),
-                        ipc_msg_type::DAEMON_STOP if msg.payload_len > 0 => {
-                            let pid = kernel::proc::Pid(msg.payload[0]);
-                            crate::runtime::background::BgManager::stop_pid(pid);
-                            if let Some(pcb) = proc_table_mut().find_mut(pid) {
-                                pcb.set_state(ProcState::Dormant);
-                            }
-                            Some(&ack_byte)
-                        }
-                        _ => None,
-                    };
-                    if let Some(reply_payload) = ack
-                        && (msg.flags & ipc_flags::NEED_ACK) != 0
-                    {
-                        msg.make_reply_in_place(reply_payload, false);
-                        let _ = crate::runtime::syscall::service::ipc_channel_mut()
-                            .send_from(&msg, msg.sender_pid);
-                    }
-                    return true;
-                }
-            }
-        } else if sys_evt.target != 0 {
+        if sys_evt.target != 0 {
             return false;
         }
 

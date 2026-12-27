@@ -2,7 +2,9 @@
 //! and `py32_hal::rtc::RealTimeClock` (`32.768 kHz` LSE on UV-K10 Pro VBAT domain,
 //! LSI fallback on power-cut boards).
 
-use kernel::service::rtc::{CivilDateTime, KernelClock, TimeSource, civil_to_unix, unix_to_civil};
+use kernel::service::rtc::{KernelClock, TimeSource};
+#[cfg(any(test, not(feature = "krx_native")))]
+use kernel::service::rtc::{CivilDateTime, civil_to_unix, unix_to_civil};
 
 static mut CLOCK: KernelClock = KernelClock::new(cfg!(feature = "target_k10pro"));
 
@@ -72,6 +74,7 @@ pub fn sync_clock(unix_secs: u32, uptime_ms: u32, source: TimeSource) -> bool {
 }
 
 /// Sets the OS wall clock from a local [`CivilDateTime`] (manual user entry).
+#[cfg(any(test, not(feature = "krx_native")))]
 #[inline(never)]
 pub fn set_civil_time(dt: &CivilDateTime, uptime_ms: u32) -> bool {
     let Some(unix_secs) = civil_to_unix(dt, clock().tz_offset_min()) else {
@@ -81,12 +84,14 @@ pub fn set_civil_time(dt: &CivilDateTime, uptime_ms: u32) -> bool {
 }
 
 /// Current local Gregorian civil date/time.
+#[cfg(any(test, not(feature = "krx_native")))]
 #[inline(never)]
 pub fn now_civil(uptime_ms: u32) -> CivilDateTime {
     unix_to_civil(now_unix(uptime_ms), clock().tz_offset_min())
 }
 
 /// Current local civil date/time sampled at the live uptime clock (apps never read HAL ticks).
+#[cfg(any(test, not(feature = "krx_native")))]
 #[inline]
 pub fn now_civil_live() -> CivilDateTime {
     #[cfg(target_arch = "arm")]

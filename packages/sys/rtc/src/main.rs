@@ -52,18 +52,29 @@ fn adjust_active(api: &KrxApiTable, st: &mut RtcState, dir: i8) {
                 st.dirty = 1;
             }
         }
-        VIEW_TIME => match st.sel {
-            0 => st.ed_hr = ((st.ed_hr as i16 + d + 24) % 24) as u8,
-            1 => st.ed_min = ((st.ed_min as i16 + d + 60) % 60) as u8,
-            2 => {
-                if st.sec_touched == 0 {
-                    st.ed_sec = byte_at(&rtc_read(api), 6).min(59);
-                    st.sec_touched = 1;
+        VIEW_TIME => {
+            let wrap = |v: u8, lim: u8| -> u8 {
+                if dir < 0 {
+                    if v == 0 { lim - 1 } else { v - 1 }
+                } else if v + 1 >= lim {
+                    0
+                } else {
+                    v + 1
                 }
-                st.ed_sec = ((st.ed_sec as i16 + d + 60) % 60) as u8;
+            };
+            match st.sel {
+                0 => st.ed_hr = wrap(st.ed_hr, 24),
+                1 => st.ed_min = wrap(st.ed_min, 60),
+                2 => {
+                    if st.sec_touched == 0 {
+                        st.ed_sec = byte_at(&rtc_read(api), 6).min(59);
+                        st.sec_touched = 1;
+                    }
+                    st.ed_sec = wrap(st.ed_sec, 60);
+                }
+                _ => {}
             }
-            _ => {}
-        },
+        }
         VIEW_DATE => {
             match st.sel {
                 0 => st.ed_year = clamp_i16(st.ed_year as i16 + d, 2026, 2099) as u16,
@@ -369,6 +380,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 0
             };
             let blk = u8::from(st.view == VIEW_TZ);
+            st.live_rtc = rtc_read(api);
             let _ = call_paged(api, blk, st, 0);
             if st.view != VIEW_TZ {
                 finish_list_frame(api, st.cur_y, row_count(st));

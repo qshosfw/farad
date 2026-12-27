@@ -20,6 +20,7 @@ blocks = [
     "page_watch.rs",
     "page_timer.rs",
     "page_cal.rs",
+    "page_rtc.rs",
 ]
 
 icon_8 = """
