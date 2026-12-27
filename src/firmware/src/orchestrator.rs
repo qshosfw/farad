@@ -1537,4 +1537,42 @@ mod tests {
         );
         key_sink::clear_sunk_keys();
     }
+
+    #[test]
+    fn orchestrator_contract_oracle_modal_keysink_and_return_stack() {
+        let mut orch = Orchestrator::new(crate::apps::APP_ID_LAUNCHER);
+        let modal = crate::orchestrator::compositor::active_modal_mut();
+        modal.dismiss();
+        key_sink::clear_sunk_keys();
+        clear_krx_return_stack();
+
+        // 1. Force-closing a foreground app while a modal dialog is open must dismiss the modal,
+        //    clear F-key mode, empty nav_stack, and return cleanly to Home.
+        orch.switch_app_internal(crate::apps::APP_ID_VFO, true);
+        modal.show_confirm(7, "Test", "Confirm?", "OK", "Cancel");
+        assert!(modal.is_active());
+        orch.force_close_active_app();
+        assert!(!modal.is_active(), "force_close_active_app must dismiss active modals");
+        assert!(!orch.is_f_active(), "force_close_active_app must clear F-key state");
+        assert_eq!(orch.active_app_id(), crate::apps::APP_ID_LAUNCHER);
+        assert!(orch.nav_stack.is_empty());
+
+        // 2. Sinking a key on wake must absorb trailing Held & Released without leaking to the app,
+        //    and then allow the next fresh Pressed through cleanly.
+        sink_key(KeyCode::Menu);
+        assert!(filter_sunk_keys(&Event::Key { code: KeyCode::Menu, state: KeyState::Held }));
+        assert!(filter_sunk_keys(&Event::Key { code: KeyCode::Menu, state: KeyState::Released }));
+        assert!(!filter_sunk_keys(&Event::Key { code: KeyCode::Menu, state: KeyState::Pressed }));
+
+        // 3. KRX return stack overflow (>3 pushes) must evict the oldest frame and preserve LIFO order.
+        push_krx_return("/apps/one.pkg", &[1]);
+        push_krx_return("/apps/two.pkg", &[2]);
+        push_krx_return("/apps/three.pkg", &[3]);
+        push_krx_return("/apps/four.pkg", &[4]);
+        assert_eq!(pop_krx_return(), Some(("/apps/four.pkg", &[4u8][..])));
+        assert_eq!(pop_krx_return(), Some(("/apps/three.pkg", &[3u8][..])));
+        assert_eq!(pop_krx_return(), Some(("/apps/two.pkg", &[2u8][..])));
+        assert_eq!(pop_krx_return(), None);
+        key_sink::clear_sunk_keys();
+    }
 }

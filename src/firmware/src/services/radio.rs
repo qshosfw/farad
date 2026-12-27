@@ -396,4 +396,56 @@ mod silicon_oracle_tests {
         rig.advance_ms(700, &env);
         rig.assert_silicon_laws("chaos_quiesced");
     }
+
+    #[test]
+    fn silicon_oracle_sleep_wake_and_pvd_brownout_recovery() {
+        let mut rig = FullStackRig::new();
+        let env = RadioEnv::NOMINAL;
+
+        // 1. Mid-TX PVD brownout must quench TX immediately, keep RX muted, refuse re-key
+        //    while pvd_quenched stays latched, and recover cleanly once power returns.
+        rig.ptt(true, false, &env);
+        rig.advance_ms(30, &env);
+        assert!(rig.radio.is_tx());
+        rig.assert_silicon_laws("pre_brownout_tx");
+
+        let mut brownout = RadioEnv::NOMINAL;
+        brownout.pvd_quenched = true;
+        rig.advance_ms(10, &brownout);
+        assert!(!rig.radio.is_tx(), "PVD brownout must quench active TX within 10 ms");
+        rig.assert_silicon_laws("post_brownout_quenched");
+
+        // Immediate PTT retry while brownout is still latched must be refused!
+        let retry = rig.radio.handle_ptt(
+            PttMode::Momentary,
+            true,
+            rig.now_ms,
+            Actor::INPUT,
+            &brownout,
+        );
+        assert!(
+            matches!(retry, PttOutcome::Started(r) if !r.is_granted()),
+            "TX must be refused while pvd_quenched is latched (got {retry:?})"
+        );
+        assert!(!rig.radio.is_tx());
+        rig.assert_silicon_laws("brownout_retry_refused");
+
+        // Power recovers -> TX works again cleanly.
+        rig.ptt(true, true, &env);
+        assert!(rig.radio.is_tx());
+        rig.ptt(false, true, &env);
+        rig.advance_ms(600, &env);
+        rig.assert_silicon_laws("post_recovery_idle");
+
+        // 2. Sleep while Monitor is active -> wake must NEVER blast unmuted RX noise before reconcile.
+        rig.radio.set_monitor(true);
+        rig.advance_ms(20, &env);
+        rig.radio.sleep();
+        let s_sleep = FullStackRig::peek(&rig.bus_state);
+        assert_eq!(s_sleep.pa_claims & pa_owner::RX, 0, "sleep must release pa_owner::RX");
+        rig.radio.wake();
+        rig.radio.set_monitor(false);
+        rig.advance_ms(20, &env);
+        rig.assert_silicon_laws("post_sleep_wake_settled");
+    }
 }
