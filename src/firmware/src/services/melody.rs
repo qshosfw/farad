@@ -859,4 +859,40 @@ mod tests {
         assert!(seq.is_due(5));
         assert!(seq.is_due(20));
     }
+
+    #[test]
+    fn pendsv_1ms_dispatch_hits_exact_deadlines_during_thread_stall() {
+        let mut seq = ToneSequencer::new();
+        let mut hw = MockToneHw::new(false); // Cold PA: 50 ms warmup
+        let click = [ToneNote::new(1760, 10), ToneNote::new(1318, 14)];
+
+        seq.enqueue_at(&mut hw, AudioPriority::UiTone, &click, 1000);
+        let mut events: [u32; 5] = [0; 5];
+        let mut ev_idx = 0usize;
+        let mut prev_freq = hw.last_freq;
+        let mut prev_prep = hw.prepared;
+        let mut prev_fin = hw.finished;
+
+        // Simulate 1 ms SysTick -> PendSV firing while Thread Mode is stalled for 600 ms
+        for now in 1001..=1600u32 {
+            if seq.is_due(now) {
+                seq.tick(&mut hw, now);
+                if hw.last_freq != prev_freq || hw.prepared != prev_prep || hw.finished != prev_fin {
+                    events[ev_idx] = now;
+                    ev_idx += 1;
+                    prev_freq = hw.last_freq;
+                    prev_prep = hw.prepared;
+                    prev_fin = hw.finished;
+                }
+            }
+        }
+        // Exact millisecond transitions:
+        // 1050: note 0 (1760 Hz) starts after 50 ms cold PA warmup
+        // 1060: note 1 (1318 Hz) starts after 10 ms
+        // 1474: prepare_tone_teardown after 14 ms + 400 ms PaHold
+        // 1486: finish_tone_teardown after 12 ms settle -> Idle
+        assert_eq!(ev_idx, 4);
+        assert_eq!(&events[..4], &[1050, 1060, 1474, 1486]);
+        assert!(!seq.is_active());
+    }
 }

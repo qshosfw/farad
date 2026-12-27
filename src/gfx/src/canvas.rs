@@ -945,6 +945,86 @@ mod tests {
     }
 
     #[test]
+    fn dither_monotonic_coverage_and_bounds_across_all_17_levels() {
+        let mut prev_px = 0u32;
+        for p in 0..=16u8 {
+            let mut canvas = Canvas::new();
+            canvas.fill_rect_dither(0, 8, 128, 56, p);
+            // Status bar page 0 (y = 0..8) must remain completely untouched
+            assert!(
+                canvas.buffer[0].iter().all(|&b| b == 0),
+                "dither progress {p} bled into status bar page 0"
+            );
+            let px: u32 = canvas.buffer[1..8]
+                .iter()
+                .flat_map(|row| row.iter())
+                .map(|b| b.count_ones())
+                .sum();
+            assert!(
+                px >= prev_px,
+                "dither coverage dropped at progress {p}: {px} < {prev_px}"
+            );
+            prev_px = px;
+            if p == 0 {
+                assert_eq!(px, 0);
+            } else if p == 8 {
+                assert_eq!(px, 128 * 56 / 2);
+            } else if p == 16 {
+                assert_eq!(px, 128 * 56);
+            }
+        }
+    }
+
+    #[test]
+    fn invert_over_capsule_and_clear_background_stays_legible() {
+        let mut canvas = Canvas::new();
+        // Capsule covers x = 20..60, y = 10..35
+        canvas.fill_rect(20, 10, 40, 25, Color::Fill);
+        canvas.clear_corners(20, 10, 40, 25);
+        // Simulate a mid-glide tile pixel inside the capsule (30, 20) and outside (70, 20)
+        canvas.draw_pixel(30, 20, Color::Invert);
+        canvas.draw_pixel(70, 20, Color::Invert);
+        // Inside capsule -> Clear (white on black); outside capsule -> Fill (black on white)
+        let bit = 1u8 << (20 & 7);
+        let page = 20 >> 3;
+        assert_eq!(canvas.buffer[page][30] & bit, 0, "inside capsule must invert to Clear");
+        assert_eq!(canvas.buffer[page][70] & bit, bit, "outside capsule must invert to Fill");
+        // All 4 corners of the capsule must be cleared
+        for (cx, cy) in [(20usize, 10usize), (59, 10), (20, 34), (59, 34)] {
+            assert_eq!(canvas.buffer[cy >> 3][cx] & (1u8 << (cy & 7)), 0);
+        }
+    }
+
+    #[test]
+    fn offscreen_sliding_rect_and_clear_corners_never_corrupt_opposite_edge() {
+        // Slide a fixed 80x55 drawer from x = 46..132 (right-edge clipped)
+        for sx in 46..=132i16 {
+            let mut canvas = Canvas::new();
+            canvas.fill_rect_i(sx, 9, 80, 55, Color::Fill);
+            canvas.draw_rect_i(sx, 9, 80, 55, Color::Fill);
+            canvas.clear_corners_i(sx, 9, 80, 55);
+            // Left columns 0..45 must never be touched by right-side clipping
+            for page in 0..8 {
+                for x in 0..46 {
+                    assert_eq!(canvas.buffer[page][x], 0, "sx={sx} corrupted left col {x}");
+                }
+            }
+        }
+        // Slide a 28x28 focal tile off the left edge (-40..-1)
+        for sx in -40..=-1i16 {
+            let mut canvas = Canvas::new();
+            canvas.fill_rect_i(sx, 13, 28, 28, Color::Fill);
+            canvas.clear_corners_i(sx, 13, 28, 28);
+            // Right half (64..128) must never be touched by negative-X clipping
+            for page in 0..8 {
+                for x in 64..128 {
+                    assert_eq!(canvas.buffer[page][x], 0, "sx={sx} corrupted right col {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_canvas_grayscale_frm_and_interleaving() {
         let mut canvas = Canvas::new();
 
