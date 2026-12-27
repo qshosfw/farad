@@ -418,21 +418,35 @@ typedef struct {
     uint16_t record_crc;
 } CpxListBlock;
 
-/* 12. 32-Byte Regulatory Bandplan & Band-Stacking Record ("BNDP", 2^5 B) */
+/* 12. 32-Byte Universal Regulatory Bandplan & Band-Stacking Record ("BNDP", 2^5 B) */
+#define CPX_BP_OCCUPIED    (1u << 0)
+#define CPX_BP_TX_ALLOWED  (1u << 1)
+#define CPX_BP_AUTO_MOD    (1u << 2)
+#define CPX_BP_AUTO_STEP   (1u << 3)
+#define CPX_BP_AUTO_OFFSET (1u << 4)
+#define CPX_BP_UHF_PATH    (1u << 5)
+#define CPX_BP_AMATEUR     (1u << 6)
+#define CPX_BP_LIC_FREE    (1u << 7)
+#define CPX_BP_AIRBAND     (1u << 8)
+#define CPX_BP_MARINE      (1u << 9)
+#define CPX_BP_BROADCAST   (1u << 10)
+#define CPX_BP_DIGITAL     (1u << 11)
+#define CPX_BP_ITU_MASK    (3u << 12) /* 0=Global, 1=R1, 2=R2, 3=R3 */
+#define CPX_BP_SUB_BAND    (1u << 14) /* Sub-allocation (narrowest-match wins) */
+#define CPX_BP_READ_ONLY   (1u << 15)
+
 typedef struct {
-    uint32_t start_freq_hz;
-    uint32_t end_freq_hz;
-    uint32_t last_freq_hz;
-    int16_t  repeater_offset_khz;
-    uint16_t max_power_spec;
-    uint16_t default_step_x10;
-    uint16_t flags;
-    uint8_t  default_modulation;
-    uint8_t  default_bandwidth;
-    uint8_t  calib_band_index;
-    uint8_t  max_pa_bias;
-    uint8_t  name[6];
-    uint16_t record_crc;
+    uint32_t start_freq_hz;       /* 0x00: Band start (1 Hz, 0..4.29 GHz) */
+    uint32_t end_freq_hz;         /* 0x04: Band end (1 Hz, inclusive) */
+    uint32_t last_freq_hz;        /* 0x08: Band-stacking VFO / calling frequency */
+    int16_t  repeater_offset_khz; /* 0x0C: Default duplex shift in kHz */
+    uint16_t max_power_mw;        /* 0x0E: Regulatory ceiling in mW (0 = RX-only) */
+    uint16_t default_step_x10;    /* 0x10: Channel raster in 10 Hz units (833 = 8.33 kHz) */
+    uint16_t flags;               /* 0x12: CPX_BP_* flags & ITU region */
+    uint8_t  default_modulation;  /* 0x14: 0=FM,1=AM,2=USB,3=LSB,4=CW,5=WFM,6=DIGI */
+    uint8_t  default_bandwidth;   /* 0x15: 0=25k,1=12.5k,2=6.25k,3=Open */
+    uint8_t  name[8];             /* 0x16: 8-byte UTF-8 label (NUL-padded) */
+    uint16_t record_crc;          /* 0x1E: CRC-16/CCITT-FALSE over bytes 0x00..0x1E */
 } CpxBandPlan;
 
 /* 13. 32-Byte Frequency Range Scan Preset ("RFSC", 2^5 B) */
@@ -466,14 +480,13 @@ typedef struct {
     uint16_t record_crc;
 } CpxScanHit;
 
-/* 15. 16-Byte Broadcast FM/AM/SW Preset ("FMBC", 2^4 B) */
+/* 15. 16-Byte Broadcast FM/AM/SW Preset ("FMBC", 2^4 B — full 8-char IEC 62106 RDS PS) */
 typedef struct {
     uint32_t freq_khz;
     uint16_t rds_pi;
     uint8_t  flags;
     int8_t   last_rssi_dbm;
-    uint8_t  name[6];
-    uint16_t record_crc;
+    uint8_t  name[8];
 } CpxFmStation;
 
 /* 16. 16-Byte Optional Geographic Coordinate Record ("GEO ", 2^4 B) */

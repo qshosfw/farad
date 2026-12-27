@@ -180,7 +180,8 @@ pub struct HitRec {
     pub modulation: u8,
     pub bandwidth: u8,
     pub matched_contact: u16,
-    pub label: [u8; 10],
+    pub label: [u8; 8],
+    pub record_crc: u16,
 }
 
 const _: () = assert!(core::mem::size_of::<HitRec>() == 32);

@@ -379,6 +379,34 @@ impl TableFileHeader {
         Self::new_table(TABLE_ID_FM_STATION, 16, max_records)
     }
 
+    pub const fn new_profiles(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_PROFILES, 64, max_records)
+    }
+
+    pub const fn new_lists(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_LISTS, 64, max_records)
+    }
+
+    pub const fn new_ranges(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_RANGES, 32, max_records)
+    }
+
+    pub const fn new_geo(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_GEO, 16, max_records)
+    }
+
+    pub const fn new_identity(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_IDENTITY, 64, max_records)
+    }
+
+    pub const fn new_keys(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_KEYS, 64, max_records)
+    }
+
+    pub const fn new_ext(max_records: u16) -> Self {
+        Self::new_table(TABLE_ID_EXT, 64, max_records)
+    }
+
     /// Return power-of-two shift `N` where `record_stride == (1 << N)`.
     #[inline(always)]
     pub const fn stride_shift(&self) -> Option<u32> {
@@ -519,6 +547,10 @@ impl CodeplugManifest {
     pub const CAP_GEO: u16 = 1 << 7;
     pub const CAP_KEYS: u16 = 1 << 8;
     pub const CAP_EXT: u16 = 1 << 9;
+    pub const CAP_IDENTITY: u16 = 1 << 10;
+    pub const CAP_RANGES: u16 = 1 << 11;
+    pub const CAP_HITS: u16 = 1 << 12;
+    pub const CAP_META: u16 = 1 << 13;
 
     pub const fn empty() -> Self {
         Self {
@@ -594,6 +626,7 @@ pub enum ContactKind {
     Topic = 2,
     Relay = 3,
     Service = 4,
+    AllCall = 5,
 }
 
 impl ContactKind {
@@ -604,6 +637,7 @@ impl ContactKind {
             2 => Self::Topic,
             3 => Self::Relay,
             4 => Self::Service,
+            5 => Self::AllCall,
             _ => Self::Endpoint,
         }
     }
@@ -621,6 +655,7 @@ pub enum AddressScheme {
     Base40 = 5,
     TopicHash = 6,
     ToneSeq = 7,
+    Pocsag = 8,
 }
 
 impl AddressScheme {
@@ -634,6 +669,7 @@ impl AddressScheme {
             5 => Self::Base40,
             6 => Self::TopicHash,
             7 => Self::ToneSeq,
+            8 => Self::Pocsag,
             _ => Self::None,
         }
     }
@@ -664,12 +700,14 @@ pub struct ContactRecord {
     pub routing_policy: u8,
     pub last_rssi_dbm: i8,
     pub link_metric: u8,
-    pub name: [u8; 14],
+    pub name: [u8; 12],
+    pub record_crc: u16,
 }
 
 const _: () = {
     assert!(core::mem::size_of::<ContactRecord>() == 32);
     assert!(core::mem::align_of::<ContactRecord>() == 2);
+    assert!(core::mem::offset_of!(ContactRecord, record_crc) == 0x1E);
 };
 
 impl ContactRecord {
@@ -699,7 +737,8 @@ impl ContactRecord {
             routing_policy: 0x03,
             last_rssi_dbm: -128,
             link_metric: 0,
-            name: [0; 14],
+            name: [0; 12],
+            record_crc: 0,
         }
     }
 
@@ -887,7 +926,17 @@ impl ContactRecord {
     }
 
     pub fn set_name(&mut self, s: &str) {
-        write_fixed_str(&mut self.name, s, 14);
+        write_fixed_str(&mut self.name, s, 12);
+    }
+
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..30]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == 0 || self.record_crc == crc16_ccitt(&self.as_bytes()[..30])
     }
 
     #[inline(always)]
@@ -1091,7 +1140,25 @@ pub struct RangePresetRecord {
 const _: () = {
     assert!(core::mem::size_of::<RangePresetRecord>() == 32);
     assert!(core::mem::align_of::<RangePresetRecord>() == 4);
+    assert!(core::mem::offset_of!(RangePresetRecord, record_crc) == 0x1E);
 };
+
+impl RangePresetRecord {
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..30]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == 0 || self.record_crc == crc16_ccitt(&self.as_bytes()[..30])
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        unsafe { &*(self as *const Self as *const [u8; 32]) }
+    }
+}
 
 // ── 4e. ProfileRecord (64 B, 2^6, `/user/profiles.prf`, Header `PROF`) ────
 
@@ -1113,7 +1180,25 @@ pub struct ProfileRecord {
 const _: () = {
     assert!(core::mem::size_of::<ProfileRecord>() == 64);
     assert!(core::mem::align_of::<ProfileRecord>() == 4);
+    assert!(core::mem::offset_of!(ProfileRecord, record_crc) == 0x3E);
 };
+
+impl ProfileRecord {
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..62]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == 0 || self.record_crc == crc16_ccitt(&self.as_bytes()[..62])
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8; 64] {
+        unsafe { &*(self as *const Self as *const [u8; 64]) }
+    }
+}
 
 // ── 4e2. IdentityRecord (64 B, 2^6, `/user/identity.id`, Header `IDEN`) ───
 
@@ -1140,7 +1225,25 @@ pub struct IdentityRecord {
 const _: () = {
     assert!(core::mem::size_of::<IdentityRecord>() == 64);
     assert!(core::mem::align_of::<IdentityRecord>() == 4);
+    assert!(core::mem::offset_of!(IdentityRecord, record_crc) == 0x3E);
 };
+
+impl IdentityRecord {
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..62]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == 0 || self.record_crc == crc16_ccitt(&self.as_bytes()[..62])
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8; 64] {
+        unsafe { &*(self as *const Self as *const [u8; 64]) }
+    }
+}
 
 /// 16-byte O(1) section directory entry in `.cpx` interchange bundles (`64 + (i << 4)`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1166,7 +1269,7 @@ pub struct KeyRecord {
     pub key_id: u16,
     pub alg: u8,
     pub key_len: u8,
-    pub sys_id: u16,
+    pub profile_id: u16,
     pub flags: u16,
     pub key_bytes: [u8; 32],
     pub label: [u8; 22],
@@ -1176,7 +1279,25 @@ pub struct KeyRecord {
 const _: () = {
     assert!(core::mem::size_of::<KeyRecord>() == 64);
     assert!(core::mem::align_of::<KeyRecord>() == 2);
+    assert!(core::mem::offset_of!(KeyRecord, record_crc) == 0x3E);
 };
+
+impl KeyRecord {
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..62]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == crc16_ccitt(&self.as_bytes()[..62])
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8; 64] {
+        unsafe { &*(self as *const Self as *const [u8; 64]) }
+    }
+}
 
 // ── 4g. ExtRecord (64 B, 2^6, `/user/ext.ox`, Header `XREC`) ───────────────
 
@@ -1196,10 +1317,48 @@ pub struct ExtRecord {
 const _: () = {
     assert!(core::mem::size_of::<ExtRecord>() == 64);
     assert!(core::mem::align_of::<ExtRecord>() == 4);
+    assert!(core::mem::offset_of!(ExtRecord, record_crc) == 0x3E);
 };
+
+impl ExtRecord {
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..62]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == crc16_ccitt(&self.as_bytes()[..62])
+    }
+
+    /// Staleness guard: verify this extension still matches its parent record's CRC-16.
+    #[inline(always)]
+    pub const fn matches_parent(&self, parent_crc16: u16) -> bool {
+        self.parent_crc16 == 0 || self.parent_crc16 == parent_crc16
+    }
+
+    #[inline(always)]
+    pub fn as_bytes(&self) -> &[u8; 64] {
+        unsafe { &*(self as *const Self as *const [u8; 64]) }
+    }
+}
 
 // ── 5. BandPlanRecord (32 B, 2^5, `/user/bandplans.bnd`, Header `BNDP`) ─────
 
+/// Universal, hardware-agnostic 32-byte CPX v1.0 regulatory & SDR bandplan record.
+///
+/// Layout (`#[repr(C)]`, 4-byte aligned, zero padding, zero radio-specific calibration fields):
+/// - `0x00..0x04`: `start_freq_hz` (1 Hz resolution, 0 Hz .. 4.29 GHz: VLF/HF/VHF/UHF/SHF)
+/// - `0x04..0x08`: `end_freq_hz` (inclusive)
+/// - `0x08..0x0C`: `last_freq_hz` (band-stacking VFO memory / calling frequency)
+/// - `0x0C..0x0E`: `repeater_offset_khz` (signed ±32.767 MHz)
+/// - `0x0E..0x10`: `max_power_mw` (regulatory ceiling in mW; 0 = RX-only)
+/// - `0x10..0x12`: `default_step_x10` (channel raster in 10 Hz units, e.g. `833` = 8.33 kHz)
+/// - `0x12..0x14`: `flags` (service type, auto-mode/step/offset, TX permit, ITU region, sub-band)
+/// - `0x14`: `default_modulation` (`0=FM, 1=AM, 2=USB, 3=LSB, 4=CW, 5=WFM, 6=DIGI`)
+/// - `0x15`: `default_bandwidth` (`0=25k, 1=12.5k, 2=6.25k, 3=Open`)
+/// - `0x16..0x1E`: `name` (8-byte UTF-8 band label, NUL-padded)
+/// - `0x1E..0x20`: `record_crc` (CPX v1.0 CRC-16/CCITT-FALSE over bytes `0x00..0x1E`)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct BandPlanRecord {
@@ -1212,14 +1371,15 @@ pub struct BandPlanRecord {
     pub flags: u16,
     pub default_modulation: u8,
     pub default_bandwidth: u8,
-    pub calib_band_index: u8,
-    pub max_pa_bias: u8,
     pub name: [u8; 8],
+    pub record_crc: u16,
 }
 
 const _: () = {
     assert!(core::mem::size_of::<BandPlanRecord>() == 32);
     assert!(core::mem::align_of::<BandPlanRecord>() == 4);
+    assert!(core::mem::offset_of!(BandPlanRecord, name) == 0x16);
+    assert!(core::mem::offset_of!(BandPlanRecord, record_crc) == 0x1E);
 };
 
 impl BandPlanRecord {
@@ -1236,6 +1396,15 @@ impl BandPlanRecord {
     pub const FLAG_LICENSE_FREE: u16 = 1 << 7;
     pub const FLAG_AIRBAND: u16 = 1 << 8;
     pub const FLAG_MARINE: u16 = 1 << 9;
+    pub const FLAG_BROADCAST: u16 = 1 << 10;
+    pub const FLAG_DIGITAL: u16 = 1 << 11;
+    /// 2-bit ITU Region field (bits 12..13): `0=Global, 1=R1, 2=R2, 3=R3`.
+    pub const FLAG_ITU_REGION_SHIFT: u16 = 12;
+    pub const FLAG_ITU_REGION_MASK: u16 = 0b11 << 12;
+    /// Sub-allocation inside a parent band (narrowest-match lookup wins).
+    pub const FLAG_SUB_BAND: u16 = 1 << 14;
+    /// Factory regulatory lock (non-editable on-device).
+    pub const FLAG_READ_ONLY: u16 = 1 << 15;
 
     pub const fn empty() -> Self {
         Self {
@@ -1248,9 +1417,8 @@ impl BandPlanRecord {
             flags: 0,
             default_modulation: 0,
             default_bandwidth: 1,
-            calib_band_index: 0,
-            max_pa_bias: 0xA0,
             name: [0; 8],
+            record_crc: 0,
         }
     }
 
@@ -1279,7 +1447,33 @@ impl BandPlanRecord {
                 0
             };
         rec.set_name(name);
+        rec.update_crc();
         rec
+    }
+
+    /// Recompute and store `record_crc` (CRC-16/CCITT-FALSE over bytes `0..30`).
+    #[inline]
+    pub fn update_crc(&mut self) {
+        let raw = self.as_bytes();
+        self.record_crc = crc16_ccitt(&raw[..30]);
+    }
+
+    /// Verify `record_crc` (treats `0` as legacy/unchecked when importing un-CRC'd tables).
+    #[inline]
+    pub fn has_valid_crc(&self) -> bool {
+        self.record_crc == 0 || self.record_crc == crc16_ccitt(&self.as_bytes()[..30])
+    }
+
+    /// Extract the 2-bit ITU Region (`0=Global, 1=R1, 2=R2, 3=R3`).
+    #[inline(always)]
+    pub const fn itu_region(&self) -> u8 {
+        ((self.flags & Self::FLAG_ITU_REGION_MASK) >> Self::FLAG_ITU_REGION_SHIFT) as u8
+    }
+
+    /// Return the band width in Hz (used for narrowest-match sub-band resolution).
+    #[inline(always)]
+    pub const fn span_hz(&self) -> u32 {
+        self.end_freq_hz.saturating_sub(self.start_freq_hz)
     }
 
     #[inline(always)]
@@ -1331,12 +1525,14 @@ pub struct ScanHitRecord {
     pub modulation: u8,
     pub bandwidth: u8,
     pub matched_contact: u16,
-    pub label: [u8; 10],
+    pub label: [u8; 8],
+    pub record_crc: u16,
 }
 
 const _: () = {
     assert!(core::mem::size_of::<ScanHitRecord>() == 32);
     assert!(core::mem::align_of::<ScanHitRecord>() == 4);
+    assert!(core::mem::offset_of!(ScanHitRecord, record_crc) == 0x1E);
 };
 
 impl ScanHitRecord {
@@ -1363,7 +1559,8 @@ impl ScanHitRecord {
             modulation: 0,
             bandwidth: 1,
             matched_contact: 0,
-            label: [0; 10],
+            label: [0; 8],
+            record_crc: 0,
         }
     }
 
@@ -1399,7 +1596,17 @@ impl ScanHitRecord {
     }
 
     pub fn set_label(&mut self, s: &str) {
-        write_fixed_str(&mut self.label, s, 10);
+        write_fixed_str(&mut self.label, s, 8);
+    }
+
+    #[inline]
+    pub fn seal(&mut self) {
+        self.record_crc = crc16_ccitt(&self.as_bytes()[..30]);
+    }
+
+    #[inline]
+    pub fn verify_crc(&self) -> bool {
+        self.record_crc == 0 || self.record_crc == crc16_ccitt(&self.as_bytes()[..30])
     }
 
     #[inline(always)]
@@ -1574,16 +1781,22 @@ mod tests {
         let bnd = BandPlanRecord::new(118_000_000, 136_991_660, 833, 1, false, "AIRBAND");
         assert!(bnd.contains_freq(121_500_000));
         assert!(!bnd.is_tx_allowed(121_500_000));
+        assert!(bnd.has_valid_crc());
         assert_eq!(BandPlanRecord::from_bytes(bnd.as_bytes()), bnd);
 
         let mut hit = ScanHitRecord::new_hit(433_500_000, -72, 885, 1000);
         hit.record_observation(-64, 885, 1025);
+        hit.seal();
+        assert!(hit.verify_crc());
         assert_eq!(ScanHitRecord::from_bytes(hit.as_bytes()), hit);
 
         let fm = FmStationRecord::new(102_500, "RTL 1025");
+        assert_eq!(fm.name_as_str(), "RTL 1025");
         assert_eq!(FmStationRecord::from_bytes(fm.as_bytes()), fm);
 
-        let ct = ContactRecord::new_topic("mesh/eu/alpine/emergency", "#ALPINE-SOS");
+        let mut ct = ContactRecord::new_topic("mesh/eu/alpine/emergency", "#ALPINE-SOS");
+        ct.seal();
+        assert!(ct.verify_crc());
         assert!(ct.matches_topic("mesh/eu/alpine/emergency"));
         assert_eq!(ContactRecord::from_bytes(ct.as_bytes()), ct);
     }

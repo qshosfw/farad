@@ -161,7 +161,7 @@ fn call_contact(api: &KrxApiTable, st: &VfoState) {
         }
     }
     let mut n = 0usize;
-    while n < 14 && raw[18 + n] != 0 { n += 1; }
+    while n < 12 && raw[18 + n] != 0 { n += 1; }
     api.show_toast(if n > 0 { &raw[18..18 + n] } else { b"Calling..." }, 1000);
 }
 

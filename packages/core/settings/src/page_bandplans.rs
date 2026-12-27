@@ -32,7 +32,7 @@ fn bp_load(api: &KrxApiTable, st: &mut SharedState, enter: bool) {
                 if (fl & 1) != 0 {
                     let slot = cnt as usize;
                     let dst = unsafe { st.bp_mut().names.get_unchecked_mut(slot) };
-                    let _ = copy_bytes(dst, 0, subslice(&rec, 24, 32));
+                    let _ = copy_bytes(dst, 0, subslice(&rec, 22, 30));
                     if (fl & 2) != 0 {
                         mask |= 1u8 << slot;
                     }
@@ -71,6 +71,8 @@ fn bp_toggle(api: &KrxApiTable, st: &mut SharedState, sel: u8) {
         if (fl & 1) != 0 {
             if seen == sel {
                 set_byte(raw, off + 18, fl ^ 2);
+                set_byte(raw, off + 30, 0);
+                set_byte(raw, off + 31, 0);
                 let _ = api.write_file(BP_PATH, subslice(raw, 0, n));
                 let msg: &[u8] = if (fl & 2) == 0 { b"TX Enabled" } else { b"RX Only" };
                 api.show_toast(msg, 900);
