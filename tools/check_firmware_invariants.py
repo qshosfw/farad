@@ -12,11 +12,20 @@ Inspired by Ferrite's `ferrite-checks` + `slowcheck.py` and RadioFoundry's `chec
 """
 
 import argparse
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import cli_ui  # noqa: E402
+import toolchain  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
@@ -166,26 +175,15 @@ def check_single_tx_gate_invariants():
 def check_elf_sections(elf_path, strict_80k=False):
     warnings = []
     errors = []
-    if not os.path.isfile(elf_path) or not shutil.which("arm-none-eabi-readelf"):
+    p = Path(elf_path)
+    if not p.is_file():
+        return warnings, errors
+    secs = toolchain.measure_elf_sections(p)
+    if not secs:
         return warnings, errors
 
-    out = subprocess.check_output(["arm-none-eabi-readelf", "-S", "-W", elf_path], text=True)
-    flash_bytes = 0
-    sram_bytes = 0
-    vtor_addr = 0x08002800
-    for line in out.splitlines():
-        m = re.match(r"\s*\[\s*\d+\]\s+(\.\S+)\s+\S+\s+([0-9a-fA-F]+)\s+[0-9a-fA-F]+\s+([0-9a-fA-F]+)", line)
-        if not m:
-            continue
-        sec, addr_hex, size_hex = m.group(1), int(m.group(2), 16), int(m.group(3), 16)
-        if sec == ".vector_table":
-            vtor_addr = addr_hex
-        if sec in (".vector_table", ".text", ".rodata", ".data"):
-            flash_bytes += size_hex
-        if 0x20000000 <= addr_hex < 0x20004000 and sec in (".data", ".bss", ".uninit"):
-            sram_bytes += size_hex
-
-    hard_limit = 0x08020000 - vtor_addr if 0x08000000 <= vtor_addr < 0x08020000 else 120_832
+    flash_bytes = sum(secs.get(s, 0) for s in (".vector_table", ".text", ".rodata", ".data"))
+    hard_limit = 120_832
     soft_target = 81_920  # 80 KB architectural goal
     if flash_bytes > hard_limit:
         errors.append(f"ELF Flash {flash_bytes} B exceeds physical bootloader limit {hard_limit} B")
@@ -206,6 +204,7 @@ def main():
         help="Optional path to compiled firmware ELF",
     )
     ap.add_argument("--strict-80k", action="store_true", help="Fail if ELF exceeds 80 KiB target")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON summary")
     args = ap.parse_args()
 
     all_errors = []
@@ -215,7 +214,6 @@ def main():
     all_errors.extend(check_no_unguarded_flash_unlock_keys())
     all_errors.extend(check_p0_retired_in_manifests())
     try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import check_boards
         all_errors.extend(check_boards.check_all_boards())
     except Exception as exc:
@@ -225,18 +223,28 @@ def main():
     warnings, elf_errors = check_elf_sections(args.elf, strict_80k=args.strict_80k)
     all_errors.extend(elf_errors)
 
+    if args.as_json:
+        print(json.dumps({
+            "ok": len(all_errors) == 0,
+            "errors": all_errors,
+            "warnings": warnings,
+            "driver_isolation_debt": debt_files,
+            "rf_bypass_debt": rf_debt_files,
+        }, indent=2))
+        sys.exit(1 if all_errors else 0)
+
     if debt_files:
-        print(f"[DEBT] {len(debt_files)} legacy driver file(s) still reference py32_hal/bsp: {', '.join(debt_files)}")
+        cli_ui.info(f"Debt: {len(debt_files)} legacy driver file(s) still reference py32_hal/bsp: {', '.join(debt_files)}")
     if rf_debt_files:
-        print(f"[DEBT] {len(rf_debt_files)} legacy firmware file(s) still have direct RF/chip_mut calls (ratchet to 0)")
+        cli_ui.info(f"Debt: {len(rf_debt_files)} legacy firmware file(s) still have direct RF/chip_mut calls")
     for w in warnings:
-        print(f"[WARN] {w}")
+        cli_ui.warn(w)
     if all_errors:
         for e in all_errors:
-            print(f"[FAIL] {e}")
+            cli_ui.err(e)
         sys.exit(1)
 
-    print("[PASS] Farad hardware-agnosticism, chip-isolation, P0-retirement, TX-gate, and flash-safety invariants verified.")
+    cli_ui.ok("Farad hardware-agnosticism, chip-isolation, P0-retirement, TX-gate, and flash-safety invariants verified.")
 
 
 if __name__ == "__main__":

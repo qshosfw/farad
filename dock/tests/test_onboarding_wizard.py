@@ -233,7 +233,7 @@ class TestOnboardingWizard(unittest.TestCase):
 
         k10 = model_profile("k10-pro-green")
         self.assertEqual(k10.family_id, "k10-pro")
-        self.assertEqual(k10.flash_mib, 2)
+        self.assertEqual(k10.flash_mib, 4)
         self.assertFalse(k10.has_torch)
         self.assertTrue(k10.has_rgb_backlight)
         self.assertTrue(k10.has_vbat_rtc)

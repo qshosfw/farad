@@ -116,8 +116,8 @@ MODEL_PROFILES: dict[str, ModelProfile] = {
         has_gnss=True,
         has_bluetooth=True,
         has_si4732=True,
-        flash_mib=2,
-        calib_location="0x020000 (PY25Q16 2 MiB NOR) + 0x0A0000 Si4732 SSB patch",
+        flash_mib=4,
+        calib_location="0x020000 (BoyaMicro 25Q32 4 MiB NOR) + 0x0A0000 Si4732 SSB patch",
         bootloader_steps=(
             "1. Turn your UV-K10 Pro OFF.\n"
             "2. Hold down the PTT button on the side.\n"
@@ -171,3 +171,26 @@ def firmware_matches_model(model_id: str, fw_info: dict[str, object]) -> tuple[b
         False,
         f"Firmware targets ({', '.join(targets)}) may not match {prof.display_name}.",
     )
+
+
+def list_declarative_boards() -> list[dict[str, object]]:
+    """Return all declarative `src/board/*/board.toml` platform descriptors via `tools/boards.py`."""
+    try:
+        import boards as _boards  # type: ignore[import-not-found]
+        return [b.to_dict() for b in _boards.discover_boards()]
+    except Exception:
+        return []
+
+
+def board_descriptor_for_model(model_id: str) -> dict[str, object] | None:
+    """Resolve the matching `board.toml` descriptor for a Dock model family ID."""
+    prof = model_profile(model_id)
+    try:
+        import boards as _boards  # type: ignore[import-not-found]
+        for slug in prof.fw_target_slugs:
+            b = _boards.resolve_board(slug)
+            if b is not None:
+                return b.to_dict()
+    except Exception:
+        pass
+    return None

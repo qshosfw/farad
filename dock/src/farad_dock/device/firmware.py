@@ -34,6 +34,23 @@ def is_flash_in_flight() -> bool:
     return _FLASH_IN_FLIGHT_LOCK.locked()
 
 
+def discover_workspace_builds(repo_root: Path) -> list[dict[str, Any]]:
+    """Read canonical `target/dist/farad-*.manifest.json` build manifests sorted newest-first."""
+    dist_dir = repo_root / "target" / "dist"
+    if not dist_dir.is_dir():
+        return []
+    manifests: list[dict[str, Any]] = []
+    for p in sorted(dist_dir.glob("farad-*.manifest.json"), key=lambda x: x.stat().st_mtime, reverse=True):
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("schema") == "farad-build-manifest/v1":
+                data["_manifest_path"] = str(p)
+                manifests.append(data)
+        except Exception:
+            continue
+    return manifests
+
+
 def check_bootloader_target_match(bl_info: dict[str, Any], fw_info: dict[str, Any]) -> tuple[bool, str]:
     """
     Verify whether a loaded firmware image matches the connected bootloader architecture.

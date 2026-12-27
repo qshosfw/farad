@@ -47,6 +47,9 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("test", "Run native host unit tests across the workspace"),
             ("clippy", "Run Clippy static analysis on firmware or --host workspace"),
             ("stack", "Run Cortex-M0+ static worst-case & nested-IRQ stack analyzer"),
+            ("map", "Deep firmware call-graph, IRQ re-entrancy & module map (alias: graph)"),
+            ("invariants", "Check architectural, chip-isolation, TX-gate & ELF invariants"),
+            ("audit", "Run KRX zero-trust package security & capability auditor"),
             ("fmt", "Format all Rust code in the workspace (alias: format)"),
             ("lint", "Run static architectural linter (tools/archlint.py)"),
             ("bloat", "Run ELF symbol, section, and rodata bloat analyzer"),
@@ -73,6 +76,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("release", "Build, sign, verify, and publish multi-target release bundles"),
             ("upgrade", "Safe 2-phase radio upgrade & signed update checker (.xfw)"),
             ("media", "Compile & inspect .icn / .fnt / .lng binary asset packs"),
+            ("cpx", "Convert, validate, and diff universal CPX v1.0 codeplugs"),
             ("doctor", "Check cross-platform toolchain, LLVM tools, boards & USB health"),
             ("completions", "Generate shell completions (bash, zsh, fish)"),
         ],
@@ -158,10 +162,11 @@ def _run_completions(args: list[str]) -> int:
 
     if shell == "bash":
         print(f"""_farad_complete() {{
-    local cur prev
+    local cur prev cmd
     COMPREPLY=()
     cur="${{COMP_WORDS[COMP_CWORD]}}"
     prev="${{COMP_WORDS[COMP_CWORD-1]}}"
+    cmd="${{COMP_WORDS[1]}}"
     if [[ ${{COMP_CWORD}} -eq 1 ]]; then
         COMPREPLY=( $(compgen -W "{cmd_str}" -- "${{cur}}") )
         return 0
@@ -170,7 +175,18 @@ def _run_completions(args: list[str]) -> int:
         --target|-t) COMPREPLY=( $(compgen -W "{targets}" -- "${{cur}}") ); return 0 ;;
         --profile)   COMPREPLY=( $(compgen -W "release fast dev" -- "${{cur}}") ); return 0 ;;
         --preset)    COMPREPLY=( $(compgen -W "full lean security" -- "${{cur}}") ); return 0 ;;
+        --bundle)    COMPREPLY=( $(compgen -W "core sys radio usb examples all" -- "${{cur}}") ); return 0 ;;
+        --suite)     COMPREPLY=( $(compgen -W "arch unit emu wire cli specs dock budget packages matrix sil sdk fuzz" -- "${{cur}}") ); return 0 ;;
     esac
+    if [[ ${{COMP_CWORD}} -eq 2 ]]; then
+        case "${{cmd}}" in
+            wire|monitor) COMPREPLY=( $(compgen -W "shell hello ping info status radio ptt screen key modal ls stat push pull rm sideload peek poke inspect watch dump diag sync reboot test" -- "${{cur}}") ); return 0 ;;
+            map|graph)    COMPREPLY=( $(compgen -W "overview tree callers paths irqs modules export snapshot diff" -- "${{cur}}") ); return 0 ;;
+            bloat)        COMPREPLY=( $(compgen -W "tasks audit phases stack fields dups outline mono calls vtables consts strings crates suggest rodata pools syscalls find modules baseline diff" -- "${{cur}}") ); return 0 ;;
+            xfw)          COMPREPLY=( $(compgen -W "pack inspect verify sign extract keygen upgrade check-update selftest" -- "${{cur}}") ); return 0 ;;
+            completions)  COMPREPLY=( $(compgen -W "bash zsh fish" -- "${{cur}}") ); return 0 ;;
+        esac
+    fi
 }}
 complete -F _farad_complete farad ./farad""")
         return cli_ui.EXIT_OK
@@ -453,6 +469,14 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("verify/runner.py", rest)
     if cmd == "stack":
         return _run_py("stackcheck.py", rest)
+    if cmd in ("map", "graph"):
+        return _run_py("fwmap.py", rest)
+    if cmd == "invariants":
+        return _run_py("check_firmware_invariants.py", rest)
+    if cmd == "audit":
+        return _run_py("audit_krx.py", rest)
+    if cmd == "cpx":
+        return _run_py("cpx.py", rest)
     if cmd == "test":
         if not rest or all(a in ("-v", "--verbose", "--json") for a in rest):
             return _run_py("verify/runner.py", ["--suite", "unit", *rest])

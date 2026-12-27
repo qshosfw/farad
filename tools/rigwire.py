@@ -13,16 +13,25 @@ Features:
 """
 
 import argparse
+import binascii
 import glob
+import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import struct
 import sys
 import time
-import binascii
 import zlib
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+import cli_ui  # noqa: E402
+import toolchain  # noqa: E402
 
 try:
     import serial
@@ -1571,7 +1580,7 @@ class RigWireClient:
         self.send_record(SERVICE_DATA, OP_TRANSFER_REMOVE, req)
 
     def push(self, local_path: str, remote_path: str):
-        """Upload file via chunked streaming TRANSFER_OPEN/CHUNK/CLOSE (max 6 KiB)."""
+        """Upload file via chunked streaming TRANSFER_OPEN/CHUNK/CLOSE (up to 384 KiB)."""
         with open(local_path, "rb") as f:
             data = f.read()
         self.push_bytes(data, remote_path)
@@ -1606,6 +1615,7 @@ class RigWireClient:
             offset = 0
             acked = 0
             t0 = time.monotonic()
+            last_draw = 0.0
             max_win = 2 if self.max_payload >= 256 else 1
             win = max_win
             inflight: list[tuple[int, int, float]] = []  # (seq, chunk_len, t_send)
@@ -1641,16 +1651,16 @@ class RigWireClient:
                     speed_kbs = (acked / elapsed) / 1024.0
                     if progress_cb is not None:
                         progress_cb(acked, total_size, speed_kbs)
-                    if not quiet:
-                        pct = int((acked / max(total_size, 1)) * 100)
-                        bar = "=" * (pct // 5) + ">" + " " * (20 - (pct // 5))
-                        sys.stdout.write(f"\r  [{bar[:20]}] {pct:3d}% ({acked}/{total_size}B)")
+                    if not quiet and (acked == total_size or (elapsed - last_draw) >= 0.05):
+                        last_draw = elapsed
+                        bar = cli_ui.progress_bar(acked, max(total_size, 1), width=26, stats=f"{speed_kbs:.1f} KB/s")
+                        sys.stdout.write(f"\r\033[K  {bar}")
                         sys.stdout.flush()
 
             elapsed = max(time.monotonic() - t0, 0.001)
             speed = (total_size / elapsed) / 1024.0
             if not quiet:
-                print(f"\n  Streaming complete ({speed:.1f} KB/s). Committing...")
+                print(f"\n  {cli_ui.green('✓')} Streaming complete ({speed:.1f} KB/s). Committing...")
 
             # 3. TRANSFER_CLOSE
             req_close = struct.pack("<HI", tid, file_crc32)
@@ -1807,6 +1817,8 @@ class RigWireClient:
             print(f"  Transfer ID #{tid}: Downloading {remote_path} ({total_size} bytes)...")
         received = bytearray()
         offset = 0
+        t0 = time.monotonic()
+        last_draw = 0.0
 
         try:
             while offset < total_size:
@@ -1822,10 +1834,12 @@ class RigWireClient:
                 received.extend(data)
                 offset += len(data)
 
-                if not quiet and total_size > 0:
-                    pct = int((offset / total_size) * 100)
-                    bar = "=" * (pct // 5) + ">" + " " * (20 - (pct // 5))
-                    sys.stdout.write(f"\r  [{bar[:20]}] {pct:3d}% ({offset}/{total_size}B)")
+                elapsed = max(time.monotonic() - t0, 0.001)
+                if not quiet and total_size > 0 and (offset == total_size or (elapsed - last_draw) >= 0.05):
+                    last_draw = elapsed
+                    speed_kbs = (offset / elapsed) / 1024.0
+                    bar = cli_ui.progress_bar(offset, total_size, width=26, stats=f"{speed_kbs:.1f} KB/s")
+                    sys.stdout.write(f"\r\033[K  {bar}")
                     sys.stdout.flush()
 
             # 3. TRANSFER_CLOSE
@@ -2111,11 +2125,37 @@ def parse_frequency(val_str: str) -> int:
 
 
 def detect_default_port() -> str:
-    env_port = os.environ.get("RIGWIRE_PORT")
-    if env_port:
-        return env_port
+    """Cross-platform RigWire port auto-detection (Linux, macOS, Windows).
+
+    Priority:
+      1. `RIGWIRE_PORT` or `FARAD_PORT` environment variable.
+      2. Native Farad RigWire USB CDC device (VID:PID `36b7:ffff`).
+      3. Linux `/dev/serial/by-id/*Quansheng*` or `*Farad*` symlinks.
+      4. First USB serial device detected via pyserial (`ttyACM*`, `ttyUSB*`, `cu.usbmodem*`, `COM*`).
+      5. Fallback `/dev/ttyACM0`.
+    """
+    for env_key in ("RIGWIRE_PORT", "FARAD_PORT"):
+        env_port = os.environ.get(env_key)
+        if env_port:
+            return env_port
+
+    if serial is not None:
+        try:
+            from serial.tools import list_ports  # type: ignore[import-not-found]
+            ports = sorted(list_ports.comports(), key=lambda p: p.device)
+            # 1. Exact Farad RigWire CDC VID:PID match
+            for p in ports:
+                if p.vid == 0x36B7 and p.pid == 0xFFFF:
+                    return p.device
+            # 2. Any USB serial adapter
+            for p in ports:
+                if p.vid is not None or cli_ui.is_usb_serial_device(p.device):
+                    return p.device
+        except Exception:
+            pass
 
     for pattern in (
+        "/dev/serial/by-id/*Farad*",
         "/dev/serial/by-id/*Quansheng*",
         "/dev/ttyACM*",
         "/dev/ttyUSB*",
@@ -2128,15 +2168,15 @@ def detect_default_port() -> str:
 
 
 # ── MAIN ENTRY POINT ──────────────────────────────────────────────────────────
-def main():
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rigwire",
-        description="⚡ RigWire Host Tool & Provisioning Client for Farad Firmware",
+        prog="farad wire",
+        description="⚡ RigWire Host Tool, Interactive Shell & Provisioning Client for Farad Firmware",
     )
     parser.add_argument(
         "-p", "--port",
         default=detect_default_port(),
-        help="Serial port path (e.g. /dev/ttyACM0, /dev/ttyUSB0, COM3). Default: auto-detect",
+        help="Serial port or tcp://host:port (e.g. /dev/ttyACM0, COM3, tcp://127.0.0.1:8097). Default: auto-detect",
     )
     parser.add_argument(
         "-b", "--baud",
@@ -2154,9 +2194,21 @@ def main():
         default=None,
         help="12-byte hex MCU UID (derives RigWire Ascon-128 auth key and runs OP_CORE_AUTH)",
     )
+    parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="Emit machine-readable JSON output for query commands",
+    )
+    parser.add_argument(
+        "-v", "--verbose",
+        action="store_true",
+        help="Print full stack trace on transport/protocol errors",
+    )
 
     subparsers = parser.add_subparsers(dest="command", help="Command to execute")
 
+    subparsers.add_parser("shell", help="Interactive persistent RigWire REPL session (single HELLO, fast commands)")
     subparsers.add_parser("hello", help="Perform HELLO handshake and inspect device profiles")
     subparsers.add_parser("ping", help="Ping device and measure round-trip latency and uptime")
     subparsers.add_parser("caps", help="Query advertised hardware capabilities catalogue")
@@ -2246,7 +2298,7 @@ def main():
     stat_p = subparsers.add_parser("stat", help="Query file existence, size, and CRC-32 metadata")
     stat_p.add_argument("path", help="Target path on radio filesystem")
 
-    push_p = subparsers.add_parser("push", help="Upload local file to radio filesystem (max 6 KiB)")
+    push_p = subparsers.add_parser("push", help="Upload local file to radio filesystem (up to 384 KiB)")
     push_p.add_argument("local", help="Local file path")
     push_p.add_argument("remote", help="Remote file path on radio (e.g. /apps/game.pkg, /sys/calib.dat)")
 
@@ -2270,137 +2322,134 @@ def main():
     pt_p = subparsers.add_parser("panic-test", help="Trigger an intentional panic or HardFault for crash handler testing")
     pt_p.add_argument("--hardfault", action="store_true", help="Trigger hardware HardFault (udf #0x7F) instead of software panic")
     subparsers.add_parser("test", help="Execute protocol unit self-tests (no hardware needed)")
+    return parser
 
-    args = parser.parse_args()
 
-    if args.command == "test":
-        run_protocol_tests()
-        sys.exit(0)
+def _dispatch_command(client: RigWireClient, args: argparse.Namespace) -> None:
+    as_json = bool(getattr(args, "as_json", False))
 
-    if not args.command:
-        parser.print_help()
-        sys.exit(1)
+    if args.command == "hello":
+        info = client.hello()
+        if as_json:
+            print(json.dumps(info, indent=2))
+            return
+        cli_ui.ok("RigWire HELLO handshake succeeded")
+        cli_ui.kv("Minor Version", f"v{info['minor_version']}")
+        cli_ui.kv("Max Payload", f"{info['accepted_max_payload']} bytes")
+        cli_ui.kv("Catalogue Gen", f"#{info['catalogue_generation']}")
+        cli_ui.kv("Transport", f"{info['transport_profile']:#06x}")
+        cli_ui.kv("Hardware", f"{info['hardware_profile']:#010x}")
+        cli_ui.kv("Firmware", f"{info['firmware_profile']:#010x}")
 
-    print(f"Connecting to RigWire on {args.port} @ {args.baud} baud...")
-    client = RigWireClient(args.port, args.baud)
+    elif args.command == "ping":
+        p = client.ping()
+        if as_json:
+            print(json.dumps(p, indent=2))
+            return
+        rtt = f"{p['rtt_ms']:.2f} ms"
+        cli_ui.ok(f"PONG · RTT {cli_ui.cyan(rtt)} · uptime {p['uptime_ms'] / 1000.0:.2f} s ({p['uptime_ms']} ms)")
 
-    try:
-        if args.command != "hello":
-            client.hello()
-            if args.auth_key:
-                client.authenticate(auth_key=bytes.fromhex(args.auth_key.strip()))
-            elif args.auth_uid:
-                client.authenticate(uid_hex=args.auth_uid)
+    elif args.command == "caps":
+        recs = client.caps()
+        if as_json:
+            print(json.dumps(recs, indent=2))
+            return
+        cli_ui.section(f"Capabilities ({len(recs)})")
+        cli_ui.table(
+            ("Domain", "Driver", "Inst", "Rev", "Object", "Flags"),
+            ((r["domain"], r["driver"], r["instance"], r["rev"], f"{r['object']:#06x}", f"{r['flags']:#010x}") for r in recs),
+            right_align=(2, 3),
+        )
 
-        if args.command == "hello":
-            info = client.hello()
-            print("  Status: Connected (OK)")
-            print(f"  Minor Version:       v{info['minor_version']}")
-            print(f"  Accepted Max Payload:{info['accepted_max_payload']} bytes")
-            print(f"  Catalogue Gen:       #{info['catalogue_generation']}")
-            print(f"  Transport Profile:   {info['transport_profile']:#06x}")
-            print(f"  Hardware Profile:    {info['hardware_profile']:#010x}")
-            print(f"  Firmware Profile:    {info['firmware_profile']:#010x}")
+    elif args.command == "tables":
+        tbls = client.tables()
+        if as_json:
+            print(json.dumps(tbls, indent=2))
+            return
+        cli_ui.section(f"Structured Tables ({len(tbls)})")
+        cli_ui.table(
+            ("Tag", "Record", "Capacity", "Schema", "Flags"),
+            ((t["tag"], f"{t['record_size']} B", t["capacity"], f"v{t['schema_ver']}", f"{t['flags']:#04x}") for t in tbls),
+            right_align=(1, 2),
+        )
 
-        elif args.command == "ping":
-            p = client.ping()
-            print(f"  Status: PONG OK")
-            print(f"  Uptime: {p['uptime_ms']} ms ({p['uptime_ms'] / 1000.0:.2f} s)")
-            print(f"  Round-Trip Time: {p['rtt_ms']:.2f} ms")
-
-        elif args.command == "caps":
-            recs = client.caps()
-            print(f"  Discovered {len(recs)} capability records:")
-            for r in recs:
-                print(
-                    f"    - {r['domain']}/{r['driver']}#{r['instance']} "
-                    f"(rev={r['rev']}, obj={r['object']:#06x}, flags={r['flags']:#010x})"
-                )
-
-        elif args.command == "tables":
-            tbls = client.tables()
-            print(f"  Discovered {len(tbls)} structured tables:")
-            for t in tbls:
-                print(
-                    f"    - {t['tag']}  rec={t['record_size']}B  cap={t['capacity']}  "
-                    f"v{t['schema_ver']}  flags={t['flags']:#04x}"
-                )
-
-        elif args.command == "diag":
-            jedec = struct.unpack("<I", client.debug_read(DEBUG_SPACE_FLASH, 0xFFFFFFFF, 4)[:4])[0]
-            spi2_cr1 = struct.unpack("<I", client.debug_read(DEBUG_SPACE_MCU, 0x40003800, 4)[:4])[0] & 0xFFFF
-            gpioa_moder = struct.unpack("<I", client.debug_read(DEBUG_SPACE_MCU, 0x50000000, 4)[:4])[0]
-            if args.page is not None:
-                page = client.debug_read(DEBUG_SPACE_FLASH, args.page, 256)
-                tag_addr = (args.page & ~0xFFF) | ((args.page & 0xF00) >> 4)
-                tag = client.debug_read(DEBUG_SPACE_FLASH, tag_addr, 16)
-                fourcc = struct.unpack("<I", page[:4])[0]
-                stored_crc = struct.unpack("<I", tag[12:16])[0]
-                calc_crc = crc32_ieee(page)
-                label = f"Page {args.page:#07x}"
-            else:
-                addr = 0 if args.addr is None else args.addr
+    elif args.command == "diag":
+        jedec = struct.unpack("<I", client.debug_read(DEBUG_SPACE_FLASH, 0xFFFFFFFF, 4)[:4])[0]
+        spi2_cr1 = struct.unpack("<I", client.debug_read(DEBUG_SPACE_MCU, 0x40003800, 4)[:4])[0] & 0xFFFF
+        gpioa_moder = struct.unpack("<I", client.debug_read(DEBUG_SPACE_MCU, 0x50000000, 4)[:4])[0]
+        if args.page is not None:
+            page = client.debug_read(DEBUG_SPACE_FLASH, args.page, 256)
+            tag_addr = (args.page & ~0xFFF) | ((args.page & 0xF00) >> 4)
+            tag = client.debug_read(DEBUG_SPACE_FLASH, tag_addr, 16)
+            fourcc = struct.unpack("<I", page[:4])[0]
+            stored_crc = struct.unpack("<I", tag[12:16])[0]
+            calc_crc = crc32_ieee(page)
+            label = f"Page {args.page:#07x}"
+        else:
+            addr = 0 if args.addr is None else args.addr
+            sb = client.debug_read(DEBUG_SPACE_FLASH, addr, 32)
+            fourcc = struct.unpack("<I", sb[:4])[0]
+            if args.addr is None and fourcc == 0xFFFFFFFF:
+                addr = 0x1000
                 sb = client.debug_read(DEBUG_SPACE_FLASH, addr, 32)
                 fourcc = struct.unpack("<I", sb[:4])[0]
-                if args.addr is None and fourcc == 0xFFFFFFFF:
-                    addr = 0x1000
-                    sb = client.debug_read(DEBUG_SPACE_FLASH, addr, 32)
-                    fourcc = struct.unpack("<I", sb[:4])[0]
-                stored_crc = struct.unpack("<I", sb[28:32])[0]
-                calc_crc = crc32_ieee(sb[:28])
-                label = f"Flash {addr:#07x}"
-            print("  Storage & SPI2 Hardware Diagnostics (via FACET_SYS_DEBUG):")
-            print(f"    Flash JEDEC ID : {jedec:#08x}")
-            print(f"    SPI2 CR1       : {spi2_cr1:#06x} (SPE={(spi2_cr1 >> 6) & 1}, BR={(spi2_cr1 >> 3) & 7})")
-            print(f"    GPIOA MODER    : {gpioa_moder:#010x} (PA0={gpioa_moder & 3}, PA1={(gpioa_moder >> 2) & 3}, PA2={(gpioa_moder >> 4) & 3}, PA3={(gpioa_moder >> 6) & 3})")
-            print(f"    {label:14s} : {fourcc:#010x} ({'KFS2 OK' if fourcc == 0x3253464B else 'raw'})")
-            print(f"    Stored CRC-32  : {stored_crc:#010x}")
-            print(f"    Calc CRC-32    : {calc_crc:#010x} ({'MATCH' if stored_crc == calc_crc else 'MISMATCH'})")
+            stored_crc = struct.unpack("<I", sb[28:32])[0]
+            calc_crc = crc32_ieee(sb[:28])
+            label = f"Flash {addr:#07x}"
+        print("  Storage & SPI2 Hardware Diagnostics (via FACET_SYS_DEBUG):")
+        print(f"    Flash JEDEC ID : {jedec:#08x}")
+        print(f"    SPI2 CR1       : {spi2_cr1:#06x} (SPE={(spi2_cr1 >> 6) & 1}, BR={(spi2_cr1 >> 3) & 7})")
+        print(f"    GPIOA MODER    : {gpioa_moder:#010x} (PA0={gpioa_moder & 3}, PA1={(gpioa_moder >> 2) & 3}, PA2={(gpioa_moder >> 4) & 3}, PA3={(gpioa_moder >> 6) & 3})")
+        print(f"    {label:14s} : {fourcc:#010x} ({'KFS2 OK' if fourcc == 0x3253464B else 'raw'})")
+        print(f"    Stored CRC-32  : {stored_crc:#010x}")
+        print(f"    Calc CRC-32    : {calc_crc:#010x} ({'MATCH' if stored_crc == calc_crc else 'MISMATCH'})")
 
-        elif args.command == "peek":
-            sp_map = {"mem": DEBUG_SPACE_MCU, "flash": DEBUG_SPACE_FLASH, "radio": DEBUG_SPACE_RADIO}
-            sp = sp_map[args.space]
-            byte_len = args.length * 2 if sp == DEBUG_SPACE_RADIO else args.length
-            data = client.debug_read(sp, args.addr, byte_len)
-            if sp == DEBUG_SPACE_RADIO:
-                for i in range(0, len(data) - 1, 2):
-                    reg = args.addr + (i >> 1)
-                    val = struct.unpack_from("<H", data, i)[0]
-                    print(f"  REG_{reg:02X} = 0x{val:04X} ({val})")
-            else:
-                for off in range(0, len(data), 16):
-                    row = data[off : off + 16]
-                    hx = " ".join(f"{b:02x}" for b in row)
-                    asc = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
-                    print(f"  {args.addr + off:08x}: {hx:<47s}  |{asc}|")
+    elif args.command == "peek":
+        sp_map = {"mem": DEBUG_SPACE_MCU, "flash": DEBUG_SPACE_FLASH, "radio": DEBUG_SPACE_RADIO}
+        sp = sp_map[args.space]
+        byte_len = args.length * 2 if sp == DEBUG_SPACE_RADIO else args.length
+        data = client.debug_read(sp, args.addr, byte_len)
+        if sp == DEBUG_SPACE_RADIO:
+            for i in range(0, len(data) - 1, 2):
+                reg = args.addr + (i >> 1)
+                val = struct.unpack_from("<H", data, i)[0]
+                print(f"  REG_{reg:02X} = 0x{val:04X} ({val})")
+        else:
+            for off in range(0, len(data), 16):
+                row = data[off : off + 16]
+                hx = " ".join(f"{b:02x}" for b in row)
+                asc = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
+                print(f"  {args.addr + off:08x}: {hx:<47s}  |{asc}|")
 
-        elif args.command == "poke":
-            if args.space == "radio":
-                client.debug_write(DEBUG_SPACE_RADIO, args.addr, struct.pack("<H", args.value & 0xFFFF))
-                print(f"  Wrote BK4829 REG_{args.addr:02X} = 0x{args.value & 0xFFFF:04X}")
-            else:
-                client.debug_write(DEBUG_SPACE_MCU, args.addr, struct.pack("<I", args.value & 0xFFFFFFFF))
-                print(f"  Wrote MCU 0x{args.addr:08X} = 0x{args.value & 0xFFFFFFFF:08X}")
+    elif args.command == "poke":
+        if args.space == "radio":
+            client.debug_write(DEBUG_SPACE_RADIO, args.addr, struct.pack("<H", args.value & 0xFFFF))
+            print(f"  Wrote BK4829 REG_{args.addr:02X} = 0x{args.value & 0xFFFF:04X}")
+        else:
+            client.debug_write(DEBUG_SPACE_MCU, args.addr, struct.pack("<I", args.value & 0xFFFFFFFF))
+            print(f"  Wrote MCU 0x{args.addr:08X} = 0x{args.value & 0xFFFFFFFF:08X}")
 
-        elif args.command == "inspect":
-            def _rd32(addr: int) -> int:
-                return struct.unpack("<I", client.debug_read(DEBUG_SPACE_MCU, addr, 4)[:4])[0]
+    elif args.command == "inspect":
+        def _rd32(addr: int) -> int:
+            return struct.unpack("<I", client.debug_read(DEBUG_SPACE_MCU, addr, 4)[:4])[0]
 
-            def _load_elf_syms(elf_opt: str | None) -> tuple[str | None, dict[str, int]]:
-                import glob, subprocess
-                elf_path = elf_opt
-                if not elf_path:
-                    cands = sorted(
-                        glob.glob(str(Path(__file__).resolve().parent.parent / "target" / "dist" / "farad-*.elf")),
-                        key=os.path.getmtime,
-                        reverse=True,
-                    )
-                    elf_path = cands[0] if cands else None
-                if not elf_path or not os.path.isfile(elf_path):
-                    return None, {}
-                syms: dict[str, int] = {}
+        def _load_elf_syms(elf_opt: str | None) -> tuple[str | None, dict[str, int]]:
+            import glob, subprocess
+            elf_path = elf_opt
+            if not elf_path:
+                cands = sorted(
+                    glob.glob(str(Path(__file__).resolve().parent.parent / "target" / "dist" / "farad-*.elf")),
+                    key=os.path.getmtime,
+                    reverse=True,
+                )
+                elf_path = cands[0] if cands else None
+            if not elf_path or not os.path.isfile(elf_path):
+                return None, {}
+            syms: dict[str, int] = {}
+            nm_tool = toolchain.find_llvm_tool("llvm-nm", ("arm-none-eabi-nm",))
+            if nm_tool:
                 try:
-                    out = subprocess.check_output(["arm-none-eabi-nm", "-C", elf_path], text=True, stderr=subprocess.DEVNULL)
+                    out = subprocess.check_output([nm_tool, "-C", elf_path], text=True, stderr=subprocess.DEVNULL)
                     for line in out.splitlines():
                         parts = line.split(None, 2)
                         if len(parts) == 3:
@@ -2410,409 +2459,525 @@ def main():
                                 pass
                 except Exception:
                     pass
-                return elf_path, syms
+            return elf_path, syms
 
-            want = {"cpu", "radio", "dma", "gpio", "stack", "krx", "fs"} if args.target == "all" else {args.target}
-            elf_path, elf_syms = _load_elf_syms(args.elf) if (want & {"stack", "krx"}) else (None, {})
-            if "cpu" in want:
-                cpuid, icsr, vtor = struct.unpack("<3I", client.debug_read(DEBUG_SPACE_MCU, 0xE000ED00, 12))
-                syst_csr, syst_rvr, syst_cvr = struct.unpack("<3I", client.debug_read(DEBUG_SPACE_MCU, 0xE000E010, 12))
-                nvic_iser = _rd32(0xE000E100)
-                rcc_cr = _rd32(0x40021000)
-                rcc_cfgr = _rd32(0x40021008)
-                rcc_ahb = _rd32(0x40021038)
-                rcc_csr = _rd32(0x40021060)
-                sws = (rcc_cfgr >> 3) & 7
-                sws_name = {0: "HSISYS", 1: "HSE", 2: "PLL", 3: "LSI", 4: "LSE"}.get(sws, f"#{sws}")
-                print("  [CPU / Cortex-M0+ & RCC]")
-                print(f"    CPUID={cpuid:#010x}  VTOR={vtor:#010x}  ICSR={icsr:#010x}  NVIC_ISER={nvic_iser:#010x}")
-                print(f"    SysTick: EN={syst_csr & 1} TICKINT={(syst_csr >> 1) & 1} RVR={syst_rvr} CVR={syst_cvr}")
-                print(f"    RCC: SWS={sws_name} CR={rcc_cr:#010x} AHBENR={rcc_ahb:#010x} (DMA={rcc_ahb & 1}, DIV={(rcc_ahb >> 24) & 1}) CSR={rcc_csr:#010x}")
-            if "radio" in want:
-                r00 = struct.unpack("<H", client.debug_read(DEBUG_SPACE_RADIO, 0x00, 2))[0]
-                r30 = struct.unpack("<H", client.debug_read(DEBUG_SPACE_RADIO, 0x30, 2))[0]
-                r36 = struct.unpack("<H", client.debug_read(DEBUG_SPACE_RADIO, 0x36, 2))[0]
-                r38, r39 = struct.unpack("<2H", client.debug_read(DEBUG_SPACE_RADIO, 0x38, 4))
-                r63, _, r65, r66, r67 = struct.unpack("<5H", client.debug_read(DEBUG_SPACE_RADIO, 0x63, 10))
-                freq_hz = ((r39 << 16) | r38) * 10
-                rssi_dbm = ((r67 & 0x1FF) / 2.0) - 160.0
-                print("  [BK4829 RF Transceiver]")
-                print(f"    CHIP_ID={r00:#06x}  FREQ={freq_hz / 1e6:.6f} MHz  RSSI={rssi_dbm:.1f} dBm (raw={r67 & 0x1FF})")
-                print(f"    REG_30={r30:#06x} (TX_VCO={(r30 >> 15) & 1}, RX_DSP={(r30 >> 13) & 1}, PA={(r30 >> 3) & 1})  PA_BIAS={r36:#06x}")
-                print(f"    GLITCH={r63 & 0xFF}  NOISE={r65 & 0x7F}  RSSI_EX={r66 & 0xFF}")
-            if "dma" in want:
-                print("  [PY32F071 DMA1 Channels]")
-                for ch in range(1, 8):
-                    base = 0x40020008 + (ch - 1) * 20
-                    ccr, cndtr, cpar, cmar = struct.unpack("<4I", client.debug_read(DEBUG_SPACE_MCU, base, 16))
-                    if ccr != 0 or cndtr != 0:
-                        print(f"    CH{ch}: EN={ccr & 1} CIRC={(ccr >> 5) & 1} DIR={(ccr >> 4) & 1} CNDTR={cndtr:<5d} P={cpar:#010x} M={cmar:#010x}")
-            if "gpio" in want:
-                print("  [PY32F071 GPIO Ports]")
-                for name, base in (("GPIOA", 0x50000000), ("GPIOB", 0x50000400), ("GPIOC", 0x50000800), ("GPIOF", 0x50001400)):
-                    moder = _rd32(base)
-                    idr = _rd32(base + 0x10) & 0xFFFF
-                    odr = _rd32(base + 0x14) & 0xFFFF
-                    print(f"    {name}: MODER={moder:#010x}  IDR={idr:#06x}  ODR={odr:#06x}")
-            if "stack" in want:
-                print("  [Cortex-M0+ Live Stack Watermark (0 B Flash)]")
-                s_end = elf_syms.get("_stack_end") or elf_syms.get("_sheap") or elf_syms.get("_ebss")
-                s_top = elf_syms.get("_stack_start", 0x20004000)
-                if not s_end or s_end >= s_top:
-                    print("    (Pass --elf <firmware.elf> to locate _stack_end)")
-                else:
-                    s_end = (s_end + 3) & ~3
-                    total = s_top - s_end
-                    raw = client.debug_read(DEBUG_SPACE_MCU, s_end, total)
-                    words = struct.unpack(f"<{len(raw) // 4}I", raw[: (len(raw) // 4) * 4])
-                    guard_ok = len(words) >= 2 and words[0] == 0xDEADBEEF and words[1] == 0xDEADBEEF
-                    untouched = 0
-                    for w in words:
-                        if w == 0xDEADBEEF:
-                            untouched += 4
-                        else:
-                            break
-                    peak = max(0, total - untouched)
-                    pct = (peak * 100.0 / total) if total else 0.0
-                    bar_n = int((peak * 20) // max(1, total))
-                    bar = "#" * bar_n + "." * (20 - bar_n)
-                    print(f"    Range={s_end:#010x}..{s_top:#010x} ({total} B)  Guard={'INTACT' if guard_ok else 'UNPAINTED/BREACHED'}")
-                    print(f"    Peak=[{bar}] {peak} / {total} B ({pct:.1f}% used, {untouched} B headroom)")
-            if "krx" in want:
-                print("  [Live KRX NativeExecSlot (0 B Flash)]")
-                slot_addr = elf_syms.get("firmware::runtime::native_runner::NATIVE_SLOT")
-                if not slot_addr:
-                    print("    (Pass --elf <firmware.elf> to locate NATIVE_SLOT)")
-                else:
-                    hdr = client.debug_read(DEBUG_SPACE_MCU, slot_addr, 40)
-                    pid, loaded, paged, prof, cur_slot, custom_sb, l1_d, bmap_n, cur_pg, code_sz, ino = struct.unpack_from("<BBBBBBBBHHH", hdr, 0)
-                    fsz, ep, got, arg, caps = struct.unpack_from("<IIIIQ", hdr, 16)
-                    print(f"    Slot@{slot_addr:#010x}: loaded={bool(loaded)} paged={bool(paged)} pid={pid} profile={prof:#04x} ino={ino} l1_depth={l1_d}")
-                    print(f"    page={cur_pg} way={cur_slot} code={code_sz}B file={fsz}B ep={ep:#010x} got={got:#010x} caps={caps:#010x}")
-            if "fs" in want:
-                jedec = struct.unpack("<I", client.debug_read(DEBUG_SPACE_FLASH, 0xFFFFFFFF, 4)[:4])[0]
-                spi2_cr1 = _rd32(0x40003800) & 0xFFFF
-                st_raw = client.handle_get(DOMAIN_STORAGE, 0, 0)
-                active_f, used_s, free_s, del_s, wear, tot_s = struct.unpack_from("<HHHHIH", st_raw, 0)
-                print("  [KernFS v2.1 & PY25Q16 SPI Flash]")
-                print(f"    JEDEC={jedec:#08x}  SPI2_CR1={spi2_cr1:#06x} (SPE={(spi2_cr1 >> 6) & 1}, BR={(spi2_cr1 >> 3) & 7})")
-                print(f"    Files={active_f}  Sectors: used={used_s} free={free_s} del={del_s} total={tot_s}  Wear={wear}")
+        want = {"cpu", "radio", "dma", "gpio", "stack", "krx", "fs"} if args.target == "all" else {args.target}
+        elf_path, elf_syms = _load_elf_syms(args.elf) if (want & {"stack", "krx"}) else (None, {})
+        if "cpu" in want:
+            cpuid, icsr, vtor = struct.unpack("<3I", client.debug_read(DEBUG_SPACE_MCU, 0xE000ED00, 12))
+            syst_csr, syst_rvr, syst_cvr = struct.unpack("<3I", client.debug_read(DEBUG_SPACE_MCU, 0xE000E010, 12))
+            nvic_iser = _rd32(0xE000E100)
+            rcc_cr = _rd32(0x40021000)
+            rcc_cfgr = _rd32(0x40021008)
+            rcc_ahb = _rd32(0x40021038)
+            rcc_csr = _rd32(0x40021060)
+            sws = (rcc_cfgr >> 3) & 7
+            sws_name = {0: "HSISYS", 1: "HSE", 2: "PLL", 3: "LSI", 4: "LSE"}.get(sws, f"#{sws}")
+            print("  [CPU / Cortex-M0+ & RCC]")
+            print(f"    CPUID={cpuid:#010x}  VTOR={vtor:#010x}  ICSR={icsr:#010x}  NVIC_ISER={nvic_iser:#010x}")
+            print(f"    SysTick: EN={syst_csr & 1} TICKINT={(syst_csr >> 1) & 1} RVR={syst_rvr} CVR={syst_cvr}")
+            print(f"    RCC: SWS={sws_name} CR={rcc_cr:#010x} AHBENR={rcc_ahb:#010x} (DMA={rcc_ahb & 1}, DIV={(rcc_ahb >> 24) & 1}) CSR={rcc_csr:#010x}")
+        if "radio" in want:
+            r00 = struct.unpack("<H", client.debug_read(DEBUG_SPACE_RADIO, 0x00, 2))[0]
+            r30 = struct.unpack("<H", client.debug_read(DEBUG_SPACE_RADIO, 0x30, 2))[0]
+            r36 = struct.unpack("<H", client.debug_read(DEBUG_SPACE_RADIO, 0x36, 2))[0]
+            r38, r39 = struct.unpack("<2H", client.debug_read(DEBUG_SPACE_RADIO, 0x38, 4))
+            r63, _, r65, r66, r67 = struct.unpack("<5H", client.debug_read(DEBUG_SPACE_RADIO, 0x63, 10))
+            freq_hz = ((r39 << 16) | r38) * 10
+            rssi_dbm = ((r67 & 0x1FF) / 2.0) - 160.0
+            print("  [BK4829 RF Transceiver]")
+            print(f"    CHIP_ID={r00:#06x}  FREQ={freq_hz / 1e6:.6f} MHz  RSSI={rssi_dbm:.1f} dBm (raw={r67 & 0x1FF})")
+            print(f"    REG_30={r30:#06x} (TX_VCO={(r30 >> 15) & 1}, RX_DSP={(r30 >> 13) & 1}, PA={(r30 >> 3) & 1})  PA_BIAS={r36:#06x}")
+            print(f"    GLITCH={r63 & 0xFF}  NOISE={r65 & 0x7F}  RSSI_EX={r66 & 0xFF}")
+        if "dma" in want:
+            print("  [PY32F071 DMA1 Channels]")
+            for ch in range(1, 8):
+                base = 0x40020008 + (ch - 1) * 20
+                ccr, cndtr, cpar, cmar = struct.unpack("<4I", client.debug_read(DEBUG_SPACE_MCU, base, 16))
+                if ccr != 0 or cndtr != 0:
+                    print(f"    CH{ch}: EN={ccr & 1} CIRC={(ccr >> 5) & 1} DIR={(ccr >> 4) & 1} CNDTR={cndtr:<5d} P={cpar:#010x} M={cmar:#010x}")
+        if "gpio" in want:
+            print("  [PY32F071 GPIO Ports]")
+            for name, base in (("GPIOA", 0x50000000), ("GPIOB", 0x50000400), ("GPIOC", 0x50000800), ("GPIOF", 0x50001400)):
+                moder = _rd32(base)
+                idr = _rd32(base + 0x10) & 0xFFFF
+                odr = _rd32(base + 0x14) & 0xFFFF
+                print(f"    {name}: MODER={moder:#010x}  IDR={idr:#06x}  ODR={odr:#06x}")
+        if "stack" in want:
+            print("  [Cortex-M0+ Live Stack Watermark (0 B Flash)]")
+            s_end = elf_syms.get("_stack_end") or elf_syms.get("_sheap") or elf_syms.get("_ebss")
+            s_top = elf_syms.get("_stack_start", 0x20004000)
+            if not s_end or s_end >= s_top:
+                print("    (Pass --elf <firmware.elf> to locate _stack_end)")
+            else:
+                s_end = (s_end + 3) & ~3
+                total = s_top - s_end
+                raw = client.debug_read(DEBUG_SPACE_MCU, s_end, total)
+                words = struct.unpack(f"<{len(raw) // 4}I", raw[: (len(raw) // 4) * 4])
+                guard_ok = len(words) >= 2 and words[0] == 0xDEADBEEF and words[1] == 0xDEADBEEF
+                untouched = 0
+                for w in words:
+                    if w == 0xDEADBEEF:
+                        untouched += 4
+                    else:
+                        break
+                peak = max(0, total - untouched)
+                pct = (peak * 100.0 / total) if total else 0.0
+                bar_n = int((peak * 20) // max(1, total))
+                bar = "#" * bar_n + "." * (20 - bar_n)
+                print(f"    Range={s_end:#010x}..{s_top:#010x} ({total} B)  Guard={'INTACT' if guard_ok else 'UNPAINTED/BREACHED'}")
+                print(f"    Peak=[{bar}] {peak} / {total} B ({pct:.1f}% used, {untouched} B headroom)")
+        if "krx" in want:
+            print("  [Live KRX NativeExecSlot (0 B Flash)]")
+            slot_addr = elf_syms.get("firmware::runtime::native_runner::NATIVE_SLOT")
+            if not slot_addr:
+                print("    (Pass --elf <firmware.elf> to locate NATIVE_SLOT)")
+            else:
+                hdr = client.debug_read(DEBUG_SPACE_MCU, slot_addr, 40)
+                pid, loaded, paged, prof, cur_slot, custom_sb, l1_d, bmap_n, cur_pg, code_sz, ino = struct.unpack_from("<BBBBBBBBHHH", hdr, 0)
+                fsz, ep, got, arg, caps = struct.unpack_from("<IIIIQ", hdr, 16)
+                print(f"    Slot@{slot_addr:#010x}: loaded={bool(loaded)} paged={bool(paged)} pid={pid} profile={prof:#04x} ino={ino} l1_depth={l1_d}")
+                print(f"    page={cur_pg} way={cur_slot} code={code_sz}B file={fsz}B ep={ep:#010x} got={got:#010x} caps={caps:#010x}")
+        if "fs" in want:
+            jedec = struct.unpack("<I", client.debug_read(DEBUG_SPACE_FLASH, 0xFFFFFFFF, 4)[:4])[0]
+            spi2_cr1 = _rd32(0x40003800) & 0xFFFF
+            st_raw = client.handle_get(DOMAIN_STORAGE, 0, 0)
+            active_f, used_s, free_s, del_s, wear, tot_s = struct.unpack_from("<HHHHIH", st_raw, 0)
+            print("  [KernFS v2.1 & PY25Q16 SPI Flash]")
+            print(f"    JEDEC={jedec:#08x}  SPI2_CR1={spi2_cr1:#06x} (SPE={(spi2_cr1 >> 6) & 1}, BR={(spi2_cr1 >> 3) & 7})")
+            print(f"    Files={active_f}  Sectors: used={used_s} free={free_s} del={del_s} total={tot_s}  Wear={wear}")
 
-        elif args.command == "watch":
-            sp_map = {"mem": DEBUG_SPACE_MCU, "flash": DEBUG_SPACE_FLASH, "radio": DEBUG_SPACE_RADIO}
-            sp = sp_map[args.space]
-            byte_len = args.length * 2 if sp == DEBUG_SPACE_RADIO else args.length
-            prev: bytes | None = None
-            n = 0
-            print(f"  Watching {args.space} @ {args.addr:#010x} ({args.length} {'regs' if sp == DEBUG_SPACE_RADIO else 'B'}) every {args.interval:.2f}s (Ctrl-C to stop)...")
-            try:
-                while args.count == 0 or n < args.count:
-                    cur = client.debug_read(sp, args.addr, byte_len)
-                    n += 1
-                    if cur != prev:
-                        ts = time.strftime("%H:%M:%S")
-                        if sp == DEBUG_SPACE_RADIO:
-                            parts = []
-                            for i in range(0, len(cur) - 1, 2):
-                                v = struct.unpack_from("<H", cur, i)[0]
-                                reg = args.addr + (i >> 1)
-                                if prev is not None and len(prev) > i + 1:
-                                    pv = struct.unpack_from("<H", prev, i)[0]
-                                    if pv != v:
-                                        parts.append(f"R{reg:02X}={v:#06x}(Δ{pv ^ v:#06x})")
-                                        continue
-                                parts.append(f"R{reg:02X}={v:#06x}")
-                            print(f"  [{ts} #{n}] " + " ".join(parts))
-                        elif len(cur) == 4:
-                            v = struct.unpack("<I", cur)[0]
-                            delta = f" (Δ {struct.unpack('<I', prev)[0] ^ v:#010x})" if prev is not None else ""
-                            print(f"  [{ts} #{n}] {args.addr:#010x} = {v:#010x}{delta}")
-                        else:
-                            print(f"  [{ts} #{n}] {cur.hex()}")
-                        prev = cur
-                    if args.count == 0 or n < args.count:
-                        time.sleep(max(0.02, args.interval))
-            except KeyboardInterrupt:
-                print("\n  Watch stopped.")
+    elif args.command == "watch":
+        sp_map = {"mem": DEBUG_SPACE_MCU, "flash": DEBUG_SPACE_FLASH, "radio": DEBUG_SPACE_RADIO}
+        sp = sp_map[args.space]
+        byte_len = args.length * 2 if sp == DEBUG_SPACE_RADIO else args.length
+        prev: bytes | None = None
+        n = 0
+        print(f"  Watching {args.space} @ {args.addr:#010x} ({args.length} {'regs' if sp == DEBUG_SPACE_RADIO else 'B'}) every {args.interval:.2f}s (Ctrl-C to stop)...")
+        try:
+            while args.count == 0 or n < args.count:
+                cur = client.debug_read(sp, args.addr, byte_len)
+                n += 1
+                if cur != prev:
+                    ts = time.strftime("%H:%M:%S")
+                    if sp == DEBUG_SPACE_RADIO:
+                        parts = []
+                        for i in range(0, len(cur) - 1, 2):
+                            v = struct.unpack_from("<H", cur, i)[0]
+                            reg = args.addr + (i >> 1)
+                            if prev is not None and len(prev) > i + 1:
+                                pv = struct.unpack_from("<H", prev, i)[0]
+                                if pv != v:
+                                    parts.append(f"R{reg:02X}={v:#06x}(Δ{pv ^ v:#06x})")
+                                    continue
+                            parts.append(f"R{reg:02X}={v:#06x}")
+                        print(f"  [{ts} #{n}] " + " ".join(parts))
+                    elif len(cur) == 4:
+                        v = struct.unpack("<I", cur)[0]
+                        delta = f" (Δ {struct.unpack('<I', prev)[0] ^ v:#010x})" if prev is not None else ""
+                        print(f"  [{ts} #{n}] {args.addr:#010x} = {v:#010x}{delta}")
+                    else:
+                        print(f"  [{ts} #{n}] {cur.hex()}")
+                    prev = cur
+                if args.count == 0 or n < args.count:
+                    time.sleep(max(0.02, args.interval))
+        except KeyboardInterrupt:
+            print("\n  Watch stopped.")
 
-        elif args.command == "dump":
-            sp = DEBUG_SPACE_MCU if args.space == "mem" else DEBUG_SPACE_FLASH
-            t0 = time.monotonic()
-            out = bytearray()
-            chunk_sz = max(16, (client.max_payload - 4) & ~3)
-            cur = args.addr
-            rem = args.length
-            print(f"  Dumping {args.length} B from {args.space} @ {args.addr:#010x} -> {args.output} ...")
-            while rem > 0:
-                take = min(rem, chunk_sz)
-                blk = client.debug_read(sp, cur, take)
-                if not blk:
-                    break
-                out.extend(blk)
-                cur += len(blk)
-                rem -= len(blk)
-            with open(args.output, "wb") as f:
-                f.write(out)
-            dt = max(1e-6, time.monotonic() - t0)
-            crc = crc32_ieee(bytes(out))
-            print(f"  Saved {len(out)} B in {dt:.2f}s ({len(out) / 1024.0 / dt:.1f} KB/s, CRC-32 {crc:#010x}).")
+    elif args.command == "dump":
+        sp = DEBUG_SPACE_MCU if args.space == "mem" else DEBUG_SPACE_FLASH
+        t0 = time.monotonic()
+        out = bytearray()
+        chunk_sz = max(16, (client.max_payload - 4) & ~3)
+        cur = args.addr
+        rem = args.length
+        print(f"  Dumping {args.length} B from {args.space} @ {args.addr:#010x} -> {args.output} ...")
+        while rem > 0:
+            take = min(rem, chunk_sz)
+            blk = client.debug_read(sp, cur, take)
+            if not blk:
+                break
+            out.extend(blk)
+            cur += len(blk)
+            rem -= len(blk)
+        with open(args.output, "wb") as f:
+            f.write(out)
+        dt = max(1e-6, time.monotonic() - t0)
+        crc = crc32_ieee(bytes(out))
+        print(f"  Saved {len(out)} B in {dt:.2f}s ({len(out) / 1024.0 / dt:.1f} KB/s, CRC-32 {crc:#010x}).")
 
-        elif args.command in ("info", "status"):
-            sys_t = client.get_system_telemetry()
+    elif args.command in ("info", "status"):
+        sys_t = client.get_system_telemetry()
+        rad_t = client.get_radio_telemetry()
+        aud_t = client.get_audio_telemetry()
+        if as_json:
+            print(json.dumps({"system": sys_t, "radio": rad_t, "audio": aud_t}, indent=2))
+            return
+
+        cli_ui.header("Farad RigWire System & Radio Telemetry")
+        print("  Hardware & Silicon:")
+        ser_str = sys_t.get("serial_str", "unknown")
+        ser64 = sys_t.get("serial64", 0)
+        print(f"    Hardware Serial : {ser_str} ({ser64:#018x})")
+        print(f"    MAC Address     : {sys_t.get('mac_addr', 'unknown')}")
+        uid_str = sys_t.get("mcu_uid", "Protected (Auth Required)")
+        if len(uid_str) == 24:
+            uid_fmt = f"{uid_str[0:8]}-{uid_str[8:16]}-{uid_str[16:24]}"
+        else:
+            uid_fmt = uid_str
+        print(f"    MCU Unique ID   : {uid_fmt}")
+        clk_mhz = sys_t["sysclk_hz"] / 1_000_000.0
+        print(f"    System Clock    : {clk_mhz:.1f} MHz")
+        calib_str = "Valid (Authenticated)" if sys_t["calib_valid"] else "Default / Uncalibrated"
+        print(f"    Calibration     : {calib_str}")
+        print(f"    Battery Level   : {sys_t['battery_mv']} mV ({sys_t['battery_mv'] / 1000.0:.2f} V)")
+        print(f"    Uptime          : {sys_t['uptime_ms'] / 1000.0:.2f} s ({sys_t['uptime_ms']} ms)")
+        print(f"    Active App ID   : #{sys_t['active_app']}")
+
+        print("\n  Radio State:")
+        vfo_name = "VFO-A" if rad_t["active_vfo"] == 0 else "VFO-B"
+        print(f"    Active VFO      : {vfo_name}")
+        rx_mhz = rad_t["rx_freq_hz"] / 1_000_000.0
+        tx_mhz = rad_t["tx_freq_hz"] / 1_000_000.0
+        print(f"    RX Frequency    : {rx_mhz:10.6f} MHz ({rad_t['rx_freq_hz']:,} Hz)")
+        print(f"    TX Frequency    : {tx_mhz:10.6f} MHz ({rad_t['tx_freq_hz']:,} Hz)")
+        print(f"    Modulation Mode : {rad_t['mod_name']} (Mode #{rad_t['mod_mode']})")
+        bw_khz = rad_t["bandwidth_hz"] / 1000.0
+        print(f"    Bandwidth       : {bw_khz:.1f} kHz ({rad_t['bandwidth_hz']} Hz)")
+        off_hz = rad_t["offset_dhz"] / 10.0
+        print(f"    Vernier Offset  : {off_hz:+.1f} Hz ({rad_t['offset_dhz']:+d} dHz)")
+        print(f"    Squelch Level   : {rad_t['squelch']} / 9")
+        rssi = rad_t["rssi_dbm"]
+        print(f"    Signal (RSSI)   : {rssi} dBm")
+        ptt_str = "TRANSMITTING (TX)" if rad_t["ptt_active"] else "IDLE (RX)"
+        print(f"    PTT State       : {ptt_str}")
+
+        print("\n  Audio & Preferences:")
+        print(f"    Speaker Volume  : {aud_t['volume']} / 63")
+        print(f"    Keypad Beep     : {'ON' if aud_t['key_beep'] else 'OFF'}")
+        print(f"    Roger Beep      : {aud_t['roger_beep']}")
+        print(f"    Keypad Lock     : {'LOCKED' if sys_t['keypad_locked'] else 'UNLOCKED'}")
+        print(f"    Flashlight      : {'ON' if sys_t['flashlight'] else 'OFF'}")
+        print("==================================================================")
+
+    elif args.command == "radio":
+        modified = False
+        if args.vfo is not None:
+            client.set_vfo(args.vfo)
+            print(f"  VFO set to VFO-{'A' if args.vfo == 0 else 'B'}")
+            modified = True
+        if args.toggle_vfo:
+            client.toggle_vfo()
+            print("  VFO toggled.")
+            modified = True
+        if args.freq is not None:
+            freq_hz = parse_frequency(args.freq)
+            client.set_frequency(freq_hz)
+            print(f"  Frequency set to {freq_hz:,} Hz ({freq_hz / 1_000_000.0:.6f} MHz)")
+            modified = True
+        if args.mod is not None:
+            mod_str = args.mod.strip().upper()
+            if mod_str in MOD_BY_NAME:
+                mod_id = MOD_BY_NAME[mod_str]
+            else:
+                mod_id = int(args.mod)
+            client.set_modulation(mod_id)
+            print(f"  Modulation set to {MOD_NAMES.get(mod_id, str(mod_id))} (#{mod_id})")
+            modified = True
+        if args.squelch is not None:
+            client.set_squelch(args.squelch)
+            print(f"  Squelch set to {args.squelch}")
+            modified = True
+        if args.offset is not None:
+            client.set_fine_offset_dhz(args.offset)
+            print(f"  Vernier fine offset set to {args.offset:+d} dHz ({args.offset / 10.0:+.1f} Hz)")
+            modified = True
+
+        if not modified:
             rad_t = client.get_radio_telemetry()
-            aud_t = client.get_audio_telemetry()
-
-            print("==================================================================")
-            print("⚡ Farad RigWire System & Radio Telemetry")
-            print("==================================================================")
-            print("  Hardware & Silicon:")
-            ser_str = sys_t.get("serial_str", "unknown")
-            ser64 = sys_t.get("serial64", 0)
-            print(f"    Hardware Serial : {ser_str} ({ser64:#018x})")
-            print(f"    MAC Address     : {sys_t.get('mac_addr', 'unknown')}")
-            uid_str = sys_t.get("mcu_uid", "Protected (Auth Required)")
-            if len(uid_str) == 24:
-                uid_fmt = f"{uid_str[0:8]}-{uid_str[8:16]}-{uid_str[16:24]}"
-            else:
-                uid_fmt = uid_str
-            print(f"    MCU Unique ID   : {uid_fmt}")
-            clk_mhz = sys_t["sysclk_hz"] / 1_000_000.0
-            print(f"    System Clock    : {clk_mhz:.1f} MHz")
-            calib_str = "Valid (Authenticated)" if sys_t["calib_valid"] else "Default / Uncalibrated"
-            print(f"    Calibration     : {calib_str}")
-            print(f"    Battery Level   : {sys_t['battery_mv']} mV ({sys_t['battery_mv'] / 1000.0:.2f} V)")
-            print(f"    Uptime          : {sys_t['uptime_ms'] / 1000.0:.2f} s ({sys_t['uptime_ms']} ms)")
-            print(f"    Active App ID   : #{sys_t['active_app']}")
-
-            print("\n  Radio State:")
+            if as_json:
+                print(json.dumps(rad_t, indent=2))
+                return
             vfo_name = "VFO-A" if rad_t["active_vfo"] == 0 else "VFO-B"
-            print(f"    Active VFO      : {vfo_name}")
             rx_mhz = rad_t["rx_freq_hz"] / 1_000_000.0
-            tx_mhz = rad_t["tx_freq_hz"] / 1_000_000.0
-            print(f"    RX Frequency    : {rx_mhz:10.6f} MHz ({rad_t['rx_freq_hz']:,} Hz)")
-            print(f"    TX Frequency    : {tx_mhz:10.6f} MHz ({rad_t['tx_freq_hz']:,} Hz)")
-            print(f"    Modulation Mode : {rad_t['mod_name']} (Mode #{rad_t['mod_mode']})")
-            bw_khz = rad_t["bandwidth_hz"] / 1000.0
-            print(f"    Bandwidth       : {bw_khz:.1f} kHz ({rad_t['bandwidth_hz']} Hz)")
-            off_hz = rad_t["offset_dhz"] / 10.0
-            print(f"    Vernier Offset  : {off_hz:+.1f} Hz ({rad_t['offset_dhz']:+d} dHz)")
-            print(f"    Squelch Level   : {rad_t['squelch']} / 9")
-            rssi = rad_t["rssi_dbm"]
-            print(f"    Signal (RSSI)   : {rssi} dBm")
-            ptt_str = "TRANSMITTING (TX)" if rad_t["ptt_active"] else "IDLE (RX)"
-            print(f"    PTT State       : {ptt_str}")
+            cli_ui.kv("Active VFO", vfo_name)
+            cli_ui.kv("Frequency", f"{cli_ui.cyan(f'{rx_mhz:.6f} MHz')} ({rad_t['rx_freq_hz']:,} Hz)")
+            cli_ui.kv("Modulation", f"{rad_t['mod_name']} (#{rad_t['mod_mode']})")
+            cli_ui.kv("Bandwidth", f"{rad_t['bandwidth_hz'] / 1000.0:.1f} kHz")
+            cli_ui.kv("Vernier Off", f"{rad_t['offset_dhz'] / 10.0:+.1f} Hz")
+            cli_ui.kv("Squelch", f"{rad_t['squelch']} / 9")
+            cli_ui.kv("RSSI", f"{rad_t['rssi_dbm']} dBm")
+            cli_ui.kv("PTT", cli_ui.red("TX") if rad_t["ptt_active"] else cli_ui.green("RX"))
 
-            print("\n  Audio & Preferences:")
-            print(f"    Speaker Volume  : {aud_t['volume']} / 63")
-            print(f"    Keypad Beep     : {'ON' if aud_t['key_beep'] else 'OFF'}")
-            print(f"    Roger Beep      : {aud_t['roger_beep']}")
-            print(f"    Keypad Lock     : {'LOCKED' if sys_t['keypad_locked'] else 'UNLOCKED'}")
-            print(f"    Flashlight      : {'ON' if sys_t['flashlight'] else 'OFF'}")
-            print("==================================================================")
+    elif args.command == "ptt":
+        state = args.state.lower() in ("on", "1", "tx", "start", "true")
+        client.set_ptt(state)
+        print(f"  PTT {'TRANSMITTING' if state else 'RELEASED (RX)'}")
 
-        elif args.command == "radio":
-            modified = False
-            if args.vfo is not None:
-                client.set_vfo(args.vfo)
-                print(f"  VFO set to VFO-{'A' if args.vfo == 0 else 'B'}")
-                modified = True
-            if args.toggle_vfo:
-                client.toggle_vfo()
-                print("  VFO toggled.")
-                modified = True
-            if args.freq is not None:
-                freq_hz = parse_frequency(args.freq)
-                client.set_frequency(freq_hz)
-                print(f"  Frequency set to {freq_hz:,} Hz ({freq_hz / 1_000_000.0:.6f} MHz)")
-                modified = True
-            if args.mod is not None:
-                mod_str = args.mod.strip().upper()
-                if mod_str in MOD_BY_NAME:
-                    mod_id = MOD_BY_NAME[mod_str]
-                else:
-                    mod_id = int(args.mod)
-                client.set_modulation(mod_id)
-                print(f"  Modulation set to {MOD_NAMES.get(mod_id, str(mod_id))} (#{mod_id})")
-                modified = True
-            if args.squelch is not None:
-                client.set_squelch(args.squelch)
-                print(f"  Squelch set to {args.squelch}")
-                modified = True
-            if args.offset is not None:
-                client.set_fine_offset_dhz(args.offset)
-                print(f"  Vernier fine offset set to {args.offset:+d} dHz ({args.offset / 10.0:+.1f} Hz)")
-                modified = True
+    elif args.command in ("screen", "screencap"):
+        print("Fetching live display surface from radio...")
+        fb = client.screencap()
+        use_ascii = getattr(args, "ascii", False) or (getattr(args, "mode", "braille") in ("ascii", "halfblock"))
+        if getattr(args, "braille", False):
+            use_ascii = False
+        if use_ascii:
+            print(render_canvas_ascii(fb))
+        else:
+            print(render_canvas_braille(fb))
 
-            if not modified:
-                rad_t = client.get_radio_telemetry()
-                vfo_name = "VFO-A" if rad_t["active_vfo"] == 0 else "VFO-B"
-                rx_mhz = rad_t["rx_freq_hz"] / 1_000_000.0
-                print(f"  Active VFO   : {vfo_name}")
-                print(f"  Frequency    : {rx_mhz:.6f} MHz ({rad_t['rx_freq_hz']:,} Hz)")
-                print(f"  Modulation   : {rad_t['mod_name']} (#{rad_t['mod_mode']})")
-                print(f"  Bandwidth    : {rad_t['bandwidth_hz'] / 1000.0:.1f} kHz")
-                print(f"  Vernier Off  : {rad_t['offset_dhz'] / 10.0:+.1f} Hz")
-                print(f"  Squelch      : {rad_t['squelch']} / 9")
-                print(f"  RSSI         : {rad_t['rssi_dbm']} dBm")
-                print(f"  PTT          : {'TX' if rad_t['ptt_active'] else 'RX'}")
+    elif args.command == "key":
+        key_name = args.name.lower()
+        if key_name not in KEY_CODES:
+            print(f"Error: Unknown key '{args.name}'. Choices: {list(KEY_CODES.keys())}")
+            sys.exit(1)
+        code = KEY_CODES[key_name]
+        state = KEY_STATES[args.state.lower()]
+        client.inject_key(code, state)
+        print(f"  Key '{args.name}' ({args.state}) injected successfully.")
 
-        elif args.command == "ptt":
-            state = args.state.lower() in ("on", "1", "tx", "start", "true")
-            client.set_ptt(state)
-            print(f"  PTT {'TRANSMITTING' if state else 'RELEASED (RX)'}")
+    elif args.command == "modal":
+        res = client.modal_action(args.action)
+        if args.action == "inspect":
+            print(f"  Active Modal: {res['active']} (Tag: {res['tag']})")
+        else:
+            print(f"  Modal Action '{args.action}': {res['status']}")
 
-        elif args.command in ("screen", "screencap"):
-            print("Fetching live display surface from radio...")
-            fb = client.screencap()
-            use_ascii = getattr(args, "ascii", False) or (getattr(args, "mode", "braille") in ("ascii", "halfblock"))
-            if getattr(args, "braille", False):
-                use_ascii = False
-            if use_ascii:
-                print(render_canvas_ascii(fb))
+    elif args.command == "tone":
+        client.handle_invoke(DOMAIN_SYSTEM, 0, FACET_SYS_METRICS, 0x0003)
+        print("  Tone / beep emitted.")
+
+    elif args.command == "flashlight":
+        if args.state == "on":
+            client.set_flashlight(1)
+            print("  Flashlight: ON")
+        elif args.state == "off":
+            client.set_flashlight(0)
+            print("  Flashlight: OFF")
+        else:
+            client.set_flashlight(2)
+            print("  Flashlight toggled.")
+
+    elif args.command == "headless":
+        st_val = 1 if args.state == "on" else (0 if args.state == "off" else 2)
+        active = client.set_headless(st_val)
+        print(f"  Headless Mode: {'ON (LCD & backlight off)' if active else 'OFF (LCD active)'}")
+
+    elif args.command == "lock":
+        if args.state == "on":
+            client.set_keypad_lock(True)
+            print("  Keypad: LOCKED")
+        elif args.state == "off":
+            client.set_keypad_lock(False)
+            print("  Keypad: UNLOCKED")
+        else:
+            client.toggle_keypad_lock()
+            print("  Keypad lock toggled.")
+
+    elif args.command == "get":
+        val = client.handle_get(args.domain, args.instance, args.facet)
+        print(f"  Handle ({args.domain}, {args.instance}, {args.facet:#06x}) [{len(val)} bytes]:")
+        print(f"    Hex : {val.hex()}")
+        if len(val) == 1:
+            print(f"    u8  : {val[0]}")
+        elif len(val) == 2:
+            u16_val = struct.unpack("<H", val)[0]
+            i16_val = struct.unpack("<h", val)[0]
+            print(f"    u16 : {u16_val} (signed: {i16_val})")
+        elif len(val) == 4:
+            u32_val = struct.unpack("<I", val)[0]
+            i32_val = struct.unpack("<i", val)[0]
+            print(f"    u32 : {u32_val} (signed: {i32_val})")
+
+    elif args.command == "set":
+        val_str = args.value.strip()
+        if val_str.startswith("0x") or val_str.startswith("0X"):
+            hex_digits = val_str[2:]
+            if len(hex_digits) % 2 != 0:
+                hex_digits = "0" + hex_digits
+            val_bytes = bytes.fromhex(hex_digits)
+        elif val_str.isdigit() or (val_str.startswith("-") and val_str[1:].isdigit()):
+            num = int(val_str)
+            if -128 <= num <= 255:
+                val_bytes = struct.pack("<b" if num < 0 else "<B", num)
+            elif -32768 <= num <= 65535:
+                val_bytes = struct.pack("<h" if num < 0 else "<H", num)
             else:
-                print(render_canvas_braille(fb))
+                val_bytes = struct.pack("<i" if num < 0 else "<I", num)
+        else:
+            val_bytes = val_str.encode("utf-8")
+        client.handle_set(args.domain, args.instance, args.facet, val_bytes)
+        print(f"  Set Handle ({args.domain}, {args.instance}, {args.facet:#06x}) = {val_bytes.hex()} OK")
 
-        elif args.command == "key":
-            key_name = args.name.lower()
-            if key_name not in KEY_CODES:
-                print(f"Error: Unknown key '{args.name}'. Choices: {list(KEY_CODES.keys())}")
-                sys.exit(1)
-            code = KEY_CODES[key_name]
-            state = KEY_STATES[args.state.lower()]
-            client.inject_key(code, state)
-            print(f"  Key '{args.name}' ({args.state}) injected successfully.")
+    elif args.command == "ls":
+        entries = client.ls(args.path)
+        if as_json:
+            print(json.dumps({"path": args.path, "entries": entries}, indent=2))
+            return
+        cli_ui.section(f"Directory {args.path} ({len(entries)} items)")
+        if not entries:
+            cli_ui.info("(empty)")
+            return
+        cli_ui.table(
+            ("Type", "Size", "Name"),
+            (
+                (
+                    cli_ui.cyan("DIR") if e["is_dir"] else cli_ui.gray("FILE"),
+                    f"{e['size']:,} B",
+                    e["name"],
+                )
+                for e in entries
+            ),
+            right_align=(1,),
+        )
 
-        elif args.command == "modal":
-            res = client.modal_action(args.action)
-            if args.action == "inspect":
-                print(f"  Active Modal: {res['active']} (Tag: {res['tag']})")
-            else:
-                print(f"  Modal Action '{args.action}': {res['status']}")
+    elif args.command == "stat":
+        s = client.stat(args.path)
+        if as_json:
+            print(json.dumps(s, indent=2))
+            return
+        if not s["exists"]:
+            cli_ui.warn(f"File '{args.path}' not found.")
+        else:
+            kind = "Directory" if s["is_dir"] else "File"
+            cli_ui.kv("Target", s["path"])
+            cli_ui.kv("Type", kind)
+            cli_ui.kv("Size", f"{s['size']:,} bytes")
+            cli_ui.kv("CRC-32", f"{s['crc32']:#010x}")
 
-        elif args.command == "tone":
-            client.handle_invoke(DOMAIN_SYSTEM, 0, FACET_SYS_METRICS, 0x0003)
-            print("  Tone / beep emitted.")
+    elif args.command == "push":
+        client.push(args.local, args.remote)
 
-        elif args.command == "flashlight":
-            if args.state == "on":
-                client.set_flashlight(1)
-                print("  Flashlight: ON")
-            elif args.state == "off":
-                client.set_flashlight(0)
-                print("  Flashlight: OFF")
-            else:
-                client.set_flashlight(2)
-                print("  Flashlight toggled.")
+    elif args.command == "sideload":
+        info = client.sideload(
+            args.krx,
+            name=args.name,
+            verify=not args.no_verify,
+            force=args.force,
+        )
+        if as_json:
+            print(json.dumps(info, indent=2))
 
-        elif args.command == "headless":
-            st_val = 1 if args.state == "on" else (0 if args.state == "off" else 2)
-            active = client.set_headless(st_val)
-            print(f"  Headless Mode: {'ON (LCD & backlight off)' if active else 'OFF (LCD active)'}")
+    elif args.command == "pull":
+        client.pull(args.remote, args.local)
 
-        elif args.command == "lock":
-            if args.state == "on":
-                client.set_keypad_lock(True)
-                print("  Keypad: LOCKED")
-            elif args.state == "off":
-                client.set_keypad_lock(False)
-                print("  Keypad: UNLOCKED")
-            else:
-                client.toggle_keypad_lock()
-                print("  Keypad lock toggled.")
+    elif args.command == "rm":
+        client.rm(args.path)
+        if as_json:
+            print(json.dumps({"deleted": args.path}))
+        else:
+            cli_ui.ok(f"Deleted '{args.path}'")
 
-        elif args.command == "get":
-            val = client.handle_get(args.domain, args.instance, args.facet)
-            print(f"  Handle ({args.domain}, {args.instance}, {args.facet:#06x}) [{len(val)} bytes]:")
-            print(f"    Hex : {val.hex()}")
-            if len(val) == 1:
-                print(f"    u8  : {val[0]}")
-            elif len(val) == 2:
-                u16_val = struct.unpack("<H", val)[0]
-                i16_val = struct.unpack("<h", val)[0]
-                print(f"    u16 : {u16_val} (signed: {i16_val})")
-            elif len(val) == 4:
-                u32_val = struct.unpack("<I", val)[0]
-                i32_val = struct.unpack("<i", val)[0]
-                print(f"    u32 : {u32_val} (signed: {i32_val})")
+    elif args.command == "reboot":
+        client.reboot()
 
-        elif args.command == "set":
-            val_str = args.value.strip()
-            if val_str.startswith("0x") or val_str.startswith("0X"):
-                hex_digits = val_str[2:]
-                if len(hex_digits) % 2 != 0:
-                    hex_digits = "0" + hex_digits
-                val_bytes = bytes.fromhex(hex_digits)
-            elif val_str.isdigit() or (val_str.startswith("-") and val_str[1:].isdigit()):
-                num = int(val_str)
-                if -128 <= num <= 255:
-                    val_bytes = struct.pack("<b" if num < 0 else "<B", num)
-                elif -32768 <= num <= 65535:
-                    val_bytes = struct.pack("<h" if num < 0 else "<H", num)
-                else:
-                    val_bytes = struct.pack("<i" if num < 0 else "<I", num)
-            else:
-                val_bytes = val_str.encode("utf-8")
-            client.handle_set(args.domain, args.instance, args.facet, val_bytes)
-            print(f"  Set Handle ({args.domain}, {args.instance}, {args.facet:#06x}) = {val_bytes.hex()} OK")
+    elif args.command == "panic-test":
+        client.panic_test(hardfault=args.hardfault)
 
-        elif args.command == "ls":
-            entries = client.ls(args.path)
-            print(f"\nDirectory {args.path} ({len(entries)} items):")
-            print("  TYPE    SIZE        NAME")
-            print("  ────    ────────    ────")
-            for e in entries:
-                kind = "DIR " if e["is_dir"] else "FILE"
-                print(f"  {kind}    {e['size']:8d} B  {e['name']}")
+    elif args.command == "sync":
+        if not as_json:
+            cli_ui.info(f"Synchronizing clock with radio ({args.rounds} rounds)...")
+        best = client.sync_clock(args.rounds)
+        if as_json:
+            print(json.dumps({
+                "echo_host_tx_us": best[0],
+                "radio_rx_us": best[1],
+                "radio_tx_us": best[2],
+                "radio_uptime_ms": best[3],
+                "rtt_us": best[4],
+                "offset_us": best[5],
+            }, indent=2))
+            return
+        cli_ui.kv("Echo Host TX", f"{best[0]} us")
+        cli_ui.kv("Radio RX", f"{best[1]} us")
+        cli_ui.kv("Radio TX", f"{best[2]} us")
+        cli_ui.kv("Radio Uptime", f"{best[3]} ms")
+        cli_ui.kv("Measured RTT", f"{best[4]} us")
+        cli_ui.kv("Clock Offset", f"{best[5]:+d} us")
+        cli_ui.ok("Microsecond clock synchronized.")
 
-        elif args.command == "stat":
-            s = client.stat(args.path)
-            if not s["exists"]:
-                print(f"  File '{args.path}' not found.")
-            else:
-                kind = "Directory" if s["is_dir"] else "File"
-                print(f"  Target:   {s['path']}")
-                print(f"  Type:     {kind}")
-                print(f"  Size:     {s['size']} bytes")
-                print(f"  CRC-32:   {s['crc32']:#010x}")
 
-        elif args.command == "push":
-            client.push(args.local, args.remote)
+def _run_shell(client: RigWireClient, parser: argparse.ArgumentParser, port_label: str) -> None:
+    """Interactive persistent RigWire REPL session (single HELLO handshake, readline history)."""
+    try:
+        import readline  # noqa: F401
+    except ImportError:
+        pass
+    cli_ui.header("RigWire Interactive Shell", f"Connected to {port_label} · type 'help' or 'exit'")
+    prompt = cli_ui.cyan("rigwire> ")
+    while True:
+        try:
+            raw = input(prompt).strip()
+        except (EOFError, KeyboardInterrupt):
+            print("")
+            break
+        if not raw or raw.startswith("#"):
+            continue
+        if raw in ("exit", "quit", "q"):
+            break
+        if raw in ("help", "?"):
+            print("  Commands: info, ping, caps, tables, radio, ptt, screen, key, ls, stat, push, pull, rm, sideload, peek, poke, inspect, sync, reboot, exit")
+            continue
+        try:
+            tokens = shlex.split(raw)
+        except ValueError as exc:
+            cli_ui.err(f"Parse error: {exc}")
+            continue
+        try:
+            sub_args = parser.parse_args(tokens)
+        except SystemExit:
+            continue
+        if not sub_args.command or sub_args.command == "shell":
+            continue
+        try:
+            _dispatch_command(client, sub_args)
+        except Exception as exc:
+            cli_ui.err(str(exc))
 
-        elif args.command == "sideload":
-            client.sideload(
-                args.krx,
-                name=args.name,
-                verify=not args.no_verify,
-                force=args.force,
-            )
 
-        elif args.command == "pull":
-            client.pull(args.remote, args.local)
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
 
-        elif args.command == "rm":
-            client.rm(args.path)
-            print(f"  Deleted '{args.path}' successfully.")
+    if args.command == "test":
+        run_protocol_tests()
+        return cli_ui.EXIT_OK
 
-        elif args.command == "reboot":
-            client.reboot()
+    if not args.command:
+        parser.print_help()
+        return cli_ui.EXIT_USAGE
 
-        elif args.command == "panic-test":
-            client.panic_test(hardfault=args.hardfault)
+    as_json = bool(getattr(args, "as_json", False))
+    if not as_json:
+        cli_ui.info(f"Connecting to RigWire on {cli_ui.cyan(args.port)} @ {args.baud} baud...")
+    try:
+        client = RigWireClient(args.port, args.baud)
+    except Exception as exc:
+        if args.verbose:
+            raise
+        cli_ui.err(f"Could not open {args.port}: {exc}")
+        return cli_ui.EXIT_ERR
 
-        elif args.command == "sync":
-            print(f"Synchronizing clock with radio ({args.rounds} rounds)...")
-            best = client.sync_clock(args.rounds)
-            print(f"  Echo Host TX : {best[0]} us")
-            print(f"  Radio RX     : {best[1]} us")
-            print(f"  Radio TX     : {best[2]} us")
-            print(f"  Radio Uptime : {best[3]} ms")
-            print(f"  Measured RTT : {best[4]} us")
-            print(f"  Clock Offset : {best[5]:+d} us")
-            print("  ✨ Microsecond clock synchronized successfully!")
+    try:
+        if args.command != "hello":
+            client.hello()
+            if args.auth_key:
+                client.authenticate(auth_key=bytes.fromhex(args.auth_key.strip()))
+            elif args.auth_uid:
+                client.authenticate(uid_hex=args.auth_uid)
 
+        if args.command == "shell":
+            _run_shell(client, parser, f"{args.port} @ {args.baud}")
+        else:
+            _dispatch_command(client, args)
+        return cli_ui.EXIT_OK
+    except Exception as exc:
+        if args.verbose:
+            raise
+        cli_ui.err(f"RigWire error: {exc}")
+        return cli_ui.EXIT_ERR
     finally:
         client.close()
 
 
 if __name__ == "__main__":
-    main()
+    cli_ui.run_main(main)

@@ -16,10 +16,21 @@ def run_wire_command(link: Any, cmd_line: str, reboot_modes: dict[int, tuple[str
     op = parts[0].lower()
     if op == "help":
         return (
-            "Commands: ping, info, hello, ls [dir], stat <path>, key <name> [press|hold|release], "
-            "reboot [firmware|bootloader|recovery], vfo, freq <MHz>, mode <FM|AM|USB|…>, "
-            "sql <0-9>, torch <0|1>, lock <0|1>, headless <0|1>, emu <status|level|model|traffic|cw|afsk|dtmf|audio|gnss|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>, audit, clear"
+            "Commands: ping, info, hello, caps, tables, boards, sync, ls [dir], stat <path>, rm <path>, "
+            "key <name> [press|hold|release], reboot [firmware|bootloader|recovery], vfo, freq <MHz>, "
+            "mode <FM|AM|USB|…>, sql <0-9>, torch <0|1>, lock <0|1>, headless <0|1>, "
+            "emu <status|level|model|traffic|cw|afsk|dtmf|audio|gnss|temp|batt|rf|brownout|powercut|torch|chord|reset|usb>, audit, clear"
         )
+    if op == "boards":
+        try:
+            import boards as _boards  # type: ignore[import-not-found]
+            rows = _boards.discover_boards()
+            return "\n".join(
+                f"  {b.display:<10} {b.id:<20} {b.mcu.split('.')[-1]:<12} {b.isa:<7} {b.flash_budget // 1024:>4} KB  [{b.evidence_build}]"
+                for b in rows
+            ) or "(no boards discovered)"
+        except Exception as exc:
+            return f"Board registry unavailable: {exc}"
     if op == "emu":
         return run_emu_command(link, parts[1:])
     if op == "audit":
@@ -64,6 +75,27 @@ def run_wire_command(link: Any, cmd_line: str, reboot_modes: dict[int, tuple[str
             assert link.client is not None
             link.hello_info = link.client.hello()
             return str(link.hello_info)
+    if op == "caps":
+        with link.lock:
+            assert link.client is not None
+            recs = link.client.caps()
+            return "\n".join(
+                f"  {r['domain']}/{r['driver']}#{r['instance']} (rev={r['rev']}, flags={r['flags']:#010x})"
+                for r in recs
+            ) or "(no capabilities)"
+    if op == "tables":
+        with link.lock:
+            assert link.client is not None
+            tbls = link.client.tables()
+            return "\n".join(
+                f"  {t['tag']}  rec={t['record_size']}B  cap={t['capacity']}  v{t['schema_ver']}"
+                for t in tbls
+            ) or "(no tables)"
+    if op == "sync":
+        with link.lock:
+            assert link.client is not None
+            best = link.client.sync_clock(3)
+            return f"Clock synced · RTT {best[4]} us · offset {best[5]:+d} us · uptime {best[3]} ms"
     if op == "ls":
         path = parts[1] if len(parts) > 1 else "/"
         assert link.fs_backend is not None
@@ -72,6 +104,11 @@ def run_wire_command(link: Any, cmd_line: str, reboot_modes: dict[int, tuple[str
     if op == "stat" and len(parts) > 1:
         assert link.fs_backend is not None
         return str(link.fs_backend.stat(parts[1]))
+    if op == "rm" and len(parts) > 1:
+        with link.lock:
+            assert link.client is not None
+            link.client.rm(parts[1])
+        return f"Deleted {parts[1]}"
     if op == "key" and len(parts) > 1:
         kn = parts[1].lower()
         st_n = parts[2].lower() if len(parts) > 2 else "press"

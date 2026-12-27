@@ -27,7 +27,29 @@ Subcommands:
 
 Usage: tools/bloat.py <cmd> [--elf PATH] [--top N] [--json FILE] [...]
 """
-import argparse, collections, hashlib, json, os, re, subprocess, sys
+import argparse, collections, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+import toolchain  # noqa: E402
+
+
+def _binutil(gnu_name: str, llvm_name: str) -> str:
+    return shutil.which(gnu_name) or toolchain.find_llvm_tool(llvm_name, (gnu_name,)) or gnu_name
+
+
+def _extract_rodata(elf: str) -> bytes:
+    """Cross-platform `.rodata` section extraction (no `/dev/stdout` assumption)."""
+    objcopy = _binutil("arm-none-eabi-objcopy", "llvm-objcopy")
+    fd, tmp = tempfile.mkstemp(prefix="farad-rodata-", suffix=".bin")
+    os.close(fd)
+    try:
+        subprocess.run([objcopy, "-O", "binary", "-j", ".rodata", elf, tmp], capture_output=True, check=False)
+        return Path(tmp).read_bytes()
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 DEF_ELF = "target/thumbv6m-none-eabi/release/firmware"
 FLASH_MAX = 120832  # 128KB minus bootloader reserved pages on PY32F071xB
@@ -66,7 +88,7 @@ def sh(*a):
 
 def symbols(elf):
     out = {}
-    for ln in sh("arm-none-eabi-nm", "-S", "-C", "--size-sort", elf).splitlines():
+    for ln in sh(_binutil("arm-none-eabi-nm", "llvm-nm"), "-S", "-C", "--size-sort", elf).splitlines():
         p = ln.split(" ", 3)
         if len(p) == 4:
             out[p[3]] = (int(p[1], 16), p[2], int(p[0], 16))
@@ -76,7 +98,7 @@ def symbols(elf):
 def elf_sections(elf):
     """Return {sec_name: (size, addr)} from objdump."""
     secs = {}
-    for ln in sh("arm-none-eabi-objdump", "-h", elf).splitlines():
+    for ln in sh(_binutil("arm-none-eabi-objdump", "llvm-objdump"), "-h", elf).splitlines():
         parts = ln.split()
         if len(parts) >= 6 and parts[0].isdigit():
             name, sz, addr = parts[1], int(parts[2], 16), int(parts[3], 16)
@@ -87,7 +109,7 @@ def elf_sections(elf):
 def disasm(elf):
     """-> {fn: [(addr, size, mnemonic, operands)]}"""
     fns, cur = {}, None
-    for ln in sh("arm-none-eabi-objdump", "-d", "-C", "-w", elf).splitlines():
+    for ln in sh(_binutil("arm-none-eabi-objdump", "llvm-objdump"), "-d", "-C", "-w", elf).splitlines():
         m = FN_RE.match(ln)
         if m:
             cur = m.group(2)
@@ -410,10 +432,7 @@ def build_task_cards(info):
             })
 
     # 2. Anonymous .rodata gaps (>= 250 B)
-    raw_ro = subprocess.run(
-        ["arm-none-eabi-objcopy", "-O", "binary", "-j", ".rodata", info.get("_elf", DEF_ELF), "/dev/stdout"],
-        capture_output=True,
-    ).stdout
+    raw_ro = _extract_rodata(info.get("_elf", DEF_ELF))
     ro_addr = info["ro_addr"]
     for g, gs in sorted(info["gaps"], key=lambda x: -x[1])[:8]:
         if gs < 250:
@@ -924,7 +943,7 @@ def is_likely_text(s):
 
 
 def cmd_strings(a):
-    raw = subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", "-j", ".rodata", a.elf, "/dev/stdout"], capture_output=True).stdout
+    raw = _extract_rodata(a.elf)
     strs = [m.group().decode() for m in re.finditer(rb"[\x20-\x7e]{4,}", raw)]
     strs = [s for s in strs if is_likely_text(s)]
     c = collections.Counter(strs)
@@ -1082,7 +1101,7 @@ def cmd_rodata(a):
     secs = elf_sections(a.elf)
     sz, ro = secs[".rodata"]
     end = ro + sz
-    raw = subprocess.run(["arm-none-eabi-objcopy", "-O", "binary", "-j", ".rodata", a.elf, "/dev/stdout"], capture_output=True).stdout
+    raw = _extract_rodata(a.elf)
     named = sorted((v[2], v[0], k) for k, v in symbols(a.elf).items() if v[1] in "rR" and ro <= v[2] < end)
     gaps, cur = [], ro
     for ad, s, _ in named:

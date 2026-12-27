@@ -1,32 +1,52 @@
 #!/usr/bin/env python3
 """Cortex-M0+ (ARMv6-M) static worst-case stack & nested-IRQ analyzer for Farad ELF images.
 
-Computes:
-  1. Exact static SRAM budget (`_stack_start - _ebss`, i.e., real stack room in 16 KiB SRAM).
-  2. Worst-case call-graph stack frame depth from `Reset`/`main` and every active IRQ vector.
-  3. Worst-case nested-IRQ total (`deepest_main + sum(deepest_irq_per_priority + 32B exc frame)`).
+Uses rustup's bundled `llvm-tools-preview` (`llvm-nm`, `llvm-objdump`, `llvm-size`) with
+automatic fallback to `arm-none-eabi-*` binutils.
 
-Usage:
-    python3 tools/stackcheck.py [path/to/firmware.elf] [-v] [--max-pct 90]
+Computes:
+  1. Exact static SRAM budget (`_stack_start - sram_end`, i.e., real stack room in 16 KiB SRAM).
+  2. Worst-case call-graph stack frame depth from `Reset`/`main` and every active IRQ vector.
+  3. Worst-case nested-IRQ total (`deepest_main + deepest_irq + 36 B hardware exception frame`).
 """
 
+from __future__ import annotations
+
+import argparse
 import glob
+import json
 import os
 import re
-import struct
 import subprocess
 import sys
+from pathlib import Path
 
-HDR_RE = re.compile(r"^([0-9a-f]+) <(.+)>:$")
-SUB_SP_RE = re.compile(r"^sub(?:\.w)?\s+sp,\s*(?:sp,\s*)?#(\d+)")
-ADD_SP_NEG_RE = re.compile(r"^add(?:\.w)?\s+sp,\s*#-(\d+)")
-BL_RE = re.compile(r"^([0-9a-f]+)\s+<")
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import cli_ui  # noqa: E402
+import toolchain  # noqa: E402
+
+HDR_RE = re.compile(r"^([0-9a-fA-F]+) <(.+)>:$")
+SUB_SP_RE = re.compile(r"^sub(?:\.w)?\s+sp,\s*(?:sp,\s*)?#(0x[0-9a-fA-F]+|\d+)")
+ADD_SP_NEG_RE = re.compile(r"^add(?:\.w)?\s+sp,\s*#-(0x[0-9a-fA-F]+|\d+)")
+BL_RE = re.compile(r"^(?:0x)?([0-9a-fA-F]+)\s+<")
 
 # Cortex-M0+ hardware exception frame (r0-r3, r12, lr, pc, xPSR) = 32 bytes (+ 4 B alignment worst case)
 CM0_EXC_FRAME = 36
 
 
-def find_latest_elf():
+def _require_tool(llvm_name: str, gnu_fallback: str) -> str:
+    tool = toolchain.find_llvm_tool(llvm_name, (gnu_fallback,))
+    if not tool:
+        raise RuntimeError(
+            f"Neither {llvm_name} nor {gnu_fallback} found (run: rustup component add llvm-tools-preview)"
+        )
+    return tool
+
+
+def find_latest_elf() -> str | None:
     fresh = "target/thumbv6m-none-eabi/release/firmware"
     if os.path.exists(fresh):
         return fresh
@@ -34,7 +54,7 @@ def find_latest_elf():
     return cands[0] if cands else None
 
 
-def count_reg_list(args):
+def count_reg_list(args: str) -> int:
     m = re.search(r"\{(.*)\}", args)
     if not m:
         return 0
@@ -49,9 +69,10 @@ def count_reg_list(args):
     return total
 
 
-def parse_symbols(elf):
-    out = subprocess.check_output(["arm-none-eabi-nm", "-n", elf], text=True)
-    syms = {}
+def parse_symbols(elf: str) -> dict[str, int]:
+    nm = _require_tool("llvm-nm", "arm-none-eabi-nm")
+    out = subprocess.check_output([nm, "-n", elf], text=True, env=cli_ui.cargo_env())
+    syms: dict[str, int] = {}
     for line in out.splitlines():
         parts = line.split()
         if len(parts) >= 3:
@@ -62,27 +83,31 @@ def parse_symbols(elf):
     return syms
 
 
-def parse_sram_room(elf, syms):
-    # Derive stack room from ELF sections in SRAM (0x2000_0000..0x2000_4000)
-    out = subprocess.check_output(["arm-none-eabi-readelf", "-S", "-W", elf], text=True)
+def parse_sram_room(elf: str, syms: dict[str, int]) -> tuple[int, int, int]:
+    """Derive stack room from ELF sections mapped in SRAM (0x2000_0000..0x2000_4000)."""
+    size_tool = _require_tool("llvm-size", "arm-none-eabi-size")
+    out = subprocess.check_output([size_tool, "-A", elf], text=True, env=cli_ui.cargo_env())
     sram_top = 0x2000_0000
     for line in out.splitlines():
-        m = re.search(r"\[\s*\d+\]\s+(\S+)\s+\S+\s+([0-9a-f]+)\s+[0-9a-f]+\s+([0-9a-f]+)", line)
-        if not m:
-            continue
-        addr = int(m.group(2), 16)
-        size = int(m.group(3), 16)
-        if 0x2000_0000 <= addr < 0x2000_4000 and size > 0:
-            sram_top = max(sram_top, addr + size)
+        parts = line.split()
+        if len(parts) >= 3 and parts[0].startswith("."):
+            try:
+                size = int(parts[1])
+                addr = int(parts[2])
+            except ValueError:
+                continue
+            if 0x2000_0000 <= addr < 0x2000_4000 and size > 0:
+                sram_top = max(sram_top, addr + size)
     stack_top = syms.get("_stack_start", 0x2000_4000)
     return stack_top, sram_top, max(0, stack_top - sram_top)
 
 
-def parse_functions(elf):
+def parse_functions(elf: str) -> dict[int, dict]:
+    objdump = _require_tool("llvm-objdump", "arm-none-eabi-objdump")
     out = subprocess.check_output(
-        ["arm-none-eabi-objdump", "-d", "--no-show-raw-insn", elf], text=True
+        [objdump, "-d", "--no-show-raw-insn", elf], text=True, env=cli_ui.cargo_env()
     )
-    funcs = {}
+    funcs: dict[int, dict] = {}
     cur = None
     for line in out.splitlines():
         m = HDR_RE.match(line)
@@ -100,14 +125,14 @@ def parse_functions(elf):
         args = parts[2].strip() if len(parts) > 2 else ""
         if ins.startswith("push"):
             cur["frame"] += 4 * count_reg_list(args)
-        elif ins == "sub" or ins == "sub.w":
+        elif ins in ("sub", "sub.w"):
             sm = SUB_SP_RE.match(f"{ins} {args}")
             if sm:
-                cur["frame"] += int(sm.group(1))
-        elif ins == "add" or ins == "add.w":
+                cur["frame"] += int(sm.group(1), 0)
+        elif ins in ("add", "add.w"):
             am = ADD_SP_NEG_RE.match(f"{ins} {args}")
             if am:
-                cur["frame"] += int(am.group(1))
+                cur["frame"] += int(am.group(1), 0)
         elif ins in ("bl", "b.w", "b", "b.n"):
             bm = BL_RE.match(args)
             if bm:
@@ -120,25 +145,17 @@ def parse_functions(elf):
     return funcs
 
 
-def demangle(name):
-    try:
-        out = subprocess.check_output(["rustfilt"], input=name, text=True)
-        return out.strip()
-    except Exception:
-        return name
+def deepest_path(funcs: dict[int, dict], root: int) -> tuple[int, list[int]]:
+    memo: dict[int, tuple[int, list[int]]] = {}
+    visiting: set[int] = set()
 
-
-def deepest_path(funcs, root):
-    memo = {}
-    visiting = set()
-
-    def dfs(a):
+    def dfs(a: int) -> tuple[int, list[int]]:
         if a in memo:
             return memo[a]
         if a in visiting:
             return 0, []
         visiting.add(a)
-        best = (0, [])
+        best: tuple[int, list[int]] = (0, [])
         for t in funcs[a]["calls"]:
             d = dfs(t)
             if d[0] > best[0]:
@@ -151,7 +168,7 @@ def deepest_path(funcs, root):
     return dfs(root)
 
 
-def analyze_elf(elf):
+def analyze_elf(elf: str) -> dict:
     """Return structured worst-case stack & nested-IRQ metrics for an ELF image."""
     syms = parse_symbols(elf)
     stack_top, sram_end, stack_room = parse_sram_room(elf, syms)
@@ -190,6 +207,7 @@ def analyze_elf(elf):
     top_main = sorted(((funcs[a]["frame"], funcs[a]["name"]) for a in chain), reverse=True)[:8]
     worst = main_depth + irq_max
     free = stack_room - worst
+    pct = round((worst / stack_room) * 100.0, 2) if stack_room > 0 else 100.0
     return {
         "elf": elf,
         "sram_end": sram_end,
@@ -204,45 +222,76 @@ def analyze_elf(elf):
         "deepest_irq": deepest_irq,
         "worst": worst,
         "free": free,
+        "pct": pct,
     }
 
 
-def main():
-    verbose = "-v" in sys.argv
-    args = [a for a in sys.argv[1:] if not a.startswith("-")]
-    elf = args[0] if args else find_latest_elf()
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="farad stack",
+        description="Cortex-M0+ static worst-case call-graph & nested-IRQ stack analyzer",
+    )
+    ap.add_argument("elf", nargs="?", help="Path to firmware ELF (default: latest release ELF)")
+    ap.add_argument("-v", "--verbose", action="store_true", help="Show complete deepest call chain")
+    ap.add_argument("--max-pct", type=float, default=None, help="Fail if worst-case stack exceeds this percentage of stack room")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON report")
+    args = ap.parse_args(argv)
+
+    elf = args.elf or find_latest_elf()
     if not elf or not os.path.exists(elf):
-        sys.exit("error: no firmware ELF found (run `./farad build` first)")
+        cli_ui.err("No firmware ELF found (run `./farad build` first).")
+        return cli_ui.EXIT_ERR
 
     st = analyze_elf(elf)
-    print(f"Farad Cortex-M0+ Static Stack Analysis: {elf}")
-    print(f"  SRAM statics end : 0x{st['sram_end']:08X} ({st['sram_used']} B)")
-    print(f"  Stack ceiling    : 0x{st['stack_top']:08X}")
-    print(f"  Available stack  : {st['stack_room']} B\n")
+    over_pct = (args.max_pct is not None) and (st["pct"] > args.max_pct)
+    failed = (st["free"] < 0) or over_pct
 
-    print(f"  Thread/Main deepest direct chain : {st['main_depth']:4d} B  ({len(st['chain'])} frames)")
-    if verbose:
-        for sz, nm, ind_flag in st["chain"]:
-            ind = " [indirect]" if ind_flag else ""
-            print(f"    {sz:4d} B  {nm}{ind}")
+    if args.as_json:
+        print(json.dumps(st, indent=2))
+        return cli_ui.EXIT_ERR if failed else cli_ui.EXIT_OK
+
+    cli_ui.header("Farad Cortex-M0+ Static Stack Analysis", elf)
+    print(cli_ui.memory_bar("STACK", st["worst"], st["stack_room"]))
+    cli_ui.kv("SRAM Statics", f"0x{st['sram_end']:08X} ({st['sram_used']:,} B used · {st['stack_room']:,} B stack room)")
+    cli_ui.kv("Main Chain", f"{st['main_depth']:,} B across {len(st['chain'])} call frames")
+    cli_ui.kv("Deepest IRQ", f"{st['deepest_irq']} ({st['irq_max']:,} B incl. {CM0_EXC_FRAME} B hw frame)")
+
+    if args.verbose:
+        cli_ui.section("Deepest Call Chain")
+        cli_ui.table(
+            ("Frame", "Symbol", "Notes"),
+            ((f"{sz:,} B", nm, "indirect" if ind else "") for sz, nm, ind in st["chain"]),
+            right_align=(0,),
+        )
     else:
-        print("  Largest frames on main chain:")
-        for sz, nm in st["top_main"]:
-            print(f"    {sz:4d} B  {nm}")
+        cli_ui.section("Largest Frames on Main Chain")
+        cli_ui.table(
+            ("Frame", "Symbol"),
+            ((f"{sz:,} B", nm) for sz, nm in st["top_main"]),
+            right_align=(0,),
+        )
 
     if st["irqs"]:
-        print("\n  Active IRQ Handlers:")
-        for n, d, tot in st["irqs"]:
-            print(f"    {n:20s}: {d:4d} B + {CM0_EXC_FRAME} B exc = {tot:4d} B")
+        cli_ui.section("Active IRQ Handlers")
+        cli_ui.table(
+            ("IRQ", "Body", "Total (+36 B exc)"),
+            ((n, f"{d:,} B", f"{tot:,} B") for n, d, tot in st["irqs"]),
+            right_align=(1, 2),
+        )
 
-    status = "OK" if st["free"] >= 128 else ("TIGHT" if st["free"] >= 0 else "OVERFLOW")
-    print(
-        f"\n  Worst-case (main + deepest IRQ)  : {st['worst']:4d} B / {st['stack_room']} B  "
-        f"(free: {st['free']:+d} B) [{status}]"
-    )
+    print("")
     if st["free"] < 0:
-        sys.exit(1)
+        cli_ui.err(f"Stack OVERFLOW by {-st['free']:,} B (worst {st['worst']:,} B > room {st['stack_room']:,} B)!")
+        return cli_ui.EXIT_ERR
+    if over_pct:
+        cli_ui.err(f"Stack utilization {st['pct']:.1f}% exceeds --max-pct {args.max_pct:.1f}%!")
+        return cli_ui.EXIT_ERR
+    if st["free"] < 128:
+        cli_ui.warn(f"Tight stack margin: {st['free']:+d} B free ({st['pct']:.1f}% used)")
+    else:
+        cli_ui.ok(f"Stack margin healthy: {st['free']:+d} B free ({st['pct']:.1f}% of {st['stack_room']:,} B)")
+    return cli_ui.EXIT_OK
 
 
 if __name__ == "__main__":
-    main()
+    cli_ui.run_main(main)

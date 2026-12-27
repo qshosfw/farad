@@ -1,44 +1,64 @@
 #!/usr/bin/env python3
-"""Farad RigWire Provisioning Tool.
+"""Farad RigWire Provisioning Tool (`./farad provision`).
 
-Provisions compiled `.pkg` applications and `.mod` system modules onto a
-connected Farad radio (or QEMU emulator) over RigWire instead of embedding
-packages into MCU Flash.
-
-Examples:
-    python3 tools/provision.py --port /dev/ttyACM0                 # Core bundle (settings)
-    python3 tools/provision.py --port /dev/ttyACM0 --bundle sys    # Core + system modules
-    python3 tools/provision.py --port /dev/ttyACM0 --bundle all    # All non-example packages
-    python3 tools/provision.py --port /dev/ttyACM0 --build settings sysinfo
-    python3 tools/provision.py --port socket://127.0.0.1:8097 settings
+Provisions compiled `.pkg` / `.mod` / `.dmn` / `.drv` packages onto a connected
+Farad radio (or emulator) over a **single persistent RigWire session** with:
+  • Dynamic package discovery via `tools/pkg.py` (no stale hardcoded aliases)
+  • Incremental CRC-32 delta sync (skips packages already identical on device unless `--force`)
+  • Local KRX header & CRC-32 verification before upload
+  • Cross-platform auto-port detection (`36b7:ffff` RigWire CDC, Linux/macOS/Windows, or `tcp://`)
+  • Rich `cli_ui` progress & `--json` output
 """
 
+from __future__ import annotations
+
 import argparse
+import json
 import os
 import subprocess
 import sys
+import time
+from pathlib import Path
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PKG_TOOL = os.path.join(ROOT, "tools", "pkg.py")
-RIGWIRE_TOOL = os.path.join(ROOT, "tools", "rigwire.py")
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
-BUNDLES = {
+import cli_ui  # noqa: E402
+import pack_krx  # noqa: E402
+import pkg as pkg_mod  # noqa: E402
+import rigwire  # noqa: E402
+
+BUNDLES: dict[str, list[str]] = {
     "core": [
+        "core/home",
         "core/vfo",
         "core/channels",
         "core/settings",
     ],
     "sys": [
+        "core/home",
         "core/vfo",
         "core/channels",
         "core/settings",
+        "sys/notifyd",
+        "sys/modald",
+        "sys/swap",
+        "sys/pkgman",
+        "sys/power",
+        "sys/textinput",
+        "sys/iconpicker",
         "sys/calib",
         "sys/sysinfo",
         "sys/recovery",
         "sys/panic",
         "sys/dfu",
+        "sys/storage",
+        "sys/rtc",
     ],
     "radio": [
+        "core/home",
         "core/vfo",
         "core/channels",
         "core/settings",
@@ -46,21 +66,13 @@ BUNDLES = {
         "sys/cw_suite",
         "sys/pttid",
     ],
-    "all": [
-        "core/vfo",
-        "core/channels",
-        "core/settings",
-        "sys/liveseek",
-        "sys/cw_suite",
-        "sys/pttid",
-        "sys/calib",
-        "sys/sysinfo",
-        "sys/recovery",
-        "sys/panic",
-        "sys/dfu",
-        "sys/multiboot",
-        "apps/beacon",
-        "apps/bench",
+    "usb": [
+        "usb/cat",
+        "usb/hid",
+        "usb/link",
+        "usb/midi",
+        "usb/msc",
+        "usb/webusb",
     ],
     "examples": [
         "examples/hello_rust",
@@ -68,116 +80,175 @@ BUNDLES = {
     ],
 }
 
-ALIASES = {
-    "vfo": "core/vfo",
-    "channels": "core/channels",
-    "settings": "core/settings",
-    "liveseek": "sys/liveseek",
-    "cw_suite": "sys/cw_suite",
-    "pttid": "sys/pttid",
-    "calib": "sys/calib",
-    "sysinfo": "sys/sysinfo",
-    "recovery": "sys/recovery",
-    "panic": "sys/panic",
-    "dfu": "sys/dfu",
-    "multiboot": "sys/multiboot",
-    "beacon": "apps/beacon",
-    "bench": "apps/bench",
-    "hello_rust": "examples/hello_rust",
-    "hello_c": "examples/hello_c",
-}
+
+def _discover_all_non_examples(pkg_map: dict[str, str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for k, pdir in sorted(pkg_map.items()):
+        if "/" in k and not k.startswith("examples/") and pdir not in seen:
+            seen.add(pdir)
+            out.append(k)
+    return out
 
 
-def find_artifact(rel_pkg: str) -> str:
-    pkg_dir = os.path.join(ROOT, "packages", rel_pkg)
-    if not os.path.isdir(pkg_dir):
-        raise SystemExit(f"ERROR: package directory not found: {pkg_dir}")
-    for entry in sorted(os.listdir(pkg_dir)):
-        if entry.endswith((".pkg", ".mod", ".dmn")):
-            return os.path.join(pkg_dir, entry)
-    raise SystemExit(f"ERROR: no built .pkg/.mod/.dmn artifact found in {pkg_dir} (pass --build)")
+def _resolve_package_id(name: str, pkg_map: dict[str, str]) -> str:
+    if name in pkg_map:
+        pdir = pkg_map[name]
+        return os.path.relpath(pdir, os.path.join(REPO_ROOT, "packages")).replace("\\", "/")
+    raise SystemExit(f"Unknown package '{name}' (run `./farad pkg --list` to see available packages)")
 
 
-def build_packages(pkg_names: list[str]) -> None:
-    short_names = [os.path.basename(p) for p in pkg_names]
-    cmd = [sys.executable, PKG_TOOL, *short_names]
-    print(f"Building packages: {' '.join(short_names)}")
-    subprocess.run(cmd, check=True, cwd=ROOT)
+def find_artifact(rel_pkg: str) -> Path:
+    pkg_dir = REPO_ROOT / "packages" / rel_pkg
+    if not pkg_dir.is_dir():
+        raise SystemExit(f"Package directory not found: {pkg_dir}")
+    for entry in sorted(pkg_dir.iterdir()):
+        if entry.is_file() and entry.suffix in (".pkg", ".mod", ".dmn", ".drv"):
+            return entry
+    raise SystemExit(f"No built .pkg/.mod/.dmn/.drv artifact in {pkg_dir} (pass --build)")
 
 
-def sideload_artifact(port: str, baud: int, artifact: str, dry_run: bool) -> None:
-    remote_path = f"/apps/{os.path.basename(artifact)}"
-    cmd = [
-        sys.executable,
-        RIGWIRE_TOOL,
-        "--port",
-        port,
-        "--baud",
-        str(baud),
-        "push",
-        artifact,
-        remote_path,
-    ]
-    rel = os.path.relpath(artifact, ROOT)
-    if dry_run:
-        print(f"  [dry-run] {' '.join(cmd)}")
-        return
-    # Validate package header & CRC locally before streaming over RigWire
-    sys.path.insert(0, os.path.join(ROOT, "tools"))
-    import pack_krx  # noqa: E402
+def main(argv: list[str] | None = None) -> int:
+    pkg_map = pkg_mod.discover_packages()
+    bundle_choices = sorted([*BUNDLES.keys(), "all"])
 
-    with open(artifact, "rb") as f:
-        pack_krx.verify_package(f.read())
-    # System modules (`.mod`) must never linger as launchable `.pkg` siblings from older installs
-    # (they would show up as apps in Home): drop the stale sibling before pushing.
-    stem, ext = os.path.splitext(os.path.basename(artifact))
-    if ext == ".mod":
-        subprocess.run(
-            [sys.executable, RIGWIRE_TOOL, "--port", port, "--baud", str(baud), "rm", f"/apps/{stem}.pkg"],
-            check=False,
-            cwd=ROOT,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    print(f"  -> push {rel} -> {remote_path} ({os.path.getsize(artifact)} B)")
-    subprocess.run(cmd, check=True, cwd=ROOT)
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Provision Farad .pkg/.mod packages over RigWire")
-    ap.add_argument("-p", "--port", default="/dev/ttyACM0", help="Serial port or socket://host:port")
-    ap.add_argument("-b", "--baud", type=int, default=115200, help="Serial baud rate")
-    ap.add_argument(
-        "--bundle",
-        choices=sorted(BUNDLES.keys()),
-        default=None,
-        help="Named package bundle to provision (default: core when no explicit packages given)",
+    ap = argparse.ArgumentParser(
+        prog="farad provision",
+        description="Provision Farad .pkg/.mod/.dmn/.drv packages over a single persistent RigWire session",
     )
-    ap.add_argument("--build", action="store_true", help="Build selected packages before sideloading")
-    ap.add_argument("--dry-run", action="store_true", help="Print RigWire commands without transmitting")
-    ap.add_argument("packages", nargs="*", help="Explicit package names (e.g. settings sysinfo hello_rust)")
-    args = ap.parse_args()
+    ap.add_argument("-p", "--port", default=rigwire.detect_default_port(), help="Serial port or tcp://host:port (default: auto-detect)")
+    ap.add_argument("-b", "--baud", type=int, default=115200, help="Serial baud rate (default: 115200)")
+    ap.add_argument("--bundle", choices=bundle_choices, default=None, help="Named package bundle (default: core)")
+    ap.add_argument("--list-bundles", action="store_true", help="List available bundles and exit")
+    ap.add_argument("--build", action="store_true", help="Build selected packages in parallel before provisioning")
+    ap.add_argument("-f", "--force", action="store_true", help="Re-upload even when device CRC-32 already matches")
+    ap.add_argument("--dry-run", action="store_true", help="Show planned uploads without connecting")
+    ap.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON provisioning summary")
+    ap.add_argument("packages", nargs="*", help="Explicit package names (e.g. settings sysinfo clock)")
+    args = ap.parse_args(argv)
+
+    if args.list_bundles:
+        all_pkgs = _discover_all_non_examples(pkg_map)
+        rows = [(name, len(items), ", ".join(items[:5]) + ("…" if len(items) > 5 else "")) for name, items in sorted(BUNDLES.items())]
+        rows.append(("all", len(all_pkgs), "All non-example packages"))
+        if args.as_json:
+            print(json.dumps({**BUNDLES, "all": all_pkgs}, indent=2))
+        else:
+            cli_ui.header("Provisioning Bundles")
+            cli_ui.table(("Bundle", "Count", "Packages"), rows, right_align=(1,))
+        return cli_ui.EXIT_OK
 
     selected: list[str] = []
-    if args.bundle:
+    if args.bundle == "all":
+        selected.extend(_discover_all_non_examples(pkg_map))
+    elif args.bundle:
         selected.extend(BUNDLES[args.bundle])
     for name in args.packages:
-        rel = ALIASES.get(name, name)
+        rel = _resolve_package_id(name, pkg_map)
         if rel not in selected:
             selected.append(rel)
     if not selected:
         selected = list(BUNDLES["core"])
 
     if args.build:
-        build_packages(selected)
+        cmd = [sys.executable, str(TOOLS_DIR / "pkg.py"), *selected]
+        rc = subprocess.call(cmd, cwd=str(REPO_ROOT), env=cli_ui.cargo_env())
+        if rc != 0:
+            return rc
 
-    artifacts = [find_artifact(p) for p in selected]
-    print(f"Provisioning {len(artifacts)} package(s) via RigWire ({args.port}):")
-    for art in artifacts:
-        sideload_artifact(args.port, args.baud, art, args.dry_run)
-    print("Done.")
-    return 0
+    artifacts: list[tuple[str, Path, bytes, int]] = []
+    for rel_pkg in selected:
+        art = find_artifact(rel_pkg)
+        raw = art.read_bytes()
+        pack_krx.verify_package(raw)
+        artifacts.append((rel_pkg, art, raw, rigwire.crc32_ieee(raw)))
+
+    if args.dry_run:
+        if args.as_json:
+            print(json.dumps([{"pkg": r, "remote": f"/apps/{a.name}", "size": len(b), "crc32": f"{c:#010x}"} for r, a, b, c in artifacts], indent=2))
+        else:
+            cli_ui.header("Farad Provisioning (Dry Run)", f"Target: {args.port} @ {args.baud}")
+            cli_ui.table(
+                ("Package", "Remote Path", "Size", "CRC-32"),
+                ((r, f"/apps/{a.name}", f"{len(b):,} B", f"{c:#010x}") for r, a, b, c in artifacts),
+                right_align=(2,),
+            )
+        return cli_ui.EXIT_OK
+
+    if not args.as_json:
+        cli_ui.header("Farad Package Provisioning", f"{len(artifacts)} package(s) → {args.port} @ {args.baud}")
+
+    t_start = time.monotonic()
+    try:
+        client = rigwire.RigWireClient(args.port, args.baud)
+    except Exception as exc:
+        cli_ui.err(f"Could not open {args.port}: {exc}")
+        return cli_ui.EXIT_ERR
+
+    results: list[dict[str, object]] = []
+    total_bytes_sent = 0
+    try:
+        client.hello()
+        with cli_ui.LiveStep("SYNC", f"Provisioning {len(artifacts)} package(s)", quiet=args.as_json) as live:
+            for idx, (rel_pkg, art, raw, crc) in enumerate(artifacts, 1):
+                remote_path = f"/apps/{art.name}"
+                t0 = time.monotonic()
+
+                # Incremental delta check: skip if identical file already exists on device
+                if not args.force:
+                    try:
+                        st = client.stat(remote_path)
+                        if st.get("exists") and not st.get("is_dir") and st.get("size") == len(raw) and st.get("crc32") == crc:
+                            live.update(f"{idx}/{len(artifacts)} · {art.name} (unchanged)")
+                            results.append({"pkg": rel_pkg, "remote": remote_path, "size": len(raw), "status": "unchanged", "duration_s": round(time.monotonic() - t0, 3)})
+                            continue
+                    except Exception:
+                        pass
+
+                # Remove stale `.pkg` sibling when upgrading a `.mod` system module
+                if art.suffix == ".mod":
+                    try:
+                        client.rm(f"/apps/{art.stem}.pkg")
+                    except Exception:
+                        pass
+
+                def _cb(done: int, total: int, kbs: float, _name: str = art.name, _i: int = idx) -> None:
+                    pct = int((done / max(total, 1)) * 100)
+                    live.update(f"{_i}/{len(artifacts)} · {_name} {pct}% ({kbs:.1f} KB/s)")
+
+                client.push_bytes(raw, remote_path, progress_cb=_cb, quiet=True)
+                total_bytes_sent += len(raw)
+                results.append({"pkg": rel_pkg, "remote": remote_path, "size": len(raw), "status": "pushed", "duration_s": round(time.monotonic() - t0, 3)})
+
+            pushed_n = sum(1 for r in results if r["status"] == "pushed")
+            skip_n = len(results) - pushed_n
+            live.finish(True, f"{pushed_n} uploaded ({total_bytes_sent:,} B), {skip_n} unchanged")
+    except Exception as exc:
+        cli_ui.err(f"Provisioning failed: {exc}")
+        return cli_ui.EXIT_ERR
+    finally:
+        client.close()
+
+    total_s = time.monotonic() - t_start
+    if args.as_json:
+        print(json.dumps({"port": args.port, "duration_s": round(total_s, 3), "bytes_sent": total_bytes_sent, "packages": results}, indent=2))
+    else:
+        cli_ui.table(
+            ("Package", "Remote Path", "Size", "Status", "Time"),
+            (
+                (
+                    r["pkg"],
+                    r["remote"],
+                    f"{int(r['size']):,} B",
+                    cli_ui.green("pushed") if r["status"] == "pushed" else cli_ui.gray("unchanged"),
+                    f"{float(r['duration_s']):.2f}s",
+                )
+                for r in results
+            ),
+            right_align=(2, 4),
+        )
+    return cli_ui.EXIT_OK
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    cli_ui.run_main(main)

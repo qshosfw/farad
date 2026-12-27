@@ -1483,6 +1483,58 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         self.assertEqual(res["remote_path"], "/apps/demo.pkg")
         self.assertIn("/apps/demo.pkg", link.fs_backend.files)
 
+    def test_declarative_boards_manifests_and_wire_console(self) -> None:
+        from farad_dock.device.firmware import discover_workspace_builds
+        from farad_dock.device.model_profiles import (
+            MODEL_PROFILES,
+            board_descriptor_for_model,
+            list_declarative_boards,
+        )
+        from farad_dock.device.packages import discover_workspace_packages
+        from farad_dock.device.wire_console import run_wire_command
+
+        # 1. Declarative board.toml descriptors exposed to Dock
+        all_boards = list_declarative_boards()
+        slugs = {b["slug"] for b in all_boards}
+        self.assertIn("uv-k1", slugs)
+        self.assertIn("uv-k10pro", slugs)
+
+        k1_desc = board_descriptor_for_model("k1")
+        k10_desc = board_descriptor_for_model("k10-pro")
+        self.assertIsNotNone(k1_desc)
+        self.assertIsNotNone(k10_desc)
+        assert k1_desc is not None and k10_desc is not None
+        self.assertEqual(k1_desc["rust_target"], "thumbv6m-none-eabi")
+        self.assertEqual(MODEL_PROFILES["k10-pro"].flash_mib, 4)
+
+        # 2. Workspace packages include USB group
+        repo_root = Path(__file__).resolve().parents[2]
+        pkgs = discover_workspace_packages(repo_root)
+        groups = {p.get("group") for p in pkgs}
+        self.assertIn("usb", groups)
+        self.assertIn("core", groups)
+        self.assertIn("sys", groups)
+
+        # 3. Canonical target/dist build manifest discovery
+        with tempfile.TemporaryDirectory() as td:
+            dist = Path(td) / "target" / "dist"
+            dist.mkdir(parents=True)
+            (dist / "farad-0.1.0-uv-k1-abc1234.manifest.json").write_text(
+                '{"schema":"farad-build-manifest/v1","target":"UV-K1","version":"0.1.0"}\n',
+                encoding="utf-8",
+            )
+            found = discover_workspace_builds(Path(td))
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["target"], "UV-K1")
+
+        # 4. Wire console `boards` command works even offline
+        bus = EventBus()
+        sec = SecurityController(bus)
+        lk = DockLink(bus, sec)
+        out = run_wire_command(lk, "boards", {})
+        self.assertIn("UV-K1", out)
+        self.assertIn("UV-K10Pro", out)
+
 
 if __name__ == "__main__":
     unittest.main()

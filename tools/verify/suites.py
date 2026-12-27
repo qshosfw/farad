@@ -1,11 +1,29 @@
-"""Single-responsibility verification suites for Farad."""
+"""Comprehensive, modular verification suites for Farad (`./farad verify`).
+
+Covers every layer of the platform:
+  • arch     — Chip isolation, zero-heap, P0 retirement, TX-gate, board.toml, ABI sync, rustfmt
+  • unit     — Workspace host unit & SIL RF safety tests (all Rust crates)
+  • emu      — In-house ARMv6-M + PY32F071 silicon-twin emulator tests
+  • wire     — RigWire v2, .xfw crypto/anti-brick, KernFS WebDAV, CPX v1.0 & flashcore C99
+  • cli      — Developer CLI self-check (py_compile, doctor, boards, provision, completions)
+  • specs    — Lattice Initiative open-spec conformance (Groups 50-54)
+  • dock     — Farad Dock headless suite (45+ tests; skips cleanly if GTK4/Cairo absent)
+  • budget   — Release build check, Flash/SRAM & nested-IRQ static stack margin
+  • packages — All KRX packages build, PIC, CRC-32, stack-ceiling, hooks & zero-heap invariants
+  • matrix   — Multi-target firmware matrix build across all buildable board.toml platforms
+  • sil      — End-to-end Software-in-the-Loop emulator boot, recovery, RigWire & sideload
+  • sdk      — Cross-language RigWire & KRX SDKs (Python, C89/C99/C++98, JS, Zig, Luau)
+  • fuzz     — High-volume adversarial fuzzing (calib, scan/watch/birdie, RigWire, KernFS)
+"""
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -18,32 +36,20 @@ if str(TOOLS_DIR) not in sys.path:
 
 import cli_ui  # noqa: E402
 import stackcheck  # noqa: E402
+import toolchain  # noqa: E402
 
 _TEST_RESULT_RE = re.compile(
     r"test result: (\w+)\.\s+(\d+) passed;\s+(\d+) failed;\s+(\d+) ignored;"
 )
 _FAILED_TEST_RE = re.compile(r"^test (\S+) \.\.\. FAILED$", re.MULTILINE)
+_UNITTEST_RE = re.compile(r"Ran (\d+) tests? in ([0-9.]+)s")
 
 
-def _host_target() -> str:
-    res = subprocess.run(
-        ["rustc", "-vV"],
-        capture_output=True,
-        text=True,
-        env=cli_ui.cargo_env(),
-        check=True,
-    )
-    for line in res.stdout.splitlines():
-        if line.startswith("host:"):
-            return line.split(":", 1)[1].strip()
-    raise RuntimeError("unable to determine host target from rustc -vV")
-
-
-def _run(cmd: list[str], timeout: int = 300) -> tuple[int, str]:
+def _run(cmd: list[str], timeout: int = 300, extra_env: dict[str, str] | None = None) -> tuple[int, str]:
     proc = subprocess.run(
         cmd,
         cwd=str(REPO_ROOT),
-        env=cli_ui.cargo_env(),
+        env=toolchain.build_env(extra_env),
         capture_output=True,
         text=True,
         timeout=timeout,
@@ -67,6 +73,7 @@ def suite_arch(**_opts: object) -> SuiteResult:
     t0 = time.monotonic()
     checks: list[tuple[str, list[str]]] = [
         ("invariants", [sys.executable, str(TOOLS_DIR / "check_firmware_invariants.py")]),
+        ("boards", [sys.executable, str(TOOLS_DIR / "check_boards.py")]),
         ("abi", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "abi", "--check"]),
         ("fmt", ["cargo", "fmt", "--all", "--", "--check"]),
     ]
@@ -91,7 +98,7 @@ def suite_arch(**_opts: object) -> SuiteResult:
     return SuiteResult(
         name="arch",
         status=PASS,
-        summary="invariants · ABI v5 synced · rustfmt clean",
+        summary="invariants · board.toml · ABI synced · rustfmt clean",
         duration_s=dt,
         metrics={"checks": [c[0] for c in checks]},
     )
@@ -99,7 +106,7 @@ def suite_arch(**_opts: object) -> SuiteResult:
 
 def suite_unit(**opts: object) -> SuiteResult:
     t0 = time.monotonic()
-    target = _host_target()
+    target = toolchain.host_rust_target()
     extra = list(opts.get("extra_args") or [])
     rc, out = _run(["cargo", "test", "--target", target, "--workspace", *extra])
     dt = time.monotonic() - t0
@@ -131,7 +138,7 @@ def suite_emu(**_opts: object) -> SuiteResult:
     manifest = REPO_ROOT / "emu" / "Cargo.toml"
     if not manifest.exists():
         return SuiteResult(name="emu", status=SKIP, summary="emu/Cargo.toml not found")
-    target = _host_target()
+    target = toolchain.host_rust_target()
     rc, out = _run(["cargo", "test", "--manifest-path", str(manifest), "--target", target])
     dt = time.monotonic() - t0
     passed, failed, ignored, suites, failed_names = _parse_cargo_tests(out)
@@ -152,6 +159,135 @@ def suite_emu(**_opts: object) -> SuiteResult:
         summary=f"{passed} silicon twin tests passed",
         duration_s=dt,
         metrics=metrics,
+        output=out,
+    )
+
+
+def suite_wire(**_opts: object) -> SuiteResult:
+    t0 = time.monotonic()
+    checks: list[tuple[str, list[str]]] = [
+        ("rigwire", [sys.executable, str(TOOLS_DIR / "rigwire.py"), "test"]),
+        ("xfw", [sys.executable, str(TOOLS_DIR / "xfw.py"), "selftest"]),
+        ("webdav", [sys.executable, str(TOOLS_DIR / "kernfs_mount.py"), "--selftest"]),
+        ("cpx", [sys.executable, str(TOOLS_DIR / "cpx.py"), "--self-test"]),
+    ]
+    failed: list[str] = []
+    passed: list[str] = []
+    logs: list[str] = []
+
+    for label, cmd in checks:
+        rc, out = _run(cmd, timeout=120)
+        if rc == 0:
+            passed.append(label)
+        else:
+            failed.append(label)
+            logs.append(f"[{label}]\n{out}")
+
+    # Also verify sdk/flashcore C99 suite if gcc is installed
+    fc_c = REPO_ROOT / "sdk" / "flashcore" / "flashcore.c"
+    fc_t = REPO_ROOT / "sdk" / "flashcore" / "test_flashcore.c"
+    if fc_c.is_file() and fc_t.is_file() and shutil.which("gcc"):
+        fd, bin_tmp = tempfile.mkstemp(prefix="farad-flashcore-")
+        os.close(fd)
+        try:
+            rc_cc, out_cc = _run(["gcc", "-std=c99", "-Wall", "-Wextra", "-Werror", str(fc_c), str(fc_t), "-o", bin_tmp])
+            if rc_cc != 0:
+                failed.append("flashcore-c99")
+                logs.append(f"[flashcore-c99 build]\n{out_cc}")
+            else:
+                rc_run, out_run = _run([bin_tmp])
+                if rc_run == 0:
+                    passed.append("flashcore-c99")
+                else:
+                    failed.append("flashcore-c99")
+                    logs.append(f"[flashcore-c99 run]\n{out_run}")
+        finally:
+            Path(bin_tmp).unlink(missing_ok=True)
+
+    dt = time.monotonic() - t0
+    if failed:
+        return SuiteResult(
+            name="wire",
+            status=FAIL,
+            summary=f"failed: {', '.join(failed)} ({len(passed)} passed)",
+            duration_s=dt,
+            metrics={"passed": passed, "failed": failed},
+            details=failed,
+            output="\n\n".join(logs),
+        )
+    return SuiteResult(
+        name="wire",
+        status=PASS,
+        summary=f"{' · '.join(passed)} passed",
+        duration_s=dt,
+        metrics={"passed": passed},
+    )
+
+
+def suite_cli(**_opts: object) -> SuiteResult:
+    t0 = time.monotonic()
+    py_files = [str(p) for p in sorted(TOOLS_DIR.glob("*.py"))] + [str(p) for p in sorted((TOOLS_DIR / "verify").glob("*.py"))]
+    checks: list[tuple[str, list[str]]] = [
+        ("py_compile", [sys.executable, "-m", "py_compile", *py_files]),
+        ("doctor", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "doctor", "--json"]),
+        ("boards", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "boards", "--json"]),
+        ("provision", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "provision", "--list-bundles", "--json"]),
+        ("completions", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "completions", "bash"]),
+        ("fwmap", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "map", "--help"]),
+    ]
+    failed: list[str] = []
+    logs: list[str] = []
+    for label, cmd in checks:
+        rc, out = _run(cmd, timeout=60)
+        if rc != 0:
+            failed.append(label)
+            logs.append(f"[{label}]\n{out}")
+    dt = time.monotonic() - t0
+    if failed:
+        return SuiteResult(
+            name="cli",
+            status=FAIL,
+            summary=f"failed: {', '.join(failed)}",
+            duration_s=dt,
+            details=failed,
+            output="\n\n".join(logs),
+        )
+    return SuiteResult(
+        name="cli",
+        status=PASS,
+        summary=f"{len(py_files)} tools compiled · doctor · boards · provision · completions OK",
+        duration_s=dt,
+        metrics={"tool_count": len(py_files)},
+    )
+
+
+def suite_dock(**_opts: object) -> SuiteResult:
+    t0 = time.monotonic()
+    if not (REPO_ROOT / "dock" / "tests").is_dir():
+        return SuiteResult(name="dock", status=SKIP, summary="dock/tests not found")
+    # Check if cairo/PIL are importable (required for headless Dock selftest)
+    rc_chk, _ = _run([sys.executable, "-c", "import cairo, PIL"])
+    if rc_chk != 0:
+        return SuiteResult(name="dock", status=SKIP, summary="python3-cairo / Pillow not installed")
+    rc, out = _run([sys.executable, str(TOOLS_DIR / "farad_cli.py"), "dock", "--selftest"], timeout=120)
+    dt = time.monotonic() - t0
+    m = _UNITTEST_RE.search(out)
+    n_tests = int(m.group(1)) if m else 0
+    if rc != 0:
+        return SuiteResult(
+            name="dock",
+            status=FAIL,
+            summary=f"Dock headless selftest failed ({n_tests} tests run)",
+            duration_s=dt,
+            metrics={"tests": n_tests},
+            output=out,
+        )
+    return SuiteResult(
+        name="dock",
+        status=PASS,
+        summary=f"{n_tests} Farad Dock headless tests passed",
+        duration_s=dt,
+        metrics={"tests": n_tests},
         output=out,
     )
 
@@ -217,39 +353,109 @@ def suite_budget(**opts: object) -> SuiteResult:
     )
 
 
+def suite_packages(**_opts: object) -> SuiteResult:
+    t0 = time.monotonic()
+    script = TOOLS_DIR / "test_packages.py"
+    if not script.is_file():
+        return SuiteResult(name="packages", status=SKIP, summary="test_packages.py not found")
+    if not shutil.which("arm-none-eabi-gcc"):
+        return SuiteResult(name="packages", status=SKIP, summary="arm-none-eabi-gcc not installed")
+    rc, out = _run([sys.executable, str(script)], timeout=300)
+    dt = time.monotonic() - t0
+    if rc != 0:
+        return SuiteResult(
+            name="packages",
+            status=FAIL,
+            summary="KRX package build/invariant suite failed",
+            duration_s=dt,
+            output=out,
+        )
+    last_ok = next((ln for ln in reversed(out.splitlines()) if ln.startswith("OK:")), "All KRX packages verified")
+    return SuiteResult(
+        name="packages",
+        status=PASS,
+        summary=last_ok.removeprefix("OK: "),
+        duration_s=dt,
+        output=out,
+    )
+
+
+def suite_matrix(**_opts: object) -> SuiteResult:
+    t0 = time.monotonic()
+    rc, out = _run([sys.executable, str(TOOLS_DIR / "builder.py"), "--target", "all", "--size"], timeout=300)
+    dt = time.monotonic() - t0
+    if rc != 0:
+        return SuiteResult(
+            name="matrix",
+            status=FAIL,
+            summary="multi-target matrix build failed",
+            duration_s=dt,
+            output=out,
+        )
+    return SuiteResult(
+        name="matrix",
+        status=PASS,
+        summary="all buildable board.toml targets compiled within Flash/SRAM budgets",
+        duration_s=dt,
+        output=out,
+    )
+
+
+def suite_sil(**_opts: object) -> SuiteResult:
+    t0 = time.monotonic()
+    scripts = [
+        ("wire-emu", TOOLS_DIR / "test_wire_emu.py"),
+        ("boot-e2e", TOOLS_DIR / "test_emulator.py"),
+    ]
+    failed: list[str] = []
+    passed: list[str] = []
+    logs: list[str] = []
+    for label, sc in scripts:
+        if not sc.is_file():
+            continue
+        rc, out = _run([sys.executable, str(sc)], timeout=180)
+        if rc == 0:
+            passed.append(label)
+        else:
+            failed.append(label)
+            logs.append(f"[{label}]\n{out}")
+    dt = time.monotonic() - t0
+    if not passed and not failed:
+        return SuiteResult(name="sil", status=SKIP, summary="no SIL emulator scripts found")
+    if failed:
+        return SuiteResult(
+            name="sil",
+            status=FAIL,
+            summary=f"SIL failed: {', '.join(failed)} ({len(passed)} passed)",
+            duration_s=dt,
+            details=failed,
+            output="\n\n".join(logs),
+        )
+    return SuiteResult(
+        name="sil",
+        status=PASS,
+        summary=f"SIL emulator suite passed ({' · '.join(passed)})",
+        duration_s=dt,
+        metrics={"passed": passed},
+    )
+
+
 def suite_fuzz(**opts: object) -> SuiteResult:
     t0 = time.monotonic()
-    target = _host_target()
+    target = toolchain.host_rust_target()
     scale = str(opts.get("fuzz_scale") or os.environ.get("KERN_FUZZ_SCALE") or "25")
-    env = cli_ui.cargo_env()
-    env["KERN_FUZZ_SCALE"] = scale
-    cmd = [
-        "cargo",
-        "test",
-        "--release",
-        "--target",
-        target,
-        "-p",
-        "calib",
-        "-p",
-        "kernel",
-        "-p",
-        "kernfs",
-        "fuzz_",
-    ]
-    proc = subprocess.run(
-        cmd,
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
+    rc, out = _run(
+        [
+            "cargo", "test", "--release", "--target", target,
+            "-p", "calib", "-p", "kernel", "-p", "kernfs", "fuzz_",
+        ],
         timeout=300,
+        extra_env={"KERN_FUZZ_SCALE": scale},
     )
-    out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
     dt = time.monotonic() - t0
     passed, failed, ignored, suites, failed_names = _parse_cargo_tests(out)
     metrics = {"passed": passed, "failed": failed, "scale": int(scale), "binaries": suites}
-    if proc.returncode != 0 or failed > 0 or passed == 0:
+    if rc != 0 or failed > 0 or passed == 0:
         return SuiteResult(
             name="fuzz",
             status=FAIL,
@@ -311,21 +517,33 @@ def suite_sdk(**_opts: object) -> SuiteResult:
     return SuiteResult(
         name="sdk",
         status=PASS,
-        summary="RigWire v2 & KRX SDKs verified",
+        summary="RigWire v2, KRX (C/Zig/Luau), Open Standards & CPX SDKs verified",
         duration_s=dt,
         output=out,
     )
 
 
+from verify.live_audit import suite_live_audit  # noqa: E402
+
 SUITES: tuple[SuiteSpec, ...] = (
-    SuiteSpec("arch", "Chip isolation, zero-heap, ABI v5 sync & rustfmt", True, suite_arch),
-    SuiteSpec("unit", "Workspace host unit tests (all crates)", True, suite_unit),
+    SuiteSpec("arch", "Chip isolation, zero-heap, board.toml, ABI sync & rustfmt", True, suite_arch),
+    SuiteSpec("live-audit", "Live-bug net: audio IRQ, dither/draw, icon density, KRX2 bins & home latency", True, suite_live_audit),
+    SuiteSpec("unit", "Workspace host unit & SIL RF safety tests (all Rust crates)", True, suite_unit),
     SuiteSpec("emu", "Emulator ARMv6-M + PY32F071 silicon twin tests", True, suite_emu),
+    SuiteSpec("wire", "RigWire v2, .xfw crypto, KernFS WebDAV, CPX v1.0 & flashcore C99", True, suite_wire),
+    SuiteSpec("cli", "Developer CLI self-check (py_compile, doctor, boards, provision, completions)", True, suite_cli),
+    SuiteSpec("specs", "Lattice Initiative open-spec conformance (NOR, BOOT, RigWire, BRD1, TRIM)", True, suite_specs),
+    SuiteSpec("dock", "Farad Dock headless suite (45+ UI/codec/bridge/profile tests)", True, suite_dock),
     SuiteSpec("budget", "Release build check, SRAM & nested-IRQ static stack margin", True, suite_budget),
+    SuiteSpec("packages", "All KRX packages build, PIC, CRC-32, stack-ceiling & hook invariants", False, suite_packages),
+    SuiteSpec("matrix", "Multi-target firmware matrix build (all buildable board.toml targets)", False, suite_matrix),
+    SuiteSpec("sil", "End-to-end SIL emulator boot, recovery, RigWire CH_DATA & sideload", False, suite_sil),
+    SuiteSpec("sdk", "Cross-language RigWire v2 & KRX SDKs (Py, C89/99, C++98, JS, Zig, Luau)", False, suite_sdk),
     SuiteSpec("fuzz", "High-volume adversarial fuzzing (calib, scan/watch/birdie, RigWire, KernFS)", False, suite_fuzz),
-    SuiteSpec("specs", "Lattice Initiative open-spec conformance (NOR, BOOT, RigWire, BRD1, 17-dump TRIM)", True, suite_specs),
-    SuiteSpec("sdk", "Cross-language RigWire v2 & KRX SDK verification", False, suite_sdk),
 )
+
+FAST_SUITES: tuple[str, ...] = ("arch", "live-audit", "unit", "emu", "wire", "cli", "specs")
+FULL_SUITES: tuple[str, ...] = tuple(s.name for s in SUITES if s.name != "fuzz")
 
 
 def suite_map() -> dict[str, SuiteSpec]:

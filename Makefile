@@ -38,6 +38,9 @@ abi:
 size:
 	@./farad size
 
+map:
+	@./farad map overview
+
 bloat:
 	@./farad bloat audit
 

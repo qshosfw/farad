@@ -375,18 +375,27 @@ def discover_workspace_packages(repo_root: Path) -> list[dict[str, Any]]:
     return found
 
 
-def build_workspace_package(pkg_id: str, repo_root: Path) -> tuple[bool, str]:
-    """Build a workspace package via `tools/pkg.py` and return `(ok, combined_output)`."""
+def build_workspace_package(pkg_id: str, repo_root: Path, *, force: bool = False) -> tuple[bool, str]:
+    """Build a workspace package via `tools/pkg.py` (with incremental caching) and return `(ok, output)`."""
+    return build_workspace_packages([pkg_id], repo_root, force=force)
+
+
+def build_workspace_packages(pkg_ids: list[str], repo_root: Path, *, force: bool = False) -> tuple[bool, str]:
+    """Build one or more workspace packages in parallel via `tools/pkg.py` and return `(ok, output)`."""
     script = repo_root / "tools" / "pkg.py"
     if not script.is_file():
         return False, "tools/pkg.py not found in workspace"
+    cmd = [sys.executable, str(script)]
+    if force:
+        cmd.append("--force")
+    cmd.extend(pkg_ids)
     try:
         proc = subprocess.run(
-            [sys.executable, str(script), pkg_id],
+            cmd,
             cwd=str(repo_root),
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=180,
         )
     except Exception as exc:
         return False, str(exc)
