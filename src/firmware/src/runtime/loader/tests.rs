@@ -352,3 +352,18 @@ fn top_aligned_paged_slot_cache_never_exceeds_arena_tail() {
         );
     }
 }
+
+#[test]
+fn modald_validates_over_occupied_zone_a_for_dormant_parking() {
+    const MODALD: &[u8] = include_bytes!("../../../../../packages/sys/modald/modald.dmn");
+    let summary = kernel::runtime::KrxPreamble::summarize(MODALD).expect("valid modald summary");
+    // Even when notifyd.dmn (2,944 B) already occupies Zone A, modald.dmn (is_bg=true, flags=2)
+    // must pass layout validation so BgManager::alloc_slot can park dormant notifyd or borrow
+    // the foreground P1 v2 page-cache tail.
+    let (exec, _prof) = validate_krx_layout(&summary, 2, 2944, None)
+        .expect("modald.dmn must validate against ZONE_A_MAX_BYTES even when Zone A is occupied");
+    assert!(
+        (exec.payload_size as usize) <= crate::data::arena::ZONE_A_MAX_BYTES,
+        "modald payload must stay within ZONE_A_MAX_BYTES"
+    );
+}

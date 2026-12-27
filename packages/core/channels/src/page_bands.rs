@@ -80,8 +80,8 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
     sb[3] = b'-';
     d3(api.udivmod(sel_end, 1_000_000) as u16, &mut sb[4..7], false);
     api.draw_text(2, 61, &sb, FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-    kb(api, 48, key::KEY5, b"+VFO");
-    kb(api, 88, key::EXIT, b"Hub");
+    kb(api, 46, key::MENU, b"Tune");
+    kb(api, 88, key::KEY5, b"+VFO");
     api.draw_scrollbar(125, 10, 40, st.band_top as u16, st.band_count as u16, 3);
     api.commit();
 }

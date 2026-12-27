@@ -32,8 +32,6 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
     };
     if st.hit_count == 0 {
         api.draw_text(64, 32, b"No Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
-        api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-        kb(api, 84, key::EXIT, b"Hub");
     } else {
         if st.hit_sel >= st.hit_count { st.hit_sel = st.hit_count - 1; }
         let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
@@ -67,9 +65,9 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
             row += 1;
         }
         api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-        kb(api, 2, key::KEY5, b"Save");
-        kb(api, 46, key::KEY7, b"Blk");
-        kb(api, 88, key::EXIT, b"Hub");
+        kb(api, 2, key::MENU, b"Tune");
+        kb(api, 46, key::KEY5, b"Save");
+        kb(api, 90, key::KEY7, b"Blk");
         api.draw_scrollbar(125, 10, 40, st.hit_top as u16, st.hit_count as u16, 3);
     }
     api.commit();

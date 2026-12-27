@@ -71,9 +71,9 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
     }
 
     api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-    kb(api, 2, key::KEY5, b"+Zone");
-    kb(api, 46, key::KEY7, b"Ren");
-    kb(api, 88, key::EXIT, b"Hub");
+    kb(api, 2, key::MENU, b"Open");
+    kb(api, 46, key::KEY5, b"+Zone");
+    kb(api, 92, key::KEY7, b"Ren");
     api.draw_scrollbar(125, 10, 40, st.zone_top as u16, total as u16, 3);
     api.commit();
 }

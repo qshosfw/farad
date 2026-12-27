@@ -154,9 +154,12 @@ fn setup_paged_slot(
     Ok(pending)
 }
 
-#[inline(always)]
-fn is_bg_pkg_path(path: &str) -> bool {
-    path.ends_with(".dmn") || path.ends_with(".svc") || path.ends_with(".drv")
+#[inline(never)]
+pub(crate) fn is_bg_pkg_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 4
+        && b[b.len() - 4] == b'.'
+        && matches!(&b[b.len() - 3..], b"dmn" | b"svc" | b"drv")
 }
 
 /// Shared header validation, capability/RAM check, and 3-Zone package loader.
@@ -314,8 +317,9 @@ fn load_krx_into_slot(
                 .saturating_add(exec_copy.min_heap_bytes as usize);
             let cand_off = (crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(fg_need) & !7)
                 .max(zone_a_off);
-            let load_len = if is_paged { root_end } else { pay_sz };
-            let fg_off = if cand_off.saturating_add(load_len) <= scratch_guard {
+            // Keep P1 v2 paged apps anchored at `zone_a_off` so the app's P1 cache tail stays
+            // contiguous for multi-way paging and `modald.dmn` blocking-overlay borrowing (Step 4).
+            let fg_off = if !is_paged && cand_off.saturating_add(pay_sz) <= scratch_guard {
                 cand_off
             } else {
                 zone_a_off
@@ -374,7 +378,14 @@ fn load_krx_into_slot(
                     crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(dst_off)
                 },
                 payload_len: payload_read,
-                payload_crc32,
+                // Trailing flash-resident `SEC_BLOCK_MAP` resources (e.g. `modald.dmn` `MSTR`
+                // string tables) are included in `preamble.payload_crc32` on disk but not copied
+                // into Zone A SRAM; only verify in-RAM CRC when the full file payload is resident.
+                payload_crc32: if (cached_fsz as usize) > header_len + payload_read {
+                    0
+                } else {
+                    payload_crc32
+                },
                 link_base,
                 service_exports: svc_exports,
                 pid,

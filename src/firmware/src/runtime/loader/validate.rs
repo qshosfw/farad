@@ -57,12 +57,11 @@ pub(super) fn validate_krx_layout<'a>(
     if is_bg && is_paged {
         return Err(KrxLaunchError::UnsupportedProfile);
     }
-    let arena_cap = if is_bg {
+    let avail = if is_bg {
         ZONE_A_MAX_BYTES
     } else {
-        crate::data::arena::TRANSIENT_ARENA_BYTES
+        crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(zone_a_off)
     };
-    let avail = arena_cap.saturating_sub(zone_a_off);
     let load_base = (unsafe { native_runner::arena_base_ptr().add(zone_a_off) }) as u32;
     if profile == KrxProfile::N0NativeFixed && summary.preamble.link_base != load_base {
         return Err(KrxLaunchError::RelocationFailed);
@@ -188,22 +187,27 @@ pub(super) fn validate_and_reclaim<'a>(
             if !is_bg && zone_a_off > 0 =>
         {
             // Dynamically reclaim evictable Zone A daemons/caches to satisfy foreground RAM demand.
-            let needed = summary
-                .exec()
-                .map_or(crate::data::arena::TRANSIENT_ARENA_BYTES, |e| {
-                    let base = if e.page_size > 0 {
+            let (needed, is_paged_app) = summary.exec().map_or(
+                (crate::data::arena::TRANSIENT_ARENA_BYTES, false),
+                |e| {
+                    let paged = e.page_size > 0;
+                    let base = if paged {
                         (((e.got_offset as usize) + 7) & !7).saturating_add(e.page_size as usize)
                     } else {
                         e.payload_size as usize
                     };
-                    base.max(
-                        (e.min_stack_bytes as usize)
-                            .saturating_add(e.min_heap_bytes as usize)
-                            .saturating_add(64),
+                    (
+                        base.max(
+                            (e.min_stack_bytes as usize)
+                                .saturating_add(e.min_heap_bytes as usize)
+                                .saturating_add(64),
+                        ),
+                        paged,
                     )
-                });
+                },
+            );
             zone_a_off = BgManager::reclaim_for_foreground(needed);
-            if BgManager::has_parked_hooks() {
+            if !is_paged_app && BgManager::has_parked_hooks() {
                 let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
                     .saturating_sub(needed)
                     .min(crate::data::arena::ZONE_A_MAX_BYTES)

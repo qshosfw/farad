@@ -168,17 +168,26 @@ fn sys_str(idx: u8) -> (u32, usize) {
     nth_cstr(SYS_STRS.as_ptr() as u32, SYS_STRS.len(), idx)
 }
 
-/// Draw SRAM text directly (`0 B` copy, `0 B` hardware stack).
+/// Draw text safely via a compact stack bounce buffer so kernel-BSS pointers
+/// (e.g. `ACTIVE_MODAL` title/option strings) satisfy the `kern_call` guest-bounds sandbox.
 #[inline(never)]
 fn draw_raw_text(api: &KrxApiTable, pos: u32, ptr: u32, meta: u32) {
-    let len = (meta & 0xFF) as usize;
+    let len = ((meta & 0xFF) as usize).min(32);
     if ptr == 0 || len == 0 {
         return;
+    }
+    let mut tmp = core::mem::MaybeUninit::<[u8; 32]>::uninit();
+    let dst = tmp.as_mut_ptr() as *mut u8;
+    let src = ptr as *const u8;
+    let mut i = 0usize;
+    while i < len {
+        unsafe { *dst.add(i) = *src.add(i) };
+        i += 1;
     }
     api.draw_text(
         (pos & 0xFFFF) as i16,
         (pos >> 16) as i16,
-        unsafe { core::slice::from_raw_parts(ptr as *const u8, len) },
+        unsafe { core::slice::from_raw_parts(dst, len) },
         ((meta >> 8) & 0xFF) as u8,
         ((meta >> 16) & 0xFF) as u8,
         (meta >> 24) as i16,

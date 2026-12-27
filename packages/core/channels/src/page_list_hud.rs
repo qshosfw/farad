@@ -99,7 +99,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         api.draw_text(64, 38, msg, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
         kb(api, 2, key::MENU, b"New Ch");
-        kb(api, 88, key::EXIT, b"Hub");
+        kb(api, 80, key::STAR, b"Zones");
         api.commit();
         return 1;
     }
@@ -114,8 +114,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
 
     api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
     kb(api, 2, key::MENU, b"Tune");
-    kb(api, 48, key::HASH, b"More");
-    kb(api, 88, key::EXIT, b"Hub");
+    kb(api, 78, key::HASH, b"Actions");
     api.commit();
     1
 }
