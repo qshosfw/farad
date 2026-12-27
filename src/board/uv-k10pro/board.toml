@@ -130,6 +130,23 @@ ota_gatt_service = "5833ff01-9b8b-5191-6142-22a4536ef123"
 flash_kb = 256
 sram_kb = 8
 
+# Hardware-verified ATGM336H-5N31 (AT6558-5N-31 / URANUS5 V5.3.0.0) GNSS receiver on muxed USART1.
+# Hardware-confirmed: BK4829 GPIO6 (REG_33 bit 0 = 0x0001) powers XC6204B332 LDO + BL1551B mux.
+# Supports GPS + BeiDou + GLONASS ($PCAS04,7) + SBAS ($PCAS15,4,7FFFF) without writing NVM ($PCAS00).
+[[coproc]]
+id = 1
+chip = "zhongke.atgm336h"
+isa = "fixed"
+bus = "usart1_mux"
+baud_boot = 9_600
+baud_fast = 115_200
+power_gate = "bk4829:gpio6"
+hw_classes = ["gnss_timing"]
+stock_classes = ["gnss_timing"]
+protocol = "nmea"
+flash_kb = 0
+sram_kb = 0
+
 [evidence]
 build = "verified"
 emu = "partial"

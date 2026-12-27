@@ -1,90 +1,21 @@
-//! Fixed-Point NMEA 0183 GNSS Parser & `ATGM336H-5N31` Configuration Commands.
+//! Fixed-Point NMEA 0183 GNSS Parser & `ATGM336H-5N31` / `AT6558` Configuration Commands.
 //!
 //! Zero-float `#![no_std]` driver consuming raw serial bytes from any transport
 //! (muxed `USART1` via `BL1551B` on UV-K10 Pro, external serial jack, or future companion bridges).
+//!
+//! Shares the canonical 32-byte [`GnssFix`] and [`GnssConstellation`] types from
+//! `kern_platform_traits::coproc` so kernel, drivers, and `.mod` daemons stay 100% aligned
+//! with zero duplicate structs and zero Flash overhead on boards without `feature = "gnss"`.
 
-/// Fixed-point GNSS position, velocity, and UTC solution (zero floating point).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[repr(C)]
-pub struct GnssFix {
-    /// Latitude in degrees × 10^7 (signed: negative = South).
-    pub lat_e7: i32,
-    /// Longitude in degrees × 10^7 (signed: negative = West).
-    pub lon_e7: i32,
-    /// Altitude in decimeters (0.1 m) above mean sea level.
-    pub alt_dm: i32,
-    /// UTC time encoded as `HH * 10000 + MM * 100 + SS`.
-    pub utc_hhmmss: u32,
-    /// UTC date encoded as `DD * 10000 + MM * 100 + YY`.
-    pub date_ddmmyy: u32,
-    /// Ground speed in cm/s (converted from knots when parsed from RMC).
-    pub speed_cms: u16,
-    /// Course over ground in 0.01 degrees (`0..35999`).
-    pub course_cdeg: u16,
-    /// Satellites in use (`0..=99`).
-    pub sats: u8,
-    /// NMEA fix quality (`0` = invalid, `1` = GPS/SPS, `2` = DGPS).
-    pub fix_quality: u8,
-    /// True once RMC `A` (valid) or GGA `fix_quality > 0` has been decoded.
-    pub valid: bool,
-}
+pub use kern_platform_traits::coproc::{GnssConstellation, GnssFix};
 
-impl GnssFix {
-    /// Converts a valid GNSS UTC fix (`date_ddmmyy` + `utc_hhmmss`) to Unix UTC seconds.
-    ///
-    /// Maps two-digit NMEA years `00..=99` to `2000..=2099` using Howard Hinnant's O(1)
-    /// zero-float Gregorian civil-to-days algorithm. Returns `None` if `!self.valid` or
-    /// any calendar/time field is missing or out of range.
-    pub const fn to_unix_epoch(&self) -> Option<u32> {
-        if !self.valid || self.date_ddmmyy == 0 {
-            return None;
-        }
-        let day = (self.date_ddmmyy / 10_000) as u8;
-        let month = ((self.date_ddmmyy / 100) % 100) as u8;
-        let year = 2000 + (self.date_ddmmyy % 100) as u16;
-
-        let hour = (self.utc_hhmmss / 10_000) as u8;
-        let min = ((self.utc_hhmmss / 100) % 100) as u8;
-        let sec = (self.utc_hhmmss % 100) as u8;
-
-        if month < 1 || month > 12 || hour > 23 || min > 59 || sec > 59 {
-            return None;
-        }
-        let is_leap = (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0));
-        let dim = match month {
-            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-            4 | 6 | 9 | 11 => 30,
-            2 => {
-                if is_leap {
-                    29
-                } else {
-                    28
-                }
-            }
-            _ => return None,
-        };
-        if day < 1 || day > dim {
-            return None;
-        }
-
-        let y = (year as i32) - if month <= 2 { 1 } else { 0 };
-        let era = if y >= 0 { y } else { y - 399 } / 400;
-        let yoe = (y - era * 400) as u32;
-        let m = month as u32;
-        let d = day as u32;
-        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-        let days = (era * 146_097 + (doe as i32) - 719_468) as i64;
-        let secs = days * 86_400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64);
-        if secs < 0 || secs > u32::MAX as i64 {
-            None
-        } else {
-            Some(secs as u32)
-        }
-    }
-}
-
-/// Verified CASIC `$PCAS` commands for the `ATGM336H-5N31` GNSS module (`9600` default baud).
+/// Verified CASIC `$PCAS` commands for the `ATGM336H-5N31` (`AT6558` / `AT6668`, `9600` default baud).
+///
+/// # Flash-Safety Invariant (`$PCAS00` Never Emitted Automatically)
+/// Hardware testing (`uvk10-gps-fix`) confirmed that `ATGM336H` retains its active constellation
+/// mode across short power cycles via `V_BACK`. Never send `$PCAS00` (save to module flash)
+/// during normal operation or diagnostics, and always restore [`casic::MODE_GPS_BDS`] on
+/// diagnostic exit so the receiver is never stranded in a single-constellation test mode.
 pub mod casic {
     /// Switch baud rate to 115200 bps (`$PCAS01,5*19\r\n`).
     pub const BAUD_115200: &[u8] = b"$PCAS01,5*19\r\n";
@@ -94,13 +25,35 @@ pub mod casic {
     pub const RATE_5HZ: &[u8] = b"$PCAS02,200*1D\r\n";
     /// Set 10 Hz max fix rate (`$PCAS02,100*1E\r\n`).
     pub const RATE_10HZ: &[u8] = b"$PCAS02,100*1E\r\n";
-    /// Minimal GGA+RMC-only output to keep UART bandwidth low (`$PCAS03,1,0,0,0,1,0,0,0*03\r\n`).
-    pub const SENTENCES_GGA_RMC: &[u8] = b"$PCAS03,1,0,0,0,1,0,0,0*03\r\n";
+    /// Minimal GGA+RMC-only output to keep UART bandwidth low (`$PCAS03,1,0,0,0,1,0,0,0*02\r\n`).
+    pub const SENTENCES_GGA_RMC: &[u8] = b"$PCAS03,1,0,0,0,1,0,0,0*02\r\n";
     /// OEM K10 Pro sentence mask observed at `0x08019174` (`$PCAS03,1,1,1,0,1,1,1,1*03\r\n`).
     pub const SENTENCES_OEM_K10PRO: &[u8] = b"$PCAS03,1,1,1,0,1,1,1,1*03\r\n";
+    /// GPS + BeiDou default constellation mode (`$PCAS04,3*1A\r\n`).
+    pub const MODE_GPS_BDS: &[u8] = b"$PCAS04,3*1A\r\n";
+    /// GPS + BeiDou + GLONASS mode (`$PCAS04,7*1E\r\n`; hardware-proven on `AT6558-5N-31`).
+    pub const MODE_GPS_BDS_GLO: &[u8] = b"$PCAS04,7*1E\r\n";
+    /// GLONASS-only diagnostic mode (`$PCAS04,4*1D\r\n`; restore [`MODE_GPS_BDS`] on exit!).
+    pub const MODE_GLO_ONLY: &[u8] = b"$PCAS04,4*1D\r\n";
+    /// GPS + BeiDou + GLONASS + Galileo (`$PCAS04,F*6F\r\n`; `ATGM336H-6N` / `AT6668` only).
+    pub const MODE_GPS_BDS_GLO_GAL: &[u8] = b"$PCAS04,F*6F\r\n";
+    /// Enable SBAS corrections for PRNs 120–135 (`$PCAS15,4,FFFF*31\r\n`, requires FW >= V5.2).
+    pub const SBAS_120_135: &[u8] = b"$PCAS15,4,FFFF*31\r\n";
+    /// Enable SBAS corrections for PRNs 120–138 including EGNOS 136 (`$PCAS15,4,7FFFF*06\r\n`).
+    pub const SBAS_120_138: &[u8] = b"$PCAS15,4,7FFFF*06\r\n";
+    /// Enable QZSS reception (`$PCAS15,5,1F*47\r\n`, Asia-Oceania).
+    pub const QZSS_ENABLE: &[u8] = b"$PCAS15,5,1F*47\r\n";
+    /// Query firmware version (`$PCAS06,0*1B\r\n` -> `$GPTXT,...,SW=...`).
+    pub const QUERY_FW: &[u8] = b"$PCAS06,0*1B\r\n";
+    /// Query chip identity (`$PCAS06,1*1A\r\n` -> `$GPTXT,...,IC=AT6558-...`).
+    pub const QUERY_CHIP: &[u8] = b"$PCAS06,1*1A\r\n";
+    /// Query active constellation mode (`$PCAS06,2*19\r\n` -> `$GPTXT,...,MO=GBR`).
+    pub const QUERY_MODE: &[u8] = b"$PCAS06,2*19\r\n";
+    /// Volatile cold start (`$PCAS10,2*1E\r\n`).
+    pub const COLD_START: &[u8] = b"$PCAS10,2*1E\r\n";
 }
 
-/// Incremental `#![no_std]` fixed-point NMEA 0183 parser (`$G*RMC` & `$G*GGA`).
+/// Incremental `#![no_std]` fixed-point NMEA 0183 parser (`$G*RMC`, `$G*GGA`, and `$G*GSV` C/N0).
 pub struct NmeaParser {
     line: [u8; 96],
     len: usize,
@@ -122,9 +75,13 @@ impl NmeaParser {
                 date_ddmmyy: 0,
                 speed_cms: 0,
                 course_cdeg: 0,
+                hdop_e2: 9999,
                 sats: 0,
                 fix_quality: 0,
+                constellations: 0,
+                peak_cn0_db: 0,
                 valid: false,
+                reserved: 0,
             },
         }
     }
@@ -169,8 +126,55 @@ impl NmeaParser {
             Self::parse_rmc(body, &mut self.fix)
         } else if kind == b"GGA" {
             Self::parse_gga(body, &mut self.fix)
+        } else if kind == b"GSV" {
+            Self::parse_gsv(body, &mut self.fix);
+            false
         } else {
             false
+        }
+    }
+
+    fn parse_gsv(body: &[u8], fix: &mut GnssFix) {
+        let base_bit = match &body[0..2] {
+            b"GP" => GnssConstellation::GPS.0,
+            b"BD" | b"GB" => GnssConstellation::BEIDOU.0,
+            b"GL" => GnssConstellation::GLONASS.0,
+            b"GA" => GnssConstellation::GALILEO.0,
+            b"GQ" => GnssConstellation::QZSS.0,
+            _ => 0,
+        };
+        if base_bit == 0 {
+            return;
+        }
+        let mut fields = body.split(|&c| c == b',');
+        let _hdr = fields.next();
+        let _total_msgs = fields.next();
+        let _msg_num = fields.next();
+        let _sats_in_view = fields.next();
+        while let (Some(prn_s), Some(_el), Some(_az), Some(snr_s)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        {
+            let Some(snr) = parse_uint(snr_s) else {
+                continue;
+            };
+            if snr == 0 {
+                continue;
+            }
+            let snr_u8 = snr.min(99) as u8;
+            if snr_u8 > fix.peak_cn0_db {
+                fix.peak_cn0_db = snr_u8;
+            }
+            let bit = if base_bit == GnssConstellation::GPS.0 {
+                match parse_uint(prn_s).unwrap_or(0) {
+                    193..=255 => GnssConstellation::QZSS.0,
+                    65..=96 => GnssConstellation::GLONASS.0,
+                    33..=51 => GnssConstellation::SBAS.0,
+                    _ => GnssConstellation::GPS.0,
+                }
+            } else {
+                base_bit
+            };
+            fix.constellations |= bit;
         }
     }
 
@@ -224,7 +228,7 @@ impl NmeaParser {
         let ew = fields.next().unwrap_or(b"");
         let qual_s = fields.next().unwrap_or(b"");
         let sats_s = fields.next().unwrap_or(b"");
-        let _hdop = fields.next();
+        let hdop_s = fields.next().unwrap_or(b"");
         let alt_s = fields.next().unwrap_or(b"");
 
         if let Some(t) = parse_u32_prefix(time_s, 6) {
@@ -237,6 +241,9 @@ impl NmeaParser {
             .unwrap_or(0);
         fix.fix_quality = qual;
         fix.sats = parse_uint(sats_s).unwrap_or(0).min(99) as u8;
+        if let Some(hdop) = parse_scaled_u32(hdop_s, 2) {
+            fix.hdop_e2 = hdop.min(9999) as u16;
+        }
         if qual == 0 {
             fix.valid = false;
             return false;
@@ -418,8 +425,64 @@ mod tests {
         assert!(updated);
         assert_eq!(parser.fix.fix_quality, 1);
         assert_eq!(parser.fix.sats, 9);
+        assert_eq!(parser.fix.hdop_e2, 90);
         assert_eq!(parser.fix.alt_dm, 5454);
         assert!(parser.fix.lon_e7 < 0);
+    }
+
+    #[test]
+    fn gsv_tracks_constellations_sbas_and_peak_cn0() {
+        let mut parser = NmeaParser::new();
+        // GPGSV carrying GPS PRN 12 (39 dB) + SBAS EGNOS PRN 36 (123-87, 34 dB)
+        let gpgsv = b"$GPGSV,1,1,02,12,45,120,39,36,30,180,34*78\r\n";
+        for &b in gpgsv {
+            parser.push_byte(b);
+        }
+        // GLGSV carrying GLONASS slot 08 (NMEA 72, 31 dB)
+        let glgsv = b"$GLGSV,1,1,01,72,50,210,31*55\r\n";
+        for &b in glgsv {
+            parser.push_byte(b);
+        }
+        let c = GnssConstellation(parser.fix.constellations);
+        assert!(c.contains(GnssConstellation::GPS));
+        assert!(c.contains(GnssConstellation::SBAS));
+        assert!(c.contains(GnssConstellation::GLONASS));
+        assert!(!c.contains(GnssConstellation::BEIDOU));
+        assert_eq!(parser.fix.peak_cn0_db, 39);
+    }
+
+    #[test]
+    fn all_casic_commands_have_valid_nmea_xor_checksums() {
+        let cmds: &[&[u8]] = &[
+            casic::BAUD_115200,
+            casic::RATE_1HZ,
+            casic::RATE_5HZ,
+            casic::RATE_10HZ,
+            casic::SENTENCES_GGA_RMC,
+            casic::SENTENCES_OEM_K10PRO,
+            casic::MODE_GPS_BDS,
+            casic::MODE_GPS_BDS_GLO,
+            casic::MODE_GLO_ONLY,
+            casic::MODE_GPS_BDS_GLO_GAL,
+            casic::SBAS_120_135,
+            casic::SBAS_120_138,
+            casic::QZSS_ENABLE,
+            casic::QUERY_FW,
+            casic::QUERY_CHIP,
+            casic::QUERY_MODE,
+            casic::COLD_START,
+        ];
+        for &cmd in cmds {
+            assert_eq!(cmd[0], b'$');
+            assert!(cmd.ends_with(b"\r\n"));
+            let trimmed = &cmd[1..cmd.len() - 2];
+            let star = trimmed.iter().rposition(|&c| c == b'*').unwrap();
+            assert!(
+                verify_nmea_xor(&trimmed[..star], &trimmed[star + 1..star + 3]),
+                "bad CASIC checksum in {:?}",
+                core::str::from_utf8(cmd)
+            );
+        }
     }
 
     #[test]

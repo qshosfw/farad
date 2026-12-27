@@ -248,11 +248,164 @@ pub trait CoprocLink {
     fn try_read_byte(&mut self) -> Option<u8>;
 }
 
-/// Optional facet: raw 2.4 GHz GFSK packet radio & spectrum sweep (`CoprocClass::RADIO_2G4`).
+/// Optional facet: raw 2.4 GHz GFSK packet radio, spectrum sweep, direct carrier & raw sniffing
+/// (`CoprocClass::RADIO_2G4`).
+///
+/// Chip-agnostic contract: simpler chips implement only packet/sweep methods while advanced
+/// fractional-N transceivers (e.g. `PHY6235SC` / `nRF52` / `SX1280`) also expose direct
+/// carrier synthesis (CW / WSPR / FT8 / FSK) and promiscuous raw GFSK/ESB sniffing.
 pub trait CoprocRadio2g4 {
     fn configure_2g4(&mut self, freq_mhz: u16, rate_kbps: u16, tx_dbm: i8) -> Result<(), ()>;
     fn tx_packet_2g4(&mut self, payload: &[u8], encrypted: bool) -> Result<(), ()>;
     fn start_rssi_sweep(&mut self, start_mhz: u16, end_mhz: u16) -> Result<(), ()>;
+
+    /// Optional direct synthesizer carrier/tone control (`freq_khz` supports sub-MHz precision
+    /// for CW, WSPR, FT8, narrowband FSK, or out-of-band licensed 13 cm experiments).
+    fn set_carrier(&mut self, _freq_khz: u32, _tx_dbm: i8, _enable: bool) -> Result<(), ()> {
+        Err(())
+    }
+
+    /// Optional raw promiscuous packet sniffer (arbitrary sync word, whitening/CRC disabled).
+    fn set_sniff(
+        &mut self,
+        _freq_khz: u32,
+        _rate_kbps: u16,
+        _sync_word: &[u8],
+        _raw: bool,
+    ) -> Result<(), ()> {
+        Err(())
+    }
+}
+
+/// Platform-agnostic GNSS constellation bitmask (independent of receiver vendor/protocol).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(transparent)]
+pub struct GnssConstellation(pub u8);
+
+impl GnssConstellation {
+    pub const NONE: Self = Self(0);
+    pub const GPS: Self = Self(1 << 0);
+    pub const BEIDOU: Self = Self(1 << 1);
+    pub const GLONASS: Self = Self(1 << 2);
+    pub const GALILEO: Self = Self(1 << 3);
+    pub const QZSS: Self = Self(1 << 4);
+    pub const SBAS: Self = Self(1 << 5);
+
+    #[inline(always)]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    #[inline(always)]
+    pub const fn contains(self, required: Self) -> bool {
+        (self.0 & required.0) == required.0
+    }
+}
+
+/// 32-byte ($2^5$) fixed-point, zero-float, receiver-agnostic GNSS solution.
+///
+/// Shared across `hal-traits`, `kernel`, `drivers::gnss`, and `.mod`/`.krx` modules so any
+/// GNSS backend (internal UART/muxed `ATGM336H`, external K-plug NMEA/u-blox receiver,
+/// BLE-bridged phone GNSS, or simulator) publishes the exact same zero-copy geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct GnssFix {
+    /// Latitude in degrees × 10^7 (signed: negative = South).
+    pub lat_e7: i32,
+    /// Longitude in degrees × 10^7 (signed: negative = West).
+    pub lon_e7: i32,
+    /// Altitude in decimeters (0.1 m) above mean sea level.
+    pub alt_dm: i32,
+    /// UTC time encoded as `HH * 10000 + MM * 100 + SS`.
+    pub utc_hhmmss: u32,
+    /// UTC date encoded as `DD * 10000 + MM * 100 + YY`.
+    pub date_ddmmyy: u32,
+    /// Ground speed in cm/s (converted from knots when parsed from RMC).
+    pub speed_cms: u16,
+    /// Course over ground in 0.01 degrees (`0..35999`).
+    pub course_cdeg: u16,
+    /// Horizontal Dilution of Precision × 100 (`9999` = unknown; `< 150` = strong sky, `> 500` = degraded).
+    pub hdop_e2: u16,
+    /// Satellites currently used in fix (`0..=99`).
+    pub sats: u8,
+    /// NMEA fix quality (`0` = invalid, `1` = GPS/SPS, `2` = DGPS/SBAS).
+    pub fix_quality: u8,
+    /// Active / observed constellations bitmask ([`GnssConstellation`]).
+    pub constellations: u8,
+    /// Strongest tracked satellite C/N0 in dB-Hz (`0` if GSV not parsed).
+    pub peak_cn0_db: u8,
+    /// Non-zero once RMC `A` (valid) or GGA `fix_quality > 0` has been decoded.
+    pub valid: bool,
+    /// Reserved alignment padding.
+    pub reserved: u8,
+}
+
+const _: () = assert!(core::mem::size_of::<GnssFix>() == 32);
+
+impl GnssFix {
+    /// Converts a valid GNSS UTC fix (`date_ddmmyy` + `utc_hhmmss`) to Unix UTC seconds.
+    ///
+    /// Maps two-digit NMEA years `00..=99` to `2000..=2099` using Howard Hinnant's O(1)
+    /// zero-float Gregorian civil-to-days algorithm. Returns `None` if `!self.valid` or
+    /// any calendar/time field is missing or out of range.
+    pub const fn to_unix_epoch(&self) -> Option<u32> {
+        if !self.valid || self.date_ddmmyy == 0 {
+            return None;
+        }
+        let day = (self.date_ddmmyy / 10_000) as u8;
+        let month = ((self.date_ddmmyy / 100) % 100) as u8;
+        let year = 2000 + (self.date_ddmmyy % 100) as u16;
+
+        let hour = (self.utc_hhmmss / 10_000) as u8;
+        let min = ((self.utc_hhmmss / 100) % 100) as u8;
+        let sec = (self.utc_hhmmss % 100) as u8;
+
+        if month < 1 || month > 12 || hour > 23 || min > 59 || sec > 59 {
+            return None;
+        }
+        let is_leap = (year % 4 == 0) && ((year % 100 != 0) || (year % 400 == 0));
+        let dim = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => {
+                if is_leap {
+                    29
+                } else {
+                    28
+                }
+            }
+            _ => return None,
+        };
+        if day < 1 || day > dim {
+            return None;
+        }
+
+        let y = (year as i32) - if month <= 2 { 1 } else { 0 };
+        let era = if y >= 0 { y } else { y - 399 } / 400;
+        let yoe = (y - era * 400) as u32;
+        let m = month as u32;
+        let d = day as u32;
+        let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = (era * 146_097 + (doe as i32) - 719_468) as i64;
+        let secs = days * 86_400 + (hour as i64) * 3600 + (min as i64) * 60 + (sec as i64);
+        if secs < 0 || secs > u32::MAX as i64 {
+            None
+        } else {
+            Some(secs as u32)
+        }
+    }
+}
+
+/// Optional facet: platform-agnostic GNSS receiver & 1 PPS timing (`CoprocClass::GNSS_TIMING`).
+///
+/// Implemented by `.mod` daemons (e.g. `gnss.mod` over NMEA/CASIC/UBX) or smart coprocessors.
+/// Volatile mode changes MUST NOT burn receiver NVM/flash unless explicitly confirmed.
+pub trait CoprocGnss {
+    fn set_constellations(&mut self, mask: GnssConstellation) -> Result<(), ()>;
+    fn set_update_rate_hz(&mut self, hz: u8) -> Result<(), ()>;
+    fn cold_start(&mut self) -> Result<(), ()>;
+    fn poll_fix(&mut self) -> Option<GnssFix>;
 }
 
 /// Optional facet: BLE Central & HID peripheral hub (`CoprocClass::PERIPH_HUB` / `HID_GADGET`).

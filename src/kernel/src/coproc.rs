@@ -10,7 +10,7 @@
 //!   waterfalls, and OTA wizards are drawn directly by `.mod` daemons and `.krx` apps via
 //!   [`UiOverlayLease`] — never hardcoded in the kernel.
 
-use crate::wire::header::{CH_COPROC, WIRE_IDENT_V2, WireHeader};
+use crate::wire::header::{WireHeader, CH_COPROC, WIRE_IDENT_V2};
 
 /// Version prefix emitted by native `Farad-Coproc` firmware (`"FARAD-CP"`).
 /// (`"FARAD-BT"` is also accepted as a Bluetooth-specific alias.)
@@ -130,13 +130,44 @@ pub mod auth_op {
     pub const TRUST_STORE_CMD: u8 = 0x04;
 }
 
-/// Canonical `CPRC` radio packet sub-opcodes (`Radio2g4` / `RadioSubGhz`, `0..=15`).
+/// Canonical `CPRC` radio packet & agile-modem sub-opcodes (`Radio2g4` / `RadioSubGhz`, `0..=15`).
 pub mod radio_op {
     pub const CONFIGURE: u8 = 0x01;
     pub const PACKET_TX: u8 = 0x02;
     pub const PACKET_RX_IND: u8 = 0x03;
     pub const RSSI_SWEEP_REQ: u8 = 0x04;
     pub const RSSI_SWEEP_IND: u8 = 0x05;
+    /// Direct synthesizer carrier / tone control (CW, WSPR, FT8, narrowband FSK, direct-FM).
+    pub const CARRIER_CTL: u8 = 0x06;
+    /// Raw promiscuous packet sniffer (arbitrary sync word, whitening/CRC bypass).
+    pub const SNIFF_CTL: u8 = 0x07;
+    /// Query dynamic RF modem limits (VCO min/max MHz, PA min/max dBm, rate range, RSSI period).
+    pub const MODEM_CAPS_REQ: u8 = 0x08;
+    /// Response carrying [`RadioModemCaps`] (`16 B`).
+    pub const MODEM_CAPS_RSP: u8 = 0x09;
+}
+
+/// Canonical `CPRC` GNSS & timing sub-opcodes (`CprcClass::GnssTiming`, `0..=15`).
+///
+/// Transport- and vendor-agnostic: works identically whether backed by an internal NMEA/CASIC
+/// module (`gnss.mod`), an external u-blox K-plug receiver, or a BLE-bridged companion GNSS.
+pub mod gnss_op {
+    /// Push updated 32-byte [`kern_platform_traits::coproc::GnssFix`].
+    pub const FIX_IND: u8 = 0x01;
+    /// Request volatile constellation mask (`GnssConstellation`; never burns module flash).
+    pub const SET_CONSTELLATION: u8 = 0x02;
+    /// Set fix output rate in Hz (`1..=10`).
+    pub const SET_RATE: u8 = 0x03;
+    /// Query receiver chip/firmware/active-mode identity.
+    pub const GET_INFO: u8 = 0x04;
+    /// Receiver identity text response (`IC=`, `SW=`, `MO=`).
+    pub const INFO_RSP: u8 = 0x05;
+    /// Trigger volatile cold start (clears ephemeris/almanac without touching NVM).
+    pub const COLD_START: u8 = 0x06;
+    /// Push 16-byte [`GnssSatSummary`] per-constellation satellite & C/N0 diagnostics.
+    pub const SAT_SUMMARY_IND: u8 = 0x07;
+    /// Optional raw NMEA/protocol line stream for diagnostic terminal apps (`gnss-diag.krx`).
+    pub const RAW_SENTENCE_IND: u8 = 0x08;
 }
 
 /// Canonical `CPRC` DFU sub-opcodes (`CprcClass::Dfu`, `0..=15`).
@@ -207,6 +238,65 @@ impl CoprocRuntimeCaps {
             && (self.active_classes & required_mask) != required_mask
     }
 }
+
+/// 16-byte ($2^4$) dynamic RF modem capability report returned by `radio_op::MODEM_CAPS_RSP`.
+///
+/// Allows `.krx` apps (spectrum waterfall, 2.4 GHz mesh, beacon exciter, sniffer) to adapt
+/// dynamically to any auxiliary RF chip (`PHY6235SC`, `SX1262`, `nRF52`, `ESP32-C6`) with
+/// zero hardcoded chip assumptions in the kernel or apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct RadioModemCaps {
+    /// Minimum tunable frequency in MHz (e.g. `2360` or `2400` for 2.4 GHz, `150` for sub-GHz).
+    pub min_freq_mhz: u16,
+    /// Maximum tunable frequency in MHz (e.g. `2520` or `2484` for 2.4 GHz, `960` for sub-GHz).
+    pub max_freq_mhz: u16,
+    /// Minimum supported symbol rate in kbps (e.g. `31` for `PHY6235SC` `31.25 kbps` GFSK).
+    pub min_rate_kbps: u16,
+    /// Maximum supported symbol rate in kbps (e.g. `2000` for BLE 2M PHY).
+    pub max_rate_kbps: u16,
+    /// Minimum TX power in dBm (e.g. `-20`).
+    pub min_tx_dbm: i8,
+    /// Maximum TX power in dBm (e.g. `+10` nominal, `+12` overdrive).
+    pub max_tx_dbm: i8,
+    /// RSSI hardware sampling period in microseconds (e.g. `8` for `PHY6235SC` `125 kS/s`).
+    pub rssi_period_us: u16,
+    /// Feature bitmask (`bit 0`: GFSK, `bit 1`: direct CW/frac-N, `bit 2`: raw sniff,
+    /// `bit 3`: ESB/nRF24 framing, `bit 4`: LoRa CSS, `bit 5`: BLE 5.x concurrent).
+    pub modem_flags: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<RadioModemCaps>() == 16);
+
+impl RadioModemCaps {
+    pub const FLAG_GFSK: u32 = 1 << 0;
+    pub const FLAG_DIRECT_CARRIER: u32 = 1 << 1;
+    pub const FLAG_RAW_SNIFF: u32 = 1 << 2;
+    pub const FLAG_ESB_NRF24: u32 = 1 << 3;
+    pub const FLAG_LORA_CSS: u32 = 1 << 4;
+    pub const FLAG_BLE_CONCURRENT: u32 = 1 << 5;
+}
+
+/// 16-byte ($2^4$) per-constellation GNSS reception summary (`gnss_op::SAT_SUMMARY_IND`).
+///
+/// Enables instant antenna/interference diagnostics (e.g. detecting pinched-cable GPS/GLONASS
+/// deafness or confirming SBAS EGNOS/WAAS lock) in `gnss-diag.krx` with zero kernel UI code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct GnssSatSummary {
+    /// Tracked satellites per constellation: `[GPS, BeiDou, GLONASS, Galileo, QZSS, SBAS]`.
+    pub tracked: [u8; 6],
+    /// Strongest C/N0 (dB-Hz) per constellation: `[GPS, BeiDou, GLONASS, Galileo, QZSS, SBAS]`.
+    pub peak_cn0_db: [u8; 6],
+    /// Bitmask of constellations currently enabled (`GnssConstellation`).
+    pub active_mask: u8,
+    /// Bitmask of constellations confirmed receiving >= 25 dB-Hz (`GnssConstellation`).
+    pub healthy_mask: u8,
+    /// Current HDOP × 100 (`9999` = unknown).
+    pub hdop_e2: u16,
+}
+
+const _: () = assert!(core::mem::size_of::<GnssSatSummary>() == 16);
 
 /// Transport-agnostic authentication / pairing method (BLE SMP, Wi-Fi WPS, LoRa key exchange, RigWire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,6 +444,8 @@ mod tests {
     #[test]
     fn cprc_structs_preserve_power_of_two_geometries() {
         assert_eq!(core::mem::size_of::<CoprocRuntimeCaps>(), 16);
+        assert_eq!(core::mem::size_of::<RadioModemCaps>(), 16);
+        assert_eq!(core::mem::size_of::<GnssSatSummary>(), 16);
         assert_eq!(core::mem::size_of::<AuthPrompt>(), 16);
         assert_eq!(core::mem::size_of::<UiOverlayLease>(), 8);
     }

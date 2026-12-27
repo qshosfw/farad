@@ -15,6 +15,9 @@
 pub mod audio_dma;
 pub mod ble;
 
+use kern_platform_traits::coproc::{
+    CoprocBusKind, CoprocClass, CoprocDescriptor, CoprocIsa, CoprocProtocol,
+};
 use kern_platform_traits::display::BacklightOutput;
 use py32_hal::gpio::Pin;
 use py32_pac::gpio;
@@ -41,7 +44,28 @@ pub const BK_CSN: Pin = Pin::new(gpio::GPIOF_BASE, 9);
 pub const BK_SCL: Pin = Pin::new(gpio::GPIOF_BASE, 5);
 pub const BK_SDA: Pin = Pin::new(gpio::GPIOF_BASE, 6);
 pub const BK_GPIO_BT_EN: u8 = 5;
+/// Hardware-confirmed via `uvk10-gps-fix` (`GNSSTest-0.5`): `BK4829 REG_33 bit 0 (0x0001)` = `GPIO6`.
 pub const BK_GPIO_GPS_EN: u8 = 6;
+
+/// Declarative hardware descriptor matching `src/board/uv-k10pro/board.toml` `[[coproc]]` id = 1.
+///
+/// `ATGM336H-5N31` (`AT6558-5N-31`, `URANUS5 V5.3.0.0`) on `BL1551B`-muxed `USART1`.
+/// Handled by `gnss.mod` on external SPI NOR with 0 B internal MCU Flash overhead.
+pub const ATGM336H_DESC: CoprocDescriptor = CoprocDescriptor {
+    chip_id: *b"AT33",
+    hw_classes: CoprocClass::GNSS_TIMING.0,
+    stock_classes: CoprocClass::GNSS_TIMING.0,
+    baud_boot: 9_600,
+    baud_fast: 115_200,
+    flash_kb: 0,
+    sram_kb: 0,
+    isa: CoprocIsa::FixedFunction as u8,
+    bus: CoprocBusKind::Uart as u8,
+    slot: 1,
+    hw_flags: CoprocDescriptor::HW_FLAG_POWER_GATE,
+    protocol: CoprocProtocol::Nmea as u8,
+    reserved: [0; 3],
+};
 
 pub const I2C1_SCL: Pin = Pin::new(gpio::GPIOB_BASE, 8);
 pub const I2C1_SDA: Pin = Pin::new(gpio::GPIOB_BASE, 9);
