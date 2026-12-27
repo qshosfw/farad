@@ -1019,3 +1019,98 @@ fn test_protected_partition_fencing_and_batched_l1_efficiency() {
     assert_eq!(fs2.file_size("/apps/batched.pkg").unwrap(), 16 * 1024);
     assert_eq!(&flash.data[6 * 4096..8 * 4096], expected_part.as_slice());
 }
+
+#[test]
+fn stress_kernfs_oracle_gc_and_remount_torture() {
+    use std::collections::BTreeMap;
+
+    const PATHS: [&str; 10] = [
+        "/user/a.bin",
+        "/user/b.bin",
+        "/user/c.bin",
+        "/pref/d.cfg",
+        "/pref/e.cfg",
+        "/apps/f.pkg",
+        "/apps/g.pkg",
+        "/sys/h.dat",
+        "/user/i.vfo",
+        "/user/j.hit",
+    ];
+    let mut flash = SmallFlash::new(); // 64 KiB (16 x 4 KiB sectors) -> forces frequent GC!
+    let mut oracle: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
+    let mut rng: u32 = 0xF5_7047_01;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+
+    {
+        let mut fs = KernFS::new(&mut flash);
+        fs.format(None).unwrap();
+    }
+
+    for cycle in 0..8usize {
+        let mut fs = KernFS::new(&mut flash);
+        fs.mount().unwrap();
+
+        // Verify every committed file survived remount byte-for-byte
+        for (&path, expected) in &oracle {
+            assert_eq!(
+                fs.file_size(path).unwrap(),
+                expected.len(),
+                "remount cycle {cycle}: size mismatch for {path}"
+            );
+            let mut got = vec![0u8; expected.len()];
+            assert_eq!(fs.read_file(path, &mut got).unwrap(), expected.len());
+            assert_eq!(&got, expected, "remount cycle {cycle}: data mismatch for {path}");
+        }
+
+        for op in 0..45usize {
+            let r = next_u32();
+            let path = PATHS[(r as usize) % PATHS.len()];
+            match (r >> 8) % 5 {
+                0..=2 => {
+                    // Mix inline (0..=24 B), direct (25..=2048 B), and indirect (2049..=5000 B) files
+                    let len = match (r >> 12) % 3 {
+                        0 => ((r >> 16) % 25) as usize,
+                        1 => 25 + ((r >> 16) % 1000) as usize,
+                        _ => 1024 + ((r >> 16) % 3500) as usize,
+                    };
+                    let seed = (r >> 24) as u8;
+                    let data: Vec<u8> = (0..len)
+                        .map(|i| seed.wrapping_add((i.wrapping_mul(31) ^ (i >> 4)) as u8))
+                        .collect();
+                    if fs.write_file(path, &data).is_ok() {
+                        oracle.insert(path, data);
+                    }
+                }
+                3 => {
+                    // Random offset read via `read_ino_at`
+                    if let Some(expected) = oracle.get(path) {
+                        let ino = fs.lookup_ino(path).unwrap();
+                        if !expected.is_empty() {
+                            let off = ((r >> 16) as usize) % expected.len();
+                            let chunk = (((r >> 24) as usize) % 64 + 1).min(expected.len() - off);
+                            let mut buf = vec![0u8; chunk];
+                            assert_eq!(
+                                fs.read_ino_at(ino, off, &mut buf).unwrap(),
+                                chunk,
+                                "cycle {cycle} op {op}: read_ino_at short read on {path}"
+                            );
+                            assert_eq!(buf.as_slice(), &expected[off..off + chunk]);
+                        }
+                    }
+                }
+                _ => {
+                    if oracle.remove(path).is_some() {
+                        fs.remove(path).unwrap();
+                        assert!(fs.file_size(path).is_err());
+                    }
+                }
+            }
+        }
+    }
+    assert!(!oracle.is_empty());
+}

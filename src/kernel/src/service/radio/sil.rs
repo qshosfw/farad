@@ -383,3 +383,91 @@ fn sil_granted_tx_and_pvd_brownout_follow_strict_scurve_teardown() {
         ]
     );
 }
+
+#[test]
+fn stress_tx_safety_gate_adversarial_matrix() {
+    let mut rng: u32 = 0x5AFE_7801;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+    let mut granted_count = 0usize;
+    let mut refused_count = 0usize;
+
+    for step in 0..3000usize {
+        let r = next_u32();
+        let mut hw = RecordingRfFrontend::new();
+        let mut ch = nominal_fm_channel();
+        let rx_only = (r & 1) != 0;
+        if rx_only {
+            ch.set_modulation_mode(ModulationMode::Am);
+        }
+        let bclo = if (r & 128) != 0 {
+            ch.set_busy_lock(true);
+            BcloPolicy::CarrierOnly
+        } else {
+            BcloPolicy::Disabled
+        };
+        let env = RadioEnv {
+            mcu_temp_deci_c: if (r & 2) != 0 { 850 } else { 320 },
+            vdda_mv: 3300,
+            battery_low: (r & 4) != 0,
+            battery_critical: (r & 8) != 0,
+            is_charging: false,
+            calib_valid: (r & 16) == 0,
+            dry_tx: false,
+            pvd_quenched: (r & 32) != 0,
+            tx_locked: (r & 64) != 0,
+        };
+        let carrier_open = (r & 256) != 0;
+        let tot_penalty = (r & 512) != 0;
+        let band_allows_tx = (r & 1024) == 0;
+        let already_tx = (r & 2048) != 0;
+        let claims = ClaimTable::new();
+
+        let must_refuse = rx_only
+            || env.tx_locked
+            || env.battery_critical
+            || env.pvd_quenched
+            || !env.calib_valid
+            || env.mcu_temp_deci_c >= 750
+            || (bclo != BcloPolicy::Disabled && carrier_open)
+            || tot_penalty
+            || !band_allows_tx
+            || already_tx;
+
+        let res = attempt_gated_tx(
+            &mut hw,
+            &ch,
+            &env,
+            &claims,
+            Actor::INPUT,
+            bclo,
+            carrier_open,
+            tot_penalty,
+            band_allows_tx,
+            already_tx,
+        );
+
+        if must_refuse {
+            assert_ne!(
+                res,
+                TxRefusal::Granted,
+                "SAFETY VIOLATION: TX granted despite refusal condition at step {step} (r=0x{r:x})"
+            );
+            assert_eq!(
+                hw.tx_state(),
+                TransceiverTxState::IdleRx,
+                "Hardware entered TX despite refusal at step {step}"
+            );
+            refused_count += 1;
+        } else {
+            assert_eq!(res, TxRefusal::Granted, "Clean TX unexpectedly refused ({res:?}) at step {step}");
+            assert_eq!(hw.tx_state(), TransceiverTxState::ActiveTransmit);
+            granted_count += 1;
+        }
+    }
+    assert!(granted_count > 0 && refused_count > 1000);
+}

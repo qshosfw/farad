@@ -1025,6 +1025,88 @@ mod tests {
     }
 
     #[test]
+    fn stress_canvas_gfx_and_dirty_span_invariants() {
+        const COLORS: [Color; 5] = [
+            Color::Clear,
+            Color::Fill,
+            Color::Invert,
+            Color::DarkGray,
+            Color::LightGray,
+        ];
+        const BMP16: [u8; 32] = [0xAA; 32];
+        const TEXTS: [&str; 5] = ["", "Farad", "145.500 MHz", "Very Long Truncated Menu Title", "25°C"];
+
+        let mut canvas = Canvas::new();
+        let mut rng: u32 = 0x6F78_CAFE;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for step in 0..2500usize {
+            let r = next_u32();
+            let x = ((r & 0x1FF) as i16) - 180;
+            let y = (((r >> 9) & 0xFF) as i16) - 80;
+            let w = ((r >> 17) & 0xFF) as i16;
+            let h = ((r >> 25) & 0x7F) as i16;
+            let col = COLORS[(step + (r as usize)) % COLORS.len()];
+
+            match (r >> 2) % 11 {
+                0 => canvas.fill_rect_i(x, y, w, h, col),
+                1 => canvas.draw_rect_i(x, y, w, h, col),
+                2 => canvas.clear_corners_i(x, y, w, h),
+                3 => canvas.fill_rect_dither_i(x, y, w, h, (r % 20) as u8),
+                4 => canvas.draw_pixel_i(x, y, col),
+                5 => crate::draw::draw_line(&mut canvas, x, y, x.wrapping_add(w - 60), y.wrapping_add(h - 30), col),
+                6 => crate::draw::draw_dotted_line_h(&mut canvas, x, x.wrapping_add(w), y, ((r % 5) + 1) as u8, col),
+                7 => crate::draw::draw_bitmap(&mut canvas, x, y, 16, 16, &BMP16, col),
+                8 => {
+                    let s = TEXTS[(r as usize) % TEXTS.len()];
+                    crate::text::draw_str_ellipsis(
+                        &mut canvas,
+                        x,
+                        y,
+                        s,
+                        &crate::fonts::tomthumb::FONT,
+                        col,
+                        x.saturating_add(w),
+                    );
+                }
+                9 => {
+                    let page0_before = canvas.buffer[0];
+                    canvas.clear_content();
+                    assert_eq!(canvas.buffer[0], page0_before, "clear_content mutated status bar page 0 at step {step}");
+                    assert!(canvas.buffer[1..8].iter().all(|row| row.iter().all(|&b| b == 0)));
+                }
+                _ => {
+                    canvas.dirty = 0;
+                    assert_eq!(canvas.dirty_tiles(), 0);
+                }
+            }
+
+            // Hard dirty-span & tile invariant on every single frame
+            let tiles = canvas.dirty_tiles();
+            if canvas.dirty == 0 {
+                assert_eq!(tiles, 0);
+            } else {
+                assert_ne!(tiles, 0);
+                for p in 0..8usize {
+                    if (canvas.dirty & (1u8 << p)) != 0 {
+                        assert!(
+                            canvas.dirty_x0[p] <= canvas.dirty_x1[p] && canvas.dirty_x1[p] < 128,
+                            "corrupt dirty span on page {p} at step {step}: {}..{}",
+                            canvas.dirty_x0[p],
+                            canvas.dirty_x1[p]
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_canvas_grayscale_frm_and_interleaving() {
         let mut canvas = Canvas::new();
 

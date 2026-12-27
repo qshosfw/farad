@@ -177,7 +177,7 @@ impl TxGate {
         if !env.calib_valid {
             return TxRefusal::CalibInvalid;
         }
-        if env.battery_critical && !env.is_charging {
+        if env.pvd_quenched || (env.battery_critical && !env.is_charging) {
             return TxRefusal::BatteryCritical;
         }
         let vdda_ok = env.vdda_mv < 1800 || env.vdda_mv >= 2850;

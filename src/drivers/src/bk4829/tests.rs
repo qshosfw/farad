@@ -313,3 +313,110 @@ fn monitor_audio_survives_key_beep_teardown_and_channel_retune() {
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);
     assert!(!bk.bus.is_held_by(pa_owner::RX));
 }
+
+#[test]
+fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
+    use kernel::service::radio::{RfAudioPath, RfPowerSequencer};
+
+    let mut bk = Bk4829::new(MockBkBus::new());
+    bk.init().unwrap();
+
+    let mut rng: u32 = 0xB482_9001;
+    let mut next_u32 = || -> u32 {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+
+    const FREQS: [u32; 5] = [118_500_000, 145_500_000, 223_500_000, 433_500_000, 446_006_250];
+    let mut ext_claims: u8 = 0;
+
+    for step in 0..2000usize {
+        let r = next_u32();
+        match r % 12 {
+            0 => {
+                // Toggle external DAC/EXT PA claims — BK4829 must NEVER clobber them!
+                let bit = if (r & 0x100) != 0 { pa_owner::DAC } else { pa_owner::EXT };
+                if (ext_claims & bit) != 0 {
+                    ext_claims &= !bit;
+                    bk.bus.release(bit);
+                } else {
+                    ext_claims |= bit;
+                    bk.bus.claim(bit);
+                }
+            }
+            1 => {
+                let vol = ((r >> 8) % 11) as u8;
+                bk.set_volume_level(vol);
+                if vol == 0 {
+                    assert!(!bk.bus.is_held_by(pa_owner::RX), "vol=0 leaked RX PA at step {step}");
+                }
+            }
+            2 => {
+                let gain = ((r >> 8) % 11) as u8;
+                bk.set_tone_gain(gain);
+                assert_eq!(bk.tone_gain(), gain);
+            }
+            3 => {
+                let mute = (r & 0x100) != 0;
+                bk.mute_audio(mute);
+                if mute {
+                    assert!(!bk.bus.is_held_by(pa_owner::RX), "mute leaked RX PA at step {step}");
+                }
+            }
+            4 => {
+                // Full tone sequence + teardown cycle
+                let pwr = bk.capture_rx_pwr();
+                let _ = bk.begin_tone_sequence();
+                bk.step_tone_note(440 + ((r >> 12) % 1800) as u16);
+                bk.mute_tone_note();
+                bk.prepare_tone_teardown();
+                bk.finish_tone_teardown(pwr);
+                assert!(!bk.bus.is_held_by(pa_owner::TONE), "TONE PA leaked at step {step}");
+            }
+            5 => {
+                // Full TX prepare -> ramp -> conclude cycle
+                bk.tx_prepare();
+                bk.tx_ramp_up_bias(0x60);
+                bk.tx_conclude();
+            }
+            6 => {
+                let f = FREQS[((r >> 8) as usize) % FREQS.len()];
+                bk.set_frequency(Frequency::new(f));
+            }
+            7 => {
+                // Volatile register read must observe external bus mutations (never stale shadow)
+                let val = (r >> 16) as u16;
+                bk.bus.regs[REG_STATUS as usize] = val;
+                assert_eq!(bk.read_reg(REG_STATUS), val, "stale volatile REG_STATUS at step {step}");
+            }
+            8 => {
+                // Non-volatile register write + shadow readback coherence
+                let val = ((r >> 16) as u16) & 0x7FFF;
+                bk.write_reg(0x38, val);
+                assert_eq!(bk.read_reg(0x38), val);
+            }
+            9 => {
+                bk.invalidate_shadow();
+            }
+            10 => {
+                bk.sleep();
+                assert!(!bk.rx_demod_active);
+                assert!(!bk.bus.is_held_by(pa_owner::RX));
+                bk.wake();
+                assert!(!bk.bus.is_held_by(pa_owner::RX));
+            }
+            _ => {
+                bk.begin_fast_sweep();
+                bk.end_fast_sweep();
+            }
+        }
+        // Hard invariant on EVERY step: external DAC/EXT PA claims are never clobbered
+        assert_eq!(
+            bk.bus.claims() & (pa_owner::DAC | pa_owner::EXT),
+            ext_claims,
+            "external PA claims clobbered at step {step}"
+        );
+    }
+}

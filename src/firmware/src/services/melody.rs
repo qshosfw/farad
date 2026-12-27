@@ -895,4 +895,101 @@ mod tests {
         assert_eq!(&events[..4], &[1050, 1060, 1474, 1486]);
         assert!(!seq.is_active());
     }
+
+    #[test]
+    fn stress_dual_voice_pa_arbitration_and_wraparound() {
+        const PRIOS: [AudioPriority; 4] = [
+            AudioPriority::RxVoice,
+            AudioPriority::UiTone,
+            AudioPriority::TxRoger,
+            AudioPriority::EmergencyAlert,
+        ];
+        let mut tone = ToneSequencer::new();
+        let mut dac = DacTonePlayer::new();
+        let mut hw = MockToneHw::new(false);
+        let mut voice = MockDacVoice {
+            dac: MockDac::default(),
+            pa: MockPa::default(),
+            capture_busy: false,
+        };
+        // Start 500 ms before u32::MAX to torture timestamp wraparound across 4,000 ticks
+        let mut now: u32 = u32::MAX - 500;
+        let mut rng: u32 = 0xD0A1_704E;
+        let mut next_u32 = || -> u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+        let mut ext_claims: u8 = 0;
+
+        for step in 0..4000usize {
+            let r = next_u32();
+            now = now.wrapping_add(((r & 0x1F) + 1) as u32);
+            match (r >> 8) % 10 {
+                0..=2 => {
+                    if tone.is_due(now) {
+                        tone.tick(&mut hw, now);
+                    }
+                    if dac.is_due(now) {
+                        dac.tick(&mut voice, now);
+                    }
+                }
+                3..=4 => {
+                    let prio = PRIOS[((r >> 16) as usize) % PRIOS.len()];
+                    let notes = [
+                        ToneNote::new(300 + ((r >> 12) as u16 % 2000), 5 + ((r >> 20) as u16 % 30)),
+                        ToneNote::new(500 + ((r >> 14) as u16 % 1500), 5 + ((r >> 22) as u16 % 25)),
+                    ];
+                    tone.enqueue_at(&mut hw, prio, &notes, now);
+                }
+                5..=6 => {
+                    let busy = (r & 0x80) != 0;
+                    voice.capture_busy = busy;
+                    let was_active = dac.is_active();
+                    dac.play(&mut voice, 400 + ((r >> 12) as u16 % 2400), 10 + ((r >> 20) as u16 % 80), now);
+                    if busy && !was_active {
+                        assert!(!dac.is_active(), "DAC started while capture_busy at step {step}");
+                        assert!(!voice.pa.is_held_by(pa_owner::DAC));
+                    }
+                }
+                7 => {
+                    let bit = if (r & 0x100) != 0 { pa_owner::RX } else { pa_owner::EXT };
+                    if (ext_claims & bit) != 0 {
+                        ext_claims &= !bit;
+                        voice.pa.release(bit);
+                    } else {
+                        ext_claims |= bit;
+                        voice.pa.claim(bit);
+                    }
+                }
+                8 => {
+                    tone.abort(&mut hw);
+                    assert!(!tone.is_active());
+                }
+                _ => {
+                    dac.abort(&mut voice);
+                    assert!(!dac.is_active());
+                    assert!(!voice.pa.is_held_by(pa_owner::DAC));
+                }
+            }
+            // Hard invariant: RX & EXT claims are never clobbered by DAC voice
+            assert_eq!(
+                voice.pa.claims() & (pa_owner::RX | pa_owner::EXT),
+                ext_claims,
+                "RX/EXT PA claim clobbered at step {step}"
+            );
+        }
+
+        // Drain both sequencers cleanly across time
+        for _ in 0..120 {
+            now = now.wrapping_add(20);
+            tone.tick(&mut hw, now);
+            dac.tick(&mut voice, now);
+        }
+        assert!(!tone.is_active(), "ToneSequencer failed to drain");
+        assert!(!dac.is_active(), "DacTonePlayer failed to drain");
+        assert!(!voice.pa.is_held_by(pa_owner::DAC), "DAC PA claim leaked after drain");
+        assert_eq!(voice.pa.claims() & (pa_owner::RX | pa_owner::EXT), ext_claims);
+    }
 }
