@@ -1,19 +1,16 @@
-//! P1 v2 Block 11 (`PAGE_HITS`): Persistent Scan Hits & Blacklist (`/user/scanner.hit`, 32 B `HITS`).
-//! Live tune (`[MENU]`), 1-press Promote to Channel (`[5]`), Blacklist toggle (`[7]`),
-//! and confirmed Clear Hits (`[#]`). Survives power-off unlike volatile scanner scratchpads.
+//! P1 v2 Block 17 (`PAGE_HITS`): Native Farad 4-Row Persistent Scan Hits (`/user/scanner.hit`).
+//! Live tune (`MENU`), 1-press Promote to Memory (`5`), Blacklist toggle (`7`), Clear (`#`).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    Op, key, krx_entry, sub,
+    ALIGN_CENTER, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, icon, key, krx_entry, sub,
 };
 use shared::*;
 
-const ICO_BOLT: [u8; 8] = [0x0C, 0x18, 0x30, 0x7E, 0x0C, 0x18, 0x30, 0x20];
-const ICO_LOCK: [u8; 8] = [0x3C, 0x42, 0x42, 0xFF, 0xE7, 0xE7, 0xFF, 0xFF];
+const ROW_SELECTED: u8 = 1 << 0;
 
 #[inline(never)]
 fn read_hit(api: &KrxApiTable, idx: u8, dst: &mut HitRec) -> bool {
@@ -31,44 +28,40 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.hit_count == 0 {
-        api.draw_text(64, 32, b"No Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_rect(10, 14, 108, 36, COLOR_FILL);
+        api.clear_corners(10, 14, 108, 36);
+        api.draw_icon(60, 18, icon::SCAN, COLOR_FILL);
+        api.draw_text(64, 38, b"No Scan Hits", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
     } else {
         if st.hit_sel >= st.hit_count { st.hit_sel = st.hit_count - 1; }
         let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
         let mut row = 0u8;
-        while row < 3 {
+        while row < 4 {
             let idx = st.hit_top + row;
             if idx >= st.hit_count { break; }
             let rec = unsafe { &mut *rec_u.as_mut_ptr() };
             if read_hit(api, idx, rec) {
                 let y = 10 + (row as i16) * 13;
-                let is_sel = idx == st.hit_sel;
-                let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
-                if is_sel {
-                    api.fill_rect(1, y, 121, 12, COLOR_FILL);
-                    api.clear_corners(1, y, 121, 12);
-                }
-                let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { &ICO_LOCK } else { &ICO_BOLT };
-                api.draw_bitmap_color(4, y + 2, 8, 8, ico, fg);
+                let flags = if idx == st.hit_sel { ROW_SELECTED } else { 0 };
+                let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { icon::LOCK } else { icon::SCAN };
                 let mut fb = [b' '; 7];
                 fmt_freq(api, rec.freq_hz, &mut fb);
-                api.draw_text(15, y + 8, &fb, FONT_TOMTHUMB, fg, ALIGN_LEFT);
+                let mut s = 0usize;
+                while s < 3 && fb[s] == b' ' { s += 1; }
                 let tag: &[u8] = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 {
-                    b"BLK"
+                    b"Blocked"
                 } else if (rec.flags & HIT_FLAG_SAVED_TO_CH) != 0 {
-                    b"SAV"
+                    b"Saved"
                 } else {
-                    b"HIT"
+                    b"Hit"
                 };
-                api.draw_text(119, y + 8, tag, FONT_TOMTHUMB, fg, ALIGN_RIGHT);
+                api.draw_menu_item(y, &fb[s..7], tag, ico, flags);
             }
             row += 1;
         }
-        api.draw_dotted_h(0, 127, 53, 2, COLOR_FILL);
-        kb(api, 2, key::MENU, b"Tune");
-        kb(api, 46, key::KEY5, b"Save");
-        kb(api, 90, key::KEY7, b"Blk");
-        api.draw_scrollbar(125, 10, 40, st.hit_top as u16, st.hit_count as u16, 3);
+        if st.hit_count > 4 {
+            api.draw_scrollbar(126, 9, 53, st.hit_top as u16, st.hit_count as u16, 4);
+        }
     }
     api.commit();
 }
@@ -99,21 +92,18 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
                 let _ = api.launch_pkg(VFO_PKG);
             }
         }
-        key::KEY5 if st.hit_count > 0 => {
-            queue_blk(st, PAGE_STORE, CMD_STO_PROMOTE_HIT, st.hit_sel);
-        }
+        key::KEY5 if st.hit_count > 0 => queue_blk(st, PAGE_STORE, CMD_STO_PROMOTE_HIT, st.hit_sel),
         key::KEY7 if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 0),
         key::HASH if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
-        key::STAR | key::EXIT => {
-            st.view = VIEW_HUB;
-            if k == key::EXIT { st.exit_swallow = 1; }
-            st.slide_q4 = -(20 << 4);
-            api.set_status_title(b"Channels");
+        key::EXIT => {
+            st.view = VIEW_LIST;
+            st.exit_swallow = 1;
+            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
         }
         _ => {}
     }
     if st.hit_sel < st.hit_top { st.hit_top = st.hit_sel; }
-    else if st.hit_sel >= st.hit_top + 3 { st.hit_top = st.hit_sel - 2; }
+    else if st.hit_sel >= st.hit_top + 4 { st.hit_top = st.hit_sel - 3; }
     1
 }
 

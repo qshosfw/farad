@@ -182,8 +182,12 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let saved_nav = api.prop_get32(prop::HOME_NAV);
             st.sel = (saved_nav & 0xFFFF) as u16;
             st.top = (saved_nav >> 16) as u16;
+            // Populate `st.total_apps` before `sync_window` clamps and saves `HOME_NAV`;
+            // otherwise `total_len` is 3 and any app at index >= 3 gets clamped to 2.
+            call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
             sync_window(api, st);
             snap_anim(api, st);
+            st.list_scroll_y = st.list_target_y;
             st.last_page = grid_page_of(st.sel, st.cfg.grid_density);
             update_status_bar(api, st);
             0

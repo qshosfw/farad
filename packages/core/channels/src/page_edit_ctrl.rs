@@ -156,12 +156,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let dir: i8 = if k == key::UP || k == key::KEY2 { -1 } else { 1 };
             st.edit_sel = wrap(st.edit_sel, dir, ITEM_COUNT);
             if st.edit_sel < st.edit_top { st.edit_top = st.edit_sel; }
-            else if st.edit_sel >= st.edit_top + 3 { st.edit_top = st.edit_sel - 2; }
+            else if st.edit_sel >= st.edit_top + 4 { st.edit_top = st.edit_sel - 3; }
         }
         key::KEY4 => if st.edit_sel < 14 { adjust(api, st, -1); }
         key::KEY6 | key::MENU | key::STAR => {
             if st.edit_sel == 14 {
-                queue_blk(st, PAGE_ACTIONS, CMD_SUB_ACTION, 13);
+                queue_blk(st, PAGE_ACTIONS, CMD_SUB_ACTION, 14);
             } else {
                 adjust(api, st, 1);
             }
@@ -170,7 +170,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             if st.edit_dirty != 0 { queue_blk(st, PAGE_OPS, CMD_OPS_SAVE_CUR, 0); }
             st.view = VIEW_LIST;
             st.exit_swallow = 1;
-            api.set_status_title(b"Channels");
+            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
         }
         _ => {}
     }

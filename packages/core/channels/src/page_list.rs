@@ -1,70 +1,118 @@
-//! P1 v2 Block 5 (`PAGE_LIST`): Calm Focus-Expand Channel List with Fast Hold-Scroll Collapse,
-//! `.icn` Kit + Dynamic Icons & Smooth `slide_q4` Spring Physics (Full `y=10..52` Canvas).
+//! P1 v2 Block 6 (`PAGE_LIST`): Native Farad Settings-Grade 4-Row Kinetic Memories List.
+//!
+//! Uses official `api.draw_menu_item` (13 px pitch, 4 rows, rounded selection capsule,
+//! `FONT_MUMATRIX` titles, right-aligned non-redundant freq/metadata, official `sys_icons.icn`
+//! icons + live `.icn` kit overlay when customized, and `api.draw_scrollbar`).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    krx_entry, nth_packed_slice,
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, krx_entry, nth_packed_slice,
 };
 use shared::*;
+
+const ROW_SELECTED: u8 = 1 << 0;
+
+#[inline(never)]
+fn push_b(dst: *mut u8, p: &mut usize, cap: usize, src: &[u8]) {
+    let mut i = 0usize;
+    while i < src.len() && *p < cap {
+        unsafe { *dst.add(*p) = src[i]; }
+        *p += 1;
+        i += 1;
+    }
+}
+
+#[inline(never)]
+fn fmt_right_meta(api: &KrxApiTable, rec: &ChannelRec, has_name: bool, out: *mut u8) -> usize {
+    let mut p = 0usize;
+    let is_split = rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != rec.rx_frequency_hz;
+    if has_name {
+        let mut fb_u = core::mem::MaybeUninit::<[u8; 7]>::uninit();
+        let fb = unsafe { &mut *fb_u.as_mut_ptr() };
+        fmt_freq(api, rec.rx_frequency_hz, fb);
+        let mut s = 0usize;
+        while s < 3 && fb[s] == b' ' { s += 1; }
+        push_b(out, &mut p, 12, &fb[s..7]);
+        if is_split {
+            push_b(out, &mut p, 12, if rec.tx_frequency_hz > rec.rx_frequency_hz { b"+" } else { b"-" });
+        }
+    } else {
+        push_b(out, &mut p, 12, nth_packed_slice(MOD_NAMES, rec.modulation));
+        if is_split {
+            push_b(out, &mut p, 12, if rec.tx_frequency_hz > rec.rx_frequency_hz { b"+" } else { b"-" });
+        }
+        let pwr: &[u8] = if rec.power_mw >= 4000 {
+            b" 5W"
+        } else if rec.power_mw >= 1500 {
+            b" 2W"
+        } else {
+            b" .5W"
+        };
+        push_b(out, &mut p, 12, pwr);
+    }
+    p
+}
 
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut ChState) };
     api.clear();
+
     if st.view_total == 0 {
         queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 0);
         return 1;
     }
 
-    let fast = st.hold_dir != 0;
-    let max_rows: u16 = if fast { 4 } else { 3 };
-    let sx = st.slide_q4 >> 4;
     let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
     let mut matched = 0u16;
     let mut phys = 0u16;
     let mut drawn = 0u16;
-    let mut cur_y = 10i16;
 
-    let mut sel_y = 0u8;
-    while phys < st.ch_total && drawn < max_rows {
+    while phys < st.ch_total && drawn < 4 {
         let raw = unsafe { core::slice::from_raw_parts_mut(rec_u.as_mut_ptr() as *mut u8, 64) };
         if api.read_file_at(CH_PATH, 16u32 + ((phys as u32) << 6), raw) == 64 {
             let rec = unsafe { &*rec_u.as_ptr() };
             if rec_matches(api, rec, st) {
                 if matched >= st.top {
+                    let y = 10 + (drawn as i16) * 13;
                     let is_sel = matched == st.sel;
-                    let exp = is_sel && !fast;
-                    let fg = if is_sel { COLOR_CLEAR } else { COLOR_FILL };
-                    let h: u8 = if exp { 20 } else { 11 };
-
                     if is_sel {
-                        api.fill_rect(1 + sx, cur_y, 121, h, COLOR_FILL);
-                        api.clear_corners(1 + sx, cur_y, 121, h);
                         let dst = &mut st.cur as *mut ChannelRec as *mut u32;
                         let src = rec_u.as_ptr() as *const u32;
                         let mut w = 0usize;
                         while w < 16 { unsafe { *dst.add(w) = *src.add(w); } w += 1; }
-                        if exp { sel_y = cur_y as u8; }
                     }
 
-                    draw_ch_icon(api, 4 + sx, cur_y + if exp { 6 } else { 1 }, rec, fg);
-
                     let nl = name_len(&rec.name);
-                    let mut fb = [b' '; 7];
-                    let lbl: &[u8] = if nl > 0 {
-                        &rec.name[..nl.min(if exp { 11 } else { 14 })]
+                    let mut fb_u = core::mem::MaybeUninit::<[u8; 7]>::uninit();
+                    let title: &[u8] = if nl > 0 {
+                        &rec.name[..nl.min(12)]
                     } else {
-                        fmt_freq(api, rec.rx_frequency_hz, &mut fb);
-                        &fb
+                        let fb = unsafe { &mut *fb_u.as_mut_ptr() };
+                        fmt_freq(api, rec.rx_frequency_hz, fb);
+                        let mut s = 0usize;
+                        while s < 3 && fb[s] == b' ' { s += 1; }
+                        &fb[s..7]
                     };
-                    api.draw_text(16 + sx, cur_y + if exp { 9 } else { 7 }, lbl, if exp { FONT_MUMATRIX } else { FONT_TOMTHUMB }, fg, ALIGN_LEFT);
-                    api.draw_text(119 + sx, cur_y + 7, nth_packed_slice(MOD_NAMES, rec.modulation), FONT_TOMTHUMB, fg, ALIGN_RIGHT);
 
-                    cur_y += (h as i16) + 1;
+                    let mut vbuf_u = core::mem::MaybeUninit::<[u8; 12]>::uninit();
+                    let vp = vbuf_u.as_mut_ptr() as *mut u8;
+                    let vlen = fmt_right_meta(api, rec, nl > 0, vp);
+                    let ico = rec_sys_icon(rec);
+                    let flags = if is_sel { ROW_SELECTED } else { 0 };
+                    api.draw_menu_item(y, title, unsafe { core::slice::from_raw_parts(vp, vlen) }, ico, flags);
+
+                    if has_kit_tag(rec) {
+                        let mut bits = [0u8; 8];
+                        if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
+                            api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                            api.draw_bitmap_color(5, y + 2, 8, 8, &bits, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                        }
+                    }
+
                     drawn += 1;
                 }
                 matched += 1;
@@ -73,8 +121,10 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         phys += 1;
     }
 
-    api.draw_scrollbar(125, 10, 42, st.top, st.view_total, max_rows);
-    queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, if sel_y > 0 { sel_y } else { 1 });
+    if st.view_total > 4 {
+        api.draw_scrollbar(126, 9, 53, st.top, st.view_total, 4);
+    }
+    queue_blk(st, PAGE_LIST_HUD, CMD_RENDER, 1);
     1
 }
 

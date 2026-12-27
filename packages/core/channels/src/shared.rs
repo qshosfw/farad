@@ -19,21 +19,18 @@ pub const PAGE_OPS: u8 = 1;
 pub const PAGE_STORE: u8 = 2;
 pub const PAGE_ICONS: u8 = 3;
 pub const PAGE_ICON_IPC: u8 = 4;
-pub const PAGE_HUB: u8 = 5;
-pub const PAGE_LIST: u8 = 6;
-pub const PAGE_CARDS: u8 = 7;
-pub const PAGE_GRID: u8 = 8;
-pub const PAGE_LIST_HUD: u8 = 9;
-pub const PAGE_LIST_CTRL: u8 = 10;
-pub const PAGE_WIZARD: u8 = 11;
-pub const PAGE_WIZARD_CTRL: u8 = 12;
-pub const PAGE_EDIT: u8 = 13;
-pub const PAGE_EDIT_CTRL: u8 = 14;
-pub const PAGE_ZONES: u8 = 15;
-pub const PAGE_BANDS: u8 = 16;
-pub const PAGE_HITS: u8 = 17;
-pub const PAGE_ACTIONS: u8 = 18;
-pub const PAGE_TEXT_IPC: u8 = 19;
+pub const PAGE_LIST: u8 = 5;
+pub const PAGE_LIST_HUD: u8 = 6;
+pub const PAGE_LIST_CTRL: u8 = 7;
+pub const PAGE_WIZARD: u8 = 8;
+pub const PAGE_WIZARD_CTRL: u8 = 9;
+pub const PAGE_EDIT: u8 = 10;
+pub const PAGE_EDIT_CTRL: u8 = 11;
+pub const PAGE_ZONES: u8 = 12;
+pub const PAGE_BANDS: u8 = 13;
+pub const PAGE_HITS: u8 = 14;
+pub const PAGE_ACTIONS: u8 = 15;
+pub const PAGE_TEXT_IPC: u8 = 16;
 
 pub const VIEW_HUB: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -78,7 +75,12 @@ pub const CMD_SUB_ACTION: u8 = 2;
 
 pub const FILTER_ALL: u8 = 0;
 pub const FILTER_FAVS: u8 = 1;
-pub const FILTER_ZONE_BASE: u8 = 2;
+pub const FILTER_VHF: u8 = 2;
+pub const FILTER_UHF: u8 = 3;
+pub const FILTER_AIR: u8 = 4;
+pub const FILTER_SPLIT: u8 = 5;
+pub const FILTER_ACTIVE: u8 = 6;
+pub const FILTER_ZONE_BASE: u8 = 8;
 
 pub const USER_TAG_IDENT: [u8; 4] = [b'I', b'C', b'O', 1];
 pub const USER_TAG_KIT: [u8; 4] = [b'K', b'I', b'T', 1];
@@ -97,6 +99,7 @@ pub const MODAL_RENAME_ZONE: u8 = 7;
 pub const MODAL_BATCH: u8 = 8;
 pub const MODAL_HITS_CLEAR: u8 = 9;
 pub const MODAL_SEARCH: u8 = 10;
+pub const MODAL_FILTER: u8 = 11;
 
 pub const HANDOFF_DRAFT: u8 = 0x4B; // Volatile SRAM draft across os.textinput / os.iconpicker
 
@@ -371,18 +374,41 @@ pub fn rec_matches_search(api: &kern_sdk::KrxApiTable, rec: &ChannelRec, q: &[u8
 }
 
 #[inline(always)]
-pub fn rec_matches_filter(rec: &ChannelRec, filter: u8) -> bool {
-    if filter == FILTER_ALL {
-        true
-    } else if filter == FILTER_FAVS {
-        rec_is_fav(rec)
+pub fn rec_sys_icon(rec: &ChannelRec) -> u8 {
+    use kern_sdk::icon;
+    if rec_is_fav(rec) {
+        icon::STAR
+    } else if (rec.flags & (CH_FLAG_TX_INHIBIT | CH_FLAG_SKIP)) != 0 {
+        icon::LOCK
+    } else if rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != rec.rx_frequency_hz {
+        icon::SIGNAL
+    } else if rec.modulation == 1 || rec.modulation == 2 {
+        icon::SPECTRUM
     } else {
-        let zbit = 1u16 << ((filter - FILTER_ZONE_BASE) & 15);
-        (rec.zone_mask & zbit) != 0
+        icon::VFO
     }
 }
 
-#[inline(always)]
+#[inline(never)]
+pub fn rec_matches_filter(rec: &ChannelRec, filter: u8) -> bool {
+    let f = rec.rx_frequency_hz;
+    match filter {
+        FILTER_ALL => true,
+        FILTER_FAVS => rec_is_fav(rec),
+        FILTER_VHF => f >= 136_000_000 && f < 174_000_000,
+        FILTER_UHF => f >= 400_000_000 && f < 480_000_000,
+        FILTER_AIR => rec.modulation == 1 || (f >= 108_000_000 && f < 137_000_000),
+        FILTER_SPLIT => rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != f,
+        FILTER_ACTIVE => (rec.flags & CH_FLAG_SKIP) == 0,
+        _ if filter >= FILTER_ZONE_BASE => {
+            let zbit = 1u16 << ((filter - FILTER_ZONE_BASE) & 15);
+            (rec.zone_mask & zbit) != 0
+        }
+        _ => true,
+    }
+}
+
+#[inline(never)]
 pub fn rec_matches(api: &kern_sdk::KrxApiTable, rec: &ChannelRec, st: &ChState) -> bool {
     if !rec_matches_filter(rec, st.filter) { return false; }
     if st.search_len == 0 { return true; }

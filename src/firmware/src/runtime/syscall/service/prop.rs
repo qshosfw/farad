@@ -282,4 +282,13 @@ mod tests {
             kernel::service::PortMode::RigWire
         );
     }
+
+    #[test]
+    fn home_nav_preserves_index_and_scroll_position() {
+        let packed = (7u32) | (4u32 << 16);
+        assert_eq!(live_prop_set(prop::HOME_NAV, packed as usize), 0);
+        let got = live_prop_get(prop::HOME_NAV) as u32;
+        assert_eq!(got & 0xFFFF, 7);
+        assert_eq!(got >> 16, 4);
+    }
 }

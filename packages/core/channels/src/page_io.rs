@@ -72,7 +72,7 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
     if st.sel >= st.view_total && st.view_total > 0 { st.sel = st.view_total - 1; }
     else if st.view_total == 0 { st.sel = 0; st.top = 0; }
     if st.sel < st.top { st.top = st.sel; }
-    else if st.sel >= st.top + 3 && st.view_total > 0 { st.top = st.sel - 2; }
+    else if st.sel >= st.top + 4 && st.view_total > 0 { st.top = st.sel - 3; }
 
     st.zone_count = 0;
     if api.read_file_at(ZONE_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"ZONE" {
@@ -88,7 +88,6 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
             zi += 1;
         }
     }
-    api.set_status_title(b"Channels");
 }
 
 #[inline(never)]

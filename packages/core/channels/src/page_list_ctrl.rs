@@ -1,5 +1,11 @@
-//! P1 v2 Block 9 (`PAGE_LIST_CTRL`): Focus-Expand List / Hero Carousel / 3x2 Grid Controller,
-//! Clean Return to Root Hub (`EXIT`), Dynamic Search, Wizard Launch & Quick Actions Sheet.
+//! P1 v2 Block 10 (`PAGE_LIST_CTRL`): Clean Native Farad Memories Controller.
+//!
+//! - `UP`/`DOWN`/Encoder: 4-row kinetic scroll (with hold-to-repeat)
+//! - `MENU`: Tune selected channel to VFO (or start Wizard when empty)
+//! - Hold `MENU` / `#`: Open `modald.dmn` Channel Actions bottom-up sheet
+//! - `*`: Open `modald.dmn` Live Filter & Search bottom-up radio sheet
+//! - `0`–`9`: Instant live keypad search/filter (matches freq prefix & name in real time!)
+//! - `EXIT`: Pop search -> clear filter -> exit cleanly back to Home
 #![no_std]
 #![no_main]
 
@@ -9,7 +15,10 @@ use kern_sdk::{KrxApiTable, key, krx_entry};
 use shared::*;
 
 const ACTIONS_SHEET: &[u8] =
-    b"Tune to VFO\0New Ch Wizard\0Edit Channel\0Pick Symbol\0Search Ch\0Toggle Fav\0Toggle Skip\0Batch Filter\0Duplicate\0Move Up\0Move Down\0Jump to #\0Quick +VFO\0Delete Ch\0";
+    b"Tune to VFO\0Edit Channel\0New Channel\0Quick +VFO\0Toggle Fav\0Toggle Skip\0Pick Symbol\0Zones\0Band Presets\0Scan Hits\0Batch Filter\0Duplicate\0Move Up\0Move Down\0Delete Ch\0";
+
+const FILTER_SHEET: &[u8] =
+    b"All Memories\0Favorites\0Zones...\0VHF (2m)\0UHF (70cm)\0Airband (AM)\0Repeaters\0Scan Active\0Search Text...\0";
 
 #[inline(never)]
 fn start_wizard(api: &KrxApiTable, st: &mut ChState) {
@@ -31,81 +40,137 @@ fn step_sel(st: &mut ChState, dir: i8) {
     } else {
         st.sel + 1
     };
-    if st.layout == LAYOUT_CARDS {
-        st.slide_q4 = if dir < 0 { -(28 << 4) } else { 28 << 4 };
+}
+
+#[inline(always)]
+fn digit_of(k: u8) -> u8 {
+    match k {
+        key::KEY0 => b'0',
+        key::KEY1 => b'1',
+        key::KEY2 => b'2',
+        key::KEY3 => b'3',
+        key::KEY4 => b'4',
+        key::KEY5 => b'5',
+        key::KEY6 => b'6',
+        key::KEY7 => b'7',
+        key::KEY8 => b'8',
+        key::KEY9 => b'9',
+        _ => 0,
     }
 }
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+#[inline(always)]
+fn filter_sheet_sel(f: u8) -> u8 {
+    match f {
+        FILTER_ALL => 0,
+        FILTER_FAVS => 1,
+        FILTER_VHF => 3,
+        FILTER_UHF => 4,
+        FILTER_AIR => 5,
+        FILTER_SPLIT => 6,
+        FILTER_ACTIVE => 7,
+        x if x >= FILTER_ZONE_BASE => 2,
+        _ => 0,
+    }
+}
+
+#[inline(never)]
+fn apply_filter(api: &KrxApiTable, st: &mut ChState, idx: u8) {
+    match idx {
+        0 => st.filter = FILTER_ALL,
+        1 => st.filter = FILTER_FAVS,
+        2 => {
+            st.view = VIEW_ZONES;
+            st.zone_sel = if st.filter >= FILTER_ZONE_BASE { st.filter - FILTER_ZONE_BASE + 2 } else { 0 };
+            api.set_status_title(b"Zones");
+            return;
+        }
+        3 => st.filter = FILTER_VHF,
+        4 => st.filter = FILTER_UHF,
+        5 => st.filter = FILTER_AIR,
+        6 => st.filter = FILTER_SPLIT,
+        7 => st.filter = FILTER_ACTIVE,
+        8 => {
+            queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH);
+            return;
+        }
+        _ => return,
+    }
+    st.sel = 0;
+    st.top = 0;
+    st.search_len = 0;
+    queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+}
+
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut ChState) };
+    if cmd as u8 == CMD_SUB_ACTION {
+        apply_filter(api, st, st.op_arg);
+        return 1;
+    }
     let k = st.op_arg & 0x3F;
     let state = (st.op_arg >> 6) as u32;
     if state == key::STATE_HELD {
         if k == key::UP || k == key::DOWN {
             st.hold_dir = if k == key::UP { -1 } else { 1 };
             st.hold_key = k;
-        } else if k == key::MENU && st.view_total > 0 {
+        } else if k == key::MENU {
             api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
         }
         return 1;
     }
     if state != key::STATE_PRESSED { return 0; }
+
+    let dig = digit_of(k);
+    if dig != 0 {
+        if (st.search_len as usize) < 10 {
+            st.search_buf[st.search_len as usize] = dig;
+            st.search_len += 1;
+            st.sel = 0;
+            st.top = 0;
+            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+        }
+        return 1;
+    }
+
     match k {
-        key::UP | key::KEY2 | key::KEY4 => step_sel(st, -1),
-        key::DOWN | key::KEY8 | key::KEY6 => step_sel(st, 1),
-        key::KEY3 => {
-            st.layout = (st.layout + 1) % 3;
-            st.slide_q4 = 20 << 4;
-            let m: &[u8] = match st.layout {
-                LAYOUT_CARDS => b"Hero Cards",
-                LAYOUT_GRID => b"3x2 Grid",
-                _ => b"Focus List",
-            };
-            api.show_toast(m, 550);
-        }
-        key::KEY1 if st.view_total > 0 => {
-            st.icon_ret_view = VIEW_LIST;
-            queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
-            queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
-        }
-        key::KEY5 => start_wizard(api, st),
-        key::KEY7 if st.view_total > 0 => {
-            queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
-            queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0);
-        }
-        key::KEY9 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
+        key::UP => step_sel(st, -1),
+        key::DOWN => step_sel(st, 1),
         key::MENU => {
             if st.view_total == 0 { start_wizard(api, st); }
             else { queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0); }
         }
         key::STAR => {
-            st.view = VIEW_ZONES;
-            st.zone_sel = st.filter;
-            st.slide_q4 = 20 << 4;
-            api.set_status_title(b"Zones");
+            api.show_sheet(MODAL_FILTER, b"Filter Memories", FILTER_SHEET, filter_sheet_sel(st.filter), true);
         }
         key::HASH => {
             api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
         }
         key::EXIT => {
             if st.search_len > 0 {
-                st.search_len = 0; st.sel = 0; st.top = 0;
-                queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
-                api.set_status_title(b"Channels");
-            } else {
-                st.view = VIEW_HUB;
+                st.search_len -= 1;
+                st.sel = 0;
+                st.top = 0;
                 st.exit_swallow = 1;
-                st.slide_q4 = -(20 << 4);
-                api.set_status_title(b"Channels");
+                queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+                return 1;
             }
-            return 1;
+            if st.filter != FILTER_ALL {
+                st.filter = FILTER_ALL;
+                st.sel = 0;
+                st.top = 0;
+                st.exit_swallow = 1;
+                queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+                return 1;
+            }
+            // Exit cleanly back to Home shell (preserving Home's nav index & scroll pos!)
+            return 0;
         }
         _ => {}
     }
-    let vis = if st.hold_dir != 0 { 4 } else { 3 };
     if st.sel < st.top { st.top = st.sel; }
-    else if st.sel >= st.top + vis { st.top = st.sel - (vis - 1); }
+    else if st.sel >= st.top + 4 { st.top = st.sel - 3; }
     1
 }
 
