@@ -350,11 +350,17 @@ mod tests {
     fn resolve_icon_8_covers_status_rom_and_external_icn() {
         let mut scratch = [0u8; 8];
         // Status icons (0..22) must resolve directly from status ROM table.
-        assert_eq!(resolve_icon_8(icon::ANTENNA, &mut scratch), Some(ICON_ANTENNA));
+        assert_eq!(
+            resolve_icon_8(icon::ANTENNA, &mut scratch),
+            Some(ICON_ANTENNA)
+        );
         assert!(resolve_icon_8(icon::LOCK, &mut scratch).is_some());
         assert!(resolve_icon_8(icon::SCAN, &mut scratch).is_some());
         // Tier-0 system icon resolves directly from ROM.
-        assert_eq!(resolve_icon_8(icon::VFO, &mut scratch), system_icon(icon::VFO));
+        assert_eq!(
+            resolve_icon_8(icon::VFO, &mut scratch),
+            system_icon(icon::VFO)
+        );
         // Bundled sys_icons.icn matches SYSTEM_ICONS_8 count and header invariants.
         let pack = include_bytes!("../../../../assets/media/sys_icons.icn");
         let hdr = crate::media::IconPackHeader::from_bytes(pack[..16].try_into().unwrap());

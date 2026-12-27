@@ -23,7 +23,9 @@ pub fn update_systick_freq(sysclk_hz: u32) {
     // Exact hardware 32/32 division for 1 kHz SysTick across all clock speeds
     // (including 44.24 MHz Beat-Shift: 44_239 instead of 43_999, eliminating +19.6 s/hr drift).
     let ticks_us = crate::div::udiv(sysclk_hz.saturating_add(500_000), 1_000_000).max(1);
-    let reload = crate::div::udiv(sysclk_hz, SYSTICK_HZ).saturating_sub(1).max(1);
+    let reload = crate::div::udiv(sysclk_hz, SYSTICK_HZ)
+        .saturating_sub(1)
+        .max(1);
     TICKS_PER_US.store(ticks_us, Ordering::Relaxed);
 
     unsafe {

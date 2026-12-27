@@ -39,10 +39,8 @@ pub(crate) struct KrxLockView {
 #[cfg(all(feature = "krx_native", not(test)))]
 #[inline(never)]
 pub(crate) fn try_render_modal_hook_raw(kind: u8, arg0: u8, arg1: u8, ptr: *const ()) -> u32 {
-    let op = MODAL_HOOK_OP_RENDER
-        | ((kind as u32) << 8)
-        | ((arg0 as u32) << 16)
-        | ((arg1 as u32) << 24);
+    let op =
+        MODAL_HOOK_OP_RENDER | ((kind as u32) << 8) | ((arg0 as u32) << 16) | ((arg1 as u32) << 24);
     crate::runtime::syscall::service::dispatch_kernel_hook(SVC_MODAL, op, ptr).unwrap_or(0)
 }
 
@@ -59,7 +57,13 @@ pub(crate) fn draw_modal_frame(canvas: &mut Canvas, y: u8, h: u8, title: &str, s
     use gfx::Color;
     let font = &gfx::fonts::tomthumb::FONT;
     // 1px outer halo separates the card cleanly from dimmed or busy backdrops.
-    canvas.fill_rect(5, y.saturating_sub(1), 118, h.saturating_add(2), Color::Clear);
+    canvas.fill_rect(
+        5,
+        y.saturating_sub(1),
+        118,
+        h.saturating_add(2),
+        Color::Clear,
+    );
     canvas.draw_rect(6, y, 116, h, Color::Fill);
     canvas.clear_corners(6, y, 116, h);
     // Inverted 9px header bar with ellipsis-safe padded title.
@@ -1271,25 +1275,29 @@ mod tests {
         assert_eq!(sheet.opt_at(4), "Five");
 
         // Wrap down from 5 -> 0
-        assert!(sheet
-            .handle_event(
-                7,
-                &Event::Key {
-                    code: KeyCode::Down,
-                    state: KeyState::Pressed
-                }
-            )
-            .is_none());
+        assert!(
+            sheet
+                .handle_event(
+                    7,
+                    &Event::Key {
+                        code: KeyCode::Down,
+                        state: KeyState::Pressed
+                    }
+                )
+                .is_none()
+        );
         assert_eq!(sheet.selected, 5);
-        assert!(sheet
-            .handle_event(
-                7,
-                &Event::Key {
-                    code: KeyCode::Down,
-                    state: KeyState::Pressed
-                }
-            )
-            .is_none());
+        assert!(
+            sheet
+                .handle_event(
+                    7,
+                    &Event::Key {
+                        code: KeyCode::Down,
+                        state: KeyState::Pressed
+                    }
+                )
+                .is_none()
+        );
         assert_eq!(sheet.selected, 0);
         assert_eq!(sheet.scroll, 0);
 
@@ -1358,8 +1366,8 @@ mod tests {
 
         // Hold-to-confirm requires holding until hold_ms elapses; early release cancels hold
         dlg.hold_ms = 200;
-        assert!(dlg
-            .handle_event(
+        assert!(
+            dlg.handle_event(
                 4,
                 &mut last_ms,
                 &Event::Key {
@@ -1367,10 +1375,11 @@ mod tests {
                     state: KeyState::Pressed
                 }
             )
-            .is_none());
+            .is_none()
+        );
         assert!(dlg.holding);
-        assert!(dlg
-            .handle_event(
+        assert!(
+            dlg.handle_event(
                 4,
                 &mut last_ms,
                 &Event::Key {
@@ -1378,7 +1387,8 @@ mod tests {
                     state: KeyState::Released
                 }
             )
-            .is_none());
+            .is_none()
+        );
         assert!(!dlg.holding);
 
         let mut canvas = Canvas::new();

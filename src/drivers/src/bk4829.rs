@@ -188,10 +188,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     /// in exact lockstep with `(rx_demod_active, !silent_pa, dac_gain != 0)`.
     #[inline(never)]
     pub(crate) fn sync_rx_pa(&mut self) {
-        if self.rx_demod_active
-            && !self.silent_pa
-            && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0
-        {
+        if self.rx_demod_active && !self.silent_pa && (self.read_reg(REG_AF_LEVEL) & 0x000F) != 0 {
             self.bus.claim(pa_owner::RX);
         } else {
             self.bus.release(pa_owner::RX);
@@ -410,11 +407,11 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     pub fn set_audio_profile(&mut self, profile: u8) {
         use kernel::service::radio::{AfResponse, RfAudioPath as _};
         const PROFILES: [[i8; 4]; 5] = [
-            [0, 0, 0, 0],   // 0: Flat (stock neutral reference)
+            [0, 0, 0, 0],    // 0: Flat (stock neutral reference)
             [-2, -1, -2, 0], // 1: Clean (tame low rumble & hiss)
-            [-3, 2, -2, 2], // 2: Mid (communications voice presence)
-            [2, 3, 1, 2],   // 3: Boost (rich loud speaker output)
-            [4, 4, 3, 4],   // 4: Max (maximum weak-signal punch)
+            [-3, 2, -2, 2],  // 2: Mid (communications voice presence)
+            [2, 3, 1, 2],    // 3: Boost (rich loud speaker output)
+            [4, 4, 3, 4],    // 4: Max (maximum weak-signal punch)
         ];
         let p = PROFILES[(profile as usize).min(4)];
         self.set_af_response(&AfResponse {

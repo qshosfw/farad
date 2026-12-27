@@ -20,7 +20,8 @@ impl<R: RadioService> Radio<R> {
         }
         self.applied.rx_gen = 0;
         self.sweep_hold_ticks = 6; // 60 ms holdoff before automatic VFO convergence
-        self.chip.sweep_rssi_fast(start_hz, step_hz, &mut out[..count]);
+        self.chip
+            .sweep_rssi_fast(start_hz, step_hz, &mut out[..count]);
         count
     }
 

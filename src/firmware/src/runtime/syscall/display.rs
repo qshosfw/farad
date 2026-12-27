@@ -37,7 +37,10 @@ fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
     if pack.ino < 2 {
         let mut hdr_buf = [0u8; 16];
         if let Ok(ino) = crate::kern_fs().lookup_ino("/sys/icons.icn")
-            && crate::kern_fs().read_ino_at(ino, 0, &mut hdr_buf).unwrap_or(0) == 16
+            && crate::kern_fs()
+                .read_ino_at(ino, 0, &mut hdr_buf)
+                .unwrap_or(0)
+                == 16
         {
             let hdr = gfx::media::IconPackHeader::from_bytes(&hdr_buf);
             if hdr.is_valid() && hdr.record_stride == 8 && hdr.count <= 255 && hdr.base_id <= 255 {

@@ -410,7 +410,11 @@ impl BgManager {
 
     /// Check whether evicting strictly lower-priority non-`Safety` slots (or dormant same-priority
     /// slots when `evict_dormant_eq` is set) would yield a contiguous gap of `aligned_len`.
-    fn can_fit_after_evicting(aligned_len: usize, priority: Priority, evict_dormant_eq: bool) -> bool {
+    fn can_fit_after_evicting(
+        aligned_len: usize,
+        priority: Priority,
+        evict_dormant_eq: bool,
+    ) -> bool {
         Self::find_zone_a_gap_within(
             aligned_len,
             Self::zone_a_limit(),
@@ -509,7 +513,10 @@ impl BgManager {
             if park_mode >= 2 {
                 Self::record_suspended_ino(s.pkg_ino);
             }
-            for entry in super::syscall::service::service_registry_mut().entries.iter() {
+            for entry in super::syscall::service::service_registry_mut()
+                .entries
+                .iter()
+            {
                 if entry.is_active() && entry.provider_pid == s.pid {
                     Self::park_hook(entry.interface_id, s.pkg_ino);
                 }
@@ -682,10 +689,9 @@ impl BgManager {
             {
                 let fg = super::native_runner::slot_ref();
                 if fg.is_loaded && fg.is_paged && fg.window.cache.cache_base_off > 0 {
-                    let tail_off = ((fg.arena_off as usize)
-                        + (fg.window.cache.cache_base_off as usize)
-                        + 7)
-                        & !7;
+                    let tail_off =
+                        ((fg.arena_off as usize) + (fg.window.cache.cache_base_off as usize) + 7)
+                            & !7;
                     if tail_off + aligned_len <= crate::data::arena::TRANSIENT_ARENA_BYTES {
                         super::native_runner::invalidate_paged_cache();
                         let slot = &mut slots_mut()[idx];
@@ -803,7 +809,10 @@ impl BgManager {
         if pid.0 == 0 {
             return false;
         }
-        let Some(idx) = slots_ref().iter().position(|s| s.active && s.pid.0 == pid.0) else {
+        let Some(idx) = slots_ref()
+            .iter()
+            .position(|s| s.active && s.pid.0 == pid.0)
+        else {
             return false;
         };
         let slot = &mut slots_mut()[idx];

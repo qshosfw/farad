@@ -289,7 +289,11 @@ pub fn draw_key_code_badge(api: &KrxApiTable, x: i16, y: i16, code: u8, label: &
     if code == crate::key::UP || code == crate::key::DOWN {
         let bw = 9i16;
         api.fill_rect(x, y, bw as u8, 7, crate::COLOR_FILL);
-        let g = if code == crate::key::UP { &GLYPH_ARROW_UP } else { &GLYPH_ARROW_DOWN };
+        let g = if code == crate::key::UP {
+            &GLYPH_ARROW_UP
+        } else {
+            &GLYPH_ARROW_DOWN
+        };
         api.draw_bitmap_color(x + 2, y + 1, 5, 5, g, crate::COLOR_CLEAR);
         if !label.is_empty() {
             api.draw_text(

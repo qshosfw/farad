@@ -579,7 +579,11 @@ mod tests {
 
         // Large jump (e.g. +1 day in 10 minutes) must NOT corrupt learned drift_p20
         let prev_drift = clk.drift_p20();
-        clk.sync(t0 + 90_000, 10_000 + 3_582_000 + 600_000, TimeSource::RigWire);
+        clk.sync(
+            t0 + 90_000,
+            10_000 + 3_582_000 + 600_000,
+            TimeSource::RigWire,
+        );
         assert_eq!(clk.drift_p20(), prev_drift);
     }
 }

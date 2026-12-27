@@ -396,7 +396,9 @@ pub trait RfModulation {
             self.set_scrambler(ScramblerMode::Off);
         } else {
             let step = hz.saturating_sub(2600) / 100;
-            self.set_scrambler(ScramblerMode::InvertFrequency((step.min(10) as u8).saturating_add(1)));
+            self.set_scrambler(ScramblerMode::InvertFrequency(
+                (step.min(10) as u8).saturating_add(1),
+            ));
         }
     }
     /// Apply a declarative chip-agnostic physical RF profile override (`Op::RfTune(PROFILE)`).

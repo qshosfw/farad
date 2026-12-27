@@ -39,7 +39,10 @@ pub fn launch_at_path(
     let cap = scratch.len().min(128);
     let t_len = title.len().min(16);
     let p_len = pack_path.len().min(40);
-    let r_len = return_path.len().min(32).min(cap.saturating_sub(6 + t_len + p_len));
+    let r_len = return_path
+        .len()
+        .min(32)
+        .min(cap.saturating_sub(6 + t_len + p_len));
     set_byte(scratch, 0, tag);
     set_byte(scratch, 1, initial_id);
     set_byte(scratch, 2, flags);
@@ -89,13 +92,14 @@ pub fn launch_with_scratch(
 ///
 /// Returns `Some((tag, confirmed, icon_id))`.
 #[inline]
-pub fn take_result_with_scratch(
-    api: &KrxApiTable,
-    scratch: &mut [u8],
-) -> Option<(u8, bool, u8)> {
+pub fn take_result_with_scratch(api: &KrxApiTable, scratch: &mut [u8]) -> Option<(u8, bool, u8)> {
     let n = api.ipc_handoff_take(HANDOFF_RES, scratch);
     if n < 3 {
         return None;
     }
-    Some((byte_at(scratch, 0), byte_at(scratch, 1) != 0, byte_at(scratch, 2)))
+    Some((
+        byte_at(scratch, 0),
+        byte_at(scratch, 1) != 0,
+        byte_at(scratch, 2),
+    ))
 }
