@@ -110,20 +110,21 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
             dirty = true;
         }
     }
+    let mut ri = 0usize;
+    while ri < 8 {
+        if st.digit_roll[ri] > 0 {
+            let step = if s1 == 0 { 16 } else { ((st.digit_roll[ri] + 2) >> 2).max(1) };
+            st.digit_roll[ri] = st.digit_roll[ri].saturating_sub(step);
+            dirty = true;
+        }
+        ri += 1;
+    }
     if st.ui_mode != UI_VFO {
         return dirty;
     }
     if st.vfo_slide_q4 != 0 {
         st.vfo_slide_q4 = sp_step(st.vfo_slide_q4, 0, s1);
         dirty = true;
-    }
-    let mut ri = 0usize;
-    while ri < 8 {
-        if st.digit_roll[ri] > 0 {
-            st.digit_roll[ri] = st.digit_roll[ri].saturating_sub(if s1 == 0 { 8 } else { 2 });
-            dirty = true;
-        }
-        ri += 1;
     }
     if st.radio.squelch_open != 0 && st.cfg.rx_style == RX_STYLE_DITHER && (st.tick_div & 3) == 0 {
         dirty = true;

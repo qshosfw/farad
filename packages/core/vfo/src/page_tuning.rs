@@ -35,7 +35,7 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
                 let mut k = 0usize;
                 while k < 6 {
                     if api.udivmod(cur, DIVS[k]) != api.udivmod(hz, DIVS[k]) {
-                        st.digit_roll[k] = 6;
+                        st.digit_roll[k] = 10;
                     }
                     k += 1;
                 }

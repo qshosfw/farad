@@ -96,6 +96,10 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         if st.ui_mode == UI_VFO && st.pending_num != 0 {
             let d = st.pending_num - 1;
             st.pending_num = 0;
+            if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE {
+                st.digit_roll[0] = 8;
+                st.digit_roll_dir = 1;
+            }
             q(st, PAGE_TUNING, CMD_TUN_DIGIT, d);
             return 1;
         }
@@ -174,7 +178,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         if st.entry_len > 0 {
             let idx = (st.entry_len as usize).min(5);
             if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE {
-                st.digit_roll[idx] = 4;
+                st.digit_roll[idx] = 8;
                 st.digit_roll_dir = 1;
             }
             q(st, PAGE_TUNING, CMD_TUN_DIGIT, d);
