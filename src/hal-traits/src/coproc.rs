@@ -92,6 +92,54 @@ pub enum CoprocTier {
     FaradModded = 2,
     /// Community / custom homebrew coprocessor firmware exposing a subset of `CPRC`.
     Homebrew = 3,
+    /// Volatile SRAM applet/hook loaded over ROM/bus loader (zero Flash writes; power-off restores OEM).
+    RamApplet = 4,
+}
+
+/// 32-byte (`2^5`) power-of-two header for volatile coprocessor SRAM applets (`/sys/coproc/*.cpa`).
+///
+/// Allows host `.mod` daemons to load small, unbrickable RAM hooks or feature applets
+/// (fast-link MTU/interval hooks, 2.4 GHz RSSI sweepers, hardware AES/TRNG offload,
+/// BLE scanners/beacons) without ever erasing or flashing the coprocessor's internal Flash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+pub struct RamAppletHeader {
+    /// Format identifier (`b"CPRA"`).
+    pub ident: [u8; 4],
+    /// Target silicon FourCC (e.g. `b"P623"` for `PHY6235SC`, `b"E3C6"` for `ESP32-C6`).
+    pub chip_id: [u8; 4],
+    /// Coprocessor SRAM load address (4-byte aligned).
+    pub load_addr: u32,
+    /// Entry offset from `load_addr`.
+    pub entry_off: u32,
+    /// `CoprocClass` bitmask unlocked while this volatile applet is resident in SRAM.
+    pub classes_mask: u32,
+    /// CRC-32 of the raw applet payload immediately following this 32 B header.
+    pub crc32: u32,
+    /// Payload length in bytes.
+    pub payload_len: u16,
+    /// Applet flags (`bit 0 = patches stock ROM stack`, `bit 1 = standalone applet`).
+    pub flags: u16,
+    /// Reserved (must be 0).
+    pub reserved: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<RamAppletHeader>() == 32);
+
+impl RamAppletHeader {
+    pub const IDENT: [u8; 4] = *b"CPRA";
+    pub const FLAG_PATCH_STOCK: u16 = 1 << 0;
+    pub const FLAG_STANDALONE: u16 = 1 << 1;
+
+    #[inline(always)]
+    pub const fn is_valid(&self) -> bool {
+        self.ident[0] == b'C'
+            && self.ident[1] == b'P'
+            && self.ident[2] == b'R'
+            && self.ident[3] == b'A'
+            && (self.load_addr & 3) == 0
+            && self.payload_len >= 4
+    }
 }
 
 /// Coprocessor CPU instruction-set family (for `.xfw` target matching & DFU).

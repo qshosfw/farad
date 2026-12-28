@@ -157,12 +157,13 @@ fn init_state(api: &KrxApiTable, st: &mut BtState) {
 
 #[inline(never)]
 fn check_farad_bt(ver: &[u8; 16], len: usize) -> u8 {
-    if len < 8 {
+    if len < 6 {
         return 0;
     }
-    const PREFIX: &[u8; 8] = b"FARAD-BT";
+    // Matches both persistent `FARAD-BT*` firmware and volatile `FARAD-RAM*` SRAM hooks.
+    const PREFIX: &[u8; 6] = b"FARAD-";
     let mut i = 0usize;
-    while i < 8 {
+    while i < 6 {
         if byte_at(ver, i) != byte_at(PREFIX, i) {
             return 0;
         }

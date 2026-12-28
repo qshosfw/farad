@@ -31,9 +31,11 @@ pub const GATT_UUID_OTA_DATA: u16 = 0xFF04;
 pub enum BleFirmwareMode {
     /// Factory Quansheng K10 Pro BLE firmware (`PHY6235SC-1.0.4`).
     StockOem,
+    /// Volatile SRAM hook/applet loaded via `UXTDWU` + `uartbin` (`FARAD-RAM-1.0`, zero Flash writes).
+    RamHook,
     /// Native enhanced `Farad-BT` coprocessor firmware (`FARAD-BT-2.0.0`).
     FaradBt,
-    /// 80 KB mask ROM UART loader (`P08 = HIGH`, `cmd>>:`).
+    /// 80 KB mask ROM UART loader (`UXTDWU` or `P08 = HIGH`, `cmd>>:`).
     RomBootloader,
 }
 
@@ -41,6 +43,7 @@ impl BleFirmwareMode {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "stock" | "oem" | "stock_oem" | "phy6235" => Some(Self::StockOem),
+            "ram" | "ram_hook" | "hook" | "applet" => Some(Self::RamHook),
             "farad" | "farad_bt" | "farad-bt" | "enhanced" => Some(Self::FaradBt),
             "rom" | "boot" | "bootloader" => Some(Self::RomBootloader),
             _ => None,
@@ -50,6 +53,7 @@ impl BleFirmwareMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StockOem => "stock",
+            Self::RamHook => "ram_hook",
             Self::FaradBt => "farad_bt",
             Self::RomBootloader => "rom_boot",
         }
@@ -59,6 +63,7 @@ impl BleFirmwareMode {
         let mut out = [0u8; 16];
         let src: &[u8] = match self {
             Self::StockOem => b"PHY6235SC-1.0.4",
+            Self::RamHook => b"FARAD-RAM-1.0",
             Self::FaradBt => b"FARAD-BT-2.0.0",
             Self::RomBootloader => b"PHY-ROM-80K",
         };
@@ -69,7 +74,7 @@ impl BleFirmwareMode {
 
     pub fn default_mac(self) -> [u8; 6] {
         match self {
-            Self::StockOem => [0xD4, 0xCA, 0x6E, 0x10, 0x20, 0x35],
+            Self::StockOem | Self::RamHook => [0xD4, 0xCA, 0x6E, 0x10, 0x20, 0x35],
             Self::FaradBt => [0xFA, 0xAD, 0x62, 0x35, 0x02, 0x00],
             Self::RomBootloader => [0x00, 0x00, 0x62, 0x35, 0x00, 0x00],
         }
@@ -125,6 +130,12 @@ pub struct Phy6235Ble {
     pub strict_stock_pacing: bool,
     pub ota_active: bool,
     pub ota_bytes: u32,
+    pub conn_interval_ms: u16,
+    pub ram_hook_bytes: u16,
+    rom_bin_rem: usize,
+    rom_bin_sum: u32,
+    rom_wait_sum: bool,
+    rom_sum_buf: String,
     pub tx_fifo: VecDeque<u8>,
     pub rx_fifo: VecDeque<u8>,
     line_buf: String,
@@ -161,6 +172,12 @@ impl Phy6235Ble {
             strict_stock_pacing: false,
             ota_active: false,
             ota_bytes: 0,
+            conn_interval_ms: 45,
+            ram_hook_bytes: 0,
+            rom_bin_rem: 0,
+            rom_bin_sum: 0,
+            rom_wait_sum: false,
+            rom_sum_buf: String::new(),
             tx_fifo: VecDeque::with_capacity(512),
             rx_fifo: VecDeque::with_capacity(1024),
             line_buf: String::new(),
@@ -186,9 +203,14 @@ impl Phy6235Ble {
         self.mode = mode;
         self.ble_mac = mode.default_mac();
         self.mtu = match mode {
-            BleFirmwareMode::FaradBt => 247,
+            BleFirmwareMode::FaradBt | BleFirmwareMode::RamHook => 247,
             BleFirmwareMode::StockOem => 148,
             BleFirmwareMode::RomBootloader => 64,
+        };
+        self.conn_interval_ms = match mode {
+            BleFirmwareMode::FaradBt | BleFirmwareMode::RamHook => 15,
+            BleFirmwareMode::StockOem => 45,
+            BleFirmwareMode::RomBootloader => 0,
         };
     }
 
@@ -199,6 +221,10 @@ impl Phy6235Ble {
             self.advertising = false;
             self.ota_active = false;
             self.ota_bytes = 0;
+            self.rom_bin_rem = 0;
+            self.rom_bin_sum = 0;
+            self.rom_wait_sum = false;
+            self.rom_sum_buf.clear();
             self.line_buf.clear();
             self.bin_buf.clear();
             self.bin_expect = 0;
@@ -210,6 +236,14 @@ impl Phy6235Ble {
             self.connected = false;
             self.advertising = false;
             self.ota_active = false;
+            self.rom_bin_rem = 0;
+            self.rom_wait_sum = false;
+            self.rom_sum_buf.clear();
+            // Volatile SRAM hook is wiped on power-off -> chip returns cleanly to StockOem!
+            if self.mode == BleFirmwareMode::RamHook {
+                self.ram_hook_bytes = 0;
+                self.set_mode(BleFirmwareMode::StockOem);
+            }
             self.line_buf.clear();
             self.bin_buf.clear();
             self.bin_expect = 0;
@@ -222,7 +256,7 @@ impl Phy6235Ble {
             BleFirmwareMode::RomBootloader => {
                 self.enqueue_reply(b"cmd>>:");
             }
-            BleFirmwareMode::StockOem | BleFirmwareMode::FaradBt => {
+            BleFirmwareMode::StockOem | BleFirmwareMode::RamHook | BleFirmwareMode::FaradBt => {
                 if self.emit_ascii_banner {
                     self.enqueue_reply(b"BLE CHIP RDY\r\n");
                 }
@@ -379,6 +413,39 @@ impl Phy6235Ble {
     }
 
     fn handle_rom_loader_byte(&mut self, b: u8) {
+        // Phase 1: Receiving raw binary SRAM applet bytes after `uartbin c0 <addr> <len> <addr>\r`
+        if self.rom_bin_rem > 0 {
+            self.rom_bin_sum = self.rom_bin_sum.wrapping_add(b as u32);
+            self.rom_bin_rem -= 1;
+            if self.rom_bin_rem == 0 {
+                self.rom_wait_sum = true;
+                self.rom_sum_buf.clear();
+                let reply = format!("checksum is: 0x{:08x}\r\n", self.rom_bin_sum);
+                self.enqueue_reply(reply.as_bytes());
+            }
+            return;
+        }
+        // Phase 2: Waiting for host to echo the 8-hex-digit checksum to jump into SRAM
+        if self.rom_wait_sum {
+            if b.is_ascii_hexdigit() {
+                self.rom_sum_buf.push(b as char);
+                if self.rom_sum_buf.len() == 8 {
+                    self.rom_wait_sum = false;
+                    let expected = format!("{:08x}", self.rom_bin_sum);
+                    if self.rom_sum_buf.eq_ignore_ascii_case(&expected) {
+                        self.enqueue_reply(b"#OK\r\n");
+                        self.set_mode(BleFirmwareMode::RamHook);
+                        self.emit_boot_indication();
+                    } else {
+                        self.ram_hook_bytes = 0;
+                        self.enqueue_reply(b"#ER\r\ncmd>>:");
+                    }
+                    self.rom_sum_buf.clear();
+                }
+            }
+            return;
+        }
+
         if b == b'\n' || b == b'\r' {
             let cmd = self.line_buf.trim().to_ascii_lowercase();
             self.line_buf.clear();
@@ -390,9 +457,21 @@ impl Phy6235Ble {
             } else if cmd.starts_with("rdrev") {
                 self.enqueue_reply(b"6236RV06\r\ncmd>>:");
             } else if cmd.starts_with("uartrun ") {
-                self.enqueue_reply(b"OK\r\n");
-                self.set_mode(BleFirmwareMode::FaradBt);
-                self.emit_boot_indication();
+                self.enqueue_reply(b"#OK>>:");
+            } else if cmd.starts_with("uartbin ") {
+                let parts: Vec<&str> = cmd.split_whitespace().collect();
+                if parts.len() >= 4 {
+                    if let Ok(len) = usize::from_str_radix(parts[3], 16) {
+                        if len >= 4 && len <= 8192 {
+                            self.rom_bin_rem = len;
+                            self.rom_bin_sum = 0;
+                            self.ram_hook_bytes = len as u16;
+                            self.enqueue_reply(b"by hex mode:");
+                            return;
+                        }
+                    }
+                }
+                self.enqueue_reply(b"#ER\r\ncmd>>:");
             } else if cmd.starts_with("rd ") {
                 self.enqueue_reply(b"0x00000000\r\ncmd>>:");
             } else if cmd == "go" {
@@ -735,7 +814,7 @@ mod tests {
         }
         assert_eq!(extract_frames(&drain_bytes(&mut ble)), vec![(MSG_CONN_RSP, vec![0])]);
 
-        // ROM bootloader mode (`UXTDWU` + `rdrev+` -> `6236RV06` + `uartrun 1` RAM-hook boot)
+        // Full hardware-verified `UXTDWU` -> `rdrev+` -> `uartrun` -> `uartbin` -> checksum -> volatile `RamHook`!
         ble.set_powered(false);
         ble.set_mode(BleFirmwareMode::RomBootloader);
         ble.set_powered(true);
@@ -747,6 +826,34 @@ mod tests {
         for &b in b"uartrun 1 1fff4000\r" {
             ble.push_from_mcu(b);
         }
-        assert_eq!(ble.mode, BleFirmwareMode::FaradBt);
+        assert!(String::from_utf8_lossy(&drain_bytes(&mut ble)).contains("#OK>>:"));
+        // 16-byte volatile RAM hook payload
+        let payload = [0x13u8, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 1, 2, 3, 4, 5, 6, 7, 8];
+        let sum: u32 = payload.iter().map(|&x| x as u32).sum();
+        for &b in b"uartbin c0 1fff4000 10 1fff4000\r" {
+            ble.push_from_mcu(b);
+        }
+        assert!(String::from_utf8_lossy(&drain_bytes(&mut ble)).contains("by hex mode:"));
+        for &b in &payload {
+            ble.push_from_mcu(b);
+        }
+        let csum_reply = String::from_utf8_lossy(&drain_bytes(&mut ble)).into_owned();
+        assert!(csum_reply.contains(&format!("checksum is: 0x{:08x}", sum)));
+        for &b in format!("{:08x}", sum).as_bytes() {
+            ble.push_from_mcu(b);
+        }
+        assert_eq!(ble.mode, BleFirmwareMode::RamHook);
+        assert_eq!(ble.mtu, 247);
+        assert_eq!(ble.conn_interval_ms, 15);
+        assert_eq!(ble.ram_hook_bytes, 16);
+        let boot_frames = extract_frames(&drain_bytes(&mut ble));
+        assert_eq!(boot_frames.len(), 1);
+        assert!(String::from_utf8_lossy(&boot_frames[0].1[..16]).starts_with("FARAD-RAM"));
+
+        // Power-off wipes volatile SRAM -> cleanly restores StockOem (zero brick risk!)
+        ble.set_powered(false);
+        assert_eq!(ble.mode, BleFirmwareMode::StockOem);
+        assert_eq!(ble.mtu, 148);
+        assert_eq!(ble.ram_hook_bytes, 0);
     }
 }
