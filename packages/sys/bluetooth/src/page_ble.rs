@@ -48,7 +48,7 @@ fn set_power(api: &KrxApiTable, st: &mut BtState, on: bool) {
 
 #[inline(never)]
 fn send_conn_req(api: &KrxApiTable, st: &mut BtState) {
-    if (st.cfg_flags & CFG_OTA_HOLD) != 0 {
+    if (st.cfg_flags & CFG_UPDATE_HOLD) != 0 {
         return;
     }
     fill_bytes(unsafe { core::slice::from_raw_parts_mut(st.scratch.as_mut_ptr(), 32) }, 0);
@@ -77,11 +77,18 @@ fn send_conn_req(api: &KrxApiTable, st: &mut BtState) {
 #[inline(never)]
 fn save_cfg(api: &KrxApiTable, st: &mut BtState) {
     fill_bytes(unsafe { core::slice::from_raw_parts_mut(st.scratch.as_mut_ptr(), 32) }, 0);
-    let _ = copy_bytes(&mut st.scratch, 0, b"BT01");
+    let _ = copy_bytes(&mut st.scratch, 0, b"BT02");
     set_byte(&mut st.scratch, 4, st.cfg_flags);
-    set_byte(&mut st.scratch, 5, st.proto);
+    set_byte(&mut st.scratch, 5, byte_at(&st.opts, OPT_LINK_MODE));
+    set_byte(
+        &mut st.scratch,
+        6,
+        (byte_at(&st.opts, OPT_TX_POWER) & 3)
+            | ((byte_at(&st.opts, OPT_IDLE_SLEEP) & 3) << 2)
+            | ((byte_at(&st.opts, OPT_AUDIO_MODE) & 3) << 4),
+    );
     let n = (st.name_len as usize).min(20);
-    set_byte(&mut st.scratch, 6, n as u8);
+    set_byte(&mut st.scratch, 7, n as u8);
     let _ = copy_bytes(&mut st.scratch, 8, subslice(&st.name, 0, n));
     let _ = api.write_file(CFG_PATH, subslice(&st.scratch, 0, 32));
 }
@@ -95,7 +102,10 @@ fn init_state(api: &KrxApiTable, st: &mut BtState) {
         let _ = copy_bytes(&mut st.host_mac, 0, &info.mac);
     }
     st.cfg_flags = CFG_DEFAULT_FLAGS;
-    st.proto = PROTO_AUTO;
+    set_byte(&mut st.opts, OPT_LINK_MODE, LINK_MODE_AUTO);
+    set_byte(&mut st.opts, OPT_TX_POWER, 2); // High (+4 dBm default)
+    set_byte(&mut st.opts, OPT_IDLE_SLEEP, 0);
+    set_byte(&mut st.opts, OPT_AUDIO_MODE, AUDIO_OFF);
 
     let cfg = unsafe { core::slice::from_raw_parts_mut(st.scratch.as_mut_ptr(), 32) };
     let mut loaded_name = false;
@@ -103,11 +113,15 @@ fn init_state(api: &KrxApiTable, st: &mut BtState) {
         && byte_at(&st.scratch, 0) == b'B'
         && byte_at(&st.scratch, 1) == b'T'
         && byte_at(&st.scratch, 2) == b'0'
-        && byte_at(&st.scratch, 3) == b'1'
+        && byte_at(&st.scratch, 3) == b'2'
     {
         st.cfg_flags = byte_at(&st.scratch, 4);
-        st.proto = byte_at(&st.scratch, 5).min(PROTO_K5_STOCK);
-        let nlen = (byte_at(&st.scratch, 6) as usize).min(20);
+        set_byte(&mut st.opts, OPT_LINK_MODE, byte_at(&st.scratch, 5).min(LINK_MODE_LEGACY));
+        let packed = byte_at(&st.scratch, 6);
+        set_byte(&mut st.opts, OPT_TX_POWER, packed & 3);
+        set_byte(&mut st.opts, OPT_IDLE_SLEEP, (packed >> 2) & 3);
+        set_byte(&mut st.opts, OPT_AUDIO_MODE, (packed >> 4) & 3);
+        let nlen = (byte_at(&st.scratch, 7) as usize).min(20);
         if nlen > 0 {
             let _ = copy_bytes(&mut st.name, 0, subslice(&st.scratch, 8, 8 + nlen));
             st.name_len = nlen as u8;
@@ -238,7 +252,7 @@ fn poll_rx(api: &KrxApiTable, st: &mut BtState) -> u32 {
                             vl += 1;
                         }
                         st.ver_len = vl as u8;
-                        st.cap_farad_bt = check_farad_bt(&st.ver, vl);
+                        st.cap_enhanced = check_farad_bt(&st.ver, vl);
                         let _ = copy_bytes(&mut st.ble_mac, 0, subslice(&st.rx_buf, 24, 30));
                         st.has_ble_mac = 1;
                         if (st.cfg_flags & CFG_DISCOVERABLE) != 0 {

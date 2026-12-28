@@ -1,9 +1,8 @@
 //! Farad Bluetooth Coprocessor Module (`/apps/bluetooth.mod`, P1 v2 Paged).
 //!
-//! Mobile/feature-phone style Bluetooth manager with submenus (`Pair & Link`,
-//! `BLE Services`, `Device Info`), editable advertising name (`os.textinput`),
-//! persisted `/pref/app/bluetooth.cfg` settings, and capability-gated switches
-//! for stock `PHY6235SC` UART vs enhanced `Farad-BT` coprocessor firmware.
+//! Platform- and protocol-agnostic Bluetooth manager (`Connection`, `Services`, `About`),
+//! editable advertising name (`os.textinput`), persisted `/pref/app/bluetooth.cfg` settings,
+//! and capability-gated controls for standard and enhanced Bluetooth coprocessors.
 #![no_std]
 #![no_main]
 
@@ -15,7 +14,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const TOASTS: &[u8] = b"Bluetooth Off\0Bluetooth On\0Input Unavailable\0Turn On Bluetooth\0Update Mode Active\0Advertising\0Update Mode Off\0Update Mode On\0Not Supported\0Counters Reset\0Name Saved\0";
+const TOASTS: &[u8] = b"Bluetooth Off\0Bluetooth On\0Input Unavailable\0Turn On Bluetooth\0Update Mode Active\0Advertising\0Update Mode Off\0Update Mode On\0Counters Reset\0Name Saved\0";
 
 static mut STATE: core::mem::MaybeUninit<BtState> = core::mem::MaybeUninit::uninit();
 
@@ -54,6 +53,14 @@ fn toggle_flag(api: &KrxApiTable, st: &mut BtState, mask: u8) {
 }
 
 #[inline(never)]
+fn cycle_u8(api: &KrxApiTable, st: &mut BtState, field: u8, max_val: u8) {
+    let idx = (field & 3) as usize;
+    let cur = byte_at(&st.opts, idx);
+    set_byte(&mut st.opts, idx, if cur >= max_val { 0 } else { cur + 1 });
+    let _ = call_paged(api, PAGE_BLE, st, BLE_CMD_SAVE_CFG);
+}
+
+#[inline(never)]
 fn on_confirm(api: &KrxApiTable, st: &mut BtState) {
     match st.view {
         VIEW_MAIN => match st.sel {
@@ -78,45 +85,38 @@ fn on_confirm(api: &KrxApiTable, st: &mut BtState) {
             }
             _ => {}
         },
-        VIEW_PAIR => match st.sel {
-            1 => {
+        VIEW_CONN => {
+            if st.sel == 1 {
                 if st.powered == 0 {
                     toast(api, 3);
-                } else if (st.cfg_flags & CFG_OTA_HOLD) != 0 {
+                } else if (st.cfg_flags & CFG_UPDATE_HOLD) != 0 {
                     toast(api, 4);
                 } else {
                     let _ = call_paged(api, PAGE_BLE, st, BLE_CMD_SYNC_NAME);
                     toast(api, 5);
                 }
+            } else if st.sel == 2 || st.sel == 6 {
+                toggle_flag(api, st, if st.sel == 2 { CFG_AUTO_ENABLE } else { CFG_FLOW_CTL });
+            } else if st.sel >= 3 && st.sel <= 5 {
+                cycle_u8(api, st, st.sel - 3, if st.sel == 3 { LINK_MODE_LEGACY } else { 3 });
             }
-            2 => toggle_flag(api, st, CFG_AUTO_ENABLE),
-            3 => {
-                st.proto = if st.proto >= PROTO_K5_STOCK { 0 } else { st.proto + 1 };
-                let _ = call_paged(api, PAGE_BLE, st, BLE_CMD_SAVE_CFG);
+        }
+        VIEW_SERVICES => {
+            if st.sel == 1 {
+                let max_audio = if st.cap_enhanced != 0 { AUDIO_ULAW } else { AUDIO_ADPCM };
+                cycle_u8(api, st, 3, max_audio);
+            } else if st.sel >= 2 && st.sel <= 4 {
+                toggle_flag(api, st, 1u8 << (st.sel + 2));
+            } else if st.sel == 5 {
+                toggle_flag(api, st, CFG_UPDATE_HOLD);
+                toast(api, 6 + u8::from((st.cfg_flags & CFG_UPDATE_HOLD) != 0));
             }
-            4 => toggle_flag(api, st, CFG_SAFE_PACING),
-            _ => {}
-        },
-        VIEW_SERVICES => match st.sel {
-            2 => {
-                toggle_flag(api, st, CFG_OTA_HOLD);
-                toast(api, 6 + u8::from((st.cfg_flags & CFG_OTA_HOLD) != 0));
-            }
-            3 => {
-                if st.cap_farad_bt != 0 {
-                    toggle_flag(api, st, CFG_AUDIO_ULAW);
-                } else {
-                    toast(api, 8);
-                }
-            }
-            4 => toggle_flag(api, st, CFG_APRS_BRIDGE),
-            _ => {}
-        },
+        }
         VIEW_INFO => {
             if st.sel == 5 {
                 st.rx_frames = 0;
                 st.tx_frames = 0;
-                toast(api, 9);
+                toast(api, 8);
             }
         }
         _ => {}
@@ -200,7 +200,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 if st.powered != 0 {
                     let _ = call_paged(api, PAGE_BLE, st, BLE_CMD_SYNC_NAME);
                 }
-                toast(api, 10);
+                toast(api, 9);
             }
             enter_view(api, st, VIEW_MAIN, 0);
             1

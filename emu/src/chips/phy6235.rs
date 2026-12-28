@@ -387,16 +387,26 @@ impl Phy6235Ble {
             }
             if cmd.starts_with("uxtdwu") || cmd == "ver" {
                 self.enqueue_reply(b"OK PHY6235-ROM\r\ncmd>>:");
+            } else if cmd.starts_with("rdrev") {
+                self.enqueue_reply(b"6236RV06\r\ncmd>>:");
+            } else if cmd.starts_with("uartrun ") {
+                self.enqueue_reply(b"OK\r\n");
+                self.set_mode(BleFirmwareMode::FaradBt);
+                self.emit_boot_indication();
             } else if cmd.starts_with("rd ") {
                 self.enqueue_reply(b"0x00000000\r\ncmd>>:");
             } else if cmd == "go" {
                 self.set_mode(BleFirmwareMode::FaradBt);
                 self.emit_boot_indication();
             } else {
-                self.enqueue_reply(b"ERR\r\ncmd>>:");
+                self.enqueue_reply(b"#ER\r\ncmd>>:");
             }
         } else if self.line_buf.len() < 128 && b.is_ascii() {
             self.line_buf.push(b as char);
+            if self.line_buf.ends_with("UXTDWU") {
+                self.line_buf.clear();
+                self.enqueue_reply(b"cmd>>:");
+            }
         }
     }
 
@@ -725,12 +735,16 @@ mod tests {
         }
         assert_eq!(extract_frames(&drain_bytes(&mut ble)), vec![(MSG_CONN_RSP, vec![0])]);
 
-        // ROM bootloader mode
+        // ROM bootloader mode (`UXTDWU` + `rdrev+` -> `6236RV06` + `uartrun 1` RAM-hook boot)
         ble.set_powered(false);
         ble.set_mode(BleFirmwareMode::RomBootloader);
         ble.set_powered(true);
         assert!(String::from_utf8_lossy(&drain_bytes(&mut ble)).contains("cmd>>:"));
-        for &b in b"go\r\n" {
+        for &b in b"rdrev+\r" {
+            ble.push_from_mcu(b);
+        }
+        assert!(String::from_utf8_lossy(&drain_bytes(&mut ble)).contains("6236RV06"));
+        for &b in b"uartrun 1 1fff4000\r" {
             ble.push_from_mcu(b);
         }
         assert_eq!(ble.mode, BleFirmwareMode::FaradBt);

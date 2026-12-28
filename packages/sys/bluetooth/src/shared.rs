@@ -23,7 +23,7 @@ pub const EDIT_CMD_LAUNCH_NAME: u8 = 0;
 pub const EDIT_CMD_TAKE_NAME: u8 = 1;
 
 pub const VIEW_MAIN: u8 = 0;
-pub const VIEW_PAIR: u8 = 1;
+pub const VIEW_CONN: u8 = 1;
 pub const VIEW_SERVICES: u8 = 2;
 pub const VIEW_INFO: u8 = 3;
 
@@ -34,15 +34,26 @@ pub const LINK_CONNECTED: u8 = 3;
 
 pub const CFG_DISCOVERABLE: u8 = 1 << 0;
 pub const CFG_AUTO_ENABLE: u8 = 1 << 1;
-pub const CFG_SAFE_PACING: u8 = 1 << 2;
-pub const CFG_OTA_HOLD: u8 = 1 << 3;
-pub const CFG_AUDIO_ULAW: u8 = 1 << 4;
-pub const CFG_APRS_BRIDGE: u8 = 1 << 5;
-pub const CFG_DEFAULT_FLAGS: u8 = CFG_DISCOVERABLE | CFG_SAFE_PACING;
+pub const CFG_FLOW_CTL: u8 = 1 << 2;
+pub const CFG_UPDATE_HOLD: u8 = 1 << 3;
+pub const CFG_DATA_BRIDGE: u8 = 1 << 4;
+pub const CFG_REMOTE_CTL: u8 = 1 << 5;
+pub const CFG_TIME_SYNC: u8 = 1 << 6;
+pub const CFG_DEFAULT_FLAGS: u8 = CFG_DISCOVERABLE | CFG_FLOW_CTL | CFG_REMOTE_CTL;
 
-pub const PROTO_AUTO: u8 = 0;
-pub const PROTO_RIGWIRE: u8 = 1;
-pub const PROTO_K5_STOCK: u8 = 2;
+pub const OPT_LINK_MODE: usize = 0;
+pub const OPT_TX_POWER: usize = 1;
+pub const OPT_IDLE_SLEEP: usize = 2;
+pub const OPT_AUDIO_MODE: usize = 3;
+
+pub const LINK_MODE_AUTO: u8 = 0;
+pub const LINK_MODE_NATIVE: u8 = 1;
+pub const LINK_MODE_LEGACY: u8 = 2;
+
+pub const AUDIO_OFF: u8 = 0;
+pub const AUDIO_ADPCM: u8 = 1;
+pub const AUDIO_RAW_PCM: u8 = 2;
+pub const AUDIO_ULAW: u8 = 3;
 
 pub const VISIBLE_ROWS: u8 = 4;
 pub const ROW_START_Y: i16 = 10;
@@ -53,7 +64,7 @@ pub const FLAG_CHEVRON: u8 = 1 << 1;
 pub const FLAG_TOGGLE: u8 = 1 << 3;
 pub const FLAG_TOGGLE_ON: u8 = 1 << 4;
 
-const VIEW_TITLES: &[u8] = b"Bluetooth\0Pairing\0Features\0About\0";
+const VIEW_TITLES: &[u8] = b"Bluetooth\0Connection\0Services\0About\0";
 
 #[repr(C, align(4))]
 pub struct BtState {
@@ -75,9 +86,9 @@ pub struct BtState {
     pub name_len: u8,
     pub ver_len: u8,
     pub cfg_flags: u8,
-    pub proto: u8,
+    pub opts: [u8; 4],
     pub has_ble_mac: u8,
-    pub cap_farad_bt: u8,
+    pub cap_enhanced: u8,
     pub host_mac: [u8; 6],
     pub ble_mac: [u8; 6],
     pub name: [u8; 20],
@@ -91,8 +102,8 @@ pub struct BtState {
 pub fn view_row_count(view: u8) -> u8 {
     match view {
         VIEW_MAIN => 7,
-        VIEW_PAIR => 5,
-        VIEW_SERVICES => 5,
+        VIEW_CONN => 7,
+        VIEW_SERVICES => 6,
         _ => 6,
     }
 }
