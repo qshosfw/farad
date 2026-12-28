@@ -83,6 +83,12 @@ enum CtlReq {
     InjectDtmf { code: String },
     InjectFsk { data: Vec<u8> },
     FskTxDrain,
+    BleState,
+    BleConnect { connected: bool },
+    BleMode { mode: String, reboot: bool },
+    BleGattWrite { uuid: u16, data: Vec<u8> },
+    BleInjectRaw { data: Vec<u8> },
+    BleRssiSweep,
     SetTurbo { turbo: bool },
     Peek { addr: u32, len: usize },
     Poke { addr: u32, data: Vec<u8> },
@@ -368,6 +374,27 @@ fn handle_ctl_client(stream: TcpStream, tx: Sender<(CtlReq, Sender<String>)>) {
                 data: hex_decode(json_str(trimmed, "hex").unwrap_or("")),
             },
             "fsk_tx_drain" => CtlReq::FskTxDrain,
+            "ble_state" => CtlReq::BleState,
+            "ble_connect" => CtlReq::BleConnect {
+                connected: json_bool(trimmed, "connected").unwrap_or(true),
+            },
+            "ble_disconnect" => CtlReq::BleConnect { connected: false },
+            "ble_mode" => CtlReq::BleMode {
+                mode: json_str(trimmed, "mode").unwrap_or("farad_bt").to_string(),
+                reboot: json_bool(trimmed, "reboot").unwrap_or(false),
+            },
+            "ble_gatt_write" => CtlReq::BleGattWrite {
+                uuid: json_addr(trimmed, "uuid").unwrap_or(0xFFF2) as u16,
+                data: if let Some(h) = json_str(trimmed, "hex") {
+                    hex_decode(h)
+                } else {
+                    json_str(trimmed, "text").unwrap_or("").as_bytes().to_vec()
+                },
+            },
+            "ble_inject_raw" => CtlReq::BleInjectRaw {
+                data: hex_decode(json_str(trimmed, "hex").unwrap_or("")),
+            },
+            "ble_rssi_sweep" => CtlReq::BleRssiSweep,
             "set_turbo" => CtlReq::SetTurbo {
                 turbo: json_bool(trimmed, "turbo").unwrap_or(false),
             },
@@ -1420,6 +1447,78 @@ fn main() {
                     let bytes = soc.bk4829.drain_fsk_tx_bytes();
                     format!("{{\"ok\":true,\"hex\":\"{}\"}}", hex_encode(&bytes))
                 }
+                CtlReq::BleState => {
+                    format!(
+                        "{{\"ok\":true,\"powered\":{},\"advertising\":{},\"connected\":{},\"mode\":\"{}\",\"version\":\"{}\",\"mac\":\"{}\",\"adv_name\":\"{}\",\"mtu\":{},\"rssi_dbm\":{},\"ota_active\":{},\"ota_bytes\":{},\"rx_bytes\":{},\"tx_bytes\":{},\"rx_frames\":{},\"tx_frames\":{},\"crc_errors\":{},\"framing_errors\":{},\"pacing_violations\":{},\"power_cycles\":{},\"gatt_rx_packets\":{},\"gatt_tx_packets\":{}}}",
+                        soc.ble.powered,
+                        soc.ble.advertising,
+                        soc.ble.connected,
+                        soc.ble.mode.as_str(),
+                        json_escape(&soc.ble.version_str()),
+                        soc.ble.mac_str(),
+                        json_escape(&soc.ble.adv_name),
+                        soc.ble.mtu,
+                        soc.ble.rssi_dbm,
+                        soc.ble.ota_active,
+                        soc.ble.ota_bytes,
+                        soc.ble.rx_bytes,
+                        soc.ble.tx_bytes,
+                        soc.ble.rx_frames,
+                        soc.ble.tx_frames,
+                        soc.ble.crc_errors,
+                        soc.ble.framing_errors,
+                        soc.ble.pacing_violations,
+                        soc.ble.power_cycles,
+                        soc.ble.gatt_rx_packets,
+                        soc.ble.gatt_tx_packets
+                    )
+                }
+                CtlReq::BleConnect { connected } => {
+                    soc.ble.set_connected(connected);
+                    format!(
+                        "{{\"ok\":true,\"powered\":{},\"connected\":{},\"advertising\":{}}}",
+                        soc.ble.powered, soc.ble.connected, soc.ble.advertising
+                    )
+                }
+                CtlReq::BleMode { mode, reboot } => match chips::BleFirmwareMode::parse(&mode) {
+                    Some(m) => {
+                        soc.ble.set_mode(m);
+                        if reboot && soc.ble.powered {
+                            soc.ble.set_powered(false);
+                            soc.ble.set_powered(true);
+                        }
+                        format!(
+                            "{{\"ok\":true,\"mode\":\"{}\",\"version\":\"{}\",\"mac\":\"{}\",\"mtu\":{}}}",
+                            soc.ble.mode.as_str(),
+                            json_escape(&soc.ble.version_str()),
+                            soc.ble.mac_str(),
+                            soc.ble.mtu
+                        )
+                    }
+                    None => format!("{{\"ok\":false,\"error\":\"unknown ble mode '{}'\"}}", json_escape(&mode)),
+                },
+                CtlReq::BleGattWrite { uuid, data } => {
+                    let accepted = soc.ble.inject_gatt_write(uuid, &data);
+                    format!(
+                        "{{\"ok\":true,\"accepted\":{},\"uuid\":{},\"mode\":\"{}\",\"ota_active\":{},\"ota_bytes\":{},\"gatt_rx_packets\":{}}}",
+                        accepted,
+                        uuid,
+                        soc.ble.mode.as_str(),
+                        soc.ble.ota_active,
+                        soc.ble.ota_bytes,
+                        soc.ble.gatt_rx_packets
+                    )
+                }
+                CtlReq::BleInjectRaw { data } => {
+                    soc.ble.inject_raw_to_mcu(&data);
+                    format!("{{\"ok\":true,\"injected\":{}}}", data.len())
+                }
+                CtlReq::BleRssiSweep => {
+                    let mut sweep = [0i8; 84];
+                    soc.ble.sweep_2g4_rssi(&mut sweep);
+                    let vals: Vec<String> = sweep.iter().map(|v| v.to_string()).collect();
+                    format!("{{\"ok\":true,\"channels\":84,\"rssi_dbm\":[{}]}}", vals.join(","))
+                }
                 CtlReq::SetTurbo { turbo: t } => {
                     turbo = t;
                     last_pace_wall = Instant::now();
@@ -1532,6 +1631,9 @@ fn main() {
             }
         }
         soc.keypad.tick_ms(soc.virtual_us / 1000);
+        if soc.ble.powered {
+            soc.ble.tick_ms(soc.virtual_us / 1000);
+        }
         if soc.gnss.powered {
             soc.gnss.tick_ms(soc.virtual_us / 1000);
             while let Some(b) = soc.gnss.rx_fifo.pop_front() {

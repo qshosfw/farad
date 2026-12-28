@@ -3657,4 +3657,59 @@ mod tests {
         soc.push_usart1_tx_byte(b'K');
         assert_eq!(soc.uart_tx_fifo.pop_front(), Some(b'K'));
     }
+
+    #[test]
+    fn uvk10pro_ble_power_cycle_coexistence_and_protocol_stress() {
+        let mut soc = Py32Soc::new(&[], None, true, FlashInitMode::BlankWithCalib).unwrap();
+        soc.set_model(ModelId::UvK10Pro);
+
+        // Rapid 200x BLE power-cycling via BK4829 GPIO5 while GNSS (GPIO6) stays powered
+        soc.bk4829.regs[0x33] = 0x0001; // GNSS ON, BLE OFF
+        soc.sync_gpio_side_effects();
+        assert!(soc.gnss.powered && !soc.ble.powered);
+
+        for cycle in 0..200u32 {
+            soc.bk4829.regs[0x33] = 0x0003; // GNSS ON + BLE ON
+            soc.sync_gpio_side_effects();
+            assert!(soc.gnss.powered && soc.ble.powered);
+
+            // Drain USART3 RXNE startup banner + MSG_STARTUP_IND
+            let mut rx = Vec::new();
+            while (soc.read_u32(0x4000_4800) & (1 << 5)) != 0 {
+                rx.push(soc.read_u32(0x4000_4804) as u8);
+            }
+            assert!(
+                rx.len() >= 34,
+                "cycle {cycle}: expected startup frame, got {} bytes",
+                rx.len()
+            );
+
+            // Send MSG_CONN_REQ over USART3_DR
+            let mut name = [0u8; 20];
+            name[..10].copy_from_slice(b"StressTest");
+            let req = crate::chips::phy6235::encode_frame(
+                crate::chips::phy6235::MSG_CONN_REQ,
+                &name,
+            );
+            for &b in &req {
+                soc.write_u32(0x4000_4804, b as u32);
+            }
+            assert_eq!(soc.ble.adv_name, "StressTest");
+
+            // Drain MSG_CONN_RSP
+            let mut rsp = Vec::new();
+            while (soc.read_u32(0x4000_4800) & (1 << 5)) != 0 {
+                rsp.push(soc.read_u32(0x4000_4804) as u8);
+            }
+            assert_eq!(rsp.len(), 13, "cycle {cycle}: MSG_CONN_RSP must be 13 B");
+
+            soc.bk4829.regs[0x33] = 0x0001; // GNSS stays ON, BLE OFF
+            soc.sync_gpio_side_effects();
+            assert!(soc.gnss.powered && !soc.ble.powered);
+            assert_eq!(soc.read_u32(0x4000_4800) & (1 << 5), 0);
+        }
+        assert_eq!(soc.ble.power_cycles, 200);
+        assert_eq!(soc.ble.crc_errors, 0);
+        assert_eq!(soc.ble.framing_errors, 0);
+    }
 }

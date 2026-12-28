@@ -160,106 +160,110 @@ fn check_farad_bt(ver: &[u8; 16], len: usize) -> u8 {
 #[inline(never)]
 fn poll_rx(api: &KrxApiTable, st: &mut BtState) -> u32 {
     let mut chunk = [0u8; 16];
-    let got = api.call_op(
-        Op::IoSerial,
-        (sub::io_serial::READ as usize) | COPROC_PORT,
-        chunk.as_mut_ptr() as usize,
-        chunk.len(),
-    );
-    if got == 0 {
-        return 0;
-    }
     let mut changed = 0u32;
-    let n = got.min(chunk.len());
-    let mut i = 0usize;
-    while i < n {
-        let b = byte_at(&chunk, i);
-        i += 1;
-        let pos = st.rx_len as usize;
-        if pos == 0 {
-            if b == 0xAB {
-                set_byte(&mut st.rx_buf, 0, b);
-                st.rx_len = 1;
-            }
-            continue;
+    let mut rounds = 0u8;
+    while rounds < 4 {
+        rounds += 1;
+        let got = api.call_op(
+            Op::IoSerial,
+            (sub::io_serial::READ as usize) | COPROC_PORT,
+            chunk.as_mut_ptr() as usize,
+            chunk.len(),
+        );
+        if got == 0 {
+            break;
         }
-        if pos == 1 {
-            if b == 0xCD {
-                set_byte(&mut st.rx_buf, 1, b);
-                st.rx_len = 2;
+        let n = got.min(chunk.len());
+        let mut i = 0usize;
+        while i < n {
+            let b = byte_at(&chunk, i);
+            i += 1;
+            let pos = st.rx_len as usize;
+            if pos == 0 {
+                if b == 0xAB {
+                    set_byte(&mut st.rx_buf, 0, b);
+                    st.rx_len = 1;
+                }
+                continue;
+            }
+            if pos == 1 {
+                if b == 0xCD {
+                    set_byte(&mut st.rx_buf, 1, b);
+                    st.rx_len = 2;
+                } else {
+                    st.rx_len = u8::from(b == 0xAB);
+                }
+                continue;
+            }
+            if pos < st.rx_buf.len() {
+                set_byte(&mut st.rx_buf, pos, b);
+                st.rx_len = (pos + 1) as u8;
             } else {
-                st.rx_len = u8::from(b == 0xAB);
+                st.rx_len = 0;
+                continue;
             }
-            continue;
-        }
-        if pos < st.rx_buf.len() {
-            set_byte(&mut st.rx_buf, pos, b);
-            st.rx_len = (pos + 1) as u8;
-        } else {
-            st.rx_len = 0;
-            continue;
-        }
-        if st.rx_len == 4 {
-            let blen = (byte_at(&st.rx_buf, 2) as usize) | ((byte_at(&st.rx_buf, 3) as usize) << 8);
-            let total = 4 + blen + 4;
-            if blen < 4 || total > st.rx_buf.len() {
+            if st.rx_len == 4 {
+                let blen = (byte_at(&st.rx_buf, 2) as usize) | ((byte_at(&st.rx_buf, 3) as usize) << 8);
+                let total = 4 + blen + 4;
+                if blen < 4 || total > st.rx_buf.len() {
+                    st.rx_len = 0;
+                    st.rx_expect = 0;
+                } else {
+                    st.rx_expect = total as u8;
+                }
+            } else if st.rx_expect != 0 && st.rx_len >= st.rx_expect {
+                let total = st.rx_expect as usize;
                 st.rx_len = 0;
                 st.rx_expect = 0;
-            } else {
-                st.rx_expect = total as u8;
-            }
-        } else if st.rx_expect != 0 && st.rx_len >= st.rx_expect {
-            let total = st.rx_expect as usize;
-            st.rx_len = 0;
-            st.rx_expect = 0;
-            if byte_at(&st.rx_buf, total - 2) != 0xDC || byte_at(&st.rx_buf, total - 1) != 0xBA {
-                continue;
-            }
-            let rx_crc = (byte_at(&st.rx_buf, total - 4) as u16)
-                | ((byte_at(&st.rx_buf, total - 3) as u16) << 8);
-            if rx_crc != crc16_x25(subslice(&st.rx_buf, 4, total - 4)) {
-                continue;
-            }
-            st.rx_frames = st.rx_frames.saturating_add(1);
-            let mtype = (byte_at(&st.rx_buf, 4) as u16) | ((byte_at(&st.rx_buf, 5) as u16) << 8);
-            let mlen = (byte_at(&st.rx_buf, 6) as usize) | ((byte_at(&st.rx_buf, 7) as usize) << 8);
-            match mtype {
-                MSG_STARTUP_IND if mlen >= 22 && total >= 34 => {
-                    let mut vl = 0usize;
-                    while vl < 16 {
-                        let c = byte_at(&st.rx_buf, 8 + vl);
-                        if c < 0x20 || c >= 0x7F {
-                            break;
-                        }
-                        set_byte(&mut st.ver, vl, c);
-                        vl += 1;
-                    }
-                    st.ver_len = vl as u8;
-                    st.cap_farad_bt = check_farad_bt(&st.ver, vl);
-                    let _ = copy_bytes(&mut st.ble_mac, 0, subslice(&st.rx_buf, 24, 30));
-                    st.has_ble_mac = 1;
-                    if (st.cfg_flags & CFG_DISCOVERABLE) != 0 {
-                        send_conn_req(api, st);
-                    }
-                    st.link_state = LINK_ADVERTISING;
-                    changed = 1;
+                if byte_at(&st.rx_buf, total - 2) != 0xDC || byte_at(&st.rx_buf, total - 1) != 0xBA {
+                    continue;
                 }
-                MSG_CONN_RSP if mlen >= 1 => {
-                    if byte_at(&st.rx_buf, 8) == 0 {
+                let rx_crc = (byte_at(&st.rx_buf, total - 4) as u16)
+                    | ((byte_at(&st.rx_buf, total - 3) as u16) << 8);
+                if rx_crc != crc16_x25(subslice(&st.rx_buf, 4, total - 4)) {
+                    continue;
+                }
+                st.rx_frames = st.rx_frames.saturating_add(1);
+                let mtype = (byte_at(&st.rx_buf, 4) as u16) | ((byte_at(&st.rx_buf, 5) as u16) << 8);
+                let mlen = (byte_at(&st.rx_buf, 6) as usize) | ((byte_at(&st.rx_buf, 7) as usize) << 8);
+                match mtype {
+                    MSG_STARTUP_IND if mlen >= 22 && total >= 34 => {
+                        let mut vl = 0usize;
+                        while vl < 16 {
+                            let c = byte_at(&st.rx_buf, 8 + vl);
+                            if c < 0x20 || c >= 0x7F {
+                                break;
+                            }
+                            set_byte(&mut st.ver, vl, c);
+                            vl += 1;
+                        }
+                        st.ver_len = vl as u8;
+                        st.cap_farad_bt = check_farad_bt(&st.ver, vl);
+                        let _ = copy_bytes(&mut st.ble_mac, 0, subslice(&st.rx_buf, 24, 30));
+                        st.has_ble_mac = 1;
+                        if (st.cfg_flags & CFG_DISCOVERABLE) != 0 {
+                            send_conn_req(api, st);
+                        }
                         st.link_state = LINK_ADVERTISING;
                         changed = 1;
                     }
-                }
-                MSG_BLE_CONN_IND if mlen >= 1 => {
-                    st.link_state = if byte_at(&st.rx_buf, 8) != 0 {
-                        LINK_CONNECTED
-                    } else {
-                        LINK_ADVERTISING
-                    };
-                    changed = 1;
-                }
-                _ => {
-                    changed = 1;
+                    MSG_CONN_RSP if mlen >= 1 => {
+                        if byte_at(&st.rx_buf, 8) == 0 {
+                            st.link_state = LINK_ADVERTISING;
+                            changed = 1;
+                        }
+                    }
+                    MSG_BLE_CONN_IND if mlen >= 1 => {
+                        st.link_state = if byte_at(&st.rx_buf, 8) != 0 {
+                            LINK_CONNECTED
+                        } else {
+                            LINK_ADVERTISING
+                        };
+                        changed = 1;
+                    }
+                    _ => {
+                        changed = 1;
+                    }
                 }
             }
         }

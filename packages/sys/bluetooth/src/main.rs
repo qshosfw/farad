@@ -143,14 +143,20 @@ fn on_event(api: &KrxApiTable, st: &mut BtState, ev: &KrxEvent) -> u32 {
             step_sel(api, st, if (ev.payload as i32) < 0 { -1 } else { 1 });
             1
         }
-        KRX_EV_KEY if ev.payload == key::STATE_PRESSED => {
-            if ev.key == key::EXIT {
-                if st.view != VIEW_MAIN {
+        KRX_EV_KEY => {
+            if ev.payload == key::STATE_RELEASED {
+                if ev.key == key::EXIT && st.view != VIEW_MAIN {
                     let back = st.main_sel;
                     enter_view(api, st, VIEW_MAIN, back);
                     return 1;
                 }
                 return 0;
+            }
+            if ev.payload != key::STATE_PRESSED {
+                return 0;
+            }
+            if ev.key == key::EXIT {
+                return u32::from(st.view != VIEW_MAIN);
             }
             if st.has_bt == 0 {
                 return 1;

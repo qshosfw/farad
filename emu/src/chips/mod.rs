@@ -11,5 +11,5 @@ pub mod phy6235;
 pub mod si4732;
 
 pub use atgm336h::Atgm336hGnss;
-pub use phy6235::Phy6235Ble;
+pub use phy6235::{BleFirmwareMode, Phy6235Ble};
 pub use si4732::Si4732Chip;
