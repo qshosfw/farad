@@ -118,8 +118,7 @@ impl kernel::service::SerialPort for SystemSerialPort {
     fn write(&mut self, _data: &[u8]) {
         #[cfg(feature = "target_k10pro")]
         if self.active_interface == 3
-            && serial_router_mut().ports[kernel::service::PortId::Wireless as usize].mode
-                == kernel::service::PortMode::RigWire
+            && serial_router_mut().ports[2].mode == kernel::service::PortMode::RigWire
         {
             ble_sync_timers();
             let link = ble_link_mut();
@@ -201,9 +200,7 @@ impl kernel::service::SerialPort for SystemSerialPort {
         }
 
         #[cfg(feature = "target_k10pro")]
-        if router.ports[kernel::service::PortId::Wireless as usize].mode
-            == kernel::service::PortMode::RigWire
-        {
+        if router.ports[2].mode == kernel::service::PortMode::RigWire {
             ble_sync_timers();
             let mut raw = [0u8; 64];
             let max_in = _buf.len().saturating_sub(1).min(raw.len());

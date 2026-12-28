@@ -1,13 +1,12 @@
-//! Block 2 (`page_bars`): Garmin GPSMAP Vertical C/N0 Histogram with Dithered Gridlines,
-//! Solid Locked vs Dithered Acquiring Bars, Peak Caps & Constellation Summary Strip.
+//! Block 2 (`page_bars`): Clean Borderless Garmin C/N0 Histogram with Dithered Gridlines.
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_DARK_GRAY, COLOR_FILL, COLOR_LIGHT_GRAY,
-    FONT_TOMTHUMB, KrxApiTable, krx_entry, util::draw_key_badge_right,
+    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_DARK_GRAY, COLOR_FILL, COLOR_LIGHT_GRAY,
+    FONT_TOMTHUMB, KrxApiTable, krx_entry,
 };
 use shared::*;
 
@@ -17,15 +16,13 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut State) };
 
-    // Dithered reference gridlines at 40 dB (y=18) and 25 dB lock threshold (y=26), solid baseline (y=41)
-    api.draw_line(14, 18, 125, 18, COLOR_LIGHT_GRAY);
+    api.draw_line(14, 17, 125, 17, COLOR_LIGHT_GRAY);
     api.draw_line(14, 26, 125, 26, COLOR_LIGHT_GRAY);
-    api.draw_line(14, 41, 125, 41, COLOR_FILL);
-    api.draw_text(2, 20, b"40", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    api.draw_line(14, 42, 125, 42, COLOR_FILL);
+    api.draw_text(2, 19, b"40", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
     api.draw_text(2, 28, b"25", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
-    api.draw_text(2, 41, b"0", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+    api.draw_text(2, 42, b"0", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
 
-    // 11 vertical C/N0 bars (x = 16..126, 10 px pitch, 7 px wide, max 50 dB -> 29 px tall)
     let cnt = (st.sky_cnt as usize).min(11);
     let mut i = 0usize;
     while i < 11 {
@@ -33,14 +30,12 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         if i < cnt {
             let sat = unsafe { *st.sky.get_unchecked(i) };
             let snr = sat.snr_db.min(50) as u32;
-            let h = udiv(api, snr * 29, 50).max(2) as u8;
-            let by = 41 - h as i16;
+            let h = udiv(api, snr * 30, 50).max(2) as u8;
+            let by = 42 - h as i16;
             if sat.snr_db >= 25 {
-                // Strong lock: crisp solid black bar + 1 px floating peak cap
                 api.fill_rect(bx, by, 7, h, COLOR_FILL);
                 api.fill_rect(bx, by - 2, 7, 1, COLOR_FILL);
             } else {
-                // Weak / acquiring: dithered fill + 1 px outline
                 api.fill_rect(bx, by, 7, h, COLOR_DARK_GRAY);
                 api.draw_rect(bx, by, 7, h, COLOR_FILL);
             }
@@ -57,7 +52,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let p = put_u32(api, &mut st.fmt_buf, 0, disp2 as u32, 2);
             api.draw_text(
                 bx + 3,
-                48,
+                49,
                 fmt_slice(&st.fmt_buf, p),
                 FONT_TOMTHUMB,
                 COLOR_FILL,
@@ -67,7 +62,6 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         i += 1;
     }
 
-    // Bottom inverted constellation count strip (left) + page dots + next badge
     let mut p = put_str(&mut st.fmt_buf, 0, b"G");
     p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[0] as u32, 1);
     p = put_str(&mut st.fmt_buf, p, b" B");
@@ -76,18 +70,26 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[2] as u32, 1);
     p = put_str(&mut st.fmt_buf, p, b" S");
     p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[5] as u32, 1);
-    api.fill_rect(2, 54, 44, 9, COLOR_FILL);
-    api.clear_corners(2, 54, 44, 9);
     api.draw_text(
-        24,
-        61,
+        3,
+        57,
         fmt_slice(&st.fmt_buf, p),
         FONT_TOMTHUMB,
-        COLOR_CLEAR,
-        ALIGN_CENTER,
+        COLOR_FILL,
+        ALIGN_LEFT,
     );
 
-    draw_key_badge_right(api, 126, 55, b"#", b"Cmp");
+    let mut p = put_str(&mut st.fmt_buf, 0, b"Pk ");
+    p = put_u32(api, &mut st.fmt_buf, p, st.fix.peak_cn0_db as u32, 2);
+    p = put_str(&mut st.fmt_buf, p, b"dB");
+    api.draw_text(
+        125,
+        57,
+        fmt_slice(&st.fmt_buf, p),
+        FONT_TOMTHUMB,
+        COLOR_FILL,
+        ALIGN_RIGHT,
+    );
     1
 }
 

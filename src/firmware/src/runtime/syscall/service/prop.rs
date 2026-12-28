@@ -183,7 +183,8 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
         prop::TRAY_ICON => super::super::ui::set_tray_icon(val as u8) as usize,
         prop::EXT_PORT_MODE => {
             use kernel::service::PortMode;
-            let port = (val >> 4) & 3;
+            let ext_p = (val >> 4) & 3;
+            let port = if ext_p <= 1 { ext_p ^ 1 } else { ext_p };
             let mode = val & 3;
             let pid = active_caller_pid();
             let router = crate::hardware::serial_router_mut();
@@ -193,7 +194,7 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
             if mode == 1 {
                 let res = router.acquire_raw(port, pid).to_raw();
                 #[cfg(feature = "target_k10pro")]
-                if res == 0 && port == ::abi::ext_port::PORT_K1 {
+                if res == 0 && ext_p == ::abi::ext_port::PORT_K1 {
                     bsp::Board::set_bk_gpio(&mut bsp::RadioBus, bsp::pins::BK_GPIO_GPS_EN, false);
                     py32_hal::uart::set_baud(38_400);
                 }
@@ -202,7 +203,7 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
             if mode == 0 {
                 return if slot.owner_pid == pid || pid == 0 {
                     #[cfg(feature = "target_k10pro")]
-                    if port == ::abi::ext_port::PORT_K1 && slot.mode == PortMode::GnssFeed {
+                    if ext_p == ::abi::ext_port::PORT_K1 && slot.mode == PortMode::GnssFeed {
                         bsp::Board::set_bk_gpio(
                             &mut bsp::RadioBus,
                             bsp::pins::BK_GPIO_GPS_EN,
@@ -216,19 +217,21 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
                     ::abi::Status::Busy.to_raw()
                 };
             }
-            if slot.mode == PortMode::RawLease && slot.owner_pid != pid {
+            if (slot.mode == PortMode::RawLease || slot.mode == PortMode::GnssFeed)
+                && slot.owner_pid != pid
+            {
                 return ::abi::Status::Busy.to_raw();
             }
             slot.mode = if mode == 2 {
                 #[cfg(feature = "target_k10pro")]
-                if port == ::abi::ext_port::PORT_K1 {
+                if ext_p == ::abi::ext_port::PORT_K1 {
                     py32_hal::uart::set_baud(9_600);
                     bsp::Board::set_bk_gpio(&mut bsp::RadioBus, bsp::pins::BK_GPIO_GPS_EN, true);
                 }
                 PortMode::GnssFeed
             } else {
                 #[cfg(feature = "target_k10pro")]
-                if port == ::abi::ext_port::PORT_K1 && slot.mode == PortMode::GnssFeed {
+                if ext_p == ::abi::ext_port::PORT_K1 && slot.mode == PortMode::GnssFeed {
                     bsp::Board::set_bk_gpio(&mut bsp::RadioBus, bsp::pins::BK_GPIO_GPS_EN, false);
                     py32_hal::uart::set_baud(38_400);
                 }
@@ -301,24 +304,27 @@ mod tests {
         );
         assert_eq!(required_live_cap(prop::EXT_PORT_STATE), None);
 
-        // Acquire K1 UART0 for exclusive raw radio-to-radio protocol
+        // Acquire K1 UART0 (`PortId::Uart0 = 1`) for exclusive raw radio-to-radio protocol
         let raw_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_RAW_LEASE;
         assert_eq!(live_prop_set(prop::EXT_PORT_MODE, raw_k1), 0);
-        let st = crate::hardware::serial_router_mut().ports[ext_port::PORT_K1];
+        let st =
+            crate::hardware::serial_router_mut().ports[kernel::service::PortId::Uart0 as usize];
         assert_eq!(st.mode, kernel::service::PortMode::RawLease);
 
-        // Switch K1 UART0 into USB<->K1 Bridge mode
+        // Switch K1 UART0 into USB<->K1 Bridge mode (`PortId::UsbCdc = 0`)
         let bridge_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_BRIDGE;
         assert_eq!(live_prop_set(prop::EXT_PORT_MODE, bridge_k1), 0);
-        let st = crate::hardware::serial_router_mut().ports[ext_port::PORT_K1];
+        let st =
+            crate::hardware::serial_router_mut().ports[kernel::service::PortId::Uart0 as usize];
         assert_eq!(st.mode, kernel::service::PortMode::Bridge);
-        assert_eq!(st.peer_port, ext_port::PORT_USB as u8);
+        assert_eq!(st.peer_port, kernel::service::PortId::UsbCdc as u8);
 
         // Switch K1 UART0 into GNSS feed mode and verify clean release back to RigWire
         let gnss_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_GNSS_FEED;
         assert_eq!(live_prop_set(prop::EXT_PORT_MODE, gnss_k1), 0);
         assert_eq!(
-            crate::hardware::serial_router_mut().ports[ext_port::PORT_K1].mode,
+            crate::hardware::serial_router_mut().ports[kernel::service::PortId::Uart0 as usize]
+                .mode,
             kernel::service::PortMode::GnssFeed
         );
 
@@ -326,7 +332,8 @@ mod tests {
         let rel_k1 = (ext_port::PORT_K1 << 4) | ext_port::MODE_RIGWIRE;
         assert_eq!(live_prop_set(prop::EXT_PORT_MODE, rel_k1), 0);
         assert_eq!(
-            crate::hardware::serial_router_mut().ports[ext_port::PORT_K1].mode,
+            crate::hardware::serial_router_mut().ports[kernel::service::PortId::Uart0 as usize]
+                .mode,
             kernel::service::PortMode::RigWire
         );
     }

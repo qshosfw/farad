@@ -1,24 +1,23 @@
 //! `gnss.dmn` — Platform-Agnostic Resident GNSS Service (`SVC_GNSS`, 0 B Internal Flash).
 //!
-//! Runs in Zone A (`< 4 KiB` total footprint) from external SPI NOR Flash and publishes
-//! [`SVC_GNSS`] (`0x474E`) on the unified `ServiceRegistry` so any `.krx` app (APRS, Foxhunt,
-//! VFO overlay, Clock/RTC, Diagnostics) reads live 32 B [`KrxGnssFix`] and 16 B
-//! [`KrxGnssSatSummary`] records with zero kernel Flash overhead.
+//! Compact Zone A daemon (`<= 2.4 KiB` so it coexists live alongside P1 apps like `position.pkg`
+//! and `foxhunt.pkg` inside the shared 6.5 KiB `TRANSIENT_ARENA`). Publishes [`SVC_GNSS`] (`0x474E`)
+//! on the unified `ServiceRegistry`.
 #![no_std]
 #![no_main]
 
 use kern_sdk::util::subslice;
 use kern_sdk::{
-    GNSS_CONST_BEIDOU, GNSS_CONST_GLONASS, GNSS_CONST_GPS, GNSS_CONST_QZSS, GNSS_CONST_SBAS,
-    GNSS_OP_COLD_START, GNSS_OP_GET_FIX, GNSS_OP_GET_INFO, GNSS_OP_GET_LAST_LINE, GNSS_OP_GET_SATS,
-    GNSS_OP_GET_SKY, GNSS_OP_SEND_RAW, GNSS_OP_SET_CONSTELLATION, GNSS_OP_SET_RATE, KRX_EV_TICK,
-    KRX_OP_EVENT, KRX_OP_EXIT, KRX_OP_START, KRX_SYS_INFO_FLAG_HAS_GNSS, KrxApiTable, KrxEvent,
-    KrxGnssFix, KrxGnssSat, KrxGnssSatSummary, KrxSysInfo, Op, SVC_GNSS, ext_port, krx_entry, prop,
-    sub,
+    GNSS_CONST_BEIDOU, GNSS_CONST_GLONASS, GNSS_CONST_GPS, GNSS_CONST_SBAS, GNSS_OP_COLD_START,
+    GNSS_OP_GET_FIX, GNSS_OP_GET_INFO, GNSS_OP_GET_LAST_LINE, GNSS_OP_GET_SATS, GNSS_OP_GET_SKY,
+    GNSS_OP_SEND_RAW, GNSS_OP_SET_CONSTELLATION, GNSS_OP_SET_RATE, KRX_EV_TICK, KRX_OP_EVENT,
+    KRX_OP_EXIT, KRX_OP_START, KRX_SYS_INFO_FLAG_HAS_GNSS, KrxApiTable, KrxEvent, KrxGnssFix,
+    KrxGnssSat, KrxGnssSatSummary, KrxSysInfo, Op, SVC_GNSS, ext_port, krx_entry, prop, sub,
 };
 
-const LINE_CAP: usize = 96;
-const INFO_CAP: usize = 64;
+const LINE_CAP: usize = 72;
+const LAST_CAP: usize = 32;
+const INFO_CAP: usize = 32;
 const SKY_CAP: usize = 12;
 
 #[repr(C)]
@@ -29,13 +28,12 @@ struct GnssDaemon {
     info_len: u8,
     sky_cnt: u8,
     _pad: [u8; 3],
-    last_rtc_sync_s: u32,
     line_seq: u32,
     fix: KrxGnssFix,
     sats: KrxGnssSatSummary,
     sky: [KrxGnssSat; SKY_CAP],
     line: [u8; LINE_CAP],
-    last_line: [u8; INFO_CAP],
+    last_line: [u8; LAST_CAP],
     info: [u8; INFO_CAP],
 }
 
@@ -55,12 +53,20 @@ fn at(s: &[u8], i: usize) -> u8 {
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 fn udiv(api: &KrxApiTable, n: u32, d: u32) -> u32 {
     api.call_op(Op::SysDiv, n as usize, d as usize, 0) as u32
 }
 
-/// Frame `"PCAS..."` as `"$<body>*XX\r\n"` and transmit over `USART1`.
+#[inline(never)]
+unsafe fn copy_bytes(dst: *mut u8, src: *const u8, n: usize) {
+    let mut i = 0;
+    while i < n {
+        unsafe { core::ptr::write_volatile(dst.add(i), *src.add(i)) };
+        i += 1;
+    }
+}
+
 #[inline(never)]
 fn send_nmea(api: &KrxApiTable, body: &[u8]) {
     let mut out_raw = core::mem::MaybeUninit::<[u8; 32]>::uninit();
@@ -75,11 +81,11 @@ fn send_nmea(api: &KrxApiTable, body: &[u8]) {
         unsafe { *out.add(i + 1) = c };
         i += 1;
     }
-    let hex = |v: u8| if v < 10 { b'0' + v } else { b'A' + v - 10 };
+    let h = |v: u8| if v < 10 { b'0' + v } else { b'A' + v - 10 };
     unsafe {
         *out.add(n + 1) = b'*';
-        *out.add(n + 2) = hex(sum >> 4);
-        *out.add(n + 3) = hex(sum & 15);
+        *out.add(n + 2) = h(sum >> 4);
+        *out.add(n + 3) = h(sum & 15);
         *out.add(n + 4) = b'\r';
         *out.add(n + 5) = b'\n';
     }
@@ -92,12 +98,9 @@ fn send_nmea(api: &KrxApiTable, body: &[u8]) {
 }
 
 #[inline(never)]
-fn parse_num(s: &[u8], scale: u8, max_int: u8) -> (u32, bool) {
-    if s.is_empty() {
-        return (0, false);
-    }
+fn parse_num(s: &[u8], scale: u8) -> (u32, bool) {
     let mut v = 0u32;
-    let mut id = 0u8;
+    let mut digs = 0u8;
     let mut fd = 0u8;
     let mut dot = false;
     let mut i = 0;
@@ -109,14 +112,12 @@ fn parse_num(s: &[u8], scale: u8, max_int: u8) -> (u32, bool) {
             }
             dot = true;
         } else if c >= b'0' && c <= b'9' {
-            if !dot {
-                if id < max_int {
-                    v = v.wrapping_mul(10).wrapping_add((c - b'0') as u32);
-                    id += 1;
-                }
-            } else if fd < scale {
+            if !dot || fd < scale {
                 v = v.wrapping_mul(10).wrapping_add((c - b'0') as u32);
-                fd += 1;
+                digs += 1;
+                if dot {
+                    fd += 1;
+                }
             }
         } else {
             return (0, false);
@@ -127,7 +128,7 @@ fn parse_num(s: &[u8], scale: u8, max_int: u8) -> (u32, bool) {
         v = v.wrapping_mul(10);
         fd += 1;
     }
-    (v, id > 0 || fd > 0)
+    (v, digs > 0)
 }
 
 #[inline(never)]
@@ -139,17 +140,18 @@ fn parse_coord(api: &KrxApiTable, coord: &[u8], hemi: u8) -> (i32, bool) {
     if dot < 4 || dot >= coord.len() {
         return (0, false);
     }
-    let neg = match hemi {
-        b'N' | b'E' => false,
-        b'S' | b'W' => true,
-        _ => return (0, false),
-    };
-    let (deg, ok_d) = parse_num(subslice(coord, 0, dot - 2), 0, 3);
-    let (min_e5, ok_m) = parse_num(subslice(coord, dot - 2, coord.len()), 5, 2);
+    let neg = hemi == b'S' || hemi == b'W';
+    if !neg && hemi != b'N' && hemi != b'E' {
+        return (0, false);
+    }
+    let (deg, ok_d) = parse_num(subslice(coord, 0, dot - 2), 0);
+    let (min_e5, ok_m) = parse_num(subslice(coord, dot - 2, coord.len()), 5);
     if !ok_d || !ok_m || min_e5 >= 6_000_000 {
         return (0, false);
     }
-    let total = deg * 10_000_000 + udiv(api, min_e5 * 10, 6);
+    let total = deg
+        .wrapping_mul(10_000_000)
+        .wrapping_add(udiv(api, min_e5 * 10, 6));
     (if neg { -(total as i32) } else { total as i32 }, true)
 }
 
@@ -172,52 +174,31 @@ fn field(body: &[u8], idx: usize) -> &[u8] {
 }
 
 #[inline(never)]
-fn sync_rtc(api: &KrxApiTable, s: &mut GnssDaemon) {
-    if s.fix.valid == 0 || s.fix.date_ddmmyy == 0 || (api.prop_get(prop::RTC_SYNC) & 2) == 0 {
-        return;
-    }
-    let d = s.fix.date_ddmmyy;
-    let day = udiv(api, d, 10_000);
-    let r = d - day * 10_000;
-    let mon = udiv(api, r, 100);
-    let yr = 2000 + (r - mon * 100);
-    let t = s.fix.utc_hhmmss;
-    let hr = udiv(api, t, 10_000);
-    let rt = t - hr * 10_000;
-    let mn = udiv(api, rt, 100);
-    let sc = rt - mn * 100;
-    if mon < 1 || mon > 12 || day < 1 || day > 31 || hr > 23 || mn > 59 || sc > 59 {
-        return;
-    }
-    // O(1) civil-to-days (2000..=2099): 2000-03-01 = Unix day 11017
-    let y = yr as i32 - i32::from(mon <= 2);
-    let m = if mon > 2 { mon - 3 } else { mon + 9 };
-    let doy = udiv(api, 153 * m + 2, 5) as i32 + day as i32 - 1;
-    let y0 = y - 2000;
-    let days = (11_017 + y0 * 365 + (y0 >> 2) + doy) as u32;
-    let unix = days * 86_400 + hr * 3600 + mn * 60 + sc;
-    if unix.saturating_sub(s.last_rtc_sync_s) >= 60
-        && api.call_op(
-            Op::SysQuery,
-            sub::sys_query::RTC_SET as usize,
-            unix as usize,
-            0,
-        ) == 0
-    {
-        s.last_rtc_sync_s = unix;
+fn fnum(body: &[u8], idx: usize, scale: u8) -> (u32, bool) {
+    parse_num(field(body, idx), scale)
+}
+
+#[inline(never)]
+fn parse_lat_lon(api: &KrxApiTable, s: &mut GnssDaemon, b: &[u8], f0: usize) -> bool {
+    let (lat, ok1) = parse_coord(api, field(b, f0), at(field(b, f0 + 1), 0));
+    let (lon, ok2) = parse_coord(api, field(b, f0 + 2), at(field(b, f0 + 3), 0));
+    if ok1 && ok2 {
+        s.fix.lat_e7 = lat;
+        s.fix.lon_e7 = lon;
+        s.fix.valid = 1;
+        true
+    } else {
+        false
     }
 }
 
 #[inline(never)]
 fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
     let n = s.line_len as usize;
-    if n < 9 {
+    if n < 9 || at(&s.line, n - 3) != b'*' {
         return;
     }
     let star = n - 3;
-    if at(&s.line, star) != b'*' {
-        return;
-    }
     let nib = |c: u8| {
         if c >= b'0' && c <= b'9' {
             c - b'0'
@@ -227,94 +208,62 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
             0xFF
         }
     };
-    let hi = nib(at(&s.line, star + 1));
-    let lo = nib(at(&s.line, star + 2));
-    if hi > 15 || lo > 15 {
-        return;
-    }
+    let (hi, lo) = (nib(at(&s.line, star + 1)), nib(at(&s.line, star + 2)));
     let mut sum = 0u8;
     let mut k = 0;
     while k < star {
         sum ^= at(&s.line, k);
         k += 1;
     }
-    if sum != ((hi << 4) | lo) {
+    if hi > 15 || lo > 15 || sum != ((hi << 4) | lo) {
         return;
     }
     let b: &[u8] = unsafe { core::slice::from_raw_parts(s.line.as_ptr(), star) };
-    // Snapshot latest valid sentence for live shell/terminal viewers
-    let copy_n = star.min(INFO_CAP - 1);
-    let mut ci = 0;
-    while ci < copy_n {
-        unsafe { *s.last_line.get_unchecked_mut(ci) = at(b, ci) };
-        ci += 1;
+    let copy_n = star.min(LAST_CAP - 1);
+    unsafe {
+        copy_bytes(s.last_line.as_mut_ptr(), b.as_ptr(), copy_n);
+        *s.last_line.get_unchecked_mut(copy_n) = 0;
     }
-    unsafe { *s.last_line.get_unchecked_mut(copy_n) = 0 };
     s.line_seq = s.line_seq.wrapping_add(1);
-    let tag = ((at(b, 2) as u32) << 16) | ((at(b, 3) as u32) << 8) | (at(b, 4) as u32);
+    let t0 = at(b, 2);
+    let t1 = at(b, 3);
+    let t2 = at(b, 4);
 
-    if tag == 0x524D43 {
-        // RMC
-        let (t, ok) = parse_num(field(b, 1), 0, 6);
+    if t0 == b'R' && t1 == b'M' && t2 == b'C' {
+        let (t, ok) = fnum(b, 1, 0);
         if ok {
             s.fix.utc_hhmmss = t;
         }
-        let (d, ok) = parse_num(field(b, 9), 0, 6);
+        let (d, ok) = fnum(b, 9, 0);
         if ok {
             s.fix.date_ddmmyy = d;
         }
-        if at(field(b, 2), 0) == b'A' {
-            let (lat, ok1) = parse_coord(api, field(b, 3), at(field(b, 4), 0));
-            let (lon, ok2) = parse_coord(api, field(b, 5), at(field(b, 6), 0));
-            if ok1 && ok2 {
-                s.fix.lat_e7 = lat;
-                s.fix.lon_e7 = lon;
-                s.fix.valid = 1;
-                let (kn, ok_k) = parse_num(field(b, 7), 2, 4);
-                if ok_k {
-                    s.fix.speed_cms = udiv(api, kn.saturating_mul(5144), 10_000).min(65535) as u16;
-                }
-                let (cog, ok_c) = parse_num(field(b, 8), 2, 3);
-                if ok_c {
-                    s.fix.course_cdeg = cog.min(35_999) as u16;
-                }
-                sync_rtc(api, s);
-            }
+        if at(field(b, 2), 0) == b'A' && parse_lat_lon(api, s, b, 3) {
+            let (kn, _) = fnum(b, 7, 2);
+            s.fix.speed_cms = udiv(api, kn.wrapping_mul(5144), 10_000) as u16;
+            s.fix.course_cdeg = fnum(b, 8, 2).0 as u16;
         } else {
             s.fix.valid = 0;
         }
-    } else if tag == 0x474741 {
-        // GGA
+    } else if t0 == b'G' && t1 == b'G' && t2 == b'A' {
         let q = at(field(b, 6), 0).saturating_sub(b'0');
         s.fix.fix_quality = q;
-        let (sats, ok_s) = parse_num(field(b, 7), 0, 2);
-        if ok_s {
-            s.fix.sats = sats.min(99) as u8;
-        }
-        let (hdop, ok_h) = parse_num(field(b, 8), 2, 2);
-        if ok_h {
-            s.fix.hdop_e2 = hdop.min(9999) as u16;
-            s.sats.hdop_e2 = s.fix.hdop_e2;
+        s.fix.sats = fnum(b, 7, 0).0.min(99) as u8;
+        let hdop = fnum(b, 8, 2).0.min(9999) as u16;
+        if hdop != 0 {
+            s.fix.hdop_e2 = hdop;
+            s.sats.hdop_e2 = hdop;
         }
         if q == 0 {
             s.fix.valid = 0;
         } else {
-            let (lat, ok1) = parse_coord(api, field(b, 2), at(field(b, 3), 0));
-            let (lon, ok2) = parse_coord(api, field(b, 4), at(field(b, 5), 0));
-            if ok1 && ok2 {
-                s.fix.lat_e7 = lat;
-                s.fix.lon_e7 = lon;
-                s.fix.valid = 1;
-            }
+            let _ = parse_lat_lon(api, s, b, 2);
             let af = field(b, 9);
             let neg = at(af, 0) == b'-';
-            let (alt, ok_a) = parse_num(if neg { subslice(af, 1, af.len()) } else { af }, 1, 5);
-            if ok_a {
-                s.fix.alt_dm = if neg { -(alt as i32) } else { alt as i32 };
-            }
+            let alt = parse_num(if neg { subslice(af, 1, af.len()) } else { af }, 1).0 as i32;
+            s.fix.alt_dm = if neg { -alt } else { alt };
         }
-    } else if tag == 0x475356 {
-        // GSV
+    } else if t0 == b'G' && t1 == b'S' && t2 == b'V' {
         let base_idx: usize = match at(b, 1) {
             b'P' => 0,
             b'D' | b'B' => 1,
@@ -335,64 +284,51 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
         }
         let mut fi = 4usize;
         while fi < 20 {
-            let (prn, ok_p) = parse_num(field(b, fi), 0, 3);
-            let (el, _) = parse_num(field(b, fi + 1), 0, 2);
-            let (az, _) = parse_num(field(b, fi + 2), 0, 3);
-            let (snr, ok_s) = parse_num(field(b, fi + 3), 0, 2);
+            let (prn, ok_p) = fnum(b, fi, 0);
+            let (el, _) = fnum(b, fi + 1, 0);
+            let (az, _) = fnum(b, fi + 2, 0);
+            let (snr, ok_s) = fnum(b, fi + 3, 0);
             if ok_p && ok_s && snr > 0 {
                 let snr_u8 = snr.min(99) as u8;
-                let idx = if base_idx == 0 {
-                    if prn >= 193 {
-                        4
-                    } else if prn >= 65 && prn <= 96 {
-                        2
-                    } else if prn >= 33 && prn <= 51 {
-                        5
-                    } else {
-                        0
-                    }
+                let idx = if base_idx == 0 && prn >= 33 && prn <= 51 {
+                    5
                 } else {
                     base_idx
                 };
-                // Normalize PRN to unambiguous constellation range for 4 B KrxGnssSat
                 let norm_prn = match idx {
-                    1 if prn <= 52 => (140 + prn) as u8,
-                    3 if prn <= 36 => (100 + prn) as u8,
+                    1 => (140 + prn) as u8,
                     2 if prn <= 32 => (64 + prn) as u8,
-                    _ => prn.min(255) as u8,
+                    3 => (100 + prn) as u8,
+                    _ => prn as u8,
                 };
-                // Upsert into 12-slot skyplot table (prefer strongest satellites)
-                let mut slot = SKY_CAP;
-                let mut weakest = 0usize;
-                let mut weakest_snr = 100u8;
+                let mut dst_i = SKY_CAP;
+                let mut wk = 0usize;
+                let mut wk_snr = 100u8;
                 let mut si = 0usize;
                 while si < SKY_CAP {
                     let cur = unsafe { *s.sky.get_unchecked(si) };
                     if cur.prn == norm_prn || cur.prn == 0 {
-                        slot = si;
+                        dst_i = si;
                         break;
                     }
-                    if cur.snr_db < weakest_snr {
-                        weakest_snr = cur.snr_db;
-                        weakest = si;
+                    if cur.snr_db < wk_snr {
+                        wk_snr = cur.snr_db;
+                        wk = si;
                     }
                     si += 1;
                 }
-                let dst_i = if slot < SKY_CAP {
-                    slot
-                } else if snr_u8 > weakest_snr {
-                    weakest
-                } else {
-                    SKY_CAP
-                };
+                if dst_i == SKY_CAP && snr_u8 > wk_snr {
+                    dst_i = wk;
+                }
                 if dst_i < SKY_CAP {
-                    let sat = KrxGnssSat {
-                        prn: norm_prn,
-                        elev_deg: el.min(90) as u8,
-                        azim_2deg: (az.min(359) >> 1) as u8,
-                        snr_db: snr_u8,
-                    };
-                    unsafe { *s.sky.get_unchecked_mut(dst_i) = sat };
+                    unsafe {
+                        *s.sky.get_unchecked_mut(dst_i) = KrxGnssSat {
+                            prn: norm_prn,
+                            elev_deg: el.min(90) as u8,
+                            azim_2deg: (az >> 1) as u8,
+                            snr_db: snr_u8,
+                        };
+                    }
                     if dst_i >= s.sky_cnt as usize {
                         s.sky_cnt = (dst_i + 1) as u8;
                     }
@@ -416,23 +352,16 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
             }
             fi += 4;
         }
-    } else if tag == 0x545854 {
-        // TXT (IC=/SW=/MO=)
+    } else if t0 == b'T' && t1 == b'X' && t2 == b'T' {
         let txt = field(b, 4);
         if txt.len() >= 4 && at(txt, 2) == b'=' {
-            let mut pos = s.info_len as usize;
-            if pos > 0 && pos < INFO_CAP - 2 {
-                unsafe { *s.info.get_unchecked_mut(pos) = b' ' };
-                pos += 1;
+            let pos = s.info_len as usize;
+            let take = txt.len().min(INFO_CAP - 1 - pos);
+            unsafe {
+                copy_bytes(s.info.as_mut_ptr().add(pos), txt.as_ptr(), take);
+                *s.info.get_unchecked_mut(pos + take) = 0;
             }
-            let mut j = 0;
-            while j < txt.len() && pos < INFO_CAP - 1 {
-                unsafe { *s.info.get_unchecked_mut(pos) = at(txt, j) };
-                pos += 1;
-                j += 1;
-            }
-            unsafe { *s.info.get_unchecked_mut(pos) = 0 };
-            s.info_len = pos as u8;
+            s.info_len = (pos + take) as u8;
         }
     }
 }
@@ -440,25 +369,12 @@ fn parse_sentence(api: &KrxApiTable, s: &mut GnssDaemon) {
 #[inline(never)]
 fn send_constellation(api: &KrxApiTable, s: &mut GnssDaemon, mask: u8) {
     let m = mask & 0x0F;
-    let hex = if m < 10 { b'0' + m } else { b'A' + m - 10 };
-    let cmd = [b'P', b'C', b'A', b'S', b'0', b'4', b',', hex];
+    let cmd = [b'P', b'C', b'A', b'S', b'0', b'4', b',', b'0' + m];
     send_nmea(api, &cmd);
     if (mask & GNSS_CONST_SBAS) != 0 {
         send_nmea(api, b"PCAS15,4,7FFFF");
     }
-    if (mask & GNSS_CONST_QZSS) != 0 {
-        send_nmea(api, b"PCAS15,5,1F");
-    }
     s.sats.active_mask = mask;
-}
-
-#[inline(never)]
-unsafe fn copy_u32(dst: *mut u32, src: *const u32, words: usize) {
-    let mut i = 0;
-    while i < words {
-        unsafe { core::ptr::write_volatile(dst.add(i), *src.add(i)) };
-        i += 1;
-    }
 }
 
 unsafe extern "C" fn service(op: u32, api_ptr: *const KrxApiTable, arg: *const ()) -> u32 {
@@ -467,28 +383,23 @@ unsafe extern "C" fn service(op: u32, api_ptr: *const KrxApiTable, arg: *const (
     }
     let api = unsafe { &*api_ptr };
     let s = st();
+    let dst = arg as *mut u8;
+    if !arg.is_null() {
+        let (src, len, ret): (*const u8, usize, u32) = match op {
+            GNSS_OP_GET_FIX => (&s.fix as *const _ as *const u8, 32, 0),
+            GNSS_OP_GET_SATS => (&s.sats as *const _ as *const u8, 16, 0),
+            GNSS_OP_GET_SKY => (s.sky.as_ptr() as *const u8, SKY_CAP * 4, s.sky_cnt as u32),
+            GNSS_OP_GET_INFO => (s.info.as_ptr(), INFO_CAP, s.info_len as u32),
+            GNSS_OP_GET_LAST_LINE => (s.last_line.as_ptr(), LAST_CAP, s.line_seq),
+            _ => (core::ptr::null(), 0, 0),
+        };
+        if !src.is_null() {
+            unsafe { copy_bytes(dst, src, len) };
+            return ret;
+        }
+    }
     match op {
         0 => 1,
-        GNSS_OP_GET_FIX if !arg.is_null() => {
-            unsafe {
-                copy_u32(
-                    arg as *mut u32,
-                    &s.fix as *const KrxGnssFix as *const u32,
-                    8,
-                )
-            };
-            0
-        }
-        GNSS_OP_GET_SATS if !arg.is_null() => {
-            unsafe {
-                copy_u32(
-                    arg as *mut u32,
-                    &s.sats as *const KrxGnssSatSummary as *const u32,
-                    4,
-                )
-            };
-            0
-        }
         GNSS_OP_SET_CONSTELLATION if s.active != 0 => {
             send_constellation(api, s, arg as usize as u8);
             0
@@ -509,21 +420,6 @@ unsafe extern "C" fn service(op: u32, api_ptr: *const KrxApiTable, arg: *const (
             send_nmea(api, b"PCAS10,2");
             0
         }
-        GNSS_OP_GET_INFO if !arg.is_null() => {
-            let len = (s.info_len as usize).min(INFO_CAP - 1);
-            let dst = arg as *mut u8;
-            let mut i = 0;
-            while i < len {
-                unsafe { *dst.add(i) = *s.info.get_unchecked(i) };
-                i += 1;
-            }
-            unsafe { *dst.add(len) = 0 };
-            len as u32
-        }
-        GNSS_OP_GET_SKY if !arg.is_null() => {
-            unsafe { copy_u32(arg as *mut u32, s.sky.as_ptr() as *const u32, SKY_CAP) };
-            s.sky_cnt as u32
-        }
         GNSS_OP_SEND_RAW if s.active != 0 && !arg.is_null() => {
             let p = arg as *const u8;
             let mut len = 0usize;
@@ -537,20 +433,6 @@ unsafe extern "C" fn service(op: u32, api_ptr: *const KrxApiTable, arg: *const (
                 1
             }
         }
-        GNSS_OP_GET_LAST_LINE if !arg.is_null() => {
-            let dst = arg as *mut u8;
-            let mut i = 0;
-            while i < INFO_CAP - 1 {
-                let c = unsafe { *s.last_line.get_unchecked(i) };
-                unsafe { *dst.add(i) = c };
-                if c == 0 {
-                    break;
-                }
-                i += 1;
-            }
-            unsafe { *dst.add(INFO_CAP - 1) = 0 };
-            s.line_seq
-        }
         _ => 1,
     }
 }
@@ -562,69 +444,78 @@ fn has_gnss_hw(api: &KrxApiTable) -> bool {
         && (unsafe { si.assume_init_ref().flags } & KRX_SYS_INFO_FLAG_HAS_GNSS) != 0
 }
 
+#[inline(never)]
+fn poll_rx(api: &KrxApiTable, s: &mut GnssDaemon) {
+    let mut rx_raw = core::mem::MaybeUninit::<[u8; 16]>::uninit();
+    let rx = rx_raw.as_mut_ptr() as *mut u8;
+    let mut loops = 0u8;
+    while loops < 6 {
+        let n = api.call_op(Op::IoSerial, sub::io_serial::READ as usize, rx as usize, 16);
+        if n == 0 {
+            break;
+        }
+        let mut i = 0;
+        while i < n.min(16) {
+            let b = unsafe { *rx.add(i) };
+            if b == b'$' {
+                s.line_len = 0;
+                s.in_sentence = 1;
+            } else if s.in_sentence != 0 {
+                if b == b'\r' || b == b'\n' {
+                    s.in_sentence = 0;
+                    parse_sentence(api, s);
+                } else if (s.line_len as usize) < LINE_CAP {
+                    unsafe { *s.line.get_unchecked_mut(s.line_len as usize) = b };
+                    s.line_len += 1;
+                } else {
+                    s.in_sentence = 0;
+                }
+            }
+            i += 1;
+        }
+        loops += 1;
+    }
+}
+
 fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let s = st();
     match op {
         KRX_OP_START => {
             s.fix.hdop_e2 = 9999;
             s.sats.hdop_e2 = 9999;
-            if has_gnss_hw(api) {
-                let gnss_mode = ((ext_port::PORT_K1 << 4) | ext_port::MODE_GNSS_FEED) as u8;
-                if api.prop_set(prop::EXT_PORT_MODE, gnss_mode) {
-                    s.active = 1;
-                    send_constellation(
-                        api,
-                        s,
-                        GNSS_CONST_GPS | GNSS_CONST_BEIDOU | GNSS_CONST_GLONASS | GNSS_CONST_SBAS,
-                    );
-                    send_nmea(api, b"PCAS06,0");
-                    send_nmea(api, b"PCAS06,1");
-                    send_nmea(api, b"PCAS06,2");
-                }
+            if has_gnss_hw(api)
+                && api.prop_set(
+                    prop::EXT_PORT_MODE,
+                    ((ext_port::PORT_K1 << 4) | ext_port::MODE_GNSS_FEED) as u8,
+                )
+            {
+                s.active = 1;
+                send_constellation(
+                    api,
+                    s,
+                    GNSS_CONST_GPS | GNSS_CONST_BEIDOU | GNSS_CONST_GLONASS | GNSS_CONST_SBAS,
+                );
+                send_nmea(api, b"PCAS06,1");
             }
-            let wake = if s.active != 0 {
-                1usize << (KRX_EV_TICK as usize)
+            let mask = if s.active != 0 {
+                sub::wake::TICK as usize
             } else {
                 0
             };
-            let _ = api.call_op(Op::ProcCtl, sub::proc_ctl::WAIT_MASK as usize, wake, 0);
+            let _ = api.call_op(
+                Op::ProcCtl,
+                (sub::proc_ctl::WAIT_MASK as usize) | (mask << 8),
+                100,
+                0,
+            );
             u32::from(!api.register_hook(SVC_GNSS, 1, service))
         }
         KRX_OP_EVENT => {
-            if s.active == 0 || arg.is_null() {
-                return 0;
-            }
-            if unsafe { (*(arg as *const KrxEvent)).kind } == KRX_EV_TICK {
-                let mut rx_raw = core::mem::MaybeUninit::<[u8; 32]>::uninit();
-                let rx = rx_raw.as_mut_ptr() as *mut u8;
-                let mut loops = 0u8;
-                while loops < 4 {
-                    let n =
-                        api.call_op(Op::IoSerial, sub::io_serial::READ as usize, rx as usize, 32);
-                    if n == 0 {
-                        break;
-                    }
-                    let mut i = 0;
-                    while i < n.min(32) {
-                        let b = unsafe { *rx.add(i) };
-                        if b == b'$' {
-                            s.line_len = 0;
-                            s.in_sentence = 1;
-                        } else if s.in_sentence != 0 {
-                            if b == b'\r' || b == b'\n' {
-                                s.in_sentence = 0;
-                                parse_sentence(api, s);
-                            } else if (s.line_len as usize) < LINE_CAP {
-                                unsafe { *s.line.get_unchecked_mut(s.line_len as usize) = b };
-                                s.line_len += 1;
-                            } else {
-                                s.in_sentence = 0;
-                            }
-                        }
-                        i += 1;
-                    }
-                    loops += 1;
-                }
+            if s.active != 0
+                && !arg.is_null()
+                && unsafe { (*(arg as *const KrxEvent)).kind } == KRX_EV_TICK
+            {
+                poll_rx(api, s);
             }
             0
         }

@@ -296,9 +296,9 @@ impl Board {
         if reg33 == 0xFFFF {
             reg33 = 0x9000;
         }
-        // BK4829 Reg 0x33 bits [6:0] are GPIO6..GPIO0 output values (bit (6 - idx) or direct idx?
-        // Per Reg 0x33 mapping: bit 0..=2 correspond to GPIO0..GPIO2, GPIO5/6 occupy bits 5/6).
-        let mask = 1u16 << gpio_idx;
+        // BK4829 Reg 0x33 bits [6:0] are MSB-first: GPIO0 = bit 6 (0x0040), ...,
+        // GPIO5 (BT_EN) = bit 1 (0x0002), GPIO6 (GPS_EN + BL1551B mux) = bit 0 (0x0001).
+        let mask = 0x0040u16 >> gpio_idx;
         if high {
             reg33 |= mask;
         } else {

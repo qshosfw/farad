@@ -240,9 +240,9 @@ impl<const N: usize> SerialRouter<N> {
             return false;
         };
         match slot.mode {
-            PortMode::RawLease => slot.owner_pid == pid,
+            PortMode::RawLease | PortMode::GnssFeed => slot.owner_pid == pid,
             PortMode::RigWire => !rigwire_session_active,
-            PortMode::GnssFeed | PortMode::Bridge => false,
+            PortMode::Bridge => false,
         }
     }
 }

@@ -1,13 +1,12 @@
-//! Block 1 (`page_sky`): Garmin GPSMAP / Avionics Polar Skyplot with Animated Radar Sweep,
-//! Dithered 45° Ring, Distinct Constellation Glyphs & Healthy System Badges.
+//! Block 1 (`page_sky`): Proper Borderless Avionics / Farad Polar Skyplot (matching foxhunt radar).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, COLOR_LIGHT_GRAY, FONT_TOMTHUMB,
-    KrxApiTable, krx_entry, util::draw_key_badge_right,
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_LIGHT_GRAY, FONT_TOMTHUMB, KrxApiTable,
+    krx_entry,
 };
 use shared::*;
 
@@ -18,9 +17,9 @@ const COS16: [i8; 16] = [
     -127, -117, -90, -49, 0, 49, 90, 117, 127, 117, 90, 49, 0, -49, -90, -117,
 ];
 
-const CX: i16 = 32;
-const CY: i16 = 35;
-const RY: i16 = 19;
+const CX: i16 = 31;
+const CY: i16 = 34;
+const RY: i16 = 21;
 
 #[inline(never)]
 fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], a: i16) {
@@ -43,36 +42,27 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut State) };
 
-    // Concentric ST7565 skyplot: 0° solid horizon, 45° dithered ring, zenith crosshair
+    // Clean, proper skyplot: 0° horizon ring, 45° dotted elevation dots, subtle N-S / E-W crosshairs
     let mut ri = 0usize;
     while ri < 16 {
         let a = pt(ri, RY as i32);
         let b = pt(ri + 1, RY as i32);
         api.draw_line(a.0, a.1, b.0, b.1, COLOR_FILL);
-        let ia = pt(ri, (RY >> 1) as i32);
-        let ib = pt(ri + 1, (RY >> 1) as i32);
-        api.draw_line(ia.0, ia.1, ib.0, ib.1, COLOR_LIGHT_GRAY);
+        let m = pt(ri, (RY >> 1) as i32);
+        api.fill_rect(m.0, m.1, 1, 1, COLOR_FILL);
         ri += 1;
     }
     api.draw_line(CX - 3, CY, CX + 3, CY, COLOR_LIGHT_GRAY);
     api.draw_line(CX, CY - 3, CX, CY + 3, COLOR_LIGHT_GRAY);
 
-    // Animated rotating acquisition radar sweep line (subtle dithered ray!)
-    let (sw_x, sw_y) = pt((st.anim_phase >> 1) as usize, 18);
+    // Subtle animated radar acquisition sweep line
+    let (sw_x, sw_y) = pt((st.anim_phase >> 1) as usize, RY as i32 - 2);
     api.draw_line(CX, CY, sw_x, sw_y, COLOR_LIGHT_GRAY);
 
-    api.fill_rect(CX - 4, CY - RY - 5, 9, 7, COLOR_FILL);
-    api.draw_text(
-        CX,
-        CY - RY + 1,
-        b"N",
-        FONT_TOMTHUMB,
-        COLOR_CLEAR,
-        ALIGN_CENTER,
-    );
-    txt(api, CX, CY + RY + 6, b"S", ALIGN_CENTER);
+    // Clean "N" top-left outside scope (exact foxhunt/page_radar.rs convention — zero overlap!)
+    txt(api, 3, 15, b"N", ALIGN_LEFT);
 
-    // Plot up to 12 satellites with distinct constellation markers & peak pulse halo
+    // Plot up to 12 satellites at exact (azimuth, elevation)
     let cnt = (st.sky_cnt as usize).min(12);
     let mut i = 0usize;
     while i < cnt {
@@ -83,35 +73,41 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let (sx, sy) = pt(sec, r_y);
             if sat.snr_db >= 25 {
                 if sat.prn <= 32 {
-                    api.fill_rect(sx - 1, sy - 1, 3, 3, COLOR_FILL);
+                    api.fill_rect(sx - 1, sy - 1, 3, 3, COLOR_FILL); // GPS locked
                 } else {
-                    api.fill_rect(sx - 1, sy, 3, 1, COLOR_FILL);
+                    api.fill_rect(sx - 1, sy, 3, 1, COLOR_FILL); // BDS/GLO/SBAS locked
                     api.fill_rect(sx, sy - 1, 1, 3, COLOR_FILL);
                 }
             } else {
-                api.draw_rect(sx - 1, sy - 1, 3, 3, COLOR_FILL);
+                api.draw_rect(sx - 1, sy - 1, 3, 3, COLOR_FILL); // Acquiring
             }
         }
         i += 1;
     }
 
-    // Right telemetry card (x = 67..126)
-    api.draw_rect(67, 11, 59, 41, COLOR_FILL);
-    api.clear_corners(67, 11, 59, 41);
-
-    let mut p = put_str(&mut st.fmt_buf, 0, b"SAT ");
+    // Borderless Farad right column (exact foxhunt/page_radar.rs layout: 1 hero pill + clean KVs)
+    let mut p = put_str(&mut st.fmt_buf, 0, b"Lock ");
     p = put_u32(api, &mut st.fmt_buf, p, st.fix.sats as u32, 2);
     p = put_b(&mut st.fmt_buf, p, b'/');
     p = put_u32(api, &mut st.fmt_buf, p, cnt as u32, 2);
-    txt(api, 71, 19, fmt_slice(&st.fmt_buf, p), ALIGN_LEFT);
+    api.fill_rect(68, 11, 58, 8, COLOR_FILL);
+    api.clear_corners(68, 11, 58, 8);
+    api.draw_text(
+        123,
+        17,
+        fmt_slice(&st.fmt_buf, p),
+        FONT_TOMTHUMB,
+        COLOR_CLEAR,
+        ALIGN_RIGHT,
+    );
 
-    let mut p = put_str(&mut st.fmt_buf, 0, b"PK ");
+    let mut p = put_str(&mut st.fmt_buf, 0, b"Peak ");
     p = put_u32(api, &mut st.fmt_buf, p, st.fix.peak_cn0_db as u32, 2);
     p = put_str(&mut st.fmt_buf, p, b"dB");
-    txt(api, 71, 27, fmt_slice(&st.fmt_buf, p), ALIGN_LEFT);
+    txt(api, 124, 28, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
     let hi = udiv(api, st.fix.hdop_e2 as u32, 100);
-    let mut p = put_str(&mut st.fmt_buf, 0, b"HD ");
+    let mut p = put_str(&mut st.fmt_buf, 0, b"HDOP ");
     p = put_u32(api, &mut st.fmt_buf, p, hi.min(99), 1);
     p = put_b(&mut st.fmt_buf, p, b'.');
     p = put_u32(
@@ -121,34 +117,20 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         udiv(api, st.fix.hdop_e2 as u32 - hi * 100, 10),
         1,
     );
-    txt(api, 71, 35, fmt_slice(&st.fmt_buf, p), ALIGN_LEFT);
+    txt(api, 124, 37, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
-    // Live healthy constellation mini-badges: G B R S
-    let hm = st.sats.healthy_mask;
-    const BL: [u8; 4] = *b"GBRS";
-    const BM: [u8; 4] = [1, 2, 4, 32];
-    let mut bi = 0usize;
-    while bi < 4 {
-        let bx = 71 + (bi as i16) * 12;
-        let lit = (hm & unsafe { *BM.get_unchecked(bi) }) != 0;
-        let ch = [unsafe { *BL.get_unchecked(bi) }];
-        if lit {
-            api.fill_rect(bx, 41, 9, 8, COLOR_FILL);
-        } else {
-            api.draw_rect(bx, 41, 9, 8, COLOR_LIGHT_GRAY);
-        }
-        api.draw_text(
-            bx + 4,
-            47,
-            &ch,
-            FONT_TOMTHUMB,
-            if lit { COLOR_CLEAR } else { COLOR_FILL },
-            ALIGN_CENTER,
-        );
-        bi += 1;
-    }
+    // Clean constellation counts (G/B/R/S) without redundant boxes
+    let mut p = put_str(&mut st.fmt_buf, 0, b"G");
+    p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[0] as u32, 1);
+    p = put_str(&mut st.fmt_buf, p, b" B");
+    p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[1] as u32, 1);
+    p = put_str(&mut st.fmt_buf, p, b" R");
+    p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[2] as u32, 1);
+    p = put_str(&mut st.fmt_buf, p, b" S");
+    p = put_u32(api, &mut st.fmt_buf, p, st.sats.tracked[5] as u32, 1);
+    txt(api, 124, 46, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
-    draw_key_badge_right(api, 126, 55, b"#", b"SNR");
+    txt(api, 124, 55, &st.grid, ALIGN_RIGHT);
     1
 }
 

@@ -1,13 +1,12 @@
-//! Block 3 (`page_compass`): Garmin GPSMAP Compass Rose, Dithered Dial & Waypoint Pointer.
+//! Block 3 (`page_compass`): Borderless Farad Compass Rose & Waypoint Bearing (matching foxhunt radar).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, COLOR_LIGHT_GRAY, FONT_TOMTHUMB,
-    KrxApiTable, krx_entry,
-    util::{draw_key_badge, draw_key_badge_right},
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_LIGHT_GRAY, FONT_TOMTHUMB, KrxApiTable,
+    krx_entry, util::draw_key_badge,
 };
 use shared::*;
 
@@ -18,9 +17,9 @@ const COS16: [i8; 16] = [
     -127, -117, -90, -49, 0, 49, 90, 117, 127, 117, 90, 49, 0, -49, -90, -117,
 ];
 
-const CX: i16 = 32;
+const CX: i16 = 31;
 const CY: i16 = 34;
-const RY: i16 = 18;
+const RY: i16 = 20;
 
 #[inline(never)]
 fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], a: i16) {
@@ -43,7 +42,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut State) };
 
-    // Outer 16-segment compass ring + 8 dithered inner dial ticks
+    // Clean compass rose + 8 subtle inner dial dots + "N" top-left outside scope
     let mut i = 0usize;
     while i < 16 {
         let a = pt(i, RY as i32);
@@ -55,16 +54,31 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         i += 1;
     }
-    api.fill_rect(CX - 4, CY - RY - 5, 9, 7, COLOR_FILL);
-    api.draw_text(
-        CX,
-        CY - RY + 1,
-        b"N",
-        FONT_TOMTHUMB,
-        COLOR_CLEAR,
-        ALIGN_CENTER,
-    );
-    txt(api, CX, CY + RY + 6, b"S", ALIGN_CENTER);
+    txt(api, 3, 15, b"N", ALIGN_LEFT);
+
+    if st.wp_valid != 0 && st.fix.valid != 0 {
+        let dy_u = (st.wp_lat_e7 - st.fix.lat_e7).unsigned_abs() >> 7;
+        let dx_u = (st.wp_lon_e7 - st.fix.lon_e7).unsigned_abs() >> 7;
+        let (hi, lo) = if dx_u > dy_u {
+            (dx_u, dy_u)
+        } else {
+            (dy_u, dx_u)
+        };
+        st.wp_dist_m = hi.saturating_add(lo >> 1);
+        let oct = if dx_u * 3 < dy_u {
+            0u8
+        } else if dx_u > dy_u * 3 {
+            4
+        } else {
+            2
+        };
+        st.wp_brg_sec = match (st.wp_lon_e7 >= st.fix.lon_e7, st.wp_lat_e7 >= st.fix.lat_e7) {
+            (true, true) => oct,
+            (true, false) => 8 - oct,
+            (false, false) => (8 + oct) & 15,
+            (false, true) => (16 - oct) & 15,
+        };
+    }
 
     let (ptr_sec, brg_deg) = if st.wp_valid != 0 {
         let s = (st.wp_brg_sec & 15) as usize;
@@ -74,7 +88,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         ((udiv(api, d * 16 + 180, 360) & 15) as usize, d)
     };
 
-    // Bold compass pointer + arrowhead + pulsing center hub
+    // Bold pointer arrow + arrowhead + center hub
     let (tx, ty) = pt(ptr_sec, RY as i32 - 2);
     let (lw, ly) = pt(ptr_sec + 14, 5);
     let (rw, ry) = pt(ptr_sec + 2, 5);
@@ -83,45 +97,43 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     api.draw_line(rw, ry, tx, ty, COLOR_FILL);
     api.fill_rect(CX - 1, CY - 1, 3, 3, COLOR_FILL);
 
-    // Right rounded Navigation Telemetry Card
-    api.draw_rect(66, 11, 60, 41, COLOR_FILL);
-    api.clear_corners(66, 11, 60, 41);
-    api.fill_rect(67, 12, 58, 9, COLOR_FILL);
+    // Borderless right column: 1 inverted hero header pill + crisp right-aligned telemetry
+    api.fill_rect(68, 11, 58, 8, COLOR_FILL);
+    api.clear_corners(68, 11, 58, 8);
     api.draw_text(
-        96,
-        19,
+        123,
+        17,
         if st.wp_valid != 0 {
-            b"TO WAYPT"
+            b"To Waypt"
         } else {
-            b"HEADING"
+            b"Heading"
         },
         FONT_TOMTHUMB,
         COLOR_CLEAR,
-        ALIGN_CENTER,
+        ALIGN_RIGHT,
     );
 
-    let mut p = put_str(&mut st.fmt_buf, 0, b"BRG ");
+    let mut p = put_str(&mut st.fmt_buf, 0, b"Brg ");
     p = put_u32(api, &mut st.fmt_buf, p, brg_deg.min(359), 3);
     p = put_b(&mut st.fmt_buf, p, b'd');
-    txt(api, 70, 29, fmt_slice(&st.fmt_buf, p), ALIGN_LEFT);
+    txt(api, 124, 28, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
-    let mut p = put_str(&mut st.fmt_buf, 0, b"DST ");
+    let mut p = put_str(&mut st.fmt_buf, 0, b"Dst ");
     if st.wp_valid != 0 {
         p = put_u32(api, &mut st.fmt_buf, p, st.wp_dist_m.min(99_999), 1);
         p = put_b(&mut st.fmt_buf, p, b'm');
     } else {
         p = put_str(&mut st.fmt_buf, p, b"--");
     }
-    txt(api, 70, 38, fmt_slice(&st.fmt_buf, p), ALIGN_LEFT);
+    txt(api, 124, 37, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
     let kmh = udiv(api, (st.fix.speed_cms as u32) * 36, 1000);
-    let mut p = put_str(&mut st.fmt_buf, 0, b"SPD ");
+    let mut p = put_str(&mut st.fmt_buf, 0, b"Spd ");
     p = put_u32(api, &mut st.fmt_buf, p, kmh, 1);
     p = put_str(&mut st.fmt_buf, p, b"k/h");
-    txt(api, 70, 47, fmt_slice(&st.fmt_buf, p), ALIGN_LEFT);
+    txt(api, 124, 46, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
-    draw_key_badge(api, 2, 55, b"M", b"Mark");
-    draw_key_badge_right(api, 126, 55, b"#", b"Shl");
+    draw_key_badge(api, 3, 56, b"M", b"Mark");
     1
 }
 

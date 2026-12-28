@@ -187,28 +187,22 @@ pub(super) fn validate_and_reclaim<'a>(
             if !is_bg && zone_a_off > 0 =>
         {
             // Dynamically reclaim evictable Zone A daemons/caches to satisfy foreground RAM demand.
-            let (needed, is_paged_app) =
-                summary
-                    .exec()
-                    .map_or((crate::data::arena::TRANSIENT_ARENA_BYTES, false), |e| {
-                        let paged = e.page_size > 0;
-                        let base = if paged {
-                            (((e.got_offset as usize) + 7) & !7)
-                                .saturating_add(e.page_size as usize)
-                        } else {
-                            e.payload_size as usize
-                        };
-                        (
-                            base.max(
-                                (e.min_stack_bytes as usize)
-                                    .saturating_add(e.min_heap_bytes as usize)
-                                    .saturating_add(64),
-                            ),
-                            paged,
-                        )
-                    });
+            let needed = summary
+                .exec()
+                .map_or(crate::data::arena::TRANSIENT_ARENA_BYTES, |e| {
+                    let base = if e.page_size > 0 {
+                        (((e.got_offset as usize) + 7) & !7).saturating_add(e.page_size as usize)
+                    } else {
+                        e.payload_size as usize
+                    };
+                    base.max(
+                        (e.min_stack_bytes as usize)
+                            .saturating_add(e.min_heap_bytes as usize)
+                            .saturating_add(64),
+                    )
+                });
             zone_a_off = BgManager::reclaim_for_foreground(needed);
-            if !is_paged_app && BgManager::has_parked_hooks() {
+            if BgManager::has_parked_hooks() {
                 let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
                     .saturating_sub(needed)
                     .min(crate::data::arena::ZONE_A_MAX_BYTES)
@@ -227,6 +221,20 @@ pub(super) fn validate_and_reclaim<'a>(
         }
         Err(e) => return Err(e),
     };
+    if !is_bg && zone_a_off == 0 && BgManager::has_parked_hooks() {
+        let base = if exec.page_size > 0 {
+            (((exec.got_offset as usize) + 7) & !7).saturating_add(exec.page_size as usize)
+        } else {
+            exec.payload_size as usize
+        };
+        let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
+            .saturating_sub(base)
+            .min(crate::data::arena::ZONE_A_MAX_BYTES)
+            & !7;
+        if spare >= 512 {
+            zone_a_off = spare;
+        }
+    }
     let required_caps = ::abi::CapabilitySet::from_raw(summary.caps.raw() & cap_mask);
     Ok((exec, profile, zone_a_off, required_caps))
 }

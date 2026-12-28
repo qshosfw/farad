@@ -1,4 +1,4 @@
-//! Block 4 (`page_shell`): Live NMEA/CASIC Console with TX/RX Gutter & Quick Command Deck.
+//! Block 4 (`page_shell`): Clean, Borderless Full-Width NMEA/CASIC Shell & Command Deck.
 #![no_std]
 #![no_main]
 
@@ -6,22 +6,62 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_LIGHT_GRAY, FONT_TOMTHUMB, KrxApiTable,
-    krx_entry, nth_packed_slice,
-    util::{draw_key_badge, draw_key_badge_right},
+    gnss, key, krx_entry, nth_packed_slice, util::draw_key_badge,
 };
 use shared::*;
 
-fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+#[inline(never)]
+fn send_shell_cmd(api: &KrxApiTable, st: &mut State, idx: u8) {
+    let raw = nth_packed_slice(
+        b"PCAS04,3\0PCAS04,7\0PCAS15,4,7FFFF\0PCAS06,1\0PCAS10,2\0",
+        idx.min(4),
+    );
+    let n = put_str(&mut st.fmt_buf, 0, raw);
+    let _ = put_b(&mut st.fmt_buf, n, 0);
+    if gnss::send_raw(api, &st.fmt_buf) {
+        push_term_line(st, b'>', raw);
+    }
+}
+
+fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut State) };
+    if cmd != 0 {
+        let k = (cmd & 0xFF) as u8;
+        let dir = ((cmd >> 8) as u8) as i8;
+        if k == key::KEY9 {
+            st.shell_paused ^= 1;
+            return 1;
+        }
+        if k == key::KEY0 {
+            st.term_cnt = 0;
+            st.term_head = 0;
+            return 1;
+        }
+        if k >= key::KEY1 && k <= key::KEY5 {
+            send_shell_cmd(api, st, k - key::KEY1);
+            return 1;
+        }
+        if dir != 0 {
+            let mut s = st.shell_sel as i8 + dir;
+            if s < 0 {
+                s = 4;
+            } else if s > 4 {
+                s = 0;
+            }
+            st.shell_sel = s as u8;
+            return 1;
+        }
+        if k == key::MENU {
+            send_shell_cmd(api, st, st.shell_sel);
+            return 1;
+        }
+        return 0;
+    }
 
-    // Framed terminal viewport (y = 10..44) with subtle left gutter divider
-    api.draw_rect(2, 10, 124, 34, COLOR_FILL);
-    api.clear_corners(2, 10, 124, 34);
-    api.draw_line(9, 11, 9, 42, COLOR_LIGHT_GRAY);
-
+    // Borderless full-width 5-row scrolling terminal (y = 15..42)
     let cnt = (st.term_cnt as usize).min(TERM_ROWS);
     let start = if cnt == TERM_ROWS {
         st.term_head as usize
@@ -33,20 +73,19 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let idx = (start + r) % TERM_ROWS;
         let row = unsafe { st.term.get_unchecked(idx) };
         let lead = unsafe { *row.get_unchecked(0) };
-        let ry = 17 + (r as i16) * 6;
+        let ry = 15 + (r as i16) * 7;
         if lead == b'>' {
-            // Inverted TX gutter marker
-            api.fill_rect(3, ry - 5, 6, 6, COLOR_FILL);
-            api.draw_text(4, ry, b">", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
+            api.fill_rect(2, ry - 5, 5, 6, COLOR_FILL);
+            api.draw_text(3, ry, b">", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
         } else {
-            api.draw_text(4, ry, b"$", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+            api.draw_text(3, ry, b"$", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
         }
         let mut len = 1;
         while len < TERM_COLS && unsafe { *row.get_unchecked(len) } != 0 {
             len += 1;
         }
         api.draw_text(
-            11,
+            9,
             ry,
             fmt_slice(row, len).get(1..).unwrap_or(b""),
             FONT_TOMTHUMB,
@@ -57,22 +96,23 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     if cnt == 0 {
         api.draw_text(
-            12,
-            28,
-            b"Awaiting NMEA stream...",
+            3,
+            27,
+            b"Listening for NMEA...",
             FONT_TOMTHUMB,
             COLOR_FILL,
             ALIGN_LEFT,
         );
     }
 
-    // Rounded inverted CASIC quick-command bar (y = 45..53)
+    // Subtle dithered divider + crisp inverted command deck (y = 46..54)
+    api.draw_line(2, 44, 125, 44, COLOR_LIGHT_GRAY);
     let cmd_lbl = nth_packed_slice(
         b"1:GPS+BDS\02:GPS+BDS+GLO\03:SBAS ON\04:QUERY ID\05:COLD START\0",
         st.shell_sel.min(4),
     );
-    api.fill_rect(2, 45, 124, 9, COLOR_FILL);
-    api.clear_corners(2, 45, 124, 9);
+    api.fill_rect(2, 46, 124, 8, COLOR_FILL);
+    api.clear_corners(2, 46, 124, 8);
     api.draw_text(5, 52, cmd_lbl, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
     api.draw_text(
         123,
@@ -87,8 +127,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         ALIGN_RIGHT,
     );
 
-    draw_key_badge(api, 2, 55, b"M", b"Send");
-    draw_key_badge_right(api, 126, 55, b"#", b"Cfg");
+    draw_key_badge(api, 3, 56, b"M", b"Send");
     1
 }
 

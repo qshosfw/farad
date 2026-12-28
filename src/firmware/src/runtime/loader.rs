@@ -157,9 +157,7 @@ fn setup_paged_slot(
 #[inline(never)]
 pub(crate) fn is_bg_pkg_path(path: &str) -> bool {
     let b = path.as_bytes();
-    b.len() >= 4
-        && b[b.len() - 4] == b'.'
-        && matches!(&b[b.len() - 3..], b"dmn" | b"svc" | b"drv")
+    b.len() >= 4 && b[b.len() - 4] == b'.' && matches!(&b[b.len() - 3..], b"dmn" | b"svc" | b"drv")
 }
 
 /// Shared header validation, capability/RAM check, and 3-Zone package loader.
@@ -583,8 +581,8 @@ pub fn wake_parked_ino(ino: u16) {
 /// foreground app's RAM demand once Zone B returns to idle.
 #[cfg(feature = "filesystem")]
 pub fn resume_suspended_daemons() {
-    if !super::background::BgManager::has_suspended() || super::native_runner::slot_ref().is_loaded
-    {
+    let fg = super::native_runner::slot_ref();
+    if !super::background::BgManager::has_suspended() || (fg.is_loaded && fg.arena_off < 512) {
         return;
     }
     let inos = super::background::BgManager::take_suspended_inos();

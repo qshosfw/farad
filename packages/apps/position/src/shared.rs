@@ -21,8 +21,8 @@ pub const BLK_COMPASS: usize = 3;
 pub const BLK_SHELL: usize = 4;
 pub const BLK_DIAG: usize = 5;
 
-pub const TERM_ROWS: usize = 5;
-pub const TERM_COLS: usize = 30;
+pub const TERM_ROWS: usize = 4;
+pub const TERM_COLS: usize = 28;
 
 #[repr(C)]
 pub struct State {
@@ -32,6 +32,7 @@ pub struct State {
     pub sky_cnt: u8,
     pub wp_valid: u8,
     pub diag_sel: u8,
+    pub diag_scroll_y: i16,
     pub shell_sel: u8,
     pub shell_paused: u8,
     pub rate_hz: u8,
@@ -49,7 +50,7 @@ pub struct State {
     pub fix: KrxGnssFix,
     pub sats: KrxGnssSatSummary,
     pub sky: [KrxGnssSat; 12],
-    pub info: [u8; 64],
+    pub info: [u8; 32],
     pub info_len: u8,
     pub grid: [u8; 6],
     pub _pad: u8,
@@ -62,7 +63,7 @@ pub fn set_title(api: &KrxApiTable, title: &[u8]) {
     set_status_title(api, title);
 }
 
-#[inline(always)]
+#[inline(never)]
 pub fn udiv(api: &KrxApiTable, n: u32, d: u32) -> u32 {
     api.call_op(Op::SysDiv, n as usize, d as usize, 0) as u32
 }
@@ -158,25 +159,25 @@ pub fn fmt_slice<'a>(buf: &'a [u8], len: usize) -> &'a [u8] {
     subslice(buf, 0, len)
 }
 
-/// Draw crisp 6-dot Garmin/Farad page indicator centered at `(cx, y)`.
+/// Draw exact Farad Home pagination pills (`8x2` active capsule, `2x2` inactive dots at `y=61`).
 #[inline(never)]
-pub fn draw_page_dots(api: &KrxApiTable, active: u8, cx: i16, y: i16) {
-    let x0 = cx - 15;
+pub fn draw_page_dots(api: &KrxApiTable, active: u8) {
+    let mut x = 64i16 - (((VIEW_COUNT as i16 - 1) * 5 + 8) >> 1);
     let mut i = 0u8;
     while i < VIEW_COUNT {
-        let x = x0 + (i as i16) * 5;
-        if i == active {
-            api.fill_rect(x, y, 4, 2, kern_sdk::COLOR_FILL);
-        } else {
-            api.fill_rect(x + 1, y, 2, 2, kern_sdk::COLOR_LIGHT_GRAY);
-        }
+        let w: u8 = if i == active { 8 } else { 2 };
+        api.fill_rect(x, 61, w, 2, kern_sdk::COLOR_FILL);
+        x += (w as i16) + 3;
         i += 1;
     }
 }
 
 #[inline(never)]
 pub fn push_term_line(st: &mut State, prefix: u8, line: &[u8]) {
-    let row = (st.term_head as usize) % TERM_ROWS;
+    let mut row = st.term_head as usize;
+    if row >= TERM_ROWS {
+        row = 0;
+    }
     let dst = unsafe { st.term.get_unchecked_mut(row) };
     dst[0] = prefix;
     let mut i = 0;
@@ -189,7 +190,11 @@ pub fn push_term_line(st: &mut State, prefix: u8, line: &[u8]) {
         i += 1;
     }
     unsafe { *dst.get_unchecked_mut(i + 1) = 0 };
-    st.term_head = ((row + 1) % TERM_ROWS) as u8;
+    st.term_head = if row + 1 >= TERM_ROWS {
+        0
+    } else {
+        (row + 1) as u8
+    };
     if (st.term_cnt as usize) < TERM_ROWS {
         st.term_cnt += 1;
     }

@@ -6,8 +6,7 @@ runtime = "resident"
 icon = "GPS"
 caps = [
     "SERIAL_COMM",
-    "GNSS_LOCATION",
-    "REAL_TIME_CLOCK",
+    "PREFERENCES",
     "SERVICE_REGISTRY",
     "TASK_CONTROL",
 ]

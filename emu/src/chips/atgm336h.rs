@@ -217,12 +217,13 @@ impl Atgm336hGnss {
             self.alt_m
         );
         let rmc_body = format!(
-            "GNRMC,{hrs:02}{mins:02}{secs:02}.00,{rmc_st},{lat_d:02}{lat_m:07.4},{ns},{lon_d:03}{lon_m:07.4},{ew},0.0,0.0,271226,,,A"
+            "GNRMC,{hrs:02}{mins:02}{secs:02}.00,{rmc_st},{lat_d:02}{lat_m:07.4},{ns},{lon_d:03}{lon_m:07.4},{ew},10.0,058.4,271226,,,A"
         );
         self.push_sentence(&gga_body);
         self.push_sentence(&rmc_body);
 
         // Emit per-constellation GSV sentences matching active CASIC mode & cable health
+        // (kept < 256 B total burst so a single 1 Hz emit never laps the 256 B USART1 DMA ring)
         if (self.constellation_mask & 1) != 0 && !self.fault_pinched_cable {
             if self.sbas_enabled {
                 self.push_sentence("GPGSV,1,1,02,12,45,120,40,36,30,180,34");

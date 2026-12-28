@@ -1089,7 +1089,9 @@ impl Orchestrator {
             Shortcut::LaunchPendingPkg => {
                 #[cfg(all(feature = "filesystem", feature = "krx_native"))]
                 if let Some((path, arg)) = crate::runtime::syscall::service::take_pending_launch() {
-                    let _ = launch_krx_shortcut_arg(path, arg);
+                    if launch_krx_shortcut_arg(path, arg) {
+                        crate::runtime::resume_suspended_daemons();
+                    }
                 }
             }
             Shortcut::Flashlight => {
@@ -1574,17 +1576,32 @@ mod tests {
         modal.show_confirm(7, "Test", "Confirm?", "OK", "Cancel");
         assert!(modal.is_active());
         orch.force_close_active_app();
-        assert!(!modal.is_active(), "force_close_active_app must dismiss active modals");
-        assert!(!orch.is_f_active(), "force_close_active_app must clear F-key state");
+        assert!(
+            !modal.is_active(),
+            "force_close_active_app must dismiss active modals"
+        );
+        assert!(
+            !orch.is_f_active(),
+            "force_close_active_app must clear F-key state"
+        );
         assert_eq!(orch.active_app_id(), crate::apps::APP_ID_LAUNCHER);
         assert!(orch.nav_stack.is_empty());
 
         // 2. Sinking a key on wake must absorb trailing Held & Released without leaking to the app,
         //    and then allow the next fresh Pressed through cleanly.
         sink_key(KeyCode::Menu);
-        assert!(filter_sunk_keys(&Event::Key { code: KeyCode::Menu, state: KeyState::Held }));
-        assert!(filter_sunk_keys(&Event::Key { code: KeyCode::Menu, state: KeyState::Released }));
-        assert!(!filter_sunk_keys(&Event::Key { code: KeyCode::Menu, state: KeyState::Pressed }));
+        assert!(filter_sunk_keys(&Event::Key {
+            code: KeyCode::Menu,
+            state: KeyState::Held
+        }));
+        assert!(filter_sunk_keys(&Event::Key {
+            code: KeyCode::Menu,
+            state: KeyState::Released
+        }));
+        assert!(!filter_sunk_keys(&Event::Key {
+            code: KeyCode::Menu,
+            state: KeyState::Pressed
+        }));
 
         // 3. KRX return stack overflow (>3 pushes) must evict the oldest frame and preserve LIFO order.
         push_krx_return("/apps/one.pkg", &[1]);
