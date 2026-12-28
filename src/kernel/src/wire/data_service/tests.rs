@@ -439,3 +439,46 @@ fn repeated_wire_package_installs_survive_multi_wrap_gc() {
         }
     }
 }
+
+#[test]
+fn sys_media_icons_and_fonts_are_writable_while_calib_stays_protected() {
+    let mut dev = MemFlash::new();
+    let mut fs = kernfs::KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+    let mut t = ActiveTransfer::empty();
+    let mut next_tid = 1u16;
+    let mut host = TestHost::new();
+
+    // System icon packs & font packs under /sys/icons* and /sys/fonts/ must be writable over RigWire.
+    push_and_pull_roundtrip(
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        &mut host,
+        "/sys/icons.icn",
+        b"ICN1\x01\x00\x01\x00\x08\x08\x00\x00\x16\x00\x00\x00\xAA\x55\xAA\x55\xAA\x55\xAA\x55",
+        64,
+    );
+    push_and_pull_roundtrip(
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        &mut host,
+        "/sys/icons/kern_kit.icn",
+        b"ICN1\x01\x00\x01\x00\x08\x08\x00\x00\x00\x00\x00\x00\x10\x10\x38\xFE\x7C\x38\x6C\x44",
+        64,
+    );
+
+    // Non-media /sys/* files (e.g. calib.sig, hw.cfg) must remain strictly SafetyBlocked.
+    let req = req_open(TRANSFER_MODE_WRITE, 16, 64, "/sys/calib.sig");
+    let (st, _) = call(
+        OP_TRANSFER_OPEN,
+        &req,
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        10,
+        &mut host,
+    );
+    assert_eq!(st, Status::SafetyBlocked);
+}

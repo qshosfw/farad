@@ -25,9 +25,14 @@ from ...device.media import (
     SPLASH_H,
     SPLASH_RAW_LEN,
     SPLASH_W,
+    SYS_ICONS_DIR,
+    SYS_ICONS_PATH,
+    USER_FONTS_DIR,
     apply_boot_transition,
     decode_kt_ton,
     decode_splash_blob,
+    discover_local_font_packs,
+    discover_local_icon_packs,
     draw_line,
     draw_rect,
     encode_kt_ton,
@@ -42,6 +47,8 @@ from ...device.media import (
     packbits_decompress,
     parse_audio_cfg,
     parse_display_cfg,
+    parse_fnt_pack,
+    parse_icn_pack,
     patch_audio_cfg,
     patch_display_cfg,
     provision_media_pack,
@@ -71,12 +78,12 @@ class BootMediaPlugin:
         self._ctx = ctx
         ctx.register_page(
             "studio",
-            "Boot & Audio",
+            "Media & Icons",
             "preferences-desktop-theme-symbolic",
             self._build_page,
             section="Software & Files",
             order=36,
-            subtitle="Startup graphics, jingles, and roger tones",
+            subtitle="Icons (.icn), fonts (.fnt), boot splashes, jingles & roger tones",
         )
         ctx.register_action(
             "provision-all",
@@ -95,15 +102,18 @@ class BootMediaPlugin:
     def _provision_all_action(self) -> None:
         assert self._ctx is not None
         if self._page is not None:
-            self._page.provision_selected(splashes=True, jingles=True, rogers=True, set_defaults=False)
+            self._page.provision_selected(
+                splashes=True, jingles=True, rogers=True, icons=True, fonts=False, set_defaults=False
+            )
         else:
             be = self._ctx.link.fs_backend
             if be is None:
                 self._ctx.toast("Connect a radio or emulator first")
                 return
-            counts = provision_media_pack(be, splashes=True, jingles=True, rogers=True)
+            counts = provision_media_pack(be, splashes=True, jingles=True, rogers=True, icons=True)
             self._ctx.toast(
-                f"Provisioned {counts['splashes']} splashes, {counts['jingles']} jingles, {counts['rogers']} rogers"
+                f"Provisioned {counts['icons']} icon packs, {counts['splashes']} splashes, "
+                f"{counts['jingles']} jingles, {counts['rogers']} rogers"
             )
 
     def _refresh(self) -> None:
@@ -190,6 +200,9 @@ class _BootMediaPage:
         )
         self.view_stack.add_titled_with_icon(
             self._build_tab_audio(), "audio", "Jingles & Rogers", "audio-x-generic-symbolic"
+        )
+        self.view_stack.add_titled_with_icon(
+            self._build_tab_assets(), "assets", "Icons & Fonts", "applications-graphics-symbolic"
         )
         self.view_stack.add_titled_with_icon(
             self._build_tab_provision(), "provision", "Provision", "emblem-synchronizing-symbolic"
@@ -606,21 +619,64 @@ class _BootMediaPage:
         self._rebuild_audio_presets()
         return page
 
-    # --------------------------------------------------------- Tab 3: Provision
+    # ------------------------------------------------------ Tab 3: Icons & Fonts
+    def _build_tab_assets(self) -> Any:
+        Adw, Gtk = self._Adw, self._Gtk
+        page = Adw.PreferencesPage()
+
+        grp_icn = Adw.PreferencesGroup(
+            title="Icon Packs (.icn)",
+            description="System UI glyphs (/sys/icons.icn) and symbol picker kits (/sys/icons/*.icn) — live hot-reloaded over RigWire",
+        )
+        b_imp_icn = Gtk.Button(label="Import .icn…", valign=Gtk.Align.CENTER)
+        b_imp_icn.connect("clicked", lambda _b: self._import_custom_asset("icn"))
+        grp_icn.set_header_suffix(b_imp_icn)
+        self.icon_packs_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.icon_packs_list.add_css_class("boxed-list")
+        grp_icn.add(self.icon_packs_list)
+        page.add(grp_icn)
+
+        grp_fnt = Adw.PreferencesGroup(
+            title="Bitmap Fonts (.fnt)",
+            description="Extended Unicode &amp; CJK font packs stored in /user/fonts/",
+        )
+        b_imp_fnt = Gtk.Button(label="Import .fnt…", valign=Gtk.Align.CENTER)
+        b_imp_fnt.connect("clicked", lambda _b: self._import_custom_asset("fnt"))
+        grp_fnt.set_header_suffix(b_imp_fnt)
+        self.font_packs_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+        self.font_packs_list.add_css_class("boxed-list")
+        grp_fnt.add(self.font_packs_list)
+        page.add(grp_fnt)
+
+        return page
+
+    # --------------------------------------------------------- Tab 4: Provision
     def _build_tab_provision(self) -> Any:
         Adw, Gtk = self._Adw, self._Gtk
         page = Adw.PreferencesPage()
 
         grp_prov = Adw.PreferencesGroup(
             title="Install Media Packs",
-            description="Install default boot graphics, jingles, and roger tones on your radio",
+            description="Install icon packs, bitmap fonts, boot graphics, jingles, and roger tones on your radio",
         )
         self.prov_status_row = Adw.ActionRow(
             title="Radio Media",
-            subtitle="Connect a radio or emulator to manage boot media",
+            subtitle="Connect a radio or emulator to manage media, icons &amp; fonts",
         )
         grp_prov.add(self.prov_status_row)
 
+        local_icns = discover_local_icon_packs()
+        local_fnts = discover_local_font_packs()
+        self.sw_prov_icons = Adw.SwitchRow(
+            title=f"System &amp; Symbol Icon Packs ({len(local_icns)} files)",
+            subtitle="sys_icons.icn → /sys/icons.icn &amp; kern_kit.icn (192 symbols) → /sys/icons/",
+            active=True,
+        )
+        self.sw_prov_fonts = Adw.SwitchRow(
+            title=f"Extended Bitmap Fonts ({len(local_fnts)} files)",
+            subtitle="tiny5.fnt, cjk_ja.fnt &amp; cjk_zh.fnt → /user/fonts/",
+            active=False,
+        )
         self.sw_prov_splash = Adw.SwitchRow(
             title=f"Boot Splashes Pack ({len(BUILTIN_SPLASH_PRESETS)} files)",
             subtitle="Quansheng, Mini-Kong, Farad Microkernel &amp; QRV banners → /user/splash/",
@@ -641,7 +697,14 @@ class _BootMediaPage:
             subtitle="Enable boot splash, boot jingle &amp; roger beep in display.cfg and audio.cfg",
             active=True,
         )
-        for sw in (self.sw_prov_splash, self.sw_prov_jingle, self.sw_prov_roger, self.sw_prov_defaults):
+        for sw in (
+            self.sw_prov_icons,
+            self.sw_prov_fonts,
+            self.sw_prov_splash,
+            self.sw_prov_jingle,
+            self.sw_prov_roger,
+            self.sw_prov_defaults,
+        ):
             grp_prov.add(sw)
 
         act_row = Adw.ActionRow(title="Selected Packs", subtitle="Install chosen media packs on the radio")
@@ -654,6 +717,8 @@ class _BootMediaPage:
                 splashes=bool(self.sw_prov_splash.get_active()),
                 jingles=bool(self.sw_prov_jingle.get_active()),
                 rogers=bool(self.sw_prov_roger.get_active()),
+                icons=bool(self.sw_prov_icons.get_active()),
+                fonts=bool(self.sw_prov_fonts.get_active()),
                 set_defaults=bool(self.sw_prov_defaults.get_active()),
             ),
         )
@@ -1307,7 +1372,62 @@ class _BootMediaPage:
         except Exception as exc:
             self._ctx.toast(f"audio.cfg update failed: {exc}")
 
-    def provision_selected(self, *, splashes: bool, jingles: bool, rogers: bool, set_defaults: bool) -> None:
+    def _install_asset_file(self, local_path: Path, remote_path: str, label: str) -> None:
+        be = self._ctx.link.fs_backend
+        if be is None:
+            self._ctx.toast("Connect a radio or emulator first")
+            return
+        try:
+            data = local_path.read_bytes()
+            if remote_path.startswith(f"{USER_FONTS_DIR}/"):
+                self._ctx.mkdir_kernfs("/user")
+                self._ctx.mkdir_kernfs(USER_FONTS_DIR)
+            self._ctx.write_kernfs(remote_path, data)
+            self._ctx.toast(f"Installed {label} → {remote_path} ({len(data)} B)")
+            self.refresh_from_radio()
+        except Exception as exc:
+            self._ctx.toast(f"Install failed: {exc}")
+
+    def _import_custom_asset(self, kind: str) -> None:
+        Gtk = self._Gtk
+        dlg = Gtk.FileDialog(title=f"Import .{kind} Pack")
+        flt = Gtk.FileFilter()
+        flt.set_name(f"Farad {kind.upper()} Pack (*.{kind})")
+        flt.add_pattern(f"*.{kind}")
+        dlg.set_default_filter(flt)
+
+        def _on_done(d: Any, res: Any) -> None:
+            try:
+                f = d.open_finish(res)
+                if f is None or not f.get_path():
+                    return
+                p = Path(f.get_path())
+                raw = p.read_bytes()
+                meta = parse_icn_pack(raw) if kind == "icn" else parse_fnt_pack(raw)
+                if not meta["valid"]:
+                    self._ctx.toast(f"Invalid .{kind} file header")
+                    return
+                if kind == "icn":
+                    remote = SYS_ICONS_PATH if p.name == "sys_icons.icn" else f"{SYS_ICONS_DIR}/{p.name}"
+                else:
+                    remote = f"{USER_FONTS_DIR}/{p.name}"
+                self._install_asset_file(p, remote, p.name)
+            except Exception as exc:
+                if "dismissed" not in str(exc).lower():
+                    self._ctx.toast(f"Import failed: {exc}")
+
+        dlg.open(self._ctx.window, None, _on_done)
+
+    def provision_selected(
+        self,
+        *,
+        splashes: bool,
+        jingles: bool,
+        rogers: bool,
+        icons: bool = True,
+        fonts: bool = False,
+        set_defaults: bool,
+    ) -> None:
         be = self._ctx.link.fs_backend
         if be is None:
             self._ctx.toast("Connect a radio or emulator first")
@@ -1323,10 +1443,13 @@ class _BootMediaPage:
                     splashes=splashes,
                     jingles=jingles,
                     rogers=rogers,
+                    icons=icons,
+                    fonts=fonts,
                     set_defaults=set_defaults,
                 )
                 msg = (
-                    f"Provisioned {counts['splashes']} splashes, {counts['jingles']} jingles, "
+                    f"Provisioned {counts['icons']} icons, {counts['fonts']} fonts, "
+                    f"{counts['splashes']} splashes, {counts['jingles']} jingles, "
                     f"{counts['rogers']} rogers via RigWire"
                 )
             except Exception as exc:
@@ -1354,6 +1477,7 @@ class _BootMediaPage:
             self.prov_status_row.set_subtitle("Offline — draw splashes &amp; compose melodies locally, then connect to deploy")
             self._populate_empty_list(self.radio_splash_list, "Radio Offline", "Connect via USB or farad-emu to browse /user/splash/")
             self._populate_empty_list(self.radio_audio_list, "Radio Offline", "Connect via USB or farad-emu to browse audio files")
+            self._refresh_asset_lists({}, {})
             return
 
         # Read /pref/display.cfg & /pref/audio.cfg
@@ -1390,8 +1514,26 @@ class _BootMediaPage:
         sp_files = _safe_ls(SPLASH_DIR)
         jg_files = _safe_ls(JINGLE_DIR)
         rg_files = _safe_ls(ROGER_DIR)
+        fnt_files = _safe_ls(USER_FONTS_DIR)
+        sys_files = _safe_ls("/sys")
+        sys_icn_files = _safe_ls(SYS_ICONS_DIR)
+        radio_icons: dict[str, int] = {}
+        for e in sys_files:
+            if str(e.get("name", "")) == "icons.icn":
+                radio_icons[SYS_ICONS_PATH] = int(e.get("size", 0))
+        for e in sys_icn_files:
+            nm = str(e.get("name", ""))
+            if nm.endswith(".icn"):
+                radio_icons[f"{SYS_ICONS_DIR}/{nm}"] = int(e.get("size", 0))
+        radio_fonts: dict[str, int] = {
+            f"{USER_FONTS_DIR}/{e.get('name', '')}": int(e.get("size", 0))
+            for e in fnt_files
+            if str(e.get("name", "")).endswith(".fnt")
+        }
+        self._refresh_asset_lists(radio_icons, radio_fonts)
         self.prov_status_row.set_subtitle(
-            f"{len(sp_files)} splashes · {len(jg_files)} jingles · {len(rg_files)} rogers on {self._ctx.link.volume_name}"
+            f"{len(radio_icons)} icons · {len(radio_fonts)} fonts · {len(sp_files)} splashes · "
+            f"{len(jg_files)} jingles · {len(rg_files)} rogers on {self._ctx.link.volume_name}"
         )
 
         # Populate on-radio splash list
@@ -1455,6 +1597,67 @@ class _BootMediaPage:
         while (c := lb.get_first_child()) is not None:
             lb.remove(c)
         lb.append(self._Adw.ActionRow(title=title, subtitle=subtitle))
+
+    def _refresh_asset_lists(self, radio_icons: dict[str, int], radio_fonts: dict[str, int]) -> None:
+        Adw, Gtk = self._Adw, self._Gtk
+        online = self._ctx.link.fs_backend is not None and self._ctx.link.connected
+
+        while (c := self.icon_packs_list.get_first_child()) is not None:
+            self.icon_packs_list.remove(c)
+        local_icns = discover_local_icon_packs()
+        if not local_icns:
+            self._populate_empty_list(self.icon_packs_list, "No Local Icon Packs", "Generate via tools/pack_media.py or import .icn")
+        else:
+            for pk in local_icns:
+                remote = str(pk["remote_path"])
+                inst_sz = radio_icons.get(remote)
+                status = f"Installed ({inst_sz} B)" if inst_sz is not None else ("Not installed" if online else f"Local ({pk['size']} B)")
+                row = Adw.ActionRow(
+                    title=str(pk["title"]),
+                    subtitle=f"{remote} · {pk['count']}× {pk['width']}×{pk['height']} · {status}",
+                )
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
+                b_inst = Gtk.Button(label="Update" if inst_sz is not None else "Install", sensitive=online)
+                if inst_sz is None:
+                    b_inst.add_css_class("suggested-action")
+                b_inst.connect("clicked", lambda _b, p=Path(pk["path"]), r=remote, t=str(pk["title"]): self._install_asset_file(p, r, t))
+                box.append(b_inst)
+                if inst_sz is not None and online:
+                    b_del = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete from radio")
+                    b_del.add_css_class("flat")
+                    b_del.connect("clicked", lambda _b, r=remote: self._delete_radio_file(r))
+                    box.append(b_del)
+                row.add_suffix(box)
+                self.icon_packs_list.append(row)
+
+        while (c := self.font_packs_list.get_first_child()) is not None:
+            self.font_packs_list.remove(c)
+        local_fnts = discover_local_font_packs()
+        if not local_fnts:
+            self._populate_empty_list(self.font_packs_list, "No Local Font Packs", "Add .fnt packs to assets/media/ or import .fnt")
+        else:
+            for pk in local_fnts:
+                remote = str(pk["remote_path"])
+                inst_sz = radio_fonts.get(remote)
+                kb = pk["size"] / 1024.0
+                status = f"Installed ({inst_sz} B)" if inst_sz is not None else ("Not installed" if online else f"Local ({kb:.1f} KB)")
+                row = Adw.ActionRow(
+                    title=str(pk["title"]),
+                    subtitle=f"{remote} · {pk['count']} glyphs · {pk['line_h']}px · {status}",
+                )
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
+                b_inst = Gtk.Button(label="Update" if inst_sz is not None else "Install", sensitive=online)
+                if inst_sz is None:
+                    b_inst.add_css_class("suggested-action")
+                b_inst.connect("clicked", lambda _b, p=Path(pk["path"]), r=remote, t=str(pk["title"]): self._install_asset_file(p, r, t))
+                box.append(b_inst)
+                if inst_sz is not None and online:
+                    b_del = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete from radio")
+                    b_del.add_css_class("flat")
+                    b_del.connect("clicked", lambda _b, r=remote: self._delete_radio_file(r))
+                    box.append(b_del)
+                row.add_suffix(box)
+                self.font_packs_list.append(row)
 
     def _load_radio_splash(self, path: str, fname: str) -> None:
         try:

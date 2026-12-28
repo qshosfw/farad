@@ -46,6 +46,7 @@ from .lang_packs import (
     discover_local_lang_catalogs,
 )
 from .link import REBOOT_BOOTLOADER
+from .media import provision_icon_packs
 from .model_profiles import firmware_matches_model, model_profile
 from .packages import discover_workspace_packages
 from .radio_config import (
@@ -148,6 +149,8 @@ SETUP_FLAVORS: tuple[SetupFlavor, ...] = (
             "rtc.mod",
             "pkgman.mod",
             "textinput.mod",
+            "iconpicker.mod",
+            "modald.dmn",
             "notifyd.dmn",
         ),
         launcher_style=0,
@@ -775,6 +778,12 @@ def run_setup_pipeline(
     on_stage("settings", "active", "Writing preferences…")
     _emit_overall(0.4, "Applying shell, display & audio settings…", "")
     _apply_first_settings(runtime.link, plan)
+    fs_be = getattr(runtime.link, "fs_backend", None)
+    if fs_be is not None:
+        try:
+            summary["icons_installed"] = provision_icon_packs(fs_be)
+        except Exception:
+            summary["icons_installed"] = 0
     summary["settings_applied"] = True
     on_stage("settings", "done", "Preferences saved")
     stage_idx += 1

@@ -87,6 +87,11 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
     }
 
     fn on_path_mutated(&mut self, path: &str) {
+        if path == "/sys/icons.icn" {
+            #[cfg(all(feature = "filesystem", not(test)))]
+            crate::runtime::syscall::display::bind_external_icon_pack(crate::kern_fs());
+            return;
+        }
         if path.starts_with("/apps/") {
             #[cfg(all(feature = "krx_native", not(test)))]
             {

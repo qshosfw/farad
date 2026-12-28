@@ -9,6 +9,16 @@ use abi::Status;
 
 pub const CALIB_PATH: &str = "/sys/calib.dat";
 
+/// Non-calibration system media paths writable over RigWire (e.g. Dock provisioning of
+/// `/sys/icons.icn`, `/sys/icons/kern_kit.icn`, or `/sys/fonts/*.fnt`). Calibration and
+/// hardware manifest files (`/sys/calib.*`, `/sys/hw.cfg`) remain strictly protected.
+#[inline]
+fn is_sys_media_path(path: &str) -> bool {
+    path == "/sys/icons.icn"
+        || path.starts_with("/sys/icons/")
+        || path.starts_with("/sys/fonts/")
+}
+
 pub trait WireDataHost {
     fn is_authenticated(&self) -> bool;
     fn require_write_auth(&self) -> Result<(), Status>;
@@ -60,6 +70,7 @@ fn validate_regular_file<D: kernfs::BlockDevice>(
     if root == 0
         || (is_write
             && root == utils::path::ROOT_SYS
+            && !is_sys_media_path(path)
             && (!allow_missing_or_calib || path != CALIB_PATH))
     {
         return Err(Status::SafetyBlocked);

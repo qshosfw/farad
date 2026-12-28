@@ -55,6 +55,13 @@ AUDIO_CFG_PATH = "/pref/audio.cfg"
 SPLASH_DIR = "/user/splash"
 JINGLE_DIR = "/user/jingles"
 ROGER_DIR = "/user/rogers"
+SYS_ICONS_PATH = "/sys/icons.icn"
+SYS_ICONS_DIR = "/sys/icons"
+USER_FONTS_DIR = "/user/fonts"
+
+ICN_MAGIC = b"ICN1"
+FNT_MAGIC = b"FNT1"
+_MEDIA_HDR_STRUCT = struct.Struct("<4sHHBBBBHH")  # 16 bytes
 
 DISPLAY_CFG_VERSION = 5
 AUDIO_CFG_VERSION = 4
@@ -891,16 +898,146 @@ def _ensure_dir(fs_backend: Any, path: str) -> None:
             pass
 
 
+def parse_icn_pack(data: bytes) -> dict[str, Any]:
+    """Parse a Farad `ICN1` icon pack header (`16 B`)."""
+    if len(data) < 16 or data[:4] != ICN_MAGIC:
+        return {"valid": False, "count": 0, "width": 0, "height": 0, "stride": 0, "base_id": 0, "size": len(data)}
+    _id, ver, count, cw, ch, stride, flags, base_id, crc = _MEDIA_HDR_STRUCT.unpack_from(data, 0)
+    return {
+        "valid": True,
+        "version": ver,
+        "count": count,
+        "width": cw,
+        "height": ch,
+        "stride": stride,
+        "flags": flags,
+        "base_id": base_id,
+        "crc16": crc,
+        "size": len(data),
+    }
+
+
+def parse_fnt_pack(data: bytes) -> dict[str, Any]:
+    """Parse a Farad `FNT1` bitmap font pack header (`16 B`)."""
+    if len(data) < 16 or data[:4] != FNT_MAGIC:
+        return {"valid": False, "count": 0, "line_h": 0, "baseline": 0, "size": len(data)}
+    _id, ver, count, lh, base, enc, flags, crc, _res = _MEDIA_HDR_STRUCT.unpack_from(data, 0)
+    return {
+        "valid": True,
+        "version": ver,
+        "count": count,
+        "line_h": lh,
+        "baseline": base,
+        "encoding": enc,
+        "flags": flags,
+        "crc16": crc,
+        "size": len(data),
+    }
+
+
+def _default_media_dir() -> Path:
+    from .. import REPO_ROOT
+    return REPO_ROOT / "assets" / "media"
+
+
+def discover_local_icon_packs(media_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Discover local `.icn` icon packs in `assets/media/` with parsed metadata and canonical radio paths."""
+    base = media_dir or _default_media_dir()
+    if not base.is_dir():
+        return []
+    labels = {
+        "sys_icons.icn": ("System UI Icons", SYS_ICONS_PATH),
+        "kern_kit.icn": ("Symbol Picker Kit", f"{SYS_ICONS_DIR}/kern_kit.icn"),
+        "kern_apps_16.icn": ("App 16×16 Icons", f"{SYS_ICONS_DIR}/kern_apps_16.icn"),
+    }
+    out: list[dict[str, Any]] = []
+    for p in sorted(base.glob("*.icn")):
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        meta = parse_icn_pack(raw)
+        if not meta["valid"]:
+            continue
+        title, remote = labels.get(p.name, (p.stem.replace("_", " ").title(), f"{SYS_ICONS_DIR}/{p.name}"))
+        meta.update({"name": p.name, "title": title, "remote_path": remote, "path": p})
+        out.append(meta)
+    return out
+
+
+def discover_local_font_packs(media_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Discover local `.fnt` bitmap font packs in `assets/media/` with parsed metadata and canonical radio paths."""
+    base = media_dir or _default_media_dir()
+    if not base.is_dir():
+        return []
+    labels = {
+        "tiny5.fnt": "Tiny5 Extended Latin & Symbols",
+        "cjk_ja.fnt": "Japanese Kana & Kanji",
+        "cjk_zh.fnt": "Simplified Chinese CJK",
+    }
+    out: list[dict[str, Any]] = []
+    for p in sorted(base.glob("*.fnt")):
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            continue
+        meta = parse_fnt_pack(raw)
+        if not meta["valid"]:
+            continue
+        meta.update({
+            "name": p.name,
+            "title": labels.get(p.name, p.stem.replace("_", " ").title()),
+            "remote_path": f"{USER_FONTS_DIR}/{p.name}",
+            "path": p,
+        })
+        out.append(meta)
+    return out
+
+
+def provision_icon_packs(fs_backend: Any, *, media_dir: Path | None = None) -> int:
+    """Provision local `.icn` packs (`/sys/icons.icn`, `/sys/icons/*.icn`) over RigWire KernFS."""
+    packs = discover_local_icon_packs(media_dir)
+    if not packs:
+        return 0
+    count = 0
+    for pk in packs:
+        data = Path(pk["path"]).read_bytes()
+        fs_backend.write_bytes(str(pk["remote_path"]), data)
+        count += 1
+    return count
+
+
+def provision_font_packs(fs_backend: Any, *, media_dir: Path | None = None) -> int:
+    """Provision local `.fnt` bitmap font packs to `/user/fonts/` over RigWire KernFS."""
+    packs = discover_local_font_packs(media_dir)
+    if not packs:
+        return 0
+    _ensure_dir(fs_backend, "/user")
+    _ensure_dir(fs_backend, USER_FONTS_DIR)
+    count = 0
+    for pk in packs:
+        data = Path(pk["path"]).read_bytes()
+        fs_backend.write_bytes(str(pk["remote_path"]), data)
+        count += 1
+    return count
+
+
 def provision_media_pack(
     fs_backend: Any,
     *,
     splashes: bool = True,
     jingles: bool = True,
     rogers: bool = True,
+    icons: bool = True,
+    fonts: bool = False,
     set_defaults: bool = False,
 ) -> dict[str, int]:
-    """Provision curated `.rle` boot splashes, `.ton` boot jingles & roger tones over RigWire KernFS."""
-    counts = {"splashes": 0, "jingles": 0, "rogers": 0}
+    """Provision curated `.icn` icons, `.fnt` fonts, `.rle` boot splashes, and `.ton` melodies over RigWire."""
+    counts = {"icons": 0, "fonts": 0, "splashes": 0, "jingles": 0, "rogers": 0}
+    if icons:
+        counts["icons"] = provision_icon_packs(fs_backend)
+    if fonts:
+        counts["fonts"] = provision_font_packs(fs_backend)
     _ensure_dir(fs_backend, "/user")
     if splashes:
         _ensure_dir(fs_backend, SPLASH_DIR)
