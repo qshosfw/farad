@@ -35,6 +35,9 @@ pub struct Atgm336hGnss {
     tx_line: Vec<u8>,
     last_emit_ms: u64,
     cold_start_blank_ticks: u8,
+    pub dyn_mode: u8,
+    pub standby_until_ms: u64,
+    pub nmea_mask: u8,
 }
 
 impl Atgm336hGnss {
@@ -56,6 +59,9 @@ impl Atgm336hGnss {
             tx_line: Vec::with_capacity(64),
             last_emit_ms: 0,
             cold_start_blank_ticks: 0,
+            dyn_mode: 0,
+            standby_until_ms: 0,
+            nmea_mask: 0x07,
         }
     }
 
@@ -137,10 +143,27 @@ impl Atgm336hGnss {
                     self.period_ms = v.clamp(100, 5000);
                 }
             }
+            ["PCAS03", gga, _, _, gsv, rmc, ..] => {
+                let b_gga = gga.parse::<u8>().unwrap_or(1) != 0;
+                let b_gsv = gsv.parse::<u8>().unwrap_or(1) != 0;
+                let b_rmc = rmc.parse::<u8>().unwrap_or(1) != 0;
+                self.nmea_mask = u8::from(b_gga) | (u8::from(b_rmc) << 1) | (u8::from(b_gsv) << 2);
+            }
             ["PCAS04", mode_hex] => {
                 if let Ok(m) = u8::from_str_radix(mode_hex, 16) {
                     // AT6558-5N-31 supports bits 0..2 (GPS=1, BDS=2, GLO=4)
                     self.constellation_mask = m & 0x07;
+                }
+            }
+            ["PCAS11", mode] => {
+                if let Ok(m) = mode.parse::<u8>() {
+                    self.dyn_mode = m;
+                }
+            }
+            ["PCAS12", secs] => {
+                if let Ok(s) = secs.parse::<u64>() {
+                    self.standby_until_ms =
+                        self.last_emit_ms.saturating_add(s.saturating_mul(1000));
                 }
             }
             ["PCAS06", "0"] => {
@@ -182,9 +205,10 @@ impl Atgm336hGnss {
 
     /// Emit periodic NMEA-0183 `$GNGGA` + `$GNRMC` + `$G*GSV` bursts when powered.
     pub fn tick_ms(&mut self, now_ms: u64) {
-        if !self.powered {
+        if !self.powered || (self.standby_until_ms != 0 && now_ms < self.standby_until_ms) {
             return;
         }
+        self.standby_until_ms = 0;
         if self.last_emit_ms != 0 && now_ms.saturating_sub(self.last_emit_ms) < self.period_ms {
             return;
         }

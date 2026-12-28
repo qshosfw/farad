@@ -13,8 +13,8 @@ use shared::*;
 #[inline(never)]
 fn send_shell_cmd(api: &KrxApiTable, st: &mut State, idx: u8) {
     let raw = nth_packed_slice(
-        b"PCAS04,3\0PCAS04,7\0PCAS15,4,7FFFF\0PCAS06,1\0PCAS10,2\0",
-        idx.min(4),
+        b"PCAS04,3\0PCAS04,7\0PCAS15,4,7FFFF\0PCAS03,1,0,0,1,1,0,0,0\0PCAS11,2\0PCAS11,3\0PCAS12,30\0PCAS10,2\0",
+        idx.min(7),
     );
     let n = put_str(&mut st.fmt_buf, 0, raw);
     let _ = put_b(&mut st.fmt_buf, n, 0);
@@ -40,15 +40,15 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.term_head = 0;
             return 1;
         }
-        if k >= key::KEY1 && k <= key::KEY5 {
+        if k >= key::KEY1 && k <= key::KEY8 {
             send_shell_cmd(api, st, k - key::KEY1);
             return 1;
         }
         if dir != 0 {
             let mut s = st.shell_sel as i8 + dir;
             if s < 0 {
-                s = 4;
-            } else if s > 4 {
+                s = 7;
+            } else if s > 7 {
                 s = 0;
             }
             st.shell_sel = s as u8;
@@ -108,8 +108,8 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     // Subtle dithered divider + crisp inverted command deck (y = 46..54)
     api.draw_line(2, 44, 125, 44, COLOR_LIGHT_GRAY);
     let cmd_lbl = nth_packed_slice(
-        b"1:GPS+BDS\02:GPS+BDS+GLO\03:SBAS ON\04:QUERY ID\05:COLD START\0",
-        st.shell_sel.min(4),
+        b"1:GPS+BDS\02:GPS+BDS+GLO\03:SBAS ON\04:TRIM NMEA\05:FOOT MODE\06:CAR MODE\07:SLEEP 30s\08:COLD START\0",
+        st.shell_sel.min(7),
     );
     api.fill_rect(2, 46, 124, 8, COLOR_FILL);
     api.clear_corners(2, 46, 124, 8);

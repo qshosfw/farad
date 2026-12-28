@@ -495,6 +495,8 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     s,
                     GNSS_CONST_GPS | GNSS_CONST_BEIDOU | GNSS_CONST_GLONASS | GNSS_CONST_SBAS,
                 );
+                // Suppress redundant GLL/GSA/VTG/ZDA chatter so 256 B USART1 DMA ring never laps
+                send_nmea(api, b"PCAS03,1,0,0,1,1,0");
                 send_nmea(api, b"PCAS06,1");
             }
             let mask = if s.active != 0 {
@@ -521,9 +523,10 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         KRX_OP_EXIT => {
             if s.active != 0 {
-                send_nmea(api, b"PCAS04,3");
-                let rel = ((ext_port::PORT_K1 << 4) | ext_port::MODE_RIGWIRE) as u8;
-                let _ = api.prop_set(prop::EXT_PORT_MODE, rel);
+                let _ = api.prop_set(
+                    prop::EXT_PORT_MODE,
+                    ((ext_port::PORT_K1 << 4) | ext_port::MODE_RIGWIRE) as u8,
+                );
                 s.active = 0;
             }
             let _ = api.release_hook(SVC_GNSS);

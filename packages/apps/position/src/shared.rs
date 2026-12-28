@@ -40,7 +40,8 @@ pub struct State {
     pub anim_phase: u8, // kinetic 30 Hz animation phase (radar sweep, flowing dither, lock pulse)
     pub term_head: u8,
     pub term_cnt: u8,
-    pub _pad0: [u8; 3],
+    pub dyn_mode: u8, // 0=Port, 1=Static, 2=Foot, 3=Car, 4=Air ($PCAS11)
+    pub _pad0: [u8; 2],
     pub last_line_seq: u32,
     pub wp_lat_e7: i32,
     pub wp_lon_e7: i32,

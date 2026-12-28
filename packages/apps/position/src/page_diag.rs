@@ -14,7 +14,7 @@ const FLAG_SEL: u8 = 1 << 0;
 const FLAG_CHEVRON: u8 = 1 << 1;
 const FLAG_TOGGLE: u8 = 1 << 2;
 const FLAG_TOGGLE_ON: u8 = 1 << 3;
-const DIAG_ITEMS: u8 = 5;
+const DIAG_ITEMS: u8 = 6;
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
@@ -27,12 +27,16 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         if dir != 0 {
             let mut s = st.diag_sel as i8 + dir;
             if s < 0 {
-                s = 4;
-            } else if s > 4 {
+                s = (DIAG_ITEMS - 1) as i8;
+            } else if s >= DIAG_ITEMS as i8 {
                 s = 0;
             }
             st.diag_sel = s as u8;
-            st.diag_scroll_y = if st.diag_sel >= 4 { 13 } else { 0 };
+            st.diag_scroll_y = if st.diag_sel >= 4 {
+                ((st.diag_sel - 3) as i16) * 13
+            } else {
+                0
+            };
             return 1;
         }
         if k == key::MENU {
@@ -59,6 +63,16 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     };
                     let _ = gnss::set_rate_hz(api, st.rate_hz);
                 }
+                4 => {
+                    st.dyn_mode = if st.dyn_mode >= 4 { 0 } else { st.dyn_mode + 1 };
+                    let mode_ch = if st.dyn_mode == 4 {
+                        b'5'
+                    } else {
+                        b'0' + st.dyn_mode
+                    };
+                    let cmd = [b'P', b'C', b'A', b'S', b'1', b'1', b',', mode_ch, 0];
+                    let _ = gnss::send_raw(api, &cmd);
+                }
                 _ => {
                     let _ = gnss::cold_start(api);
                 }
@@ -69,7 +83,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let sy = st.diag_scroll_y;
 
-    const TITLES: &[u8] = b"Receiver\0GLONASS\0SBAS 120-138\0Fix Rate\0Cold Start\0";
+    const TITLES: &[u8] = b"Receiver\0GLONASS\0SBAS 120-138\0Fix Rate\0Motion\0Cold Start\0";
 
     let mut idx = 0u8;
     while idx < DIAG_ITEMS {
@@ -122,6 +136,12 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         5 => b"5 Hz",
                         _ => b"1 Hz",
                     }
+                }
+                4 => {
+                    if is_sel {
+                        flags |= FLAG_CHEVRON;
+                    }
+                    nth_packed_slice(b"Port\0Static\0Foot\0Car\0Air\0", st.dyn_mode.min(4))
                 }
                 _ => {
                     if is_sel {
