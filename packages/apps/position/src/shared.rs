@@ -36,11 +36,16 @@ pub struct State {
     pub shell_paused: u8,
     pub rate_hz: u8,
     pub tick_ctr: u8,
+    pub anim_phase: u8, // kinetic 30 Hz animation phase (radar sweep, flowing dither, lock pulse)
     pub term_head: u8,
     pub term_cnt: u8,
+    pub _pad0: [u8; 3],
     pub last_line_seq: u32,
     pub wp_lat_e7: i32,
     pub wp_lon_e7: i32,
+    pub wp_dist_m: u32,
+    pub wp_brg_sec: u8,
+    pub _pad1: [u8; 3],
     pub fix: KrxGnssFix,
     pub sats: KrxGnssSatSummary,
     pub sky: [KrxGnssSat; 12],
@@ -151,6 +156,22 @@ pub fn fmt_coord(
 #[inline(always)]
 pub fn fmt_slice<'a>(buf: &'a [u8], len: usize) -> &'a [u8] {
     subslice(buf, 0, len)
+}
+
+/// Draw crisp 6-dot Garmin/Farad page indicator centered at `(cx, y)`.
+#[inline(never)]
+pub fn draw_page_dots(api: &KrxApiTable, active: u8, cx: i16, y: i16) {
+    let x0 = cx - 15;
+    let mut i = 0u8;
+    while i < VIEW_COUNT {
+        let x = x0 + (i as i16) * 5;
+        if i == active {
+            api.fill_rect(x, y, 4, 2, kern_sdk::COLOR_FILL);
+        } else {
+            api.fill_rect(x + 1, y, 2, 2, kern_sdk::COLOR_LIGHT_GRAY);
+        }
+        i += 1;
+    }
 }
 
 #[inline(never)]

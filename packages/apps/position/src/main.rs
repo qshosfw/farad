@@ -58,6 +58,33 @@ fn poll_gnss(api: &KrxApiTable, st: &mut State) {
         st.fix = f;
         if f.valid != 0 {
             let _ = gnss::maidenhead_6_hw(api, f.lat_e7, f.lon_e7, &mut st.grid);
+            if st.wp_valid != 0 {
+                let dlat = st.wp_lat_e7 - f.lat_e7;
+                let dlon = st.wp_lon_e7 - f.lon_e7;
+                let dy_u = udiv(api, dlat.unsigned_abs(), 90);
+                let dx_u = udiv(api, dlon.unsigned_abs(), 110);
+                let (hi, lo) = if dx_u > dy_u {
+                    (dx_u, dy_u)
+                } else {
+                    (dy_u, dx_u)
+                };
+                st.wp_dist_m = hi.saturating_add((lo.saturating_mul(3)) >> 3);
+                let oct = if dx_u * 12 < dy_u * 5 {
+                    0u8
+                } else if dx_u * 5 > dy_u * 12 {
+                    4
+                } else if dx_u < dy_u {
+                    1
+                } else {
+                    3
+                };
+                st.wp_brg_sec = match (dlon >= 0, dlat >= 0) {
+                    (true, true) => oct,
+                    (true, false) => 8 - oct,
+                    (false, false) => (8 + oct) & 15,
+                    (false, true) => (16 - oct) & 15,
+                };
+            }
         } else {
             st.grid = *b"------";
         }
@@ -263,11 +290,12 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             match ev.kind {
                 KRX_EV_TICK => {
                     st.tick_ctr = st.tick_ctr.wrapping_add(1);
+                    st.anim_phase = st.anim_phase.wrapping_add(1);
                     if (st.tick_ctr & 7) == 0 {
                         poll_gnss(api, st);
-                        return 1;
                     }
-                    0
+                    // Smooth 15 Hz kinetic refresh for animated radar sweep, flowing dither & pulse
+                    u32::from((st.tick_ctr & 1) == 0)
                 }
                 KRX_EV_KEY => {
                     if ev.flags == 0 {
@@ -294,6 +322,7 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 _ => BLK_DIAG,
             };
             call_block(api, blk, 0, st);
+            draw_page_dots(api, st.view, 64, 59);
             1
         }
         KRX_OP_EXIT => 0,
