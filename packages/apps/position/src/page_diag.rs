@@ -14,7 +14,7 @@ const FLAG_SEL: u8 = 1 << 0;
 const FLAG_CHEVRON: u8 = 1 << 1;
 const FLAG_TOGGLE: u8 = 1 << 2;
 const FLAG_TOGGLE_ON: u8 = 1 << 3;
-const DIAG_ITEMS: u8 = 6;
+const DIAG_ITEMS: u8 = 7;
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
@@ -73,6 +73,9 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let cmd = [b'P', b'C', b'A', b'S', b'1', b'1', b',', mode_ch, 0];
                     let _ = gnss::send_raw(api, &cmd);
                 }
+                5 => {
+                    let _ = gnss::send_raw(api, b"PCAS12,30\0");
+                }
                 _ => {
                     let _ = gnss::cold_start(api);
                 }
@@ -83,7 +86,8 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let sy = st.diag_scroll_y;
 
-    const TITLES: &[u8] = b"Receiver\0GLONASS\0SBAS 120-138\0Fix Rate\0Motion\0Cold Start\0";
+    const TITLES: &[u8] =
+        b"Receiver\0GLONASS\0SBAS 120-138\0Fix Rate\0Motion\0Sleep 30s\0Cold Start\0";
 
     let mut idx = 0u8;
     while idx < DIAG_ITEMS {
@@ -142,6 +146,12 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         flags |= FLAG_CHEVRON;
                     }
                     nth_packed_slice(b"Port\0Static\0Foot\0Car\0Air\0", st.dyn_mode.min(4))
+                }
+                5 => {
+                    if is_sel {
+                        flags |= FLAG_CHEVRON;
+                    }
+                    b"Nap"
                 }
                 _ => {
                     if is_sel {

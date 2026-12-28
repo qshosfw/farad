@@ -38,6 +38,8 @@ pub struct Atgm336hGnss {
     pub dyn_mode: u8,
     pub standby_until_ms: u64,
     pub nmea_mask: u8,
+    pub aid_ini_count: u16,
+    bin_buf: Vec<u8>,
 }
 
 impl Atgm336hGnss {
@@ -62,6 +64,8 @@ impl Atgm336hGnss {
             dyn_mode: 0,
             standby_until_ms: 0,
             nmea_mask: 0x07,
+            aid_ini_count: 0,
+            bin_buf: Vec::with_capacity(80),
         }
     }
 
@@ -104,6 +108,22 @@ impl Atgm336hGnss {
         if !self.powered {
             return;
         }
+        // CASIC Binary Protocol (`0xBA 0xCE`, len_le16, class, id, payload[len], cksum_le32)
+        if !self.bin_buf.is_empty() || b == 0xBA {
+            self.bin_buf.push(b);
+            if self.bin_buf.len() == 2 && self.bin_buf[1] != 0xCE {
+                self.bin_buf.clear();
+            } else if self.bin_buf.len() >= 6 {
+                let plen = u16::from_le_bytes([self.bin_buf[2], self.bin_buf[3]]) as usize;
+                if plen > 64 || (plen & 3) != 0 {
+                    self.bin_buf.clear();
+                } else if self.bin_buf.len() == 10 + plen {
+                    let frame = std::mem::take(&mut self.bin_buf);
+                    self.handle_casic_binary(&frame);
+                }
+            }
+            return;
+        }
         if b == b'$' {
             self.tx_line.clear();
             return;
@@ -117,6 +137,33 @@ impl Atgm336hGnss {
         }
         if self.tx_line.len() < 80 {
             self.tx_line.push(b);
+        }
+    }
+
+    fn handle_casic_binary(&mut self, frame: &[u8]) {
+        let plen = u16::from_le_bytes([frame[2], frame[3]]) as usize;
+        let cls = frame[4];
+        let id = frame[5];
+        let mut ck = ((id as u32) << 24)
+            .wrapping_add((cls as u32) << 16)
+            .wrapping_add(plen as u32);
+        for chunk in frame[6..6 + plen].chunks_exact(4) {
+            let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            ck = ck.wrapping_add(w);
+        }
+        let rx_ck = u32::from_le_bytes([
+            frame[6 + plen],
+            frame[7 + plen],
+            frame[8 + plen],
+            frame[9 + plen],
+        ]);
+        if ck != rx_ck {
+            return;
+        }
+        // AID-INI (Class 0x0B, ID 0x01): Assisted-GNSS position/time injection -> instant hot start
+        if cls == 0x0B && id == 0x01 {
+            self.aid_ini_count = self.aid_ini_count.saturating_add(1);
+            self.cold_start_blank_ticks = 0;
         }
     }
 
