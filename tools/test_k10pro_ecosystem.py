@@ -345,12 +345,29 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
                 installed += 1
         assert installed >= 12, f"Expected full ecosystem (>=12 packages), only installed {installed}"
 
+        # Cold-reboot the emulated K10 Pro so `spawn_boot_daemons()` ACTUALLY starts all 4 daemons
+        # (`modald.dmn`, `notifyd.dmn`, `gnss.dmn`, `swap.dmn`) from SPI NOR flash!
+        # Note: once `gnss.dmn` boots on K10 Pro, it legitimately claims `USART1` + `BL1551B` mux
+        # (`BK4829 GPIO6`), isolating the K-plug from RigWire, so we sync on emulator `virtual_ms`.
+        v_pre = emu.ctl({"cmd": "status"}).get("virtual_ms", 0)
+        emu.ctl({"cmd": "reset", "warm": False})
+        time.sleep(0.15)
+        v_post0 = emu.ctl({"cmd": "status"}).get("virtual_ms", 0)
+        target_boot_v = (v_post0 + 1800) if v_post0 < v_pre else (v_pre + 1800)
+        t_boot = time.time()
+        while time.time() - t_boot < 10.0:
+            if emu.ctl({"cmd": "status"}).get("virtual_ms", 0) >= target_boot_v:
+                break
+            time.sleep(0.05)
+
         # Enable live QSB fading & a busy VHF repeater station concurrently
         emu.ctl({"cmd": "rf_station_add", "freq_hz": 433_500_000, "rssi_dbm": -68, "ctcss_deci_hz": 885, "label": "BUSY-RPT"})
         emu.ctl({"cmd": "set_qsb", "enabled": True})
         emu.ctl({"cmd": "set_turbo", "turbo": False})
-        emu.wait_vms(200)
-        emu.record_phase("1. Full Ecosystem (15 pkgs/daemons)", {"packages_installed": installed})
+        emu.wait_vms(250)
+        ast_boot = emu.ctl({"cmd": "audio_stats"})
+        assert ast_boot["gnss"]["powered"] is True, "gnss.dmn did not auto-boot and power ATGM336H!"
+        emu.record_phase("1. Cold-Booted 16 Pkgs + 4 Daemons", {"packages_installed": installed, "gnss_autoboot": True})
 
         # Phase 2: Navigate Home -> Settings -> System -> Bluetooth (bluetooth.mod full stack)
         if not emu.ctl({"cmd": "status"}).get("backlight", True):
@@ -470,10 +487,11 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
         emu.capture_and_audit("full_05_power_mod.png", "5. Service: power.mod (Battery)", is_list_view=False)
         emu.key("exit", "exit_power_mod", settle_ms=260)
         emu.key("down", "settings_to_storage")
-        emu.key("menu", "launch_storage_cap_guard", settle_ms=320)
-        emu.capture_and_audit("full_06_modald_cap_guard.png", "6. Daemon: modald L6 Cap Guard", is_list_view=False)
+        emu.key("menu", "launch_storage_cap_guard", settle_ms=420)
+        emu.wait_vms(250)  # Let modald.dmn slide-up animation finish cleanly
+        emu.capture_and_audit("full_06_modald_cap_guard.png", "6. Daemon: modald.dmn Cap Guard Sheet", is_list_view=False)
         emu.key("menu", "dismiss_modald_ok", settle_ms=260)
-        emu.record_phase("7. power.mod & modald Cap Guard OK")
+        emu.record_phase("7. power.mod & modald.dmn Sheet OK")
 
         # Phase 8: Simultaneous BLE + GNSS (`BK4829 GPIO5` + `GPIO6`) coexistence verification
         reg33 = emu.ctl({"cmd": "bk4829_reg", "reg": 0x33})["val"]

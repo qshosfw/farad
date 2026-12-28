@@ -25,7 +25,7 @@ Corrupt KRX package header.|Invalid format identifier.|Re-upload package via Rig
 CRC-32 checksum mismatch.|Image damaged in flash/xfer.|Re-upload package via RigWire.
 Missing package identity.|KRX metadata section absent.|Rebuild & reinstall package.
 Missing executable section.|Package has no code payload.|Rebuild & reinstall package.
-Required capability denied.|Hardware feature unavailable.|Check radio model & caps.
+Permission or cap denied.|Needs hardware or system seal.|Grant in PkgMan or check HW.
 Not enough free SRAM arena.|RAM full for this package.|Close background apps & retry.
 Low hardware call stack.|Not enough stack headroom.|Close nested views & retry.
 Code relocation failed.|Invalid Thumb reloc entry.|Rebuild & reinstall package.
