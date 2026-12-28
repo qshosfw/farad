@@ -83,14 +83,10 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = st_mut();
     match op {
         KRX_OP_START => {
-            st.q_head = 0; st.q_tail = 0; st.view = VIEW_HUB; st.layout = LAYOUT_LIST;
-            st.hub_sel = 0; st.hub_top = 0; st.filter = FILTER_ALL; st.menu_latch = 0;
-            st.search_len = 0; st.exit_swallow = 0; st.hold_dir = 0; st.edit_dirty = 0;
-            st.slide_q4 = 0; st.cur_y = 0; st.target_y = 0;
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
             let restored = run_root(api, st, PAGE_ICON_IPC, 3, 0) | run_root(api, st, PAGE_EDIT_CTRL, CMD_SUB_ACTION, 0);
             if restored == 0 && arg as usize == 2 {
-                st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 20 << 4;
+                st.view = VIEW_WIZARD; st.slide_q4 = 12;
                 let _ = run_root(api, st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
                 api.set_status_title(b"New Channel");
             } else if restored == 0 {
@@ -109,7 +105,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let mut dirty = 0u32;
                     let anim = api.prop_get(prop::UI_ANIMATIONS) != 0;
                     if st.slide_q4 != 0 {
-                        if !anim || st.slide_q4.abs() < 4 {
+                        if !anim {
                             st.slide_q4 = 0;
                         } else {
                             let s = st.slide_q4;
@@ -119,7 +115,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     }
                     let dy = st.target_y - st.cur_y;
                     if dy != 0 {
-                        if !anim || dy.abs() > 44 {
+                        if !anim || dy.abs() > 52 {
                             st.cur_y = st.target_y;
                         } else {
                             st.cur_y += if dy > 0 { (dy + 3) >> 2 } else { (dy - 3) >> 2 };
@@ -190,7 +186,11 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         KRX_OP_RENDER => {
             api.clear();
-            run_root(api, st, view_page(st, CMD_RENDER), CMD_RENDER, 0)
+            let rc = run_root(api, st, view_page(st, CMD_RENDER), CMD_RENDER, 0);
+            if st.slide_q4 != 0 {
+                api.scroll_x(st.slide_q4 as i8, 0);
+            }
+            rc
         }
         _ => 0,
     }

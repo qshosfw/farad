@@ -169,8 +169,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         key::EXIT => {
             if st.edit_dirty != 0 { queue_blk(st, PAGE_OPS, CMD_OPS_SAVE_CUR, 0); }
             st.view = VIEW_LIST;
-            st.cur_y = (st.top as i16) * 11;
+            st.cur_y = (st.top as i16) * 13;
             st.target_y = st.cur_y;
+            st.slide_q4 = -16;
             st.exit_swallow = 1;
             queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
             queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);

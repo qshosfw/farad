@@ -62,11 +62,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     match act {
         0 => queue_blk(st, PAGE_IO, CMD_IO_TUNE, 0),
         1 => {
-            st.view = VIEW_EDIT; st.edit_sel = 0; st.edit_top = 0; st.cur_y = 0; st.target_y = 0;
+            st.view = VIEW_EDIT; st.edit_sel = 0; st.edit_top = 0; st.cur_y = 0; st.target_y = 0; st.slide_q4 = 12;
             api.set_status_title(b"Edit Channel");
         }
         2 => {
-            st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 20 << 4;
+            st.view = VIEW_WIZARD; st.wiz_step = 0; st.wiz_sub = 0; st.slide_q4 = 12;
             queue_blk(st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
             api.set_status_title(b"New Channel");
         }

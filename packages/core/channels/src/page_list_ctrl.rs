@@ -25,7 +25,7 @@ fn start_wizard(api: &KrxApiTable, st: &mut ChState) {
     st.view = VIEW_WIZARD;
     st.wiz_step = 0;
     st.wiz_sub = 0;
-    st.slide_q4 = 24 << 4;
+    st.slide_q4 = 12;
     queue_blk(st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
     api.set_status_title(b"New Channel");
 }
@@ -153,9 +153,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 return 1;
             }
             st.view = VIEW_HUB;
-            st.cur_y = (st.hub_top as i16) * 11;
+            st.cur_y = (st.hub_top as i16) * 13;
             st.target_y = st.cur_y;
-            st.slide_q4 = -(20 << 4);
+            st.slide_q4 = -16;
             st.exit_swallow = 1;
             api.set_status_title(b"Memories");
             return 1;
@@ -164,7 +164,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     if st.sel < st.top { st.top = st.sel; }
     else if st.sel >= st.top + 4 { st.top = st.sel - 3; }
-    st.target_y = (st.top as i16) * 11;
+    st.target_y = (st.top as i16) * 13;
     1
 }
 

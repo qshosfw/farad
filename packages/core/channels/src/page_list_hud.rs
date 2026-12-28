@@ -1,13 +1,13 @@
-//! P1 v2 Block 9 (`PAGE_LIST_HUD`): Dynamic Filter/Search Status Title, Clean Empty State &
-//! Live `.icn` Kit Icon Overlay for Editor/Wizard.
+//! P1 v2 Block 7 (`PAGE_LIST_HUD`): Dynamic Filter/Search Status Title, Clean Frameless
+//! Empty State, Full-Height Scrollbar & Live `.icn` Kit Icon Overlay.
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, icon, key, krx_entry,
-    nth_packed_slice, util::{draw_key_code_badge, draw_key_code_badge_right},
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable, icon,
+    krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -41,49 +41,34 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     if cmd as u8 == CMD_SUB_ACTION {
-        let (x, y) = if st.op_arg == 0 {
-            (2i16, 10i16)
-        } else {
-            (22i16 + (st.slide_q4 >> 4), 30i16)
-        };
+        let (x, y) = if st.op_arg == 0 { (2i16, 10i16) } else { (22i16, 30i16) };
         draw_ch_icon_raw(api, x, y, &st.cur, COLOR_FILL);
         return 1;
     }
     api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
     if st.op_arg == 0 {
-        api.draw_rect(10, 12, 108, 38, COLOR_FILL);
-        api.clear_corners(10, 12, 108, 38);
-        api.draw_icon(60, 16, icon::VFO, COLOR_FILL);
+        api.draw_icon(60, 18, icon::VFO, COLOR_FILL);
         let msg: &[u8] = if st.search_len > 0 {
             b"No Matches"
         } else if st.filter != FILTER_ALL {
-            b"Filter Empty"
+            b"No Results"
         } else {
             b"No Memories"
         };
-        api.draw_text(64, 34, msg, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 38, msg, FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
         let sub: &[u8] = if st.search_len > 0 || st.filter != FILTER_ALL {
-            b"EXIT to Clear"
+            b"EXIT to clear"
         } else {
-            b"Hold M for Menu"
+            b"Press M to add"
         };
-        api.draw_text(64, 43, sub, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
-        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
-        draw_key_code_badge(api, 2, 56, key::STAR, b"Filter");
-        draw_key_code_badge_right(api, 126, 56, key::MENU, b"New");
-    } else {
-        api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
-        if st.view_total > 4 {
-            let total_px = (st.view_total as u32) * 11;
-            if total_px <= 65535 {
-                api.draw_scrollbar(125, 10, 44, st.cur_y.max(0) as u16, total_px as u16, 44);
-            } else {
-                api.draw_scrollbar(125, 10, 44, st.top, st.view_total, 4);
-            }
+        api.draw_text(64, 49, sub, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+    } else if st.view_total > 4 {
+        let total_px = (st.view_total as u32) * 13;
+        if total_px <= 65535 {
+            api.draw_scrollbar(126, 9, 53, st.cur_y.max(0) as u16, total_px as u16, 52);
+        } else {
+            api.draw_scrollbar(126, 9, 53, st.top, st.view_total, 4);
         }
-        draw_key_code_badge(api, 2, 56, key::STAR, b"Filter");
-        draw_key_code_badge(api, 48, 56, key::HASH, b"Menu");
-        draw_key_code_badge_right(api, 126, 56, key::MENU, b"Tune");
     }
     1
 }

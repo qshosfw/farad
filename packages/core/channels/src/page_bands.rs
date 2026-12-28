@@ -1,18 +1,14 @@
-//! P1 v2 Block 16 (`PAGE_BANDS`): Native Farad 4-Row Smart Band Presets (`/user/ranges.rng`).
-//! Auto-seeds 10 curated factory presets, recalls directly to VFO (`MENU`), or saves VFO (`5`/`#`).
+//! P1 v2 Block 14 (`PAGE_BANDS`): Native Farad Settings-Exact 4-Row `13 px` Band Presets.
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KRX_WIDGET_MENU_ITEM, KrxApiTable,
-    KrxWidget, Op, icon, key, krx_entry, sub,
-    util::{draw_key_code_badge, draw_key_code_badge_right},
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, icon, key, krx_entry,
+    sub,
 };
 use shared::*;
-
-const ROW_SELECTED: u8 = 1 << 0;
 
 #[inline(never)]
 fn read_rng(api: &KrxApiTable, idx: u8, dst: &mut RangeRec) -> bool {
@@ -29,23 +25,21 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.band_count == 0 {
-        api.draw_text(64, 32, b"Loading...", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
+        api.draw_text(64, 34, b"Loading...", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         queue_blk(st, PAGE_STORE, CMD_STO_SEED_BANDS, 0);
         return;
     }
     if st.band_sel >= st.band_count { st.band_sel = st.band_count - 1; }
 
-    let sx = st.slide_q4 >> 4;
-    let first = api.udivmod(st.cur_y.max(0) as u32, 11) as u8;
+    let first = api.udivmod(st.cur_y.max(0) as u32, 13) as u8;
     let mut rec_u: core::mem::MaybeUninit<RangeRec> = core::mem::MaybeUninit::uninit();
     let mut row = 0u8;
     while row < 5 {
         let idx = first + row;
         if idx >= st.band_count { break; }
-        let y = 10 + (idx as i16) * 11 - st.cur_y;
+        let y = 10 + (idx as i16) * 13 - st.cur_y;
         let rec = unsafe { &mut *rec_u.as_mut_ptr() };
-        if y >= 0 && y < 55 && read_rng(api, idx, rec) {
-            let flags = u8::from(idx == st.band_sel);
+        if y >= -2 && y < 64 && read_rng(api, idx, rec) {
             let ico = if rec.modulation == 1 { icon::SPECTRUM } else { icon::SIGNAL };
             let nl = name_len(&rec.name);
             let mut sb = [b' '; 7];
@@ -54,23 +48,15 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
             d3(api.udivmod(rec.end_freq_hz, 1_000_000) as u16, &mut sb[4..7], false);
             let mut s = 0usize;
             while s < 2 && sb[s] == b' ' { s += 1; }
-            let w = KrxWidget {
-                x: 2 + sx, y, w: 120, h: 11, a: flags, b: ico, extra: 0, _pad: [0; 2],
-                p0: rec.name.as_ptr(), len0: nl.min(12) as u16,
-                p1: sb[s..].as_ptr(), len1: (7 - s) as u16,
-            };
-            let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
+            api.draw_menu_item(y, &rec.name[..nl.min(12)], &sb[s..7], ico, u8::from(idx == st.band_sel));
         }
         row += 1;
     }
 
     api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
-    api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
     if st.band_count > 4 {
-        api.draw_scrollbar(125, 10, 44, st.cur_y.max(0) as u16, (st.band_count as u16) * 11, 44);
+        api.draw_scrollbar(126, 9, 53, st.cur_y.max(0) as u16, (st.band_count as u16) * 13, 52);
     }
-    draw_key_code_badge(api, 2, 56, key::HASH, b"+VFO");
-    draw_key_code_badge_right(api, 126, 56, key::MENU, b"Recall");
 }
 
 #[inline(never)]
@@ -107,9 +93,9 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         key::KEY5 | key::HASH => queue_blk(st, PAGE_STORE, CMD_STO_ADD_BAND_VFO, 0),
         key::EXIT => {
             st.view = VIEW_HUB;
-            st.cur_y = (st.hub_top as i16) * 11;
+            st.cur_y = (st.hub_top as i16) * 13;
             st.target_y = st.cur_y;
-            st.slide_q4 = -(20 << 4);
+            st.slide_q4 = -16;
             st.exit_swallow = 1;
             api.set_status_title(b"Memories");
         }
@@ -117,7 +103,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     }
     if st.band_sel < st.band_top { st.band_top = st.band_sel; }
     else if st.band_sel >= st.band_top + 4 { st.band_top = st.band_sel - 3; }
-    st.target_y = (st.band_top as i16) * 11;
+    st.target_y = (st.band_top as i16) * 13;
     1
 }
 

@@ -1,17 +1,13 @@
-//! P1 v2 Block 5 (`PAGE_ROOT`): Explorer-Surpassing Native Farad Memories Root UI.
+//! P1 v2 Block 5 (`PAGE_ROOT`): Native Farad Settings-Exact 4-Row `13 px` Memories Root.
 //!
-//! Smooth kinetic-scrolling 4-row `KRX_WIDGET_MENU_ITEM` list (`h = 11`, `y = 10..54`) with
-//! official `sys_icons.icn` icons, live counts, horizontal `slide_q4` transitions, and clean
-//! bottom keycap softbar (`[*] Filter · [#] +VFO · [M] Open`). Zero `api.commit()` flicker.
+//! Full-screen `y = 10..62` `api.draw_menu_item` rows with kinetic vertical scroll, hardware
+//! `scroll_x` page transitions, official `sys_icons.icn` icons, live counts, and zero softbar clutter.
 #![no_std]
 #![no_main]
 
 mod shared;
 
-use kern_sdk::{
-    COLOR_CLEAR, KRX_WIDGET_MENU_ITEM, KrxApiTable, KrxWidget, Op, icon, key, krx_entry,
-    nth_packed_slice, util::{draw_key_code_badge, draw_key_code_badge_right},
-};
+use kern_sdk::{COLOR_CLEAR, KrxApiTable, icon, key, krx_entry, nth_packed_slice};
 use shared::*;
 
 const ROOT_COUNT: u8 = 7;
@@ -30,11 +26,10 @@ const ROOT_VALS: &[u8] = b"Bands\0Log\0Find\0+Add\0";
 
 #[inline(never)]
 fn render_root(api: &KrxApiTable, st: &ChState) {
-    let sx = st.slide_q4 >> 4;
     let mut idx = 0u8;
     while idx < ROOT_COUNT {
-        let y = 10 + (idx as i16) * 11 - st.cur_y;
-        if y >= 0 && y < 55 {
+        let y = 10 + (idx as i16) * 13 - st.cur_y;
+        if y >= -2 && y < 64 {
             let flags = u8::from(idx == st.hub_sel) | (1 << 1);
             let mut cbuf = [b' '; 4];
             let val: &[u8] = if idx < 3 {
@@ -46,31 +41,20 @@ fn render_root(api: &KrxApiTable, st: &ChState) {
             } else {
                 nth_packed_slice(ROOT_VALS, idx - 3)
             };
-            let lbl = nth_packed_slice(ROOT_LABELS, idx);
-            let w = KrxWidget {
-                x: 2 + sx, y, w: 120, h: 11, a: flags,
-                b: unsafe { *ROOT_ICONS.get_unchecked(idx as usize) },
-                extra: 0, _pad: [0; 2],
-                p0: lbl.as_ptr(), len0: lbl.len() as u16,
-                p1: val.as_ptr(), len1: val.len() as u16,
-            };
-            let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, (&w as *const KrxWidget) as usize, 0);
+            let ico = unsafe { *ROOT_ICONS.get_unchecked(idx as usize) };
+            api.draw_menu_item(y, nth_packed_slice(ROOT_LABELS, idx), val, ico, flags);
         }
         idx += 1;
     }
 
     api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
-    api.fill_rect(0, 55, 128, 9, COLOR_CLEAR);
-    api.draw_scrollbar(125, 10, 44, st.cur_y.max(0) as u16, (ROOT_COUNT as u16) * 11, 44);
-    draw_key_code_badge(api, 2, 56, key::STAR, b"Filter");
-    draw_key_code_badge(api, 48, 56, key::HASH, b"+VFO");
-    draw_key_code_badge_right(api, 126, 56, key::MENU, b"Open");
+    api.draw_scrollbar(126, 9, 53, st.cur_y.max(0) as u16, (ROOT_COUNT as u16) * 13, 52);
 }
 
 #[inline(never)]
 fn open_root_item(api: &KrxApiTable, st: &mut ChState) {
     st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
-    st.search_len = 0; st.slide_q4 = 20 << 4;
+    st.search_len = 0; st.slide_q4 = 12;
     match st.hub_sel {
         0 | 1 => {
             st.filter = st.hub_sel;
@@ -98,7 +82,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         st.search_buf[0] = b'0' + (k - key::KEY0);
         st.search_len = 1;
         st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
-        st.slide_q4 = 20 << 4;
+        st.slide_q4 = 12;
         st.view = VIEW_LIST;
         queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
         queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
@@ -115,7 +99,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     }
     if st.hub_sel < st.hub_top { st.hub_top = st.hub_sel; }
     else if st.hub_sel >= st.hub_top + 4 { st.hub_top = st.hub_sel - 3; }
-    st.target_y = (st.hub_top as i16) * 11;
+    st.target_y = (st.hub_top as i16) * 13;
     1
 }
 
