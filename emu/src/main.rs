@@ -383,7 +383,7 @@ fn handle_ctl_client(stream: TcpStream, tx: Sender<(CtlReq, Sender<String>)>) {
             },
             "ble_disconnect" => CtlReq::BleConnect { connected: false },
             "ble_mode" => CtlReq::BleMode {
-                mode: json_str(trimmed, "mode").unwrap_or("farad_bt").to_string(),
+                mode: json_str(trimmed, "mode").unwrap_or("native").to_string(),
                 reboot: json_bool(trimmed, "reboot").unwrap_or(false),
             },
             "ble_gatt_write" => CtlReq::BleGattWrite {

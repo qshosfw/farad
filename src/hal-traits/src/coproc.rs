@@ -86,11 +86,11 @@ impl CoprocClass {
 pub enum CoprocTier {
     /// No coprocessor detected or powered off.
     Absent = 0,
-    /// Unmodified factory OEM firmware (e.g. stock Quansheng `PHY6235SC` `0xFF12` bridge).
+    /// Unmodified factory OEM firmware.
     StockOem = 1,
-    /// Open-source `Farad-Coproc` (`CPRC`) runtime unlocking full `hw_classes`.
-    FaradModded = 2,
-    /// Community / custom homebrew coprocessor firmware exposing a subset of `CPRC`.
+    /// Native open-source coprocessor runtime unlocking full hardware classes.
+    Native = 2,
+    /// Third-party / custom coprocessor firmware.
     Homebrew = 3,
     /// Volatile SRAM applet/hook loaded over ROM/bus loader (zero Flash writes; power-off restores OEM).
     RamApplet = 4,

@@ -12,14 +12,10 @@
 
 use crate::wire::header::{WireHeader, CH_COPROC, WIRE_IDENT_V2};
 
-/// Version prefix emitted by standard `CPRC` coprocessor runtimes (`"CPRC-"`).
-/// Legacy `"FARAD-CP"` / `"FARAD-BT"` prefixes remain accepted for backwards compatibility.
-pub const CPRC_BANNER_PREFIX: &[u8] = b"CPRC-";
-pub const FARAD_COPROC_BANNER_PREFIX: &[u8] = b"FARAD-CP";
-pub const FARAD_BT_BANNER_ALIAS: &[u8] = b"FARAD-BT";
-
-/// Version prefix emitted by community homebrew `CPRC` firmware (`"HBRW-"`).
-pub const HOMEBREW_COPROC_BANNER_PREFIX: &[u8] = b"HBRW-";
+/// Standard version prefixes emitted by native, volatile-RAM, and custom coprocessor runtimes.
+pub const NATIVE_BANNER_PREFIX: &[u8] = b"native-";
+pub const RAM_BANNER_PREFIX: &[u8] = b"ram-";
+pub const CUSTOM_BANNER_PREFIX: &[u8] = b"custom-";
 
 /// `CPRC` logical classes carried inside RigWire `CH_COPROC (0x05)` `op` byte:
 /// `op = (class << 4) | sub_op` (16 classes × 16 opcodes = 256 zero-overhead RPCs!).
@@ -443,14 +439,14 @@ impl OtaPreflightGates {
 /// Classify a coprocessor's startup banner into its active [`CoprocMode`].
 #[inline]
 pub fn classify_banner(version: &[u8]) -> CoprocMode {
-    if (version.len() >= FARAD_COPROC_BANNER_PREFIX.len()
-        && &version[..FARAD_COPROC_BANNER_PREFIX.len()] == FARAD_COPROC_BANNER_PREFIX)
-        || (version.len() >= FARAD_BT_BANNER_ALIAS.len()
-            && &version[..FARAD_BT_BANNER_ALIAS.len()] == FARAD_BT_BANNER_ALIAS)
+    if (version.len() >= NATIVE_BANNER_PREFIX.len()
+        && &version[..NATIVE_BANNER_PREFIX.len()] == NATIVE_BANNER_PREFIX)
+        || (version.len() >= RAM_BANNER_PREFIX.len()
+            && &version[..RAM_BANNER_PREFIX.len()] == RAM_BANNER_PREFIX)
     {
         CoprocMode::Native
-    } else if version.len() >= HOMEBREW_COPROC_BANNER_PREFIX.len()
-        && &version[..HOMEBREW_COPROC_BANNER_PREFIX.len()] == HOMEBREW_COPROC_BANNER_PREFIX
+    } else if version.len() >= CUSTOM_BANNER_PREFIX.len()
+        && &version[..CUSTOM_BANNER_PREFIX.len()] == CUSTOM_BANNER_PREFIX
     {
         CoprocMode::Homebrew
     } else {
@@ -484,15 +480,15 @@ mod tests {
     }
 
     #[test]
-    fn banner_classification_handles_generic_bt_and_homebrew() {
+    fn banner_classification_handles_stock_native_ram_and_custom() {
         assert_eq!(
-            classify_banner(b"UVK-BT.1.2.3\0\0\0\0"),
+            classify_banner(b"PHY6235SC-1.0.4\0"),
             CoprocMode::StockCompat
         );
-        assert_eq!(classify_banner(b"FARAD-CP-LORA\0\0\0"), CoprocMode::Native);
-        assert_eq!(classify_banner(b"FARAD-BT-0.1.0\0\0"), CoprocMode::Native);
+        assert_eq!(classify_banner(b"native-1.0\0\0\0\0\0\0"), CoprocMode::Native);
+        assert_eq!(classify_banner(b"ram-1.0\0\0\0\0\0\0\0\0\0"), CoprocMode::Native);
         assert_eq!(
-            classify_banner(b"HBRW-MESH-1.0\0\0\0"),
+            classify_banner(b"custom-1.0\0\0\0\0\0\0"),
             CoprocMode::Homebrew
         );
     }

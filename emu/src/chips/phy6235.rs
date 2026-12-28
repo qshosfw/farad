@@ -26,46 +26,46 @@ pub const GATT_UUID_WRITE: u16 = 0xFFF2;
 pub const GATT_UUID_OTA_CMD: u16 = 0xFF02;
 pub const GATT_UUID_OTA_DATA: u16 = 0xFF04;
 
-/// Active firmware image running inside the emulated `PHY6235SC` RISC-V core.
+/// Active runtime image running inside the emulated `PHY6235SC` RISC-V core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BleFirmwareMode {
-    /// Factory Quansheng K10 Pro BLE firmware (`PHY6235SC-1.0.4`).
-    StockOem,
-    /// Volatile SRAM hook/applet loaded via `UXTDWU` + `uartbin` (`FARAD-RAM-1.0`, zero Flash writes).
-    RamHook,
-    /// Native enhanced `Farad-BT` coprocessor firmware (`FARAD-BT-2.0.0`).
-    FaradBt,
+    /// Factory OEM BLE firmware (`PHY6235SC-1.0.4`).
+    Stock,
+    /// Volatile SRAM runtime loaded via `UXTDWU` + `uartbin` (`ram-1.0`, zero Flash writes).
+    Ram,
+    /// Persistent native coprocessor runtime (`native-1.0`).
+    Native,
     /// 80 KB mask ROM UART loader (`UXTDWU` or `P08 = HIGH`, `cmd>>:`).
-    RomBootloader,
+    Rom,
 }
 
 impl BleFirmwareMode {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "stock" | "oem" | "stock_oem" | "phy6235" => Some(Self::StockOem),
-            "ram" | "ram_hook" | "hook" | "applet" => Some(Self::RamHook),
-            "farad" | "farad_bt" | "farad-bt" | "enhanced" => Some(Self::FaradBt),
-            "rom" | "boot" | "bootloader" => Some(Self::RomBootloader),
+            "stock" | "oem" => Some(Self::Stock),
+            "ram" | "hook" | "applet" => Some(Self::Ram),
+            "native" | "extended" => Some(Self::Native),
+            "rom" | "boot" | "bootloader" => Some(Self::Rom),
             _ => None,
         }
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::StockOem => "stock",
-            Self::RamHook => "ram_hook",
-            Self::FaradBt => "farad_bt",
-            Self::RomBootloader => "rom_boot",
+            Self::Stock => "stock",
+            Self::Ram => "ram",
+            Self::Native => "native",
+            Self::Rom => "rom",
         }
     }
 
     pub fn version_bytes(self) -> [u8; 16] {
         let mut out = [0u8; 16];
         let src: &[u8] = match self {
-            Self::StockOem => b"PHY6235SC-1.0.4",
-            Self::RamHook => b"CPRC-1.0",
-            Self::FaradBt => b"CPRC-2.0",
-            Self::RomBootloader => b"PHY-ROM-80K",
+            Self::Stock => b"PHY6235SC-1.0.4",
+            Self::Ram => b"ram-1.0",
+            Self::Native => b"native-1.0",
+            Self::Rom => b"rom",
         };
         let n = src.len().min(16);
         out[..n].copy_from_slice(&src[..n]);
@@ -74,9 +74,9 @@ impl BleFirmwareMode {
 
     pub fn default_mac(self) -> [u8; 6] {
         match self {
-            Self::StockOem | Self::RamHook => [0xD4, 0xCA, 0x6E, 0x10, 0x20, 0x35],
-            Self::FaradBt => [0xFA, 0xAD, 0x62, 0x35, 0x02, 0x00],
-            Self::RomBootloader => [0x00, 0x00, 0x62, 0x35, 0x00, 0x00],
+            Self::Stock | Self::Ram => [0xD4, 0xCA, 0x6E, 0x10, 0x20, 0x35],
+            Self::Native => [0xFA, 0xAD, 0x62, 0x35, 0x01, 0x00],
+            Self::Rom => [0x00, 0x00, 0x62, 0x35, 0x00, 0x00],
         }
     }
 }
@@ -218,7 +218,7 @@ pub struct Phy6235Ble {
 
 impl Phy6235Ble {
     pub fn new() -> Self {
-        let mode = BleFirmwareMode::StockOem;
+        let mode = BleFirmwareMode::Stock;
         Self {
             powered: false,
             advertising: false,
@@ -313,7 +313,7 @@ impl Phy6235Ble {
 
     /// BLE Central (`CprcClass::PeriphHub`): scan virtual nearby peripherals (env sensors, Meshtastic, PTT).
     pub fn central_scan(&mut self, uuid_filter: Option<u16>) -> Vec<VirtualBlePeer> {
-        if !self.powered || self.mode == BleFirmwareMode::StockOem || self.mode == BleFirmwareMode::RomBootloader {
+        if !self.powered || self.mode == BleFirmwareMode::Stock || self.mode == BleFirmwareMode::Rom {
             return Vec::new();
         }
         self.central_scanning = true;
@@ -326,7 +326,7 @@ impl Phy6235Ble {
 
     /// BLE Central: connect to a peer by MAC address.
     pub fn central_connect(&mut self, mac: [u8; 6]) -> bool {
-        if !self.powered || self.mode == BleFirmwareMode::StockOem || self.mode == BleFirmwareMode::RomBootloader {
+        if !self.powered || self.mode == BleFirmwareMode::Stock || self.mode == BleFirmwareMode::Rom {
             return false;
         }
         if let Some(p) = self.virtual_peers.iter_mut().find(|p| p.mac == mac && p.connectable) {
@@ -375,7 +375,7 @@ impl Phy6235Ble {
 
     /// Configure full non-proprietary raw RF modem (FSK/GFSK/4-FSK/MSK/OOK/CW) on `CPRC` runtime.
     pub fn configure_raw_rf(&mut self, cfg: VirtualRawRfModem) -> bool {
-        if !self.powered || self.mode == BleFirmwareMode::StockOem || self.mode == BleFirmwareMode::RomBootloader {
+        if !self.powered || self.mode == BleFirmwareMode::Stock || self.mode == BleFirmwareMode::Rom {
             return false;
         }
         // Validate realistic PHY6235SC frac-N VCO range (2300..2560 MHz) & bitrate (1.2 kbps..2 Mbps)
@@ -420,14 +420,14 @@ impl Phy6235Ble {
         self.mode = mode;
         self.ble_mac = mode.default_mac();
         self.mtu = match mode {
-            BleFirmwareMode::FaradBt | BleFirmwareMode::RamHook => 247,
-            BleFirmwareMode::StockOem => 148,
-            BleFirmwareMode::RomBootloader => 64,
+            BleFirmwareMode::Native | BleFirmwareMode::Ram => 247,
+            BleFirmwareMode::Stock => 148,
+            BleFirmwareMode::Rom => 64,
         };
         self.conn_interval_ms = match mode {
-            BleFirmwareMode::FaradBt | BleFirmwareMode::RamHook => 15,
-            BleFirmwareMode::StockOem => 45,
-            BleFirmwareMode::RomBootloader => 0,
+            BleFirmwareMode::Native | BleFirmwareMode::Ram => 15,
+            BleFirmwareMode::Stock => 45,
+            BleFirmwareMode::Rom => 0,
         };
     }
 
@@ -456,10 +456,10 @@ impl Phy6235Ble {
             self.rom_bin_rem = 0;
             self.rom_wait_sum = false;
             self.rom_sum_buf.clear();
-            // Volatile SRAM hook is wiped on power-off -> chip returns cleanly to StockOem!
-            if self.mode == BleFirmwareMode::RamHook {
+            // Volatile SRAM runtime is wiped on power-off -> chip returns cleanly to Stock!
+            if self.mode == BleFirmwareMode::Ram {
                 self.ram_hook_bytes = 0;
-                self.set_mode(BleFirmwareMode::StockOem);
+                self.set_mode(BleFirmwareMode::Stock);
             }
             self.line_buf.clear();
             self.bin_buf.clear();
@@ -470,10 +470,10 @@ impl Phy6235Ble {
 
     fn emit_boot_indication(&mut self) {
         match self.mode {
-            BleFirmwareMode::RomBootloader => {
+            BleFirmwareMode::Rom => {
                 self.enqueue_reply(b"cmd>>:");
             }
-            BleFirmwareMode::StockOem | BleFirmwareMode::RamHook | BleFirmwareMode::FaradBt => {
+            BleFirmwareMode::Stock | BleFirmwareMode::Ram | BleFirmwareMode::Native => {
                 if self.emit_ascii_banner {
                     self.enqueue_reply(b"BLE CHIP RDY\r\n");
                 }
@@ -499,7 +499,7 @@ impl Phy6235Ble {
 
     /// Simulate a remote BLE Central (phone/PC) connecting or disconnecting.
     pub fn set_connected(&mut self, connected: bool) {
-        if !self.powered || self.mode == BleFirmwareMode::RomBootloader {
+        if !self.powered || self.mode == BleFirmwareMode::Rom {
             self.connected = false;
             return;
         }
@@ -534,10 +534,10 @@ impl Phy6235Ble {
                     self.ota_bytes = 0;
                     true
                 } else if data.starts_with(&[0x01, 0x04]) && self.ota_active && self.ota_bytes > 0 {
-                    // Wireless 5833FF01 OTA commit -> reboot chip into enhanced Farad-BT firmware!
+                    // Wireless 5833FF01 OTA commit -> reboot chip into native runtime!
                     self.ota_active = false;
                     self.connected = false;
-                    self.set_mode(BleFirmwareMode::FaradBt);
+                    self.set_mode(BleFirmwareMode::Native);
                     self.emit_boot_indication();
                     true
                 } else {
@@ -581,7 +581,7 @@ impl Phy6235Ble {
         }
         self.rx_bytes = self.rx_bytes.saturating_add(1);
 
-        if self.mode == BleFirmwareMode::RomBootloader {
+        if self.mode == BleFirmwareMode::Rom {
             self.handle_rom_loader_byte(b);
             return;
         }
@@ -601,7 +601,7 @@ impl Phy6235Ble {
             } else if cmd == "AT+VER?" {
                 let ver = self.version_str();
                 let mut reply = format!("+VER:{ver}\r\nOK\r\n");
-                if self.mode == BleFirmwareMode::StockOem {
+                if self.mode == BleFirmwareMode::Stock {
                     reply = "+VER:PHY6235SC-EMU-1.0\r\nOK\r\n".to_string();
                 }
                 self.enqueue_reply(reply.as_bytes());
@@ -651,7 +651,7 @@ impl Phy6235Ble {
                     let expected = format!("{:08x}", self.rom_bin_sum);
                     if self.rom_sum_buf.eq_ignore_ascii_case(&expected) {
                         self.enqueue_reply(b"#OK\r\n");
-                        self.set_mode(BleFirmwareMode::RamHook);
+                        self.set_mode(BleFirmwareMode::Ram);
                         self.emit_boot_indication();
                     } else {
                         self.ram_hook_bytes = 0;
@@ -692,7 +692,7 @@ impl Phy6235Ble {
             } else if cmd.starts_with("rd ") {
                 self.enqueue_reply(b"0x00000000\r\ncmd>>:");
             } else if cmd == "go" {
-                self.set_mode(BleFirmwareMode::FaradBt);
+                self.set_mode(BleFirmwareMode::Native);
                 self.emit_boot_indication();
             } else {
                 self.enqueue_reply(b"#ER\r\ncmd>>:");
@@ -759,7 +759,7 @@ impl Phy6235Ble {
             }
 
             // Stock PHY6235SC safe-pacing monitor (80 ms RX quiet / 70 ms TX gap).
-            if self.mode == BleFirmwareMode::StockOem && self.now_ms > 0 {
+            if self.mode == BleFirmwareMode::Stock && self.now_ms > 0 {
                 let since_rx = self.now_ms.saturating_sub(self.last_mcu_rx_ms);
                 let since_tx = self.now_ms.saturating_sub(self.last_chip_tx_ms);
                 if (self.last_mcu_rx_ms > 0 && since_rx < 70)
@@ -943,7 +943,7 @@ mod tests {
     }
 
     #[test]
-    fn phy6235_ota_5833ff01_upgrades_stock_to_farad_bt_and_rssi_sweep() {
+    fn phy6235_ota_upgrades_stock_to_native_and_rssi_sweep() {
         let mut ble = Phy6235Ble::new();
         ble.set_powered(true);
         let _ = drain_bytes(&mut ble);
@@ -958,12 +958,12 @@ mod tests {
         assert_eq!(ble.ota_bytes, 4096);
         assert!(ble.inject_gatt_write(GATT_UUID_OTA_CMD, &[0x01, 0x04]));
 
-        assert_eq!(ble.mode, BleFirmwareMode::FaradBt);
+        assert_eq!(ble.mode, BleFirmwareMode::Native);
         assert_eq!(ble.mtu, 247);
         let boot = extract_frames(&drain_bytes(&mut ble));
         assert_eq!(boot.len(), 1);
         assert_eq!(boot[0].0, MSG_STARTUP_IND);
-        assert!(String::from_utf8_lossy(&boot[0].1[..16]).starts_with("CPRC-2.0"));
+        assert!(String::from_utf8_lossy(&boot[0].1[..16]).starts_with("native-1.0"));
 
         let mut sweep = [0i8; 84];
         ble.sweep_2g4_rssi(&mut sweep);
@@ -1031,9 +1031,9 @@ mod tests {
         }
         assert_eq!(extract_frames(&drain_bytes(&mut ble)), vec![(MSG_CONN_RSP, vec![0])]);
 
-        // Full hardware-verified `UXTDWU` -> `rdrev+` -> `uartrun` -> `uartbin` -> checksum -> volatile `RamHook`!
+        // Full hardware-verified `UXTDWU` -> `rdrev+` -> `uartrun` -> `uartbin` -> checksum -> volatile `Ram`!
         ble.set_powered(false);
-        ble.set_mode(BleFirmwareMode::RomBootloader);
+        ble.set_mode(BleFirmwareMode::Rom);
         ble.set_powered(true);
         assert!(String::from_utf8_lossy(&drain_bytes(&mut ble)).contains("cmd>>:"));
         for &b in b"rdrev+\r" {
@@ -1044,7 +1044,7 @@ mod tests {
             ble.push_from_mcu(b);
         }
         assert!(String::from_utf8_lossy(&drain_bytes(&mut ble)).contains("#OK>>:"));
-        // 16-byte volatile RAM hook payload
+        // 16-byte volatile RAM applet payload
         let payload = [0x13u8, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 1, 2, 3, 4, 5, 6, 7, 8];
         let sum: u32 = payload.iter().map(|&x| x as u32).sum();
         for &b in b"uartbin c0 1fff4000 10 1fff4000\r" {
@@ -1059,17 +1059,17 @@ mod tests {
         for &b in format!("{:08x}", sum).as_bytes() {
             ble.push_from_mcu(b);
         }
-        assert_eq!(ble.mode, BleFirmwareMode::RamHook);
+        assert_eq!(ble.mode, BleFirmwareMode::Ram);
         assert_eq!(ble.mtu, 247);
         assert_eq!(ble.conn_interval_ms, 15);
         assert_eq!(ble.ram_hook_bytes, 16);
         let boot_frames = extract_frames(&drain_bytes(&mut ble));
         assert_eq!(boot_frames.len(), 1);
-        assert!(String::from_utf8_lossy(&boot_frames[0].1[..16]).starts_with("CPRC-1.0"));
+        assert!(String::from_utf8_lossy(&boot_frames[0].1[..16]).starts_with("ram-1.0"));
 
-        // Power-off wipes volatile SRAM -> cleanly restores StockOem (zero brick risk!)
+        // Power-off wipes volatile SRAM -> cleanly restores Stock (zero brick risk!)
         ble.set_powered(false);
-        assert_eq!(ble.mode, BleFirmwareMode::StockOem);
+        assert_eq!(ble.mode, BleFirmwareMode::Stock);
         assert_eq!(ble.mtu, 148);
         assert_eq!(ble.ram_hook_bytes, 0);
     }
@@ -1082,8 +1082,8 @@ mod tests {
         assert!(ble.central_scan(None).is_empty());
         assert!(!ble.configure_raw_rf(VirtualRawRfModem::default()));
 
-        // Switch to CPRC runtime (either volatile RAM hook or flashed runtime)
-        ble.set_mode(BleFirmwareMode::RamHook);
+        // Switch to volatile RAM runtime
+        ble.set_mode(BleFirmwareMode::Ram);
 
         // 1. Passive BLE Central scan finds env sensor (0x181A), Meshtastic node, and PTT fob
         let all = ble.central_scan(None);

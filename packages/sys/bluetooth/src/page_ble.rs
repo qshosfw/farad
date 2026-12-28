@@ -145,7 +145,7 @@ fn init_state(api: &KrxApiTable, st: &mut BtState) {
         let p = if tlen >= 2 {
             copy_bytes(&mut st.name, p, subslice(&st.scratch, 0, tlen))
         } else {
-            copy_bytes(&mut st.name, p, b"K10Pro")
+            copy_bytes(&mut st.name, p, b"Radio")
         };
         st.name_len = p as u8;
     }
@@ -156,19 +156,24 @@ fn init_state(api: &KrxApiTable, st: &mut BtState) {
 }
 
 #[inline(never)]
-fn check_farad_bt(ver: &[u8; 16], len: usize) -> u8 {
-    if len < 5 {
+fn is_native_runtime(ver: &[u8; 16], len: usize) -> u8 {
+    if len < 4 {
         return 0;
     }
-    // Standard `CPRC-*` runtime banner (plus legacy `FARAD-*` compatibility).
     let b0 = byte_at(ver, 0);
     let b1 = byte_at(ver, 1);
     let b2 = byte_at(ver, 2);
     let b3 = byte_at(ver, 3);
-    let b4 = byte_at(ver, 4);
-    let is_cprc = b0 == b'C' && b1 == b'P' && b2 == b'R' && b3 == b'C' && b4 == b'-';
-    let is_farad = b0 == b'F' && b1 == b'A' && b2 == b'R' && b3 == b'A' && b4 == b'D';
-    u8::from(is_cprc || is_farad)
+    let is_ram = b0 == b'r' && b1 == b'a' && b2 == b'm' && b3 == b'-';
+    let is_native = len >= 7
+        && b0 == b'n'
+        && b1 == b'a'
+        && b2 == b't'
+        && b3 == b'i'
+        && byte_at(ver, 4) == b'v'
+        && byte_at(ver, 5) == b'e'
+        && byte_at(ver, 6) == b'-';
+    u8::from(is_ram || is_native)
 }
 
 #[inline(never)]
@@ -252,7 +257,7 @@ fn poll_rx(api: &KrxApiTable, st: &mut BtState) -> u32 {
                             vl += 1;
                         }
                         st.ver_len = vl as u8;
-                        st.cap_enhanced = check_farad_bt(&st.ver, vl);
+                        st.cap_enhanced = is_native_runtime(&st.ver, vl);
                         let _ = copy_bytes(&mut st.ble_mac, 0, subslice(&st.rx_buf, 24, 30));
                         st.has_ble_mac = 1;
                         if (st.cfg_flags & CFG_DISCOVERABLE) != 0 {

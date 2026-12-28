@@ -14,18 +14,18 @@ use shared::*;
 const ALL_LABELS: &[u8] = b"\
 Bluetooth\0Status\0Device Name\0Discoverable\0Connection\0Services\0About\0\
 Status\0Advertise\0Auto-Enable\0Link Mode\0TX Power\0Auto-Sleep\0Flow Control\0\
-Capability\0Audio Link\0Data Bridge\0Remote Control\0Time & Pos\0Update Mode\0\
+Runtime\0Audio Link\0Data Bridge\0Remote Control\0Time & Pos\0Update Mode\0\
 Hardware\0Firmware\0BT Address\0Radio ID\0Traffic\0Clear Stats\0";
 
-// 0..6: Link States, 6..9: Mode, 9..13: Power, 13..17: Sleep, 17..21: Audio, 21..23: Cap, 23..25: Hw, 25..28: Misc
+// 0..6: Link States, 6..9: Mode, 9..13: Power, 13..17: Sleep, 17..21: Audio, 21..23: Runtime, 23..25: Hw, 25..28: Misc
 const VALS: &[u8] = b"\
 Off\0Starting\0Discoverable\0Connected\0Hidden\0Update Mode\0\
 Auto\0Native\0Legacy\0\
 Low\0Medium\0High\0Max\0\
 Off\05m\015m\030m\0\
 Off\0ADPCM\0Raw PCM\0u-Law\0\
-Standard\0Enhanced\0\
-Bluetooth 5.4\0Enhanced BT\0\
+Stock\0Native\0\
+Standard\0Extended\0\
 Now\0Pending\0Clear\0";
 
 #[inline(never)]
