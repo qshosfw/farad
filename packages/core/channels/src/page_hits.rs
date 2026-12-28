@@ -25,7 +25,7 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.hit_count == 0 {
-        api.draw_icon(60, 18, icon::SCAN, COLOR_FILL);
+        api.draw_icon(60, 18, icon::VFO, COLOR_FILL);
         api.draw_text(64, 38, b"No Scan Hits", FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
         api.draw_text(64, 49, b"Scan in VFO to log", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         return;

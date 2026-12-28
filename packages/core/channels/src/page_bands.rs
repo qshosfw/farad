@@ -40,7 +40,7 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
         let y = 10 + (idx as i16) * 13 - st.cur_y;
         let rec = unsafe { &mut *rec_u.as_mut_ptr() };
         if y >= -2 && y < 64 && read_rng(api, idx, rec) {
-            let ico = if rec.modulation == 1 { icon::SPECTRUM } else { icon::SIGNAL };
+            let ico = if rec.modulation == 1 { icon::VFO } else { icon::CH };
             let nl = name_len(&rec.name);
             let mut sb = [b' '; 7];
             d3(api.udivmod(rec.start_freq_hz, 1_000_000) as u16, &mut sb[0..3], false);

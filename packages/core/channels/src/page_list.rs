@@ -103,15 +103,26 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             y,
                             title,
                             unsafe { core::slice::from_raw_parts(vp, vlen) },
-                            rec_sys_icon(rec),
+                            kern_sdk::icon::CH,
                             u8::from(is_sel),
                         );
 
-                        if has_kit_tag(rec) && y >= 7 && y + 10 <= 64 {
+                        if y >= 7 && y + 10 <= 64 {
                             let mut bits = [0u8; 8];
-                            if api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8 {
+                            let ovr: Option<&[u8; 8]> = if has_kit_tag(rec)
+                                && api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8
+                            {
+                                Some(&bits)
+                            } else if rec_is_fav(rec) {
+                                Some(&[0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x6C, 0x44])
+                            } else if rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != rec.rx_frequency_hz {
+                                Some(&[0x18, 0x3C, 0x18, 0x24, 0x42, 0x7E, 0x24, 0x42])
+                            } else {
+                                None
+                            };
+                            if let Some(bmp) = ovr {
                                 api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
-                                api.draw_bitmap_color(5, y + 2, 8, 8, &bits, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                                api.draw_bitmap_color(5, y + 2, 8, 8, bmp, if is_sel { COLOR_INVERT } else { COLOR_FILL });
                             }
                         }
                     }

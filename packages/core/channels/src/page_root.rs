@@ -1,28 +1,30 @@
 //! P1 v2 Block 5 (`PAGE_ROOT`): Native Farad Settings-Exact 4-Row `13 px` Memories Root.
 //!
-//! Full-screen `y = 10..62` `api.draw_menu_item` rows with kinetic vertical scroll, hardware
-//! `scroll_x` page transitions, official `sys_icons.icn` icons, live counts, and zero softbar clutter.
+//! Full-screen `y = 10..62` `api.draw_menu_item` rows with crisp self-contained 8x8 icons
+//! (List, Star, Folder, Spectrum, Bolt, Search, Plus), live counts only on counted buckets,
+//! kinetic vertical scroll, hardware `scroll_x` transitions, and zero redundant labels.
 #![no_std]
 #![no_main]
 
 mod shared;
 
-use kern_sdk::{COLOR_CLEAR, KrxApiTable, icon, key, krx_entry, nth_packed_slice};
+use kern_sdk::{
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, icon, key, krx_entry, nth_packed_slice,
+};
 use shared::*;
 
 const ROOT_COUNT: u8 = 7;
 const ROOT_LABELS: &[u8] =
     b"All Memories\0Favorites\0Zones\0Band Presets\0Scan Hits\0Search\0New Channel\0";
-const ROOT_ICONS: [u8; 7] = [
-    icon::VFO,
-    icon::STAR,
-    icon::APPS,
-    icon::SPECTRUM,
-    icon::SIGNAL,
-    icon::SCAN,
-    icon::EDIT,
+const ROOT_GLYPHS: [[u8; 8]; 7] = [
+    [0x00, 0xDF, 0x00, 0xDF, 0x00, 0xDF, 0x00, 0x00], // 0: All Memories (list)
+    [0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x6C, 0x44], // 1: Favorites (star)
+    [0x70, 0xFF, 0x81, 0x81, 0x81, 0x81, 0xFF, 0x00], // 2: Zones (folder)
+    [0x00, 0x10, 0x10, 0x54, 0x54, 0xD6, 0xFE, 0x00], // 3: Band Presets (bars)
+    [0x0C, 0x18, 0x30, 0x7E, 0x0C, 0x18, 0x30, 0x20], // 4: Scan Hits (bolt)
+    [0x38, 0x44, 0x44, 0x44, 0x38, 0x0C, 0x06, 0x02], // 5: Search (magnifier)
+    [0x00, 0x18, 0x18, 0x7E, 0x7E, 0x18, 0x18, 0x00], // 6: New Channel (plus)
 ];
-const ROOT_VALS: &[u8] = b"Bands\0Log\0Find\0+Add\0";
 
 #[inline(never)]
 fn render_root(api: &KrxApiTable, st: &ChState) {
@@ -30,7 +32,8 @@ fn render_root(api: &KrxApiTable, st: &ChState) {
     while idx < ROOT_COUNT {
         let y = 10 + (idx as i16) * 13 - st.cur_y;
         if y >= -2 && y < 64 {
-            let flags = u8::from(idx == st.hub_sel) | (1 << 1);
+            let is_sel = idx == st.hub_sel;
+            let flags = u8::from(is_sel) | (1 << 1);
             let mut cbuf = [b' '; 4];
             let val: &[u8] = if idx < 3 {
                 let cnt = if idx == 0 { st.ch_total } else if idx == 1 { st.fav_count } else { st.zone_count as u16 };
@@ -39,10 +42,20 @@ fn render_root(api: &KrxApiTable, st: &ChState) {
                 while s < 2 && cbuf[s] == b' ' { s += 1; }
                 &cbuf[s..3]
             } else {
-                nth_packed_slice(ROOT_VALS, idx - 3)
+                b""
             };
-            let ico = unsafe { *ROOT_ICONS.get_unchecked(idx as usize) };
-            api.draw_menu_item(y, nth_packed_slice(ROOT_LABELS, idx), val, ico, flags);
+            api.draw_menu_item(y, nth_packed_slice(ROOT_LABELS, idx), val, icon::CH, flags);
+            if y >= 7 && y + 10 <= 64 {
+                api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                api.draw_bitmap_color(
+                    5,
+                    y + 2,
+                    8,
+                    8,
+                    &ROOT_GLYPHS[idx as usize],
+                    if is_sel { COLOR_INVERT } else { COLOR_FILL },
+                );
+            }
         }
         idx += 1;
     }

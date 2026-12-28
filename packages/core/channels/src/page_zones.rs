@@ -4,11 +4,14 @@
 
 mod shared;
 
-use kern_sdk::{COLOR_CLEAR, KrxApiTable, div_rem_10, icon, key, krx_entry};
+use kern_sdk::{
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, div_rem_10, icon, key, krx_entry,
+};
 use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
 const ROW_CHEVRON: u8 = 1 << 1;
+const Z_STAR: [u8; 8] = [0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x6C, 0x44];
 
 #[inline(never)]
 fn render_zones(api: &KrxApiTable, st: &mut ChState) {
@@ -21,7 +24,7 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
             let target_f = if idx < 2 { idx } else { FILTER_ZONE_BASE + (idx - 2) };
             let is_act = target_f == st.filter;
             let flags = if is_sel { ROW_SELECTED | ROW_CHEVRON } else { ROW_CHEVRON };
-            let ico = match idx { 0 => icon::VFO, 1 => icon::STAR, _ => icon::APPS };
+            let ico = match idx { 0 => icon::CH, 1 => icon::CH, _ => icon::FOLDER };
             let count: u16 = match idx {
                 0 => st.ch_total,
                 1 => st.fav_count,
@@ -50,6 +53,10 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
                 }
             };
             api.draw_menu_item(y, lbl, &cbuf[s..s + vlen], ico, flags);
+            if idx == 1 && y >= 7 && y + 10 <= 64 {
+                api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                api.draw_bitmap_color(5, y + 2, 8, 8, &Z_STAR, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+            }
         }
         idx += 1;
     }
