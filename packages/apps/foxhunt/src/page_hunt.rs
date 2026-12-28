@@ -21,11 +21,6 @@ fn fr(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8) {
     api.fill_rect(x, y, w, h, COLOR_FILL);
 }
 
-#[inline(never)]
-fn bar_x(dbm: i16) -> i16 {
-    5 + (((dbm as i32 - DBM_FLOOR).clamp(0, DBM_SPAN) * 1361) >> 10) as i16
-}
-
 fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
@@ -40,37 +35,50 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let p = push_u16_dec(&mut st.fmt_buf, p + 1, khz as u16, 3);
     let p = copy_bytes(&mut st.fmt_buf, p, b" MHz");
     txt(api, 4, 14, subslice(&st.fmt_buf, 0, p), ALIGN_LEFT);
-    // Reliable proximity band + crisp inverted keycap `3` cue when front-end saturates
+    // Top-right badge: active detune / hardware attenuation / Zoom / proximity label
     let gate = st.cfg.gate_dbm as i32;
     let dbm = st.cur_dbm as i32;
-    let sat = dbm >= -62;
-    if sat && st.cfg.agc_lock < 5 {
-        fr(api, 86, 9, 7, 7);
-        api.draw_text(88, 14, b"3", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
-        txt(api, 118, 14, b"Atten", ALIGN_RIGHT);
+    let sat = st.att_step >= 4 && st.raw_dbm >= -56;
+    let b_idx: u8 = if st.detune_mode != 0 {
+        8 + (st.detune_mode & 3)
+    } else if st.att_step > 0 {
+        4 + st.att_step.min(4)
+    } else if dbm < gate {
+        0
     } else {
-        let p_idx: u8 = if dbm < gate {
-            0
-        } else {
-            (((dbm + 124).max(0) * 64) >> 10).clamp(1, 4) as u8
-        };
-        txt(api, 118, 14, nth_packed_slice(b"Quiet\0Far\0Warm\0Close\0Target\0", p_idx), ALIGN_RIGHT);
-    }
+        (((dbm + 124).max(0) * 64) >> 10).clamp(1, 4) as u8
+    };
+    txt(
+        api,
+        118,
+        14,
+        nth_packed_slice(
+            b"Quiet\0Far\0Warm\0Close\0Target\0-15dB\0-27dB\0-36dB\0-70dB\0+25k\0+100k\03xH\0",
+            b_idx,
+        ),
+        ALIGN_RIGHT,
+    );
     let dot = if st.pulse_ttl >= 2 { 4u8 } else if st.pulse_ttl != 0 || st.carrier != 0 { 2u8 } else { 0u8 };
     if dot > 0 {
         let off = (dot >> 1) as i16;
         fr(api, 122 - off, 12 - off, dot, dot);
     }
 
-    // Hero Matoz 11x12 live signal readout (y = 16..27, centered, zero side collisions)
+    // Hero Matoz 11x12 live signal readout (y = 16..27, uncapped past S9+40 up to S9+90!)
+    let mut s_suf = [b'+', b'0', b'0'];
     let (hval, prefix_s, suf): (i16, bool, &[u8]) = if st.cfg.unit_dbm != 0 {
         (st.cur_dbm, false, b"dBm")
     } else if dbm < -93 {
         let s = if dbm <= -141 { 0 } else { ((dbm + 146) * 171 >> 10).clamp(1, 9) as i16 };
         (s, true, b"")
     } else {
-        let idx = (((dbm + 93).max(0) * 103) >> 10).min(4) as u8;
-        (9, true, nth_packed_slice(b"\0+10\0+20\0+30\0+40\0", idx))
+        let idx = (((dbm + 93).max(0) * 103) >> 10).min(9) as u8;
+        if idx == 0 {
+            (9, true, b"")
+        } else {
+            s_suf[1] = b'0' + idx;
+            (9, true, &s_suf)
+        }
     };
     draw_matoz_num(api, st.font_off, 64, 16, hval, prefix_s, suf);
 
@@ -120,8 +128,8 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
 
     // Subtle hairline Peak Hold tick (y = 36..37, clear of y=34 labels) + Null dot (y = 43)
-    fr(api, bar_x(st.peak_dbm), 36, 1, 2);
-    fr(api, bar_x(st.min_dbm), 43, 1, 1);
+    fr(api, st.peak_x as i16, 36, 1, 2);
+    fr(api, st.min_x as i16, 43, 1, 1);
 
     // Auto-ranged sparkline of the last 60 samples (y = 46..53, 2 px clear below null dot)
     let n = (st.hist_n as usize).min(60);

@@ -222,11 +222,16 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
             let m = AGC_M[(p.agc - 1).min(2) as usize];
             <Self as kernel::service::radio::RfAgc>::set_agc_mode(self, m, disable);
             if p.agc >= ::abi::RF_AGC_MANUAL_0 {
-                // Monotonic front-end attenuation ladder (REG_13 [9:0]):
-                // 0 = -70 dB (LNA+LNAs cut), 1 = -36 dB, 2 = -27 dB, 3 = -15 dB, 4 = 0 dB default.
-                const ATT_REG13: [u16; 5] = [0x0139, 0x0379, 0x03D9, 0x03DB, 0x03DF];
+                // Monotonic front-end attenuation ladder (REG_10..=REG_14 [9:0]):
+                // 0 = max cut (~-70+ dB, LNA_S/LNA/MIXER/PGA min), 1 = -36 dB, 2 = -27 dB, 3 = -15 dB, 4 = 0 dB.
+                // Write the chosen gain word across all 5 AGC table registers so every BK4819/BK4829
+                // revision applies the exact manual step regardless of REG_7E[14:12] slot mapping.
+                const ATT_REG: [u16; 5] = [0x0000, 0x0379, 0x03D9, 0x03DB, 0x03DF];
                 let step = (p.agc - ::abi::RF_AGC_MANUAL_0).min(4) as usize;
-                self.update_reg_bits(REG_AGC_TABLE_3, 0x03FF, ATT_REG13[step]);
+                let word = ATT_REG[step];
+                for reg in REG_AGC_TABLE_0..=REG_AGC_TABLE_MIN {
+                    self.update_reg_bits(reg, 0x03FF, word);
+                }
                 self.update_reg_bits(REG_AGC_CONFIG, 0x7000, (step as u16) << 12);
             }
         }

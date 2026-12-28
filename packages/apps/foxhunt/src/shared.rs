@@ -55,6 +55,8 @@ pub const ADV_WIRE_FRAME: u32 = 2;
 pub const ADV_FILL_TELEMETRY: u32 = 3;
 pub const ADV_RESTORE_BL: u32 = 4;
 pub const ADV_INIT_BL: u32 = 5;
+pub const ADV_CYCLE_DETUNE: u32 = 6;
+pub const ADV_RESTORE_FREQ: u32 = 7;
 
 /// 16-byte power-of-two RigWire custom app-layer telemetry & control frame (`FOXW`).
 #[repr(C)]
@@ -86,7 +88,11 @@ pub const LOG_PATH: &[u8] = b"/user/foxhunt.fhl";
 pub const LOG_FOURCC: u32 = u32::from_le_bytes(*b"FOXL");
 pub const LOG_VER: u8 = 1;
 pub const CFG_FOURCC: u32 = u32::from_le_bytes(*b"FOXH");
-pub const CFG_VER: u8 = 5;
+pub const CFG_VER: u8 = 6;
+
+/// Hardware attenuation steps (dB) matching BK4829 `RF_AGC_MANUAL_0 + (4 - att_step)`.
+pub const ATT_DB: [i16; 5] = [0, 15, 27, 36, 70];
+pub const GAIN_LABELS: &[u8] = b"Auto-ATT\0AGC Auto\00dB\0-15dB\0-27dB\0-36dB\0-70dB\0";
 
 // ── Signal Scale (IARU VHF/UHF S0 = -141 dBm .. S9+40 = -53 dBm) ─────────────
 
@@ -136,32 +142,41 @@ pub const ENG_INIT: u32 = 0;
 pub const ENG_TICK_50MS: u32 = 1;
 pub const ENG_RESET_HUNT: u32 = 2;
 pub const ENG_SWEEP_RESET: u32 = 3;
+pub const ENG_CYCLE_DETUNE: u32 = 8;
+pub const ENG_RESTORE_FREQ: u32 = 9;
+pub const ENG_CYCLE_GAIN: u32 = 10;
+pub const ENG_TOGGLE_ZOOM: u32 = 11;
 
 pub const STO_LOAD: u32 = 0;
 pub const STO_SAVE_CFG: u32 = 1;
 pub const STO_LOG_BEARING: u32 = 2;
 pub const STO_CLEAR_LOGS: u32 = 3;
+pub const STO_OPEN_FREQ: u32 = 4;
+pub const STO_APPLY_FREQ: u32 = 5;
+pub const STO_CYCLE_GAIN: u32 = 6;
+pub const STO_TOGGLE_ZOOM: u32 = 7;
 
 /// 32-byte power-of-two persistent configuration stored at `/pref/foxhunt.cfg`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct HuntCfg {
-    pub fourcc: u32,       // "FOXH"
-    pub ver: u8,           // CFG_VER
-    pub audio_mode: u8,    // 0=Geiger, 1=Station, 2=Silent
-    pub tone_mode: u8,     // 0=Rate+Pitch, 1=Rate, 2=Pitch
-    pub smooth_mode: u8,   // 0=Fast, 1=Balanced, 2=Heavy
-    pub agc_lock: u8,      // 1=AGC off (monotonic field RSSI), 0=AGC auto
-    pub unit_dbm: u8,      // 0=S-Unit, 1=dBm
-    pub span_idx: u8,      // 0=10s, 1=30s, 2=60s, 3=5m
-    pub gate_dbm: i8,      // Geiger silence floor (-125..-65 dBm)
+    pub fourcc: u32,        // "FOXH"
+    pub ver: u8,            // CFG_VER
+    pub audio_mode: u8,     // 0=Geiger, 1=Station, 2=Silent
+    pub tone_mode: u8,      // 0=Rate+Pitch, 1=Rate, 2=Pitch
+    pub smooth_mode: u8,    // 0=Fast, 1=Balanced, 2=Heavy
+    pub agc_lock: u8,       // 1=AGC off (monotonic field RSSI), 0=AGC auto
+    pub unit_dbm: u8,       // 0=S-Unit, 1=dBm
+    pub span_idx: u8,       // 0=10s, 1=30s, 2=60s, 3=5m
+    pub gate_dbm: i8,       // Geiger silence floor (-125..-65 dBm)
     pub peak_decay: u8,     // 0=Hold, 1=Auto-Decay
     pub auto_sweep: u8,     // 1=auto-rotate heading every 1s on Radar
     pub ant_type: u8,       // 0=Omni, 1=Yagi, 2=Moxon, 3=Loop, 4=Body
     pub ant_offset_idx: u8, // 0=0°, 1=90°, 2=180°, 3=270° relative to radio
     pub rgb_grad: u8,       // 1=K10 Pro RGB proximity color gradient backlight
     pub wake_close: u8,     // 1=auto-wake backlight when very close (>= -74 dBm)
-    pub _pad: [u8; 10],
+    pub pinpoint_zoom: u8,  // 1=auto-zoom relative pinpoint bar when close or attenuated
+    pub _pad: [u8; 9],
     pub crc32: u32,
 }
 
@@ -185,20 +200,20 @@ const _: () = assert!(core::mem::size_of::<HuntLogHeader>() == 16);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct HuntLogRecord {
-    pub seq: u16,      // monotonic checkpoint number
-    pub deg: u16,      // 0..359 compass heading
-    pub freq_hz: u32,  // exact tuned Hz
-    pub dbm_x2: i16,   // 0.5 dB native BK4829 resolution
-    pub snr: u8,       // 0..255
-    pub noise: u8,     // 0..255
-    pub ant_cfg: u8,   // [3:0] antenna, [5:4] mount_idx, [7] has_gnss
-    pub agc_lock: u8,  // 0..5 gain/attenuator step
-    pub flags: u8,     // bit 0 = carrier open, bit 1 = saturation
-    pub _res: u8,      // 0
-    pub lat_e6: i32,   // latitude * 1e6 (0 when no GNSS fix)
-    pub lon_e6: i32,   // longitude * 1e6 (0 when no GNSS fix)
-    pub ts_ms: u32,    // monotonic timestamp ms
-    pub crc32: u32,    // per-record CRC-32 of bytes 0..28
+    pub seq: u16,     // monotonic checkpoint number
+    pub deg: u16,     // 0..359 compass heading
+    pub freq_hz: u32, // exact tuned Hz
+    pub dbm_x2: i16,  // 0.5 dB native BK4829 resolution
+    pub snr: u8,      // 0..255
+    pub noise: u8,    // 0..255
+    pub ant_cfg: u8,  // [3:0] antenna, [5:4] mount_idx, [7] has_gnss
+    pub agc_lock: u8, // 0..5 gain/attenuator step
+    pub flags: u8,    // bit 0 = carrier open, bit 1 = saturation
+    pub _res: u8,     // 0
+    pub lat_e6: i32,  // latitude * 1e6 (0 when no GNSS fix)
+    pub lon_e6: i32,  // longitude * 1e6 (0 when no GNSS fix)
+    pub ts_ms: u32,   // monotonic timestamp ms
+    pub crc32: u32,   // per-record CRC-32 of bytes 0..28
 }
 
 const _: () = assert!(core::mem::size_of::<HuntLogRecord>() == 32);
@@ -207,11 +222,11 @@ const _: () = assert!(core::mem::size_of::<HuntLogRecord>() == 32);
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct BearingEntry {
-    pub deg: u16,     // 0..359
-    pub dbm: i16,     // smoothed dBm at capture
-    pub seq: u16,     // monotonic capture number
-    pub snr: u8,      // 0..255
-    pub noise: u8,    // 0..255
+    pub deg: u16,  // 0..359
+    pub dbm: i16,  // smoothed dBm at capture
+    pub seq: u16,  // monotonic capture number
+    pub snr: u8,   // 0..255
+    pub noise: u8, // 0..255
 }
 
 const _: () = assert!(core::mem::size_of::<BearingEntry>() == 8);
@@ -231,10 +246,11 @@ pub struct State {
 
     // Live RF state
     pub freq_hz: u32,
-    pub raw_dbm: i16,
-    pub cur_dbm: i16,     // smoothed dBm
-    pub ema_x16: i32,     // smoothed dBm << 4 (multipath filter)
-    pub bar_cur: i16,     // eased 0..1000 bar fill
+    pub base_freq_hz: u32, // un-detuned hunt frequency (restored on detune off / exit)
+    pub raw_dbm: i16,      // uncompensated hardware RSSI (for saturation / auto-ATT)
+    pub cur_dbm: i16,      // attenuation-compensated smoothed field strength (dBm)
+    pub ema_x16: i32,      // smoothed dBm << 4 (multipath filter)
+    pub bar_cur: i16,      // eased 0..1000 bar fill
     pub bar_tgt: i16,
     pub peak_dbm: i16,
     pub min_dbm: i16,
@@ -247,28 +263,34 @@ pub struct State {
     pub snr: u8,
     pub noise: u8,
     pub carrier: u8,
+    pub att_step: u8,    // active hardware ATT index 0..=4 (0, 15, 27, 36, 70 dB)
+    pub att_hold: u8,    // hysteresis counter for Auto-ATT up/down stepping
+    pub att_settle: u8,  // ticks to skip after changing BK4829 gain register
+    pub detune_mode: u8, // 0=Off, 1=+25 kHz, 2=+100 kHz, 3=3rd Harmonic
+    pub peak_x: u8,      // bar X coordinate (5..122) for Peak Hold marker
+    pub min_x: u8,       // bar X coordinate (5..122) for Null marker
 
     // Geiger audio scheduler & visual pulse animation
     pub audio_tick: u8,
     pub audio_period: u8,
-    pub pulse_ttl: u8,      // flashes visual sonar dot on every Geiger blip
-    pub anim_phase: u8,     // 0..11 rotating radar / live heartbeat counter
-    pub tone_wait_ticks: u8,// 25ms ticks until ToneSequencer exits PaHold & RX settles
-    pub rx_fresh_cnt: u8,   // clean live RX samples collected since last tone teardown
+    pub pulse_ttl: u8,       // flashes visual sonar dot on every Geiger blip
+    pub anim_phase: u8,      // 0..11 rotating radar / live heartbeat counter
+    pub tone_wait_ticks: u8, // 25ms ticks until ToneSequencer exits PaHold & RX settles
+    pub rx_fresh_cnt: u8,    // clean live RX samples collected since last tone teardown
 
     // Heading & 12-sector polar radar
-    pub heading_deg: u16,       // 0..359 (steps by 30° on radar, 10° on bearing)
+    pub heading_deg: u16, // 0..359 (steps by 30° on radar, 10° on bearing)
     pub polar: [i16; POLAR_SECTORS], // peak dBm per 30° sector (DBM_FLOOR when empty)
     pub polar_peak_sec: u8,
     pub polar_null_sec: u8,
     pub polar_has_data: u8,
-    pub fox_idx: u8,      // 0..4 multi-fox hopping preset index (MOE..MO5)
-    pub beacon_on: u8,    // 1 when live signal > gate_dbm
+    pub fox_idx: u8,   // 0..4 multi-fox hopping preset index (MOE..MO5)
+    pub beacon_on: u8, // 1 when live signal > gate_dbm
     pub _pad_b: u8,
-    pub beacon_on_s: u16, // measured last TX window duration (seconds)
-    pub beacon_off_s: u16,// measured last silent/idle gap duration (seconds)
-    pub beacon_cur_s: u16,// seconds elapsed in current ON or OFF phase
-    pub beacon_ms_acc: u16,// ms accumulator for 1 Hz duty-cycle tick
+    pub beacon_on_s: u16,   // measured last TX window duration (seconds)
+    pub beacon_off_s: u16,  // measured last silent/idle gap duration (seconds)
+    pub beacon_cur_s: u16,  // seconds elapsed in current ON or OFF phase
+    pub beacon_ms_acc: u16, // ms accumulator for 1 Hz duty-cycle tick
 
     // History ring (96 samples, oldest-to-newest; hist_dbm stored as u8 offset from DBM_FLOOR)
     pub hist_dbm: [u8; HIST_MAX],
@@ -350,10 +372,7 @@ pub fn push_s_unit(buf: &mut [u8], mut pos: usize, dbm: i32) -> usize {
     pos += 1;
     let over = dbm + 93;
     if over >= 10 {
-        let mut tens = 1u8;
-        if over >= 40 { tens = 4; }
-        else if over >= 30 { tens = 3; }
-        else if over >= 20 { tens = 2; }
+        let tens = ((over * 103) >> 10).clamp(1, 9) as u8;
         pos = copy_bytes(buf, pos, b"+");
         set_byte(buf, pos, b'0' + tens);
         set_byte(buf, pos + 1, b'0');
@@ -364,7 +383,15 @@ pub fn push_s_unit(buf: &mut [u8], mut pos: usize, dbm: i32) -> usize {
 
 /// Streams a centered DeltaFW Matoz `11x12` signed integer (e.g. `-83` + `dBm` or `9` + `+20`).
 #[inline(never)]
-pub fn draw_matoz_num(api: &KrxApiTable, font_off: u16, cx: i16, y: i16, val: i16, prefix_s: bool, suffix: &[u8]) {
+pub fn draw_matoz_num(
+    api: &KrxApiTable,
+    font_off: u16,
+    cx: i16,
+    y: i16,
+    val: i16,
+    prefix_s: bool,
+    suffix: &[u8],
+) {
     let neg = val < 0;
     let mut w = (if neg { val.wrapping_neg() } else { val }).min(999) as u16;
     let mut digs_raw = core::mem::MaybeUninit::<[u8; 3]>::uninit();
@@ -380,14 +407,25 @@ pub fn draw_matoz_num(api: &KrxApiTable, font_off: u16, cx: i16, y: i16, val: i1
         }
     }
 
-    let suf_w = if suffix.is_empty() { 0 } else { (suffix.len() as i16) * 4 + 2 };
+    let suf_w = if suffix.is_empty() {
+        0
+    } else {
+        (suffix.len() as i16) * 4 + 2
+    };
     let total_w = if prefix_s { 9 } else { 0 } + if neg { 7 } else { 0 } + (nd as i16) * 12 + suf_w;
     let mut x = cx - (total_w >> 1);
     let mut glyph_raw = core::mem::MaybeUninit::<[u8; 24]>::uninit();
     let glyph = unsafe { glyph_raw.assume_init_mut() };
 
     if prefix_s {
-        api.draw_text(x, y + 11, b"S", kern_sdk::FONT_MUMATRIX, COLOR_FILL, kern_sdk::ALIGN_LEFT);
+        api.draw_text(
+            x,
+            y + 11,
+            b"S",
+            kern_sdk::FONT_MUMATRIX,
+            COLOR_FILL,
+            kern_sdk::ALIGN_LEFT,
+        );
         x += 9;
     }
     if neg {
@@ -405,7 +443,14 @@ pub fn draw_matoz_num(api: &KrxApiTable, font_off: u16, cx: i16, y: i16, val: i1
         x += 12;
     }
     if !suffix.is_empty() {
-        api.draw_text(x + 2, y + 11, suffix, kern_sdk::FONT_TOMTHUMB, COLOR_FILL, kern_sdk::ALIGN_LEFT);
+        api.draw_text(
+            x + 2,
+            y + 11,
+            suffix,
+            kern_sdk::FONT_TOMTHUMB,
+            COLOR_FILL,
+            kern_sdk::ALIGN_LEFT,
+        );
     }
 }
 
@@ -413,7 +458,9 @@ pub fn draw_matoz_num(api: &KrxApiTable, font_off: u16, cx: i16, y: i16, val: i1
 #[inline(never)]
 pub fn compass_dir(deg: u16) -> &'static [u8] {
     let mut d = deg + 22;
-    if d >= 360 { d -= 360; }
+    if d >= 360 {
+        d -= 360;
+    }
     let idx = ((d as u32 * 1457) >> 16) as u8;
     kern_sdk::nth_packed_slice(COMPASS_NAMES, idx & 7)
 }

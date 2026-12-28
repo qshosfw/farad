@@ -8,7 +8,9 @@ mod shared;
 use kern_sdk::{KrxApiTable, Op, krx_entry, prop, sub};
 use shared::*;
 
-/// Apply K10 Pro RGB proximity color gradient (only when `rgb_grad` setting is enabled and HW has RGB BL).
+/// Smooth 29-step continuous thermal RGB gradient (`0..=7` per channel) + White-Hot Peak flash!
+/// Blue (0,0,7) -> Cyan (0,7,7) -> Green (0,7,0) -> Yellow (7,7,0) -> Red (7,0,0), with
+/// a crisp White-Hot (7,7,7) pulse when locked on peak.
 fn tick_backlight(api: &KrxApiTable, st: &mut State) {
     if st.cfg.wake_close != 0 && st.cur_dbm >= -74 && (st.rx_fresh_cnt & 15) == 0 {
         let _ = api.prop_set(prop::BL_WAKE, 1);
@@ -16,19 +18,30 @@ fn tick_backlight(api: &KrxApiTable, st: &mut State) {
     if st.cfg.rgb_grad == 0 || st.has_rgb_bl == 0 {
         return;
     }
-    // 6-step thermal gradient from Far (Cool Blue) -> Mid (Emerald/Amber) -> Target (Hot Red)
-    const RGB: [(u8, u8, u8); 6] = [
-        (0, 1, 7),
-        (0, 5, 6),
-        (0, 7, 2),
-        (7, 5, 0),
-        (7, 2, 0),
-        (7, 0, 0),
-    ];
-    let step = ((st.bar_tgt.clamp(0, 999) as u32 * 6) >> 10).min(5) as u8;
-    if step != st.last_rgb_step {
-        st.last_rgb_step = step;
-        let (r, g, b) = unsafe { *RGB.get_unchecked(step as usize) };
+    let above_gate = (st.cur_dbm as i32) >= (st.cfg.gate_dbm as i32);
+    let on_peak = above_gate && st.cur_dbm >= st.peak_dbm - 1 && st.pulse_ttl >= 2;
+    let code: u8 = if on_peak {
+        29 // White-hot peak flash
+    } else if !above_gate {
+        0 // Calm deep blue below silence floor
+    } else {
+        // Map pinpoint score (0..=1000) smoothly across 28 thermal hue steps (1..=28)
+        let s = ((st.bar_tgt.clamp(0, 1000) as u32 * 28) / 1000) as u8;
+        s.clamp(1, 28)
+    };
+    if code != st.last_rgb_step {
+        st.last_rgb_step = code;
+        let (r, g, b): (u8, u8, u8) = if code == 29 {
+            (7, 7, 7)
+        } else if code <= 7 {
+            (0, code, 7) // Blue -> Cyan
+        } else if code <= 14 {
+            (0, 7, 14 - code) // Cyan -> Green
+        } else if code <= 21 {
+            (code - 14, 7, 0) // Green -> Yellow
+        } else {
+            (7, 28 - code, 0) // Yellow -> Orange -> Hot Red
+        };
         let _ = api.prop_set(prop::BACKLIGHT_COLOR, 12);
         let _ = api.prop_set(prop::BACKLIGHT_R, r);
         let _ = api.prop_set(prop::BACKLIGHT_G, g);
@@ -188,6 +201,44 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         & kern_sdk::KRX_SYS_INFO_FLAG_HAS_RGB_BL)
                         != 0,
             );
+            1
+        }
+        ADV_CYCLE_DETUNE => {
+            let st = unsafe { &mut *(arg as *mut State) };
+            if st.base_freq_hz == 0 {
+                st.base_freq_hz = st.freq_hz;
+            }
+            st.detune_mode = (st.detune_mode + 1) & 3;
+            let base = st.base_freq_hz;
+            let target = match st.detune_mode {
+                1 => base.saturating_add(25_000),
+                2 => base.saturating_add(100_000),
+                3 => {
+                    let h3 = base.saturating_mul(3);
+                    if h3 <= 1_300_000_000 { h3 } else { base.saturating_add(250_000) }
+                }
+                _ => base,
+            }
+            .clamp(18_000_000, 1_300_000_000);
+            let _ = api.call_op(Op::RfTune, target as usize, 0, 12_500);
+            st.freq_hz = target;
+            st.att_settle = 2;
+            api.show_toast(
+                kern_sdk::nth_packed_slice(
+                    b"Detune Off\0Offset +25k\0Offset +100k\03rd Harmonic\0",
+                    st.detune_mode,
+                ),
+                900,
+            );
+            1
+        }
+        ADV_RESTORE_FREQ => {
+            let st = unsafe { &mut *(arg as *mut State) };
+            if st.detune_mode != 0 && st.base_freq_hz > 0 {
+                let _ = api.call_op(Op::RfTune, st.base_freq_hz as usize, 0, 12_500);
+                st.freq_hz = st.base_freq_hz;
+                st.detune_mode = 0;
+            }
             1
         }
         _ => 0,

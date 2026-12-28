@@ -26,6 +26,13 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
     let f = api.prop_get32(prop::RF_FREQ);
     if f > 0 {
         st.freq_hz = f;
+        if st.detune_mode == 0 {
+            st.base_freq_hz = f;
+        }
+    }
+    if st.att_settle > 0 {
+        st.att_settle -= 1;
+        return;
     }
     let raw_i32 = api.prop_get32(prop::RF_RSSI) as i32;
     if raw_i32 == 0 {
@@ -37,13 +44,47 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
     st.noise = (api.prop_get32(prop::RF_NOISE) & 0xFF) as u8;
     st.carrier = u8::from(api.prop_get32(prop::RF_CARRIER) == 1);
 
+    // Smart Auto-ATT: automatically step BK4829 hardware attenuation as transmitter gets close
+    // so RSSI never saturates at S9+40, with hysteresis to prevent gain-step chatter.
+    if st.cfg.agc_lock == 0 {
+        if raw >= -60 && st.att_step < 4 {
+            st.att_hold = st.att_hold.saturating_add(1);
+            if st.att_hold >= 3 {
+                st.att_step += 1;
+                st.att_hold = 0;
+                st.att_settle = 2;
+                apply_rf_mode(api, st);
+                return;
+            }
+        } else if raw <= -98 && st.att_step > 0 {
+            st.att_hold = st.att_hold.saturating_add(1);
+            if st.att_hold >= 12 {
+                st.att_step -= 1;
+                st.att_hold = 0;
+                st.att_settle = 2;
+                apply_rf_mode(api, st);
+                return;
+            }
+        } else {
+            st.att_hold = 0;
+        }
+    }
+
+    // Compensate active BK4829 hardware attenuation so field strength tracks smoothly past S9+40
+    let att_db = if st.cfg.agc_lock == 1 {
+        0
+    } else {
+        unsafe { *ATT_DB.get_unchecked(st.att_step.min(4) as usize) }
+    };
+    let comp = (raw as i32 + att_db as i32).clamp(-145, 30) as i16;
+
     // 3-sample median pre-filter kills multipath spike glitches
     let idx = if st.med_idx < 3 { st.med_idx as usize } else { 0 };
-    unsafe { *st.med_buf.get_unchecked_mut(idx) = raw };
+    unsafe { *st.med_buf.get_unchecked_mut(idx) = comp };
     st.med_idx = if idx >= 2 { 0 } else { (idx + 1) as u8 };
     let med = if st.med_fill < 3 {
         st.med_fill += 1;
-        raw
+        comp
     } else {
         median3(st.med_buf[0], st.med_buf[1], st.med_buf[2])
     };
@@ -60,15 +101,19 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
 }
 
 #[inline(never)]
-fn apply_rf_mode(api: &KrxApiTable, st: &State) {
+fn apply_rf_mode(api: &KrxApiTable, st: &mut State) {
     // Isolate from VFO dual-watch/cross-band hopping so frequency & RSSI never jump
     let _ = api.prop_set32(prop::RF_WATCH_MODE, 0xFF00_00FF);
-    let agc_step = st.cfg.agc_lock.min(5);
-    let agc = if agc_step == 0 {
+    let agc_mode = st.cfg.agc_lock.min(6);
+    let agc = if agc_mode == 1 {
+        st.att_step = 0;
         RF_AGC_AUTO_FM
     } else {
-        // 1=Max(4) .. 5=Min(0) manual hardware gain ladder for close-in pinpointing
-        RF_AGC_MANUAL_0 + (5 - agc_step)
+        if agc_mode >= 2 {
+            st.att_step = (agc_mode - 2).min(4);
+        }
+        // att_step 0 = 0dB (MANUAL_0+4) .. att_step 4 = -70dB (MANUAL_0+0)
+        RF_AGC_MANUAL_0 + (4 - st.att_step.min(4))
     };
     let station = st.cfg.audio_mode == 1;
     let mut prof_raw = core::mem::MaybeUninit::<KrxRfProfile>::uninit();
@@ -150,15 +195,28 @@ fn update_polar(st: &mut State) {
     st.polar_null_sec = n_sec as u8;
 }
 
-/// Composite pinpoint score (`0..=1000`) blending calibrated RSSI with inverted BK4829 ex-noise
-/// when saturated (`>= -62 dBm`) so both the bar & Geiger keep tracking nulls on close approach.
+/// Composite pinpoint score (`0..=1000`):
+/// - When `pinpoint_zoom` is active and close/attenuated (`cur_dbm >= -70 || att_step > 0`),
+///   zooms into the live local `[peak - 18 .. peak]` window so 1 dB body-fade turns visibly
+///   swing the bar, Geiger tone, and RGB gradient even right next to a 5W transmitter!
+/// - At max `-70 dB` ATT if raw silicon RSSI still saturates (`raw_dbm >= -56`), blends
+///   inverted BK4829 ex-noise (`127 - noise`) so close-in nulls still read cleanly.
 #[inline(never)]
-fn pinpoint_permille(api: &KrxApiTable, st: &State) -> i16 {
-    if st.cur_dbm >= -62 {
-        (1007 - (st.noise.min(127) as i16)).min(1000)
+fn pinpoint_permille(api: &KrxApiTable, st: &mut State) -> i16 {
+    let cur = st.cur_dbm as i32;
+    let (lo, span) = if st.cfg.pinpoint_zoom != 0 && (cur >= -70 || st.att_step > 0) {
+        let hi = (st.peak_dbm as i32).max(cur);
+        let lo = (st.min_dbm as i32).max(hi - 20).min(hi - 10);
+        (lo, (hi - lo).max(10))
     } else {
-        dbm_to_permille(api, st.cur_dbm as i32).min(880)
+        (DBM_FLOOR, DBM_SPAN)
+    };
+    st.peak_x = (5 + udiv32(api, ((st.peak_dbm as i32 - lo).clamp(0, span) as u32) * 117, span as u32).min(117)) as u8;
+    st.min_x = (5 + udiv32(api, ((st.min_dbm as i32 - lo).clamp(0, span) as u32) * 117, span as u32).min(117)) as u8;
+    if st.att_step >= 4 && st.raw_dbm >= -56 {
+        return (1007 - (st.noise.min(127) as i16)).clamp(0, 1000);
     }
+    udiv32(api, ((cur - lo).clamp(0, span) as u32) * 1000, span as u32).min(1000) as i16
 }
 
 fn tick_geiger(api: &KrxApiTable, st: &mut State) {
@@ -167,19 +225,24 @@ fn tick_geiger(api: &KrxApiTable, st: &mut State) {
     }
     let gate = st.cfg.gate_dbm as i32;
     let now = api.ticks_ms();
-    // Gate against both smoothed and raw RSSI so Geiger stops the instant the fox unkeys
-    if (st.cur_dbm as i32) < gate || (st.raw_dbm as i32) < (gate - 4) {
+    // Gate against smoothed compensated RSSI so Geiger stops the instant the fox unkeys
+    if (st.cur_dbm as i32) < gate {
         st.last_geiger_ms = now;
         return;
     }
-    // Re-normalize composite pinpoint score above `gate_dbm` (0..=1000)
-    let g_lo = dbm_to_permille(api, gate) as i32;
-    let frac_permille = udiv32(
-        api,
-        ((st.bar_tgt as i32 - g_lo).max(0) as u32) * 1000,
-        (1000 - g_lo).max(1) as u32,
-    )
-    .min(1000) as i32;
+    // In pinpoint zoom mode `bar_tgt` is already normalized to 0..=1000 over the local window
+    let zoomed = st.cfg.pinpoint_zoom != 0 && ((st.cur_dbm as i32) >= -70 || st.att_step > 0);
+    let frac_permille = if zoomed {
+        st.bar_tgt.clamp(0, 1000) as i32
+    } else {
+        let g_lo = dbm_to_permille(api, gate) as i32;
+        udiv32(
+            api,
+            ((st.bar_tgt as i32 - g_lo).max(0) as u32) * 1000,
+            (1000 - g_lo).max(1) as u32,
+        )
+        .min(1000) as i32
+    };
 
     // Modes: 0=Both (rate+pitch), 1=Rate (880 Hz ref pip), 2=Pitch (steady 220 ms musical tone),
     //        3=Click (authentic 1 ms / 240 Hz single-edge Geiger-Muller transient snap + organic jitter)
@@ -339,30 +402,6 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         5 => {
             update_polar(st);
             1
-        }
-        6 => {
-            // Open native Farad radio-button sheet picker matching rest of OS settings
-            const FREQ_OPTS: &[u8] =
-                b"144.800 APRS\0145.500 2m\0145.800 ISS\0433.500 70cm\0446.006 PMR1\0446.093 PMR8\0Fine Tune\0";
-            api.show_sheet(MODAL_FREQ, b"Hunt Frequency", FREQ_OPTS, 0, true);
-            1
-        }
-        7 => {
-            const FREQS: [u32; 6] = [
-                144_800_000, 145_500_000, 145_800_000, 433_500_000, 446_006_250, 446_093_750,
-            ];
-            let idx = (st.set_sel as usize).min(6);
-            if idx < 6 {
-                let hz = unsafe { *FREQS.get_unchecked(idx) };
-                let _ = api.call_op(Op::RfTune, hz as usize, 0, 12_500);
-                st.freq_hz = hz;
-                apply_rf_mode(api, st);
-                reset_hunt(api, st);
-                api.show_toast(b"Frequency Set", 800);
-                1
-            } else {
-                2 // Enter inline fine-tune on Settings row 0
-            }
         }
         _ => 0,
     }

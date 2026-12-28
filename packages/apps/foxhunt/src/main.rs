@@ -131,7 +131,7 @@ fn step_nav(api: &KrxApiTable, st: &mut State, d: i32) {
 
 #[inline(never)]
 fn open_freq_picker(api: &KrxApiTable, st: &State) {
-    let _ = call_block(api, BLK_ENGINE, 6, st as *const State);
+    let _ = call_block(api, BLK_STORAGE, STO_OPEN_FREQ, st as *const State);
 }
 
 fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
@@ -146,9 +146,11 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 MODAL_FREQ => {
                     let prev_sel = st.set_sel;
                     st.set_sel = sel;
-                    let rc = call_block(api, BLK_ENGINE, 7, st as *const State);
+                    let rc = call_block(api, BLK_STORAGE, STO_APPLY_FREQ, st as *const State);
                     st.set_sel = prev_sel;
-                    if rc == 2 {
+                    if rc == 1 {
+                        let _ = call_block(api, BLK_ENGINE, ENG_INIT, st as *const State);
+                    } else if rc == 2 {
                         open_view(api, st, VIEW_SETTINGS);
                         st.set_sel = 0;
                         st.editing = 1;
@@ -293,14 +295,17 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                         let _ = call_block(api, BLK_ENGINE, ENG_RESET_HUNT, st as *const State);
                         return 1;
                     }
-                    if k == key::KEY3 {
-                        st.cfg.agc_lock = if st.cfg.agc_lock >= 5 { 0 } else { st.cfg.agc_lock + 1 };
-                        let _ = call_block(api, BLK_ENGINE, 4, st as *const State);
-                        let _ = call_block(api, BLK_STORAGE, STO_SAVE_CFG, st as *const State);
-                        api.show_toast(
-                            nth_packed_slice(b"AGC Auto\0ATT 0dB\0ATT -15dB\0ATT -27dB\0ATT -36dB\0ATT -70dB\0", st.cfg.agc_lock),
-                            800,
-                        );
+                    if k == key::KEY3 || k == key::KEY7 {
+                        let cmd = if k == key::KEY3 { STO_CYCLE_GAIN } else { STO_TOGGLE_ZOOM };
+                        let _ = call_block(api, BLK_STORAGE, cmd, st as *const State);
+                        if k == key::KEY3 {
+                            let _ = call_block(api, BLK_ENGINE, 4, st as *const State);
+                        }
+                        return 1;
+                    }
+                    if k == key::KEY9 {
+                        let _ = call_block(api, BLK_ADV, ADV_CYCLE_DETUNE, st as *const State);
+                        let _ = call_block(api, BLK_ENGINE, ENG_INIT, st as *const State);
                         return 1;
                     }
                 }
@@ -374,7 +379,7 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                                 return 1;
                             }
                             4 => {
-                                st.cfg.agc_lock = if st.cfg.agc_lock >= 5 { 0 } else { st.cfg.agc_lock + 1 };
+                                st.cfg.agc_lock = if st.cfg.agc_lock >= 6 { 0 } else { st.cfg.agc_lock + 1 };
                                 let _ = call_block(api, BLK_ENGINE, 4, st as *const State);
                             }
                             5 => {
@@ -454,8 +459,9 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             1
         }
         KRX_OP_EXIT => {
-            // Restore original RGB backlight theme, clear silent RF profile, and restore RX defaults
+            // Restore original RGB backlight theme, base frequency, clear silent RF profile, and restore RX defaults
             let _ = call_block(api, BLK_ADV, ADV_RESTORE_BL, st as *const State);
+            let _ = call_block(api, BLK_ADV, ADV_RESTORE_FREQ, st as *const State);
             let _ = api.call_op(Op::RfTune, sub::rf_tune::PROFILE as usize, 0, 0);
             let _ = api.prop_set(prop::RF_AGC, 1);
             let _ = api.prop_set(prop::RF_MONITOR, 0);

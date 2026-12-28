@@ -22,10 +22,13 @@ fn cfg_defaults(cfg: &mut HuntCfg) {
     cfg.audio_mode = 0; // Geiger
     cfg.tone_mode = 0; // Rate + Pitch
     cfg.smooth_mode = 1; // Balanced
-    cfg.agc_lock = 0; // AGC Auto so RSSI drops immediately when fox unkeys
+    cfg.agc_lock = 0; // Smart Auto-ATT (full sensitivity + auto hardware attenuation when close)
     cfg.unit_dbm = 0; // S-Unit
     cfg.span_idx = 1; // 30s
     cfg.gate_dbm = -105; // Silence floor safely above BK4829 noise floor
+    cfg.rgb_grad = 1; // Smooth thermal RGB backlight gradient enabled by default on RGB HW
+    cfg.wake_close = 1; // Wake backlight on close approach
+    cfg.pinpoint_zoom = 1; // Auto-zoom relative pinpoint bar when close or attenuated
 }
 
 #[inline(never)]
@@ -81,7 +84,7 @@ fn cfg_load(api: &KrxApiTable, st: &mut State) {
         if st.cfg.smooth_mode > 2 {
             st.cfg.smooth_mode = 1;
         }
-        if st.cfg.agc_lock > 5 {
+        if st.cfg.agc_lock > 6 {
             st.cfg.agc_lock = 0;
         }
         if st.cfg.ant_type > 4 {
@@ -90,6 +93,7 @@ fn cfg_load(api: &KrxApiTable, st: &mut State) {
         st.cfg.ant_offset_idx &= 3;
         st.cfg.rgb_grad &= 1;
         st.cfg.wake_close &= 1;
+        st.cfg.pinpoint_zoom &= 1;
         st.cfg.unit_dbm &= 1;
         st.cfg.peak_decay &= 1;
         st.cfg.auto_sweep &= 1;
@@ -221,6 +225,44 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 core::ptr::write_volatile(&mut st.log_seq, 0);
             }
             let _ = api.remove_file(LOG_PATH);
+            1
+        }
+        STO_OPEN_FREQ => {
+            const FREQ_OPTS: &[u8] =
+                b"144.800 APRS\0145.500 2m\0145.800 ISS\0433.500 70cm\0446.006 PMR1\0446.093 PMR8\0Fine Tune\0";
+            api.show_sheet(MODAL_FREQ, b"Hunt Frequency", FREQ_OPTS, 0, true);
+            1
+        }
+        STO_APPLY_FREQ => {
+            const FREQS: [u32; 6] = [
+                144_800_000, 145_500_000, 145_800_000, 433_500_000, 446_006_250, 446_093_750,
+            ];
+            let idx = (st.set_sel as usize).min(6);
+            if idx < 6 {
+                let hz = unsafe { *FREQS.get_unchecked(idx) };
+                let _ = api.call_op(kern_sdk::Op::RfTune, hz as usize, 0, 12_500);
+                st.freq_hz = hz;
+                st.base_freq_hz = hz;
+                st.detune_mode = 0;
+                api.show_toast(b"Frequency Set", 800);
+                1
+            } else {
+                2
+            }
+        }
+        STO_CYCLE_GAIN => {
+            st.cfg.agc_lock = if st.cfg.agc_lock >= 6 { 0 } else { st.cfg.agc_lock + 1 };
+            cfg_save(api, st);
+            api.show_toast(kern_sdk::nth_packed_slice(GAIN_LABELS, st.cfg.agc_lock), 800);
+            1
+        }
+        STO_TOGGLE_ZOOM => {
+            st.cfg.pinpoint_zoom ^= 1;
+            cfg_save(api, st);
+            api.show_toast(
+                if st.cfg.pinpoint_zoom != 0 { b"Pinpoint Zoom On" } else { b"Full Scale" },
+                800,
+            );
             1
         }
         _ => 0,

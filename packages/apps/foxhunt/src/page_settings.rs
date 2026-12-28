@@ -67,7 +67,7 @@ Frequency\0Audio Mode\0Geiger Tone\0Smoothing\0RX Gain\0Silence Floor\0Show dBm\
                 }
                 4 => {
                     if is_sel { flags |= FLAG_CHEVRON; }
-                    nth_packed_slice(b"Auto\00dB\0-15dB\0-27dB\0-36dB\0-70dB\0", st.cfg.agc_lock.min(5))
+                    nth_packed_slice(GAIN_LABELS, st.cfg.agc_lock.min(6))
                 }
                 5 => {
                     if is_sel && st.editing != 0 {
