@@ -134,10 +134,11 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
             dirty = true;
         }
     }
+    let fast = st.rep.steps != 0;
     let mut ri = 0usize;
     while ri < 8 {
         if st.digit_roll[ri] > 0 {
-            let step = if s1 == 0 { 16 } else { ((st.digit_roll[ri] + 1) >> 1).max(1) };
+            let step = if s1 == 0 || fast { 16 } else { ((st.digit_roll[ri] + 1) >> 1).max(1) };
             st.digit_roll[ri] = st.digit_roll[ri].saturating_sub(step);
             dirty = true;
         }
@@ -147,7 +148,7 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
         return dirty;
     }
     if st.vfo_slide_q4 != 0 {
-        st.vfo_slide_q4 = sp_step(st.vfo_slide_q4, 0, s1);
+        st.vfo_slide_q4 = if fast { 0 } else { sp_step(st.vfo_slide_q4, 0, s1) };
         dirty = true;
     }
     if st.radio.squelch_open != 0 && st.cfg.rx_style == RX_STYLE_DITHER && (st.tick_div & 3) == 0 {

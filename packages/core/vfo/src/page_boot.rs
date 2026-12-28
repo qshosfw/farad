@@ -27,7 +27,7 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             st.entry_len = 0;
             let lim = if st.cfg.watch_mode == 4 || st.cfg.layout_id == LAYOUT_HERO_XL { 3 } else { 2 };
             st.active_slot = inc_wrap(st.active_slot, lim);
-            if st.anim_speed != 0 { st.vfo_slide_q4 = 8 << 4; }
+            if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 = 3 << 4; }
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
             queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
         }

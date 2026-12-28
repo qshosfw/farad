@@ -15,6 +15,10 @@ const BAND_DEFAULTS: [u32; 8] = [
     27_185_000, 50_100_000, 118_500_000, 145_500_000, 162_400_000, 223_500_000, 433_500_000, 446_006_250,
 ];
 
+const DECADES: [u32; 8] = [
+    100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000, 100, 10,
+];
+
 #[inline(never)]
 fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
     let s = (st.active_slot & 3).min(2) as usize;
@@ -28,19 +32,18 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
         let _ = SVC_TUNER.call(api, TUNER_OP_TUNE, f10k as *const ());
     } else {
         let hz = next_hz.clamp(MIN_FREQ_HZ, MAX_FREQ_HZ);
-        if cur != hz && st.anim_speed != 0 {
+        if cur != hz && st.anim_speed != 0 && st.rep.steps == 0 {
             if st.cfg.anim_style == ANIM_ROLL {
-                const DIVS: [u32; 6] = [100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000];
                 st.digit_roll_dir = if hz > cur { 1 } else { -1 };
                 let mut k = 0usize;
                 while k < 6 {
-                    if api.udivmod(cur, DIVS[k]) != api.udivmod(hz, DIVS[k]) {
-                        st.digit_roll[k] = 5;
+                    if api.udivmod(cur, DECADES[k]) != api.udivmod(hz, DECADES[k]) {
+                        st.digit_roll[k] = 3;
                     }
                     k += 1;
                 }
             } else if st.cfg.anim_style == ANIM_SLIDE {
-                st.vfo_slide_q4 = if hz > cur { 4 << 4 } else { -(4 << 4) };
+                st.vfo_slide_q4 = if hz > cur { 3 << 4 } else { -(3 << 4) };
             }
         }
         st.channels[s].rx_frequency_hz = hz;
@@ -107,9 +110,6 @@ fn step_vernier(api: &KrxApiTable, st: &mut VfoState, up: bool) {
         st.dirty_vfo_ticks = 60;
         return;
     }
-    const DECADES: [u32; 8] = [
-        100_000_000, 10_000_000, 1_000_000, 100_000, 10_000, 1_000, 100, 10,
-    ];
     let delta = DECADES[(st.cursor_pos.saturating_sub(1) as usize).min(7)];
     let cur = st.channels[s].rx_frequency_hz;
     let next = if up { cur.saturating_add(delta).min(MAX_FREQ_HZ) } else { cur.saturating_sub(delta).max(MIN_FREQ_HZ) };
@@ -206,7 +206,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 if BAND_DEFAULTS[i] > cur { next = BAND_DEFAULTS[i]; break; }
                 i += 1;
             }
-            st.vfo_slide_q4 = 10 << 4;
             apply_freq(api, st, next, 0);
         }
         CMD_TUN_VERNIER => step_vernier(api, st, st.op_arg != 0),

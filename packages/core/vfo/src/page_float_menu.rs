@@ -16,7 +16,7 @@ use shared::*;
 
 const BASE_ITEMS: u8 = 15;
 const LABELS: &[u8] = b"VFO / Mem\0Zone\0Power\0Squelch\0Mode\0Step\0Bandwidth\0Watch\0Tone / DCS\0TX Shift\0Audio & DSP\0Save Ch\0Contacts\0Scan\0VFO Setup\0";
-const VALS: &[u8] = b"Off\0ON\0CT\0DN\0DI\0SMP\0SPL\0REV\0TLK\0VFO\0MEM\0ALL\0";
+const VALS: &[u8] = b"Off\0ON\0CT\0DN\0DI\0SMP\0SPL\0REV\0TLK\0VFO\0MEM\0";
 const ICONS: [u8; 15] = [
     icon::CH, icon::FOLDER, icon::BATTERY, icon::AUDIO, icon::APP_RADIO, icon::GEAR, icon::VFO,
     icon::DEVICE, icon::AUDIO, icon::SYSTEM, icon::AUDIO, icon::CH, icon::DEVICE, icon::VFO,
@@ -47,6 +47,8 @@ fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], col: u8, align: i16) {
     api.draw_text(x, y, s, FONT_TOMTHUMB, col, align);
 }
 
+const ZONE_NAMES: &[u8] = b"All\0PMR446\0LPD433\0FRS\0Ham\0WX\0Marine\0Air\0";
+
 #[inline(never)]
 fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
     let ch = active_ch(st);
@@ -54,8 +56,8 @@ fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
     match idx {
         0 => nth(VALS, if st.op_modes[s] != 0 { 10 } else { 9 }),
         1 => {
-            if st.active_zone == 0 {
-                nth(VALS, 11)
+            if st.active_zone <= 7 {
+                nth(ZONE_NAMES, st.active_zone)
             } else {
                 let (d1, d0) = div_rem_10(st.active_zone);
                 buf[0] = b'Z';

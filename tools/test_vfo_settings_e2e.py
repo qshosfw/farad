@@ -81,15 +81,30 @@ def main() -> None:
         print("  PASS  Launched vfo.pkg")
         print(render_fb_ascii(fb_vfo))
 
-        # 4. Verify starter channels provisioned in /user/channels.ch
+        # 4. Verify 132 starter channels & 7 named zones provisioned in /user/channels.ch & /user/zones.zn
         ch_data = emu.wire().pull_bytes("/user/channels.ch", quiet=True)
-        if len(ch_data) < 16 + 8 * 64 or ch_data[:4] != b"CHAN":
+        if len(ch_data) < 16 + 132 * 64 or ch_data[:4] != b"CHAN":
             sys.exit(f"FAIL: /user/channels.ch invalid (len={len(ch_data)}, hdr={ch_data[:4]!r})")
         ch_count = struct.unpack_from("<H", ch_data, 6)[0]
-        if ch_count != 8:
-            sys.exit(f"FAIL: Expected 8 starter channels, got {ch_count}")
-        first_name = ch_data[16 + 38 : 16 + 54].split(b"\x00", 1)[0]
-        print(f"  PASS  Provisioned /user/channels.ch ({ch_count} channels, CH1={first_name.decode()!r})")
+        if ch_count != 132:
+            sys.exit(f"FAIL: Expected 132 starter channels, got {ch_count}")
+        names = [
+            ch_data[16 + i * 64 + 38 : 16 + i * 64 + 54].split(b"\x00", 1)[0].decode()
+            for i in range(ch_count)
+        ]
+        for expected in ("PMR 01", "PMR 16", "LPD 01", "LPD 69", "FRS 01", "FRS 22", "NOAA WX1", "NOAA WX7", "2m Call", "Marine 16", "Air Guard"):
+            if expected not in names:
+                sys.exit(f"FAIL: Missing starter channel {expected!r} in /user/channels.ch")
+        zn_data = emu.wire().pull_bytes("/user/zones.zn", quiet=True)
+        if len(zn_data) < 16 + 7 * 32 or zn_data[:4] != b"ZONE":
+            sys.exit(f"FAIL: /user/zones.zn invalid (len={len(zn_data)}, hdr={zn_data[:4]!r})")
+        znames = [
+            zn_data[16 + i * 32 + 14 : 16 + i * 32 + 26].split(b"\x00", 1)[0].decode()
+            for i in range(7)
+        ]
+        if znames != ["PMR446", "LPD433", "FRS/GMRS", "Amateur", "Weather", "Marine", "Airband"]:
+            sys.exit(f"FAIL: Unexpected zone names: {znames}")
+        print(f"  PASS  Provisioned /user/channels.ch ({ch_count} ch) & /user/zones.zn ({', '.join(znames)})")
 
         # 5. Exercise VFO tuning (press + hold-repeat) & digit entry
         emu.release_wire()

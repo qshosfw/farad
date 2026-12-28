@@ -59,12 +59,20 @@ fn cycle_power(api: &KrxApiTable, st: &mut VfoState) {
     st.dirty_vfo_ticks = 60;
 }
 
+#[inline(never)]
+fn roll_digit(st: &mut VfoState, idx: usize) {
+    if st.anim_speed != 0 && st.cfg.anim_style == ANIM_ROLL {
+        st.digit_roll[idx] = 3;
+        st.digit_roll_dir = 1;
+    }
+}
+
 #[inline(always)]
 fn swap_vfo(api: &KrxApiTable, st: &mut VfoState) {
     st.entry_len = 0;
     let lim = if st.cfg.watch_mode == 4 || st.cfg.layout_id == LAYOUT_HERO_XL { 3 } else { 2 };
     st.active_slot = inc_wrap(st.active_slot, lim);
-    if st.anim_speed != 0 { st.vfo_slide_q4 = 8 << 4; }
+    if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 = 3 << 4; }
     st.dirty_mask = DIRTY_ALL;
     select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
     q(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
@@ -95,10 +103,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         if st.ui_mode == UI_VFO && st.pending_num != 0 {
             let d = st.pending_num - 1;
             st.pending_num = 0;
-            if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE {
-                st.digit_roll[0] = 5;
-                st.digit_roll_dir = 1;
-            }
+            roll_digit(st, 0);
             q(st, PAGE_TUNING, CMD_TUN_DIGIT, d);
             return 1;
         }
@@ -191,10 +196,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         let d = k - key::KEY0;
         if st.entry_len > 0 {
             let idx = (st.entry_len as usize).min(5);
-            if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE {
-                st.digit_roll[idx] = 5;
-                st.digit_roll_dir = 1;
-            }
+            roll_digit(st, idx);
             q(st, PAGE_TUNING, CMD_TUN_DIGIT, d);
         } else {
             // Defer first digit until short-release so long-press runs shortcut without changing freq!
