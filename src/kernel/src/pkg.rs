@@ -491,4 +491,72 @@ mod tests {
         router.unregister_ino(42);
         assert_eq!(router.resolve(abi::intent::OS_HOME).unwrap().pkg_ino, 0);
     }
+
+    #[test]
+    fn intent_router_monkey_stress_priority_fallback_and_uninstall() {
+        let mut router = IntentRouter::<16>::new();
+        let intents = [
+            abi::intent::OS_HOME,
+            abi::intent::OS_RADIO,
+            abi::intent::OS_SETTINGS,
+            abi::intent::OS_TEXTINPUT,
+            abi::intent::OS_PKGMAN,
+            abi::intent::OS_VIEW_CHAN,
+            abi::intent::OS_VIEW_HITS,
+            abi::intent::for_fourcc(*b"ZONE"),
+        ];
+        // Seed ROM fallbacks (pkg_ino = 0, priority = 1) for every intent
+        for &id in &intents {
+            assert!(router.register(IntentBinding {
+                intent_id: id,
+                pkg_ino: 0,
+                action_id: 0,
+                priority: 1,
+                flags: IntentBinding::FLAG_FALLBACK,
+            }));
+        }
+
+        let mut rng: u32 = 0xC0DE_CAFE;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for _ in 0..300 {
+            let id = intents[(next() as usize) % intents.len()];
+            let ino = ((next() % 5) + 10) as u16;
+            if (next() & 1) == 0 {
+                let prio = ((next() % 20) + 2) as u8;
+                let _ = router.register(IntentBinding {
+                    intent_id: id,
+                    pkg_ino: ino,
+                    action_id: (next() % 8) as u16,
+                    priority: prio,
+                    flags: 0,
+                });
+            } else {
+                router.unregister_ino(ino);
+            }
+            // Invariant: every canonical intent ALWAYS resolves (at least to ROM fallback)
+            let best = router.resolve(id).expect("intent must always have fallback");
+            let mut all = [IntentBinding::empty(); 16];
+            let n = router.collect(id, &mut all);
+            assert!(n >= 1);
+            for b in &all[..n] {
+                assert!(best.priority >= b.priority);
+            }
+        }
+
+        // Uninstalling all dynamic packages restores every intent to ROM fallback (ino == 0)
+        for ino in 10..15u16 {
+            router.unregister_ino(ino);
+        }
+        for &id in &intents {
+            let b = router.resolve(id).unwrap();
+            assert_eq!(b.pkg_ino, 0);
+            assert_eq!(b.priority, 1);
+        }
+    }
 }

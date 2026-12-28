@@ -292,6 +292,103 @@ fn find_dynamic<'a>(
     }
 }
 
+/// Stream `/apps/` on Flash to resolve a 15-bit dynamic shortcut hash (`id >= 0x8000`)
+/// into `(path_len, action_id)` written into caller-provided `path_buf` (`[u8; 32]`).
+///
+/// - Zero heap, zero static SRAM, tiny 24 B stack buffer.
+/// - Plain app launches (`hash_app_action(path, 0) == id`) match in 0 file reads.
+/// - Declared `SECTION_ACTIONS` (`0x000B`) entries with `scope::SHORTCUT` are streamed
+///   in 16 B chunks with no entry-count limit.
+#[cfg(feature = "filesystem")]
+#[inline(never)]
+pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
+    fs: &mut kernfs::KernFS<'_, D>,
+    id: u16,
+    path_buf: &mut [u8; 32],
+) -> Option<(usize, u16)> {
+    if (id & 0x8000) == 0 {
+        return None;
+    }
+    #[inline(always)]
+    fn rd16(b: &[u8], o: usize) -> u16 {
+        unsafe { (*b.as_ptr().add(o) as u16) | ((*b.as_ptr().add(o + 1) as u16) << 8) }
+    }
+    let mut next_ino = 0u16;
+    loop {
+        let mut plen = 0usize;
+        let mut found_ino = 0u16;
+        let mut is_mod = false;
+        let _ = fs.list_dir("/apps", next_ino, &mut |name, size, _perm, is_dir, ino| {
+            next_ino = ino.wrapping_add(1);
+            let b = name.as_bytes();
+            let n = b.len();
+            if is_dir || size < 64 || n < 5 || n > 26 {
+                return true;
+            }
+            let dot = unsafe { *b.as_ptr().add(n - 4) };
+            let last = unsafe { *b.as_ptr().add(n - 1) };
+            if dot != b'.' || (last != b'g' && last != b'p' && last != b'd') {
+                return true;
+            }
+            unsafe {
+                core::ptr::copy_nonoverlapping(b"/apps/".as_ptr(), path_buf.as_mut_ptr(), 6);
+                core::ptr::copy_nonoverlapping(b.as_ptr(), path_buf.as_mut_ptr().add(6), n);
+            }
+            plen = 6 + n;
+            found_ino = ino;
+            is_mod = last == b'd';
+            false
+        });
+        if found_ino == 0 {
+            return None;
+        }
+        let full = unsafe { core::slice::from_raw_parts(path_buf.as_ptr(), plen) };
+        if !is_mod && ::abi::hash_app_action(full, 0) == id {
+            return Some((plen, 0));
+        }
+        let mut hdr = [0u8; 24];
+        if fs.read_ino_at(found_ino, 0, &mut hdr).unwrap_or(0) >= 24
+            && rd16(&hdr, 0) == 0xDEC0
+            && rd16(&hdr, 2) == 0xFE01
+        {
+            let hdr_len = (rd16(&hdr, 8) as usize).min(2048);
+            let mut off = 24usize;
+            while off + 4 <= hdr_len {
+                if fs.read_ino_at(found_ino, off, &mut hdr[..4]).unwrap_or(0) < 4 {
+                    break;
+                }
+                let sid = rd16(&hdr, 0);
+                let slen = rd16(&hdr, 2) as usize;
+                if slen < 4 || off + slen > hdr_len {
+                    break;
+                }
+                if sid == 0x000B && slen >= 20 {
+                    let mut pos = off + 4;
+                    let end = off + slen;
+                    while pos + 16 <= end {
+                        if fs.read_ino_at(found_ino, pos, &mut hdr[..16]).unwrap_or(0) < 16 {
+                            break;
+                        }
+                        let aid = rd16(&hdr, 0);
+                        if aid != 0
+                            && (hdr[2] & ::abi::scope::SHORTCUT) != 0
+                            && ::abi::hash_app_action(full, aid) == id
+                        {
+                            return Some((plen, aid));
+                        }
+                        pos += 16;
+                    }
+                    break;
+                }
+                off += slen;
+            }
+        }
+        if next_ino == 0 {
+            return None;
+        }
+    }
+}
+
 pub fn resolve<'a>(id: u16, cat: &'a PackageCatalog) -> ResolvedShortcut<'a> {
     if id == TARGET_NONE {
         return ResolvedShortcut::None;
@@ -449,7 +546,7 @@ pub fn build_picker_sheet(
     push_entry(
         TARGET_NONE,
         gfx::icons::RADIO_OFF,
-        utils::format::nth_cstr(&BUILTIN_LABELS, 5),
+        utils::format::nth_cstr(&BUILTIN_LABELS, 7),
         "",
     );
     for (i, b) in BUILTIN_TARGETS.iter().enumerate() {
@@ -631,5 +728,211 @@ mod tests {
             crate::runtime::native_runner::slot_mut().is_loaded = false;
         }
         assert_eq!(active_context(dyn_id), CTX_APP);
+    }
+
+    #[cfg(feature = "filesystem")]
+    fn make_krx_with_actions(actions: &[(u16, u8, &[u8])]) -> heapless::Vec<u8, 512> {
+        let mut img = heapless::Vec::<u8, 512>::new();
+        let sec_len = 4 + actions.len() * 16;
+        let hdr_len = 24 + sec_len;
+        let _ = img.resize(hdr_len.max(64), 0);
+        // KRX preamble: format_id = 0xDEC0, version = 0xFE01, header_len at +8
+        img[0..2].copy_from_slice(&0xDEC0u16.to_le_bytes());
+        img[2..4].copy_from_slice(&0xFE01u16.to_le_bytes());
+        img[8..10].copy_from_slice(&(hdr_len as u16).to_le_bytes());
+        // SECTION_ACTIONS (0x000B)
+        img[24..26].copy_from_slice(&0x000Bu16.to_le_bytes());
+        img[26..28].copy_from_slice(&(sec_len as u16).to_le_bytes());
+        for (i, &(aid, smask, lbl)) in actions.iter().enumerate() {
+            let off = 28 + i * 16;
+            img[off..off + 2].copy_from_slice(&aid.to_le_bytes());
+            img[off + 2] = smask;
+            let n = lbl.len().min(12);
+            img[off + 4..off + 4 + n].copy_from_slice(&lbl[..n]);
+        }
+        img
+    }
+
+    #[cfg(feature = "filesystem")]
+    #[test]
+    fn resolve_dynamic_on_flash_matches_apps_and_unbounded_actions() {
+        use kernfs::{BlockDevice, FsError, KernFS};
+
+        struct MemFlash([u8; 4096 * 16]);
+        impl BlockDevice for MemFlash {
+            const BLOCK_SIZE: usize = 4096;
+            const TOTAL_BLOCKS: usize = 16;
+            fn read(&mut self, addr: usize, buf: &mut [u8]) -> Result<(), FsError> {
+                buf.copy_from_slice(&self.0[addr..addr + buf.len()]);
+                Ok(())
+            }
+            fn program(&mut self, addr: usize, data: &[u8]) -> Result<(), FsError> {
+                for (d, &s) in self.0[addr..addr + data.len()].iter_mut().zip(data) {
+                    *d &= s;
+                }
+                Ok(())
+            }
+            fn erase_sector(&mut self, addr: usize) -> Result<(), FsError> {
+                self.0[addr..addr + Self::BLOCK_SIZE].fill(0xFF);
+                Ok(())
+            }
+        }
+
+        let mut dev = MemFlash([0xFFu8; 4096 * 16]);
+        let mut fs = KernFS::new(&mut dev);
+        fs.format(None).unwrap();
+        fs.mount().unwrap();
+        fs.create_dir("/apps").unwrap();
+
+        // Mirror vfo.pkg: 2 HOOK actions followed by 10 SHORTCUT|DRAWER actions (12 total)
+        let vfo_actions: [(u16, u8, &[u8]); 12] = [
+            (::abi::hook_id(b"settings.radio"), ::abi::scope::HOOK, b"VFO & Radio"),
+            (::abi::hook_id(b"settings.display"), ::abi::scope::HOOK, b"VFO Fonts"),
+            (1, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Tone Sniff"),
+            (2, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Bandscope"),
+            (3, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Swap A/B"),
+            (4, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"VFO / Mem"),
+            (5, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Cycle Band"),
+            (6, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"TX Power"),
+            (7, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Reverse"),
+            (8, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Scan"),
+            (9, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Weather"),
+            (10, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Audio DSP"),
+        ];
+        let vfo_img = make_krx_with_actions(&vfo_actions);
+        let exp_img = make_krx_with_actions(&[]);
+        let mod_img = make_krx_with_actions(&[(7, ::abi::scope::SHORTCUT, b"QuickAct")]);
+        let dmn_img = make_krx_with_actions(&[(1, ::abi::scope::SHORTCUT, b"Ignored")]);
+        let corrupt = [0xAAu8; 96];
+
+        fs.write_file("/apps/corrupt.pkg", &corrupt).unwrap();
+        fs.write_file("/apps/modald.dmn", &dmn_img).unwrap();
+        fs.write_file("/apps/explorer.pkg", &exp_img).unwrap();
+        fs.write_file("/apps/vfo.pkg", &vfo_img).unwrap();
+        fs.write_file("/apps/tool.mod", &mod_img).unwrap();
+
+        let mut pbuf = [0u8; 32];
+
+        // 1. Plain app launches match with 0-read fast path
+        for app in ["/apps/explorer.pkg", "/apps/vfo.pkg"] {
+            let (plen, aid) = resolve_dynamic_on_flash(&mut fs, hash_app(app), &mut pbuf)
+                .expect("plain app shortcut must resolve on flash");
+            assert_eq!(&pbuf[..plen], app.as_bytes());
+            assert_eq!(aid, 0);
+        }
+
+        // 2. ALL 10 VFO shortcut actions (including #4..=#10 beyond 80 B!) must resolve
+        for aid in 1..=10u16 {
+            let h = hash_app_action("/apps/vfo.pkg", aid);
+            let (plen, got_aid) = resolve_dynamic_on_flash(&mut fs, h, &mut pbuf)
+                .expect("VFO action shortcut must resolve on flash");
+            assert_eq!(&pbuf[..plen], b"/apps/vfo.pkg");
+            assert_eq!(got_aid, aid);
+        }
+
+        // 3. HOOK-only entries must NOT resolve as shortcuts
+        let hook_h = hash_app_action("/apps/vfo.pkg", ::abi::hook_id(b"settings.radio"));
+        assert_eq!(resolve_dynamic_on_flash(&mut fs, hook_h, &mut pbuf), None);
+
+        // 4. `.mod` plain launch is excluded, but its declared SHORTCUT action resolves
+        assert_eq!(
+            resolve_dynamic_on_flash(&mut fs, hash_app("/apps/tool.mod"), &mut pbuf),
+            None
+        );
+        let mod_act = hash_app_action("/apps/tool.mod", 7);
+        let (plen, got_aid) = resolve_dynamic_on_flash(&mut fs, mod_act, &mut pbuf)
+            .expect("module shortcut action must resolve on flash");
+        assert_eq!(&pbuf[..plen], b"/apps/tool.mod");
+        assert_eq!(got_aid, 7);
+
+        // 5. `.dmn` background daemon is skipped; unknown hashes and built-in IDs return None
+        assert_eq!(
+            resolve_dynamic_on_flash(&mut fs, hash_app_action("/apps/modald.dmn", 1), &mut pbuf),
+            None
+        );
+        assert_eq!(
+            resolve_dynamic_on_flash(&mut fs, hash_app("/apps/nonexistent.pkg"), &mut pbuf),
+            None
+        );
+        assert_eq!(
+            resolve_dynamic_on_flash(&mut fs, TARGET_FLASHLIGHT, &mut pbuf),
+            None
+        );
+    }
+
+    #[test]
+    fn picker_sheet_none_label_and_all_builtins_match() {
+        let cat = PackageCatalog::new();
+        let sheet = build_picker_sheet("S1", TARGET_NONE, &cat);
+        assert_eq!(sheet.selected, 0);
+        assert_eq!(picker_target_at(0), Some(TARGET_NONE));
+        assert_eq!(sheet.options.get(0), "None");
+        assert_eq!(sheet.options.get(1), "Flashlight");
+        assert_eq!(sheet.options.get(6), "TX Lock");
+        assert_eq!(sheet.options.get(7), "Cycle Color");
+    }
+
+    #[test]
+    fn contextual_rule_monkey_stress_no_duplicates_and_exact_precedence() {
+        let mut keys = KeyConfig::default();
+        let mut rng: u32 = 0x9E37_79B9;
+        let mut next_u32 = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 17;
+            rng ^= rng << 5;
+            rng
+        };
+
+        for _ in 0..500 {
+            let ctx = (next_u32() % 5) as u8;
+            let slot = (next_u32() % (KEY_SHORTCUT_COUNT as u32)) as usize;
+            let target = match next_u32() % 6 {
+                0 => TARGET_NONE,
+                1 => TARGET_FLASHLIGHT,
+                2 => TARGET_SETTINGS,
+                3 => TARGET_TX_LOCK,
+                4 => hash_app("/apps/vfo.pkg"),
+                _ => hash_app_action("/apps/vfo.pkg", ((next_u32() % 10) + 1) as u16),
+            };
+            let rc = assign_rule(&mut keys, ctx, slot, target);
+            if rc == 1 {
+                assert_eq!(resolve_slot(&keys, slot, ctx), target);
+            }
+
+            // Invariant 1: No duplicate active (ctx, slot) pairs ever exist in ctx_rules
+            for i in 0..keys.ctx_rules.len() {
+                if keys.ctx_rules[i].ctx == 0 {
+                    continue;
+                }
+                for j in (i + 1)..keys.ctx_rules.len() {
+                    if keys.ctx_rules[j].ctx == 0 {
+                        continue;
+                    }
+                    assert!(
+                        !(keys.ctx_rules[i].ctx == keys.ctx_rules[j].ctx
+                            && keys.ctx_rules[i].slot == keys.ctx_rules[j].slot),
+                        "duplicate contextual rule detected: {:?}",
+                        keys.ctx_rules
+                    );
+                }
+            }
+
+            // Invariant 2: Drawer slots obey priority order (overrides first) and bounds
+            let (slots, shown, total) = collect_drawer_slots(&keys, ctx);
+            assert!(shown <= 6);
+            assert!(shown <= total);
+            let mut seen_non_override = false;
+            for k in 0..shown as usize {
+                let is_ovr = (slots[k] & 0x80) != 0;
+                if is_ovr {
+                    assert!(
+                        !seen_non_override,
+                        "override slot appeared after non-override slot"
+                    );
+                } else {
+                    seen_non_override = true;
+                }
+            }
+        }
     }
 }

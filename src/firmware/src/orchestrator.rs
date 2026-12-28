@@ -430,11 +430,33 @@ impl Orchestrator {
 
     pub fn execute_shortcut_target(&mut self, target_id: u16, warn_if_empty: bool) -> bool {
         let cat = crate::apps::launcher::catalog::get_catalog();
-        #[cfg(feature = "filesystem")]
+        #[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
         if (target_id & 0x8000) != 0 && !cat.scanned {
             cat.scan(crate::services::storage_mut());
         }
-        match crate::apps::shortcut::resolve(target_id, cat) {
+        let mut flash_path = [0u8; 32];
+        let resolved = match crate::apps::shortcut::resolve(target_id, cat) {
+            crate::apps::shortcut::ResolvedShortcut::None if (target_id & 0x8000) != 0 => {
+                #[cfg(feature = "filesystem")]
+                {
+                    if let Some((plen, action_id)) = crate::apps::shortcut::resolve_dynamic_on_flash(
+                        crate::services::storage_mut(),
+                        target_id,
+                        &mut flash_path,
+                    ) {
+                        let path = unsafe { core::str::from_utf8_unchecked(&flash_path[..plen]) };
+                        crate::apps::shortcut::ResolvedShortcut::App { path, action_id }
+                    } else {
+                        crate::apps::shortcut::ResolvedShortcut::None
+                    }
+                }
+                #[cfg(not(feature = "filesystem"))]
+                crate::apps::shortcut::ResolvedShortcut::None
+            }
+            other => other,
+        };
+        let _ = &flash_path;
+        match resolved {
             crate::apps::shortcut::ResolvedShortcut::Builtin(cmd) => {
                 self.process_ipc_command(cmd);
                 true
@@ -443,10 +465,10 @@ impl Orchestrator {
                 #[cfg(feature = "krx_native")]
                 if self.active_app_id >= crate::AppRegistry::count()
                     && crate::runtime::native_runner::active_pkg_matches(path)
+                    && (action_id == 0
+                        || crate::runtime::native_runner::dispatch_action(action_id)
+                            == EventResult::Consumed)
                 {
-                    if action_id != 0 {
-                        crate::runtime::native_runner::dispatch_action(action_id);
-                    }
                     return true;
                 }
                 launch_krx_shortcut_arg(path, action_id as u32)

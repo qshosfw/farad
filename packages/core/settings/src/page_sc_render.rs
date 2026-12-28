@@ -103,21 +103,19 @@ fn sc_load(api: &KrxApiTable, st: &mut SharedState) {
                 soff += slen;
             }
             if act_sz >= 16 {
-                let abuf = unsafe { core::slice::from_raw_parts_mut(sb_ptr, act_sz.min(80)) };
-                let alen = api.read_ino_at(ino, act_off, abuf);
-                if alen >= 16 {
-                    let cnt = alen >> 4;
-                    let mut k = 0usize;
-                    while k < cnt && n < MAX_SC_APPS {
-                        let eb = k * 16;
-                        if (byte_at(abuf, eb + 2) & 0x1D) == 1 {
-                            let lbl = cstr_slice(subslice(abuf, eb + 4, eb + 16));
-                            let sc = unsafe { &mut st.cache.sc };
-                            push_sc_entry(sc, &mut n, full, rd16(abuf, eb), aicon, lbl);
-                            found_act = true;
-                        }
-                        k += 1;
+                let mut pos = 0usize;
+                while pos + 16 <= act_sz && n < MAX_SC_APPS {
+                    let abuf = unsafe { core::slice::from_raw_parts_mut(sb_ptr, 16) };
+                    if api.read_ino_at(ino, act_off + pos as u32, abuf) < 16 {
+                        break;
                     }
+                    if (byte_at(abuf, 2) & 0x1D) == 1 {
+                        let lbl = cstr_slice(subslice(abuf, 4, 16));
+                        let sc = unsafe { &mut st.cache.sc };
+                        push_sc_entry(sc, &mut n, full, rd16(abuf, 0), aicon, lbl);
+                        found_act = true;
+                    }
+                    pos += 16;
                 }
             }
         }

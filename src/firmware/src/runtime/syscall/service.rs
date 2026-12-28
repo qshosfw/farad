@@ -825,4 +825,103 @@ mod tests {
             usize::MAX
         );
     }
+
+    #[test]
+    fn ipc_nav_and_payload_channels_are_strictly_isolated() {
+        let mut nav_in = [0u8; 12];
+        for (i, b) in nav_in.iter_mut().enumerate() {
+            *b = 0xA0 + i as u8;
+        }
+        let pay_in = b"/apps/explorer.pkg\0extra";
+
+        // Put NAV bookmark and regular payload simultaneously
+        assert_eq!(
+            unsafe {
+                op_ipc(
+                    (sub::ipc::HANDOFF_PUT as usize) | ((HANDOFF_KIND_NAV as usize) << 8),
+                    nav_in.as_ptr() as usize,
+                    nav_in.len(),
+                )
+            },
+            0
+        );
+        assert_eq!(
+            unsafe {
+                op_ipc(
+                    (sub::ipc::HANDOFF_PUT as usize) | (7usize << 8),
+                    pay_in.as_ptr() as usize,
+                    pay_in.len(),
+                )
+            },
+            0
+        );
+
+        // Consuming regular payload must NOT touch NAV bookmark
+        let mut pay_out = [0u8; 32];
+        assert_eq!(
+            unsafe {
+                op_ipc(
+                    (sub::ipc::HANDOFF_TAKE as usize) | (7usize << 8),
+                    pay_out.as_mut_ptr() as usize,
+                    pay_out.len(),
+                )
+            },
+            pay_in.len()
+        );
+        assert_eq!(&pay_out[..pay_in.len()], pay_in);
+
+        // Consuming regular payload again (even with wildcard kind=0) must return 0
+        assert_eq!(
+            unsafe {
+                op_ipc(
+                    sub::ipc::HANDOFF_TAKE as usize,
+                    pay_out.as_mut_ptr() as usize,
+                    pay_out.len(),
+                )
+            },
+            0
+        );
+
+        // NAV bookmark must still be intact and exact
+        let mut nav_out = [0u8; 16];
+        assert_eq!(
+            unsafe {
+                op_ipc(
+                    (sub::ipc::HANDOFF_TAKE as usize) | ((HANDOFF_KIND_NAV as usize) << 8),
+                    nav_out.as_mut_ptr() as usize,
+                    nav_out.len(),
+                )
+            },
+            nav_in.len()
+        );
+        assert_eq!(&nav_out[..nav_in.len()], &nav_in);
+    }
+
+    #[test]
+    fn service_registry_kernel_hooks_lifecycle_and_dedup() {
+        let reg = service_registry_mut();
+        let hooks = [
+            ::abi::hook::INPUT_FILTER,
+            ::abi::hook::POWER_POLICY,
+            ::abi::hook::RF_EXT_TUNER,
+            ::abi::hook::WIRE_STREAM,
+            ::abi::SVC_NOTIFY,
+            crate::orchestrator::compositor::SVC_MODAL,
+        ];
+        for &h in &hooks {
+            let _ = reg.release(h);
+            assert!(reg.peek_entry(h).is_none());
+            // Register via Op::ProcCtl(SVC_REG)
+            let reg_a0 = (sub::proc_ctl::SVC_REG as usize) | ((h as usize) << 8);
+            assert_eq!(unsafe { op_proc_ctl(reg_a0, 1, 0x2000_0101) }, 0);
+            assert!(reg.peek_entry(h).is_some());
+            // Release via Op::ProcCtl(SVC_REL)
+            let rel_a0 = (sub::proc_ctl::SVC_REL as usize) | ((h as usize) << 8);
+            assert_eq!(unsafe { op_proc_ctl(rel_a0, 0, 0) }, 0);
+            assert!(reg.peek_entry(h).is_none());
+            // Absent hook returns usize::MAX sentinel
+            let res_a0 = (sub::proc_ctl::SVC_RES as usize) | ((h as usize) << 8);
+            assert_eq!(unsafe { op_proc_ctl(res_a0, 0, 0) }, usize::MAX);
+        }
+    }
 }

@@ -5,16 +5,14 @@
 mod shared;
 
 use kern_sdk::{
-    KRX_SYS_INFO_FLAG_HAS_FLASHLIGHT, KRX_SYS_INFO_FLAG_HAS_RGB_BL, KrxApiTable, KrxSysInfo, Op,
-    icon, krx_entry, nth_packed_slice, sub,
+    KRX_SYS_INFO_FLAG_HAS_FLASHLIGHT, KRX_SYS_INFO_FLAG_HAS_RGB_BL, KrxApiTable, KrxSysInfo, icon,
+    krx_entry, nth_packed_slice,
 };
 use shared::*;
 
-const SLOT_LABELS: &[u8] =
-    b"S1\0S1+\0S2\0S2+\0M+\0F+1\0F+2\0F+3\0F+4\0F+5\0F+6\0F+7\0F+8\0F+9\0F+0\0F+*\0F+M\0F+S1\0F+S2\0";
 const CTX_NAMES: &[u8] = b"Global\0VFO\0Home\0Settings\0Apps\0";
 const BUILTIN_NAMES: &[u8] =
-    b"None\0Flashlight\0Settings\0Lock Keys\0Home\0Sleep\0TX Lock\0Cycle Color\0";
+    b"None\0Torch\0Settings\0Lock Keys\0Home\0Sleep\0TX Lock\0Cycle Color\0";
 const BUILTIN_ICONS: [u8; 8] = [
     0,
     icon::APP_TORCH,
@@ -26,14 +24,7 @@ const BUILTIN_ICONS: [u8; 8] = [
     icon::DISPLAY,
 ];
 
-/// Draw a crisp 1 px hairline divider between the System / Actions / Apps groups.
 #[inline(never)]
-fn draw_dashed_sep(api: &KrxApiTable, y: i16) {
-    if y >= 9 && y < 63 {
-        api.fill_rect(6, y, 112, 1, 1);
-    }
-}
-
 fn builtin_mask(api: &KrxApiTable) -> u8 {
     let mut si = core::mem::MaybeUninit::<KrxSysInfo>::uninit();
     let fl = if api.sys_info(unsafe { si.assume_init_mut() }) {
@@ -45,20 +36,16 @@ fn builtin_mask(api: &KrxApiTable) -> u8 {
         | if (fl & KRX_SYS_INFO_FLAG_HAS_RGB_BL) != 0 { 0x80 } else { 0 }
 }
 
-/// Map picker row `p` (`0..builtin_cnt+app_n`) to `(target_id, icon, label, group)` with Actions grouped before Apps.
+/// Map picker row `p` (`0..builtin_cnt+app_n`) to a compact token:
+/// `0..8` = built-in ID (System), `0x80 | i` = cached app/action index `i`, `0xFF` = none.
 #[inline(never)]
-fn resolve_pick_slot(sc: &ShortcutCache, p: usize, mask: u8) -> Option<(u16, u8, &[u8], u8)> {
+fn resolve_pick_tok(sc: &ShortcutCache, p: usize, mask: u8) -> u8 {
     let mut seen = 0usize;
     let mut bid = 0usize;
     while bid < 8 {
         if (mask & (1u8 << bid)) != 0 {
             if seen == p {
-                return Some((
-                    bid as u16,
-                    unsafe { *BUILTIN_ICONS.get_unchecked(bid) },
-                    nth_packed_slice(BUILTIN_NAMES, bid as u8),
-                    0, // group 0 = System
-                ));
+                return bid as u8;
             }
             seen += 1;
         }
@@ -66,42 +53,45 @@ fn resolve_pick_slot(sc: &ShortcutCache, p: usize, mask: u8) -> Option<(u16, u8,
     }
     let app_n = (sc.app_n as usize).min(MAX_SC_APPS);
     let mut k = p - seen;
-    // Pass 1: Declarative Actions (group 1)
-    let mut i = 0usize;
-    while i < app_n {
-        if (sc.app_is_action & (1u16 << i)) != 0 {
-            if k == 0 {
-                return Some((
-                    unsafe { *sc.app_hashes.get_unchecked(i) },
-                    unsafe { *sc.app_icons.get_unchecked(i) },
-                    cstr_slice(unsafe { sc.app_names.get_unchecked(i) }),
-                    1,
-                ));
+    let mut pass = 1u8;
+    while pass <= 2 {
+        let mut i = 0usize;
+        while i < app_n {
+            if ((sc.app_is_action & (1u16 << i)) != 0) == (pass == 1) {
+                if k == 0 {
+                    return 0x80 | (i as u8);
+                }
+                k -= 1;
             }
-            k -= 1;
+            i += 1;
         }
-        i += 1;
+        pass += 1;
     }
-    // Pass 2: Plain App Launches (group 2)
-    let mut j = 0usize;
-    while j < app_n {
-        if (sc.app_is_action & (1u16 << j)) == 0 {
-            if k == 0 {
-                return Some((
-                    unsafe { *sc.app_hashes.get_unchecked(j) },
-                    unsafe { *sc.app_icons.get_unchecked(j) },
-                    cstr_slice(unsafe { sc.app_names.get_unchecked(j) }),
-                    2,
-                ));
-            }
-            k -= 1;
-        }
-        j += 1;
+    0xFF
+}
+
+#[inline(always)]
+fn tok_target(sc: &ShortcutCache, tok: u8) -> u16 {
+    if tok < 8 {
+        tok as u16
+    } else {
+        unsafe { *sc.app_hashes.get_unchecked((tok & 0x7F) as usize) }
     }
-    None
 }
 
 #[inline(never)]
+fn go_view(api: &KrxApiTable, st: &mut SharedState, total: u8, view: u8) {
+    scroll_adjust(st, st.sel, total, false);
+    let is_pick = view == VIEW_SC_PICK;
+    enter_view(
+        api,
+        st,
+        view,
+        subslice(b"Shortcuts", 0, if is_pick { 8 } else { 9 }),
+        if is_pick { 16 } else { -16 },
+    );
+}
+
 fn sc_open(api: &KrxApiTable, st: &mut SharedState, row: u8, mask: u8) {
     if row == 0 {
         let tlen = copy_bytes(&mut st.sheet_title, 0, b"Scope");
@@ -118,14 +108,12 @@ fn sc_open(api: &KrxApiTable, st: &mut SharedState, row: u8, mask: u8) {
         st.sc_slot = slot;
         let sc = unsafe { &*(st.sc() as *const ShortcutCache) };
         let (cur_act, _) = get_slot_action_override(&sc.keys_cfg, slot, st.sc_scope);
-        let bcnt = 6u8 + ((mask >> 1) & 1) + (mask >> 7);
-        let tcnt = bcnt.saturating_add(sc.app_n.min(MAX_SC_APPS as u8));
+        let tcnt = 6u8 + ((mask >> 1) & 1) + (mask >> 7) + sc.app_n.min(MAX_SC_APPS as u8);
         let mut sel = 0u8;
         let mut i = 0usize;
         while i < tcnt as usize {
-            if let Some((h, _, _, _)) = resolve_pick_slot(sc, i, mask)
-                && h == cur_act
-            {
+            let tok = resolve_pick_tok(sc, i, mask);
+            if tok != 0xFF && tok_target(sc, tok) == cur_act {
                 sel = i as u8;
                 break;
             }
@@ -133,8 +121,7 @@ fn sc_open(api: &KrxApiTable, st: &mut SharedState, row: u8, mask: u8) {
         }
         st.sc_target_count = tcnt;
         st.sel = sel;
-        scroll_adjust(st, sel, tcnt, false);
-        enter_view(api, st, VIEW_SC_PICK, nth_packed_slice(SLOT_LABELS, slot), 16);
+        go_view(api, st, tcnt, VIEW_SC_PICK);
     }
 }
 
@@ -149,67 +136,84 @@ fn sc_pick_render(api: &KrxApiTable, st: &mut SharedState, mask: u8) {
     let mut prev_grp = 0u8;
     let mut row = 0u8;
     while row < tcnt {
-        if let Some((h, aic, lbl, grp)) = resolve_pick_slot(sc, row as usize, mask) {
+        let tok = resolve_pick_tok(sc, row as usize, mask);
+        if tok != 0xFF {
+            let h = tok_target(sc, tok);
+            let (aic, lbl, grp) = if tok < 8 {
+                (
+                    unsafe { *BUILTIN_ICONS.get_unchecked(tok as usize) },
+                    nth_packed_slice(BUILTIN_NAMES, tok),
+                    0u8,
+                )
+            } else {
+                let idx = (tok & 0x7F) as usize;
+                (
+                    unsafe { *sc.app_icons.get_unchecked(idx) },
+                    cstr_slice(unsafe { sc.app_names.get_unchecked(idx) }),
+                    if (sc.app_is_action & (1u16 << idx)) != 0 { 1 } else { 2 },
+                )
+            };
             let y = ROW_START_Y + (row as i16) * ROW_STEP_Y - sy;
-            // Draw crisp dashed-dot separator between System | Actions | Apps groups
-            if row > 0 && grp != prev_grp {
-                draw_dashed_sep(api, y - 1);
+            if row > 0 && grp != prev_grp && y >= 10 && y <= 63 {
+                api.fill_rect(6, y - 1, 112, 1, 1);
             }
             prev_grp = grp;
             if y > -ROW_STEP_Y && y < 64 {
                 let is_sel = row == sel;
-                let fl = u8::from(is_sel);
-                draw_row(api, y, lbl, b"", (aic as u16) | ((fl as u16) << 8), st.anim_tick);
-                // Crisp 8x8 filled circular radio button on the right
-                let col = if is_sel { kern_sdk::COLOR_CLEAR } else { kern_sdk::COLOR_FILL };
-                draw_radio(api, 113, y + 2, h == cur_act, col);
+                draw_row(api, y, lbl, b"", (aic as u16) | ((u16::from(is_sel)) << 8), st.anim_tick);
+                draw_radio(api, 113, y + 2, h == cur_act, u8::from(!is_sel));
             }
         }
         row += 1;
     }
 }
 
-#[inline(never)]
-fn sc_apply_pick(api: &KrxApiTable, st: &mut SharedState, pick: u8, mask: u8) {
+fn sc_apply_pick(api: &KrxApiTable, st: &mut SharedState, pick: u8, mask: u8) -> bool {
     let sc = unsafe { &*(st.sc() as *const ShortcutCache) };
-    let Some((target, _, _, _)) = resolve_pick_slot(sc, pick as usize, mask) else {
-        return;
-    };
+    let tok = resolve_pick_tok(sc, pick as usize, mask);
+    if tok == 0xFF {
+        return false;
+    }
+    let target = tok_target(sc, tok);
     let slot = st.sc_slot;
     let scope = st.sc_scope;
     let b = target.to_le_bytes();
     let cfg = &mut st.sc_mut().keys_cfg;
+    let goff = 10 + (slot as usize) * 2;
     let mut changed = false;
     if scope == 0 {
-        let o = 10 + (slot as usize) * 2;
-        set_byte(cfg, o, b[0]);
-        set_byte(cfg, o + 1, b[1]);
+        set_byte(cfg, goff, b[0]);
+        set_byte(cfg, goff + 1, b[1]);
         changed = true;
     } else {
-        let mut i = 0usize;
-        while i < 3 {
-            let o = 48 + i * 4;
-            if (byte_at(cfg, o) == slot && byte_at(cfg, o + 1) == scope) || byte_at(cfg, o + 1) == 0
-            {
-                set_byte(cfg, o, slot);
-                set_byte(cfg, o + 1, if target == 0 { 0 } else { scope });
-                set_byte(cfg, o + 2, b[0]);
-                set_byte(cfg, o + 3, b[1]);
-                changed = true;
+        let clear = target == rd16(cfg, goff);
+        let mut dst = 0usize;
+        let mut o = 48usize;
+        while o < 60 {
+            let c = byte_at(cfg, o + 1);
+            if byte_at(cfg, o) == slot && c == scope {
+                dst = o;
                 break;
             }
-            i += 1;
+            if dst == 0 && c == 0 {
+                dst = o;
+            }
+            o += 4;
         }
-        if !changed {
+        if dst != 0 {
+            let (sc_b, b0, b1) = if clear { (0, 0, 0) } else { (scope, b[0], b[1]) };
+            set_byte(cfg, dst, slot);
+            set_byte(cfg, dst + 1, sc_b);
+            set_byte(cfg, dst + 2, b0);
+            set_byte(cfg, dst + 3, b1);
+            changed = true;
+        } else if !clear {
             api.show_toast(b"Max 3 rules", 1200);
         }
     }
-    if changed {
-        save_cfg_crc(api, b"/pref/keys.cfg", &mut st.sc_mut().keys_cfg, 64);
-    }
-    st.sel = slot.saturating_add(2);
-    scroll_adjust(st, st.sel, 21, false);
-    enter_view(api, st, VIEW_SHORTCUTS, b"Shortcuts", -16);
+    st.sel = slot + 2;
+    go_view(api, st, 21, VIEW_SHORTCUTS);
+    changed
 }
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -218,16 +222,25 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut SharedState) };
     let mask = builtin_mask(api);
-    match cmd as u8 {
-        CMD_SC_OPEN => sc_open(api, st, st.arg0, mask),
+    let save = match cmd as u8 {
+        CMD_SC_OPEN => {
+            sc_open(api, st, st.arg0, mask);
+            false
+        }
         CMD_SC_APPLY_PICK => sc_apply_pick(api, st, st.arg0, mask),
         CMD_SC_TOGGLE_DRAWER => {
             let next = u8::from(byte_at(&st.sc().keys_cfg, 8) == 0);
             set_byte(&mut st.sc_mut().keys_cfg, 8, next);
-            save_cfg_crc(api, b"/pref/keys.cfg", &mut st.sc_mut().keys_cfg, 64);
+            true
         }
-        CMD_SC_PICK_RENDER => sc_pick_render(api, st, mask),
-        _ => {}
+        CMD_SC_PICK_RENDER => {
+            sc_pick_render(api, st, mask);
+            false
+        }
+        _ => false,
+    };
+    if save {
+        save_cfg_crc(api, b"/pref/keys.cfg", &mut st.sc_mut().keys_cfg, 64);
     }
     0
 }

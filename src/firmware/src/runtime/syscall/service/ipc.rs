@@ -81,6 +81,9 @@ pub unsafe fn op_ipc(a0: usize, a1: usize, a2: usize) -> usize {
                 };
                 dst.copy_from_slice(&buf[..n]);
                 *len_slot = 0;
+                if !is_nav {
+                    st.kind = 0;
+                }
                 n
             }
         }
