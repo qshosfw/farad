@@ -29,7 +29,7 @@ fn tick_backlight(api: &KrxApiTable, st: &mut State) {
     if step != st.last_rgb_step {
         st.last_rgb_step = step;
         let (r, g, b) = unsafe { *RGB.get_unchecked(step as usize) };
-        let _ = api.prop_set(prop::BACKLIGHT_COLOR, 7);
+        let _ = api.prop_set(prop::BACKLIGHT_COLOR, 12);
         let _ = api.prop_set(prop::BACKLIGHT_R, r);
         let _ = api.prop_set(prop::BACKLIGHT_G, g);
         let _ = api.prop_set(prop::BACKLIGHT_B, b);

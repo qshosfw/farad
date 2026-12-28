@@ -174,7 +174,7 @@ int krx_main(u32 op, const KrxApiTable* api, const void* param) {
                         krx_prop_set(api, KRX_PROP_FLASHLIGHT, 2u);
                     } else if (g_st.hw_flags & KRX_SYS_INFO_FLAG_HAS_RGB_BL) {
                         u8 col = krx_prop_get(api, KRX_PROP_BACKLIGHT_COLOR);
-                        krx_prop_set(api, KRX_PROP_BACKLIGHT_COLOR, (col >= 6u) ? 0u : (u8)(col + 1u));
+                        krx_prop_set(api, KRX_PROP_BACKLIGHT_COLOR, (col >= 11u) ? 0u : (u8)(col + 1u));
                     } else {
                         krx_prop_set(api, KRX_PROP_BL_WAKE, 1u);
                     }

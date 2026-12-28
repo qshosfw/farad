@@ -845,13 +845,13 @@ mod tests {
 
         // RGB preset + custom 0..=7 perceptual channels persist and reject >7
         cfg.hw_dirty = 0;
-        assert!(cfg.prop_set(prop::BACKLIGHT_COLOR, 7));
+        assert!(cfg.prop_set(prop::BACKLIGHT_COLOR, 12));
         assert!(cfg.prop_set(prop::BACKLIGHT_R, 5));
         assert!(cfg.prop_set(prop::BACKLIGHT_G, 2));
         assert!(cfg.prop_set(prop::BACKLIGHT_B, 7));
         assert!(!cfg.prop_set(prop::BACKLIGHT_R, 8));
-        assert!(!cfg.prop_set(prop::BACKLIGHT_COLOR, 8));
-        assert_eq!(cfg.prop_get(prop::BACKLIGHT_COLOR), 7);
+        assert!(!cfg.prop_set(prop::BACKLIGHT_COLOR, 13));
+        assert_eq!(cfg.prop_get(prop::BACKLIGHT_COLOR), 12);
         assert_eq!(
             (
                 cfg.prop_get(prop::BACKLIGHT_R),

@@ -255,15 +255,15 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             on_modal(api, st, p)
         }
         CMD_OPS_ADJUST => {
+            if st.view == VIEW_RGB_CUSTOM {
+                return chain_page(PAGE_RGB, CMD_RGB_ADJUST, st.arg0);
+            }
             let dir = (st.arg0 as i8) as i16;
             let cur = api.prop_get(st.sel_prop) as i16;
             let step = (st.sel_step as i16).max(1);
             let next = clamp_i16(cur + dir * step, st.sel_lo as i16, st.sel_hi as i16) as u8;
             if next != cur as u8 {
-                if st.view == VIEW_RGB_CUSTOM {
-                    let _ = api.prop_set(st.sel_prop, next);
-                    let _ = api.prop_set(prop::BACKLIGHT_COLOR, 7);
-                } else if st.view == VIEW_EQ_CUSTOM {
+                if st.view == VIEW_EQ_CUSTOM {
                     let _ = api.prop_set(st.sel_prop, next);
                     let _ = api.prop_set(prop::AUDIO_PROFILE, 5);
                 } else {

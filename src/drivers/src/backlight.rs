@@ -37,28 +37,43 @@ static RGB_DUTY_G: AtomicU16 = AtomicU16::new(72);
 #[cfg(feature = "rgb_backlight")]
 static RGB_DUTY_B: AtomicU16 = AtomicU16::new(0);
 
-/// 8 eye-calibrated gamma-2.2 steps (`0..=7`) over `0..=256`.
+/// 8 eye-calibrated gamma steps (`0..=7`) over `0..=256`.
+/// Tuned to keep step `1` clearly visible through the K10 Pro DTC114EE + 100 nF RC drivers
+/// even at lower master brightness levels (gamma ~1.6 instead of crushing 2.2).
 #[cfg(feature = "rgb_backlight")]
-const GAMMA_256: [u16; 8] = [0, 8, 22, 46, 82, 128, 186, 256];
+const GAMMA_256: [u16; 8] = [0, 20, 44, 76, 114, 158, 206, 256];
 
-/// 7 maximally distinct ham-radio 128x64 LCD presets:
+/// 12 maximally distinct ham-radio 128x64 transflective LCD presets:
 /// `(packed 3x3 telemetry RGB, direct hardware PWM duties [R, G, B] in 0..=256)`.
+/// Ordered logically: warm neutrals/amber → night-safe reds → greens → blues → purples.
 #[cfg(feature = "rgb_backlight")]
-const RGB_PRESETS: [(u16, [u16; 3]); 7] = [
-    // 0: Amber     — classic Kenwood/avionics warm orange-amber
+pub const RGB_PRESET_COUNT: usize = 12;
+#[cfg(feature = "rgb_backlight")]
+const RGB_PRESETS: [(u16, [u16; 3]); RGB_PRESET_COUNT] = [
+    // 0: Amber      — classic Kenwood/avionics warm orange-amber
     (7 | (4 << 3), [256, 96, 0]),
-    // 1: Ice Cyan  — crisp cool glacier aqua
-    ((5 << 3) | (7 << 6), [0, 192, 256]),
-    // 2: Emerald   — classic balanced green LCD
-    ((7 << 3) | (1 << 6), [0, 256, 32]),
-    // 3: Cobalt    — vivid deep royal blue
-    ((2 << 3) | (7 << 6), [0, 64, 256]),
-    // 4: Night Red — pure 630 nm dark-adapted night vision
-    (7, [256, 0, 0]),
-    // 5: Daylight  — bright neutral-warm paper white
+    // 1: Warm White — soft incandescent paper-white, low indoor glare
+    (7 | (6 << 3) | (4 << 6), [256, 176, 88]),
+    // 2: Daylight   — crisp neutral-white for maximum daytime contrast
     (7 | (7 << 3) | (6 << 6), [256, 224, 200]),
-    // 6: Violet    — rich magenta-purple
+    // 3: Gold       — classic Yaesu/retro-LCD warm yellow-gold
+    (7 | (5 << 3) | (1 << 6), [256, 148, 12]),
+    // 4: Coral      — warm sunset orange-red, gentle for night driving
+    (7 | (2 << 3) | (1 << 6), [256, 40, 24]),
+    // 5: Night Red  — pure 630 nm dark-adapted night vision
+    (7, [256, 0, 0]),
+    // 6: Emerald    — classic Motorola/Nokia crisp green LCD
+    ((7 << 3) | (1 << 6), [0, 256, 32]),
+    // 7: Mint       — soft seafoam green for long listening sessions
+    (2 | (7 << 3) | (4 << 6), [48, 256, 96]),
+    // 8: Ice Cyan   — cool glacier aqua, modern transceiver look
+    ((5 << 3) | (7 << 6), [0, 192, 256]),
+    // 9: Cobalt     — vivid deep royal blue
+    ((2 << 3) | (7 << 6), [0, 64, 256]),
+    // 10: Violet    — rich magenta-purple
     (6 | (7 << 6), [224, 0, 256]),
+    // 11: Rose      — distinct pink-magenta accent
+    (7 | (1 << 3) | (4 << 6), [256, 24, 112]),
 ];
 
 /// Current luminance-normalized hardware RGB duties (`0..=256` per channel).
@@ -78,7 +93,9 @@ pub fn current_rgb_duties() -> [u16; 3] {
     }
 }
 
-/// Apply a display backlight color preset (`0..=6`) or direct custom gamma-mapped RGB (`theme == 7`).
+/// Apply a display backlight color preset (`0..=11`) or brightness-independent custom RGB (`theme == 12`).
+/// Custom RGB is peak-normalized and softly multi-LED power-balanced so changing custom color
+/// never fights `Backlight Max/Min` brightness PWM or blacks out the display.
 /// Zero-cost no-op on monochrome targets.
 #[inline(always)]
 pub fn set_rgb_color(theme: u8, custom: [u8; 3]) {
@@ -91,14 +108,28 @@ pub fn set_rgb_color(theme: u8, custom: [u8; 3]) {
             let g = custom[1].min(7);
             let b = custom[2].min(7);
             let packed = (r as u16) | ((g as u16) << 3) | ((b as u16) << 6);
-            (
-                packed,
+            let dr = GAMMA_256[r as usize] as u32;
+            let dg = GAMMA_256[g as usize] as u32;
+            let db = GAMMA_256[b as usize] as u32;
+            let peak = dr.max(dg).max(db);
+            let out = if peak == 0 {
+                // Never allow (0, 0, 0) to black out the screen while backlight is ON.
+                RGB_PRESETS[2].1 // Daylight fallback
+            } else {
+                // 1. Peak-normalize so custom color never dims master brightness PWM.
+                let nr = (dr * 256) / peak;
+                let ng = (dg * 256) / peak;
+                let nb = (db * 256) / peak;
+                // 2. Soft multi-LED power balance so 3-LED white stays close to 1-LED hue brightness:
+                //    sum=256 (1 LED) -> 1.00x, sum=512 (2 LEDs) -> 0.80x, sum=768 (3 LEDs) -> 0.67x.
+                let denom = 768 + nr + ng + nb;
                 [
-                    GAMMA_256[r as usize],
-                    GAMMA_256[g as usize],
-                    GAMMA_256[b as usize],
-                ],
-            )
+                    ((nr * 1024 + (denom >> 1)) / denom).min(256) as u16,
+                    ((ng * 1024 + (denom >> 1)) / denom).min(256) as u16,
+                    ((nb * 1024 + (denom >> 1)) / denom).min(256) as u16,
+                ]
+            };
+            (packed, out)
         };
         RGB_LEVELS.store(packed, Ordering::Relaxed);
         RGB_DUTY_R.store(duties[0], Ordering::Relaxed);
@@ -474,7 +505,7 @@ mod tests {
         // 3. Perceptual RGB preset distinctness and constant-luminance custom normalization
         #[cfg(feature = "rgb_backlight")]
         {
-            // All 7 presets have distinct RGB duty triplets and stay within 0..=256
+            // All 12 presets have distinct RGB duty triplets and stay within 0..=256
             for i in 0..RGB_PRESETS.len() {
                 set_rgb_color(i as u8, [0, 0, 0]);
                 let d = current_rgb_duties();
@@ -483,22 +514,23 @@ mod tests {
                     assert_ne!(d, RGB_PRESETS[j].1, "presets {i} and {j} must be distinct");
                 }
             }
-            // Night Red (4) is pure red at full LED output
-            set_rgb_color(4, [0, 0, 0]);
+            // Night Red (5) is pure red at full LED output
+            set_rgb_color(5, [0, 0, 0]);
             assert_eq!(current_rgb_duties(), [256, 0, 0]);
             assert_eq!(current_rgb_bytes(), [255, 0, 0]);
 
-            // Custom RGB maps each channel independently through GAMMA_256 (no auto-boost).
-            set_rgb_color(7, [7, 7, 7]);
-            assert_eq!(current_rgb_duties(), [256, 256, 256]);
-            set_rgb_color(7, [1, 0, 0]);
-            let dim_r = current_rgb_duties();
-            set_rgb_color(7, [7, 0, 0]);
-            let full_r = current_rgb_duties();
-            assert!(dim_r[0] > 0 && dim_r[0] < full_r[0] && full_r[0] == 256);
-            assert_eq!((dim_r[1], dim_r[2]), (0, 0));
-            set_rgb_color(7, [0, 0, 0]);
-            assert_eq!(current_rgb_duties(), [0, 0, 0]);
+            // Custom RGB (12) is brightness-independent (peak-normalized + multi-LED balanced, no blackout).
+            set_rgb_color(12, [7, 0, 0]);
+            assert_eq!(current_rgb_duties(), [256, 0, 0]);
+            set_rgb_color(12, [1, 0, 0]);
+            assert_eq!(current_rgb_duties(), [256, 0, 0]);
+            set_rgb_color(12, [7, 7, 7]);
+            let w = current_rgb_duties();
+            assert_eq!(w[0], w[1]);
+            assert_eq!(w[1], w[2]);
+            assert!((160..=180).contains(&w[0]), "balanced white duty={}", w[0]);
+            set_rgb_color(12, [0, 0, 0]);
+            assert_eq!(current_rgb_duties(), RGB_PRESETS[2].1);
         }
     }
 

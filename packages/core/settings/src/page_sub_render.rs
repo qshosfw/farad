@@ -236,7 +236,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 flags |= FLAG_CHEVRON;
                 nth_packed_slice(
                     prop::options::BACKLIGHT_COLOR.as_bytes(),
-                    api.prop_get(prop::BACKLIGHT_COLOR).min(7),
+                    api.prop_get(prop::BACKLIGHT_COLOR).min(12),
                 )
             } else {
                 b""

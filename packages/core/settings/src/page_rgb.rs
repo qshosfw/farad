@@ -12,16 +12,59 @@ use kern_sdk::{
 };
 use shared::*;
 
-const PRESET_COUNT: u8 = 7;
-const TOTAL_ROWS: u8 = 8; // 0..=6 presets + 7=Custom
-const CH_PROPS: [u8; 3] = [prop::BACKLIGHT_R, prop::BACKLIGHT_G, prop::BACKLIGHT_B];
-const CH_NAMES: &[u8] = b"Red\0Green\0Blue\0";
+const PRESET_COUNT: u8 = 12;
+const TOTAL_ROWS: u8 = 13; // 0..=11 presets + 12=Custom
+const CH_PROPS: [u8; 4] = [
+    prop::BACKLIGHT_R,
+    prop::BACKLIGHT_G,
+    prop::BACKLIGHT_B,
+    prop::BACKLIGHT_COLOR,
+];
+const CUSTOM_NAMES: &[u8] = b"Hue\0Saturation\0";
+const HUE_COUNT: u8 = 12;
+const HS_VALS: &[u8] =
+    b"0\030\060\090\0120\0150\0180\0210\0240\0270\0300\0330\00%\015%\030%\045%\060%\075%\090%\0100%\0";
 
+/// Packed `(hue << 3) | sat` seeds (`hue: 0..=11` in 30° steps, `sat: 0..=7`) for the 12 presets.
+const PRESET_HS: [u8; 12] = [
+    (1 << 3) | 7,  // 0: Amber (30°)
+    (1 << 3) | 3,  // 1: Warm White
+    (1 << 3) | 1,  // 2: Daylight
+    (2 << 3) | 6,  // 3: Gold (60°)
+    (1 << 3) | 6,  // 4: Coral
+    (0 << 3) | 7,  // 5: Night Red (0°)
+    (4 << 3) | 7,  // 6: Emerald (120°)
+    (5 << 3) | 5,  // 7: Mint (150°)
+    (6 << 3) | 7,  // 8: Ice Cyan (180°)
+    (7 << 3) | 7,  // 9: Cobalt (210°)
+    (9 << 3) | 7,  // 10: Violet (270°)
+    (11 << 3) | 6, // 11: Rose (330°)
+];
+
+/// 12-step phase triangle wave (`0..=2`) for 30°-step HSV -> RGB conversion.
+const TRI12: [u8; 12] = [2, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 1];
+
+/// Convert stored `(hue 0..=11, sat 0..=7)` in `raw[161..=162]` to RGB `0..=7` and apply live or persist.
 #[inline(never)]
-fn commit_color(api: &KrxApiTable, st: &mut SharedState, c: u8) {
-    let _ = api.pref_set(prop::BACKLIGHT_COLOR, c);
-    set_byte(st.raw_mut(), 160, c);
-    st.dirty = 1;
+fn apply_hs(api: &KrxApiTable, st: &mut SharedState, persist: bool) {
+    let raw = unsafe { &st.cache.raw };
+    let mut x = byte_at(raw, 161).min(HUE_COUNT - 1);
+    let s = byte_at(raw, 162).min(7);
+    let mode = if persist { sub::sys_prop::PREF } else { sub::sys_prop::SET };
+    let lo = 7u8 - s;
+    let mut i = 0usize;
+    while i < 4 {
+        let val = if i < 3 {
+            let t = unsafe { *TRI12.get_unchecked(x as usize) };
+            x = if x >= 4 { x - 4 } else { x + 8 };
+            lo + ((s * t + 1) >> 1)
+        } else {
+            PRESET_COUNT
+        };
+        let id = unsafe { *CH_PROPS.get_unchecked(i) };
+        let _ = api.call_op(Op::SysProp, ((mode as usize) << 8) | (id as usize), val as usize, 0);
+        i += 1;
+    }
 }
 
 #[inline(never)]
@@ -58,30 +101,26 @@ fn render_presets(api: &KrxApiTable, st: &mut SharedState) {
 
 #[inline(never)]
 fn render_custom(api: &KrxApiTable, st: &mut SharedState) {
-    let sy = st.cur_y;
     let sel = st.sel;
     let anim = st.anim_tick;
+    let raw = unsafe { &st.cache.raw };
+    let h = byte_at(raw, 161).min(HUE_COUNT - 1);
+    let s = byte_at(raw, 162).min(7);
     let mut i = 0u8;
-    while i < 3 {
-        let y = ROW_START_Y + (i as i16) * ROW_STEP_Y - sy;
+    while i < 2 {
         let is_sel = i == sel;
-        let val = api.prop_get(unsafe { *CH_PROPS.get_unchecked(i as usize) }).min(7);
         let mut fl = u8::from(is_sel);
         if is_sel && st.editing != 0 {
-            fl |= FLAG_OUTLINE;
-            if val > 0 {
-                fl |= FLAG_ARROW_LEFT;
-            }
-            if val < 7 {
-                fl |= FLAG_ARROW_RIGHT;
-            }
+            fl |= FLAG_OUTLINE
+                | if i == 0 || s > 0 { FLAG_ARROW_LEFT } else { 0 }
+                | if i == 0 || s < 7 { FLAG_ARROW_RIGHT } else { 0 };
         }
-        set_byte(&mut st.fmt_buf, 0, b'0' + val);
+        let idx = if i == 0 { h } else { HUE_COUNT + s };
         draw_row(
             api,
-            y,
-            nth_packed_slice(CH_NAMES, i),
-            subslice(&st.fmt_buf, 0, 1),
+            ROW_START_Y + (i as i16) * ROW_STEP_Y,
+            nth_packed_slice(CUSTOM_NAMES, i),
+            nth_packed_slice(HS_VALS, idx),
             (fl as u16) << 8,
             anim,
         );
@@ -92,7 +131,6 @@ fn render_custom(api: &KrxApiTable, st: &mut SharedState) {
 #[inline(never)]
 fn enter_presets(api: &KrxApiTable, st: &mut SharedState, sel: u8, slide: i8) {
     st.sel = sel;
-    st.top_row = 0;
     st.editing = 0;
     scroll_adjust(st, sel, TOTAL_ROWS, false);
     enter_view(api, st, VIEW_RGB, b"Backlight Color", slide);
@@ -104,7 +142,8 @@ fn return_to_display_effects(api: &KrxApiTable, st: &mut SharedState, ret_code: 
     st.slice_count = 5;
     st.sel = 0;
     st.top_row = 0;
-    scroll_adjust(st, 0, 5, false);
+    st.cur_y = 0;
+    st.target_y = 0;
     enter_view(api, st, VIEW_SUBMENU, b"Display Effects", -16);
     chain_page(PAGE_CHOICES, CMD_CH_HYDRATE, ret_code)
 }
@@ -118,6 +157,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_RGB_OPEN => {
             let cur = api.prop_get(prop::BACKLIGHT_COLOR).min(PRESET_COUNT);
             set_byte(st.raw_mut(), 160, cur);
+            set_byte(st.raw_mut(), 161, 0xFF);
             enter_presets(api, st, cur, 16);
         }
         CMD_RGB_RENDER => render_presets(api, st),
@@ -128,37 +168,78 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_RGB_CONFIRM => {
             if st.view == VIEW_RGB {
                 if st.sel < PRESET_COUNT {
-                    commit_color(api, st, st.sel);
+                    let sel = st.sel;
+                    let _ = api.pref_set(prop::BACKLIGHT_COLOR, sel);
+                    set_byte(st.raw_mut(), 160, sel);
+                    st.dirty = 1;
                     return return_to_display_effects(api, st, 0);
                 }
-                let _ = api.prop_set(prop::BACKLIGHT_COLOR, PRESET_COUNT);
+                let committed = byte_at(unsafe { &st.cache.raw }, 160);
+                if committed < PRESET_COUNT {
+                    let pk = unsafe { *PRESET_HS.get_unchecked(committed as usize) };
+                    set_byte(st.raw_mut(), 161, pk >> 3);
+                    set_byte(st.raw_mut(), 162, pk & 7);
+                } else if byte_at(unsafe { &st.cache.raw }, 161) >= HUE_COUNT {
+                    let mut c = [0u8; 3];
+                    let mut i = 0usize;
+                    while i < 3 {
+                        unsafe {
+                            *c.get_unchecked_mut(i) =
+                                api.prop_get(*CH_PROPS.get_unchecked(i)).min(7);
+                        }
+                        i += 1;
+                    }
+                    let (r, g, b) = (c[0], c[1], c[2]);
+                    let hi = r.max(g).max(b);
+                    let sat = hi - r.min(g).min(b);
+                    let hh = if hi == r {
+                        u8::from(g > b)
+                    } else if hi == g {
+                        4 + u8::from(b > r)
+                    } else {
+                        8 + u8::from(r > g)
+                    };
+                    set_byte(st.raw_mut(), 161, hh);
+                    set_byte(st.raw_mut(), 162, sat);
+                }
+                apply_hs(api, st, false);
                 st.sel = 0;
-                st.top_row = 0;
                 st.cur_y = 0;
                 st.target_y = 0;
+                st.editing = 0;
                 enter_view(api, st, VIEW_RGB_CUSTOM, b"Custom Color", 16);
             } else {
-                st.sel_prop = unsafe { *CH_PROPS.get_unchecked((st.sel as usize).min(2)) };
-                st.sel_lo = 0;
-                st.sel_hi = 7;
-                st.sel_step = 1;
                 st.editing ^= 1;
             }
         }
+        CMD_RGB_ADJUST => {
+            let dir = st.arg0 as i8;
+            let raw = unsafe { &st.cache.raw };
+            let mut h = byte_at(raw, 161).min(HUE_COUNT - 1);
+            let mut s = byte_at(raw, 162).min(7);
+            if st.sel == 0 {
+                h += if dir < 0 { HUE_COUNT - 1 } else { 1 };
+                if h >= HUE_COUNT {
+                    h -= HUE_COUNT;
+                }
+            } else {
+                let ns = if dir < 0 { s.saturating_sub(1) } else { (s + 1).min(7) };
+                if ns == s {
+                    return 0;
+                }
+                s = ns;
+            }
+            set_byte(st.raw_mut(), 161, h);
+            set_byte(st.raw_mut(), 162, s);
+            apply_hs(api, st, false);
+            return 1;
+        }
         CMD_RGB_BACK => {
             if st.view == VIEW_RGB_CUSTOM {
-                if st.editing != 0 {
-                    st.editing = 0;
-                } else {
-                    let mut i = 0usize;
-                    while i < 3 {
-                        let p = unsafe { *CH_PROPS.get_unchecked(i) };
-                        let _ = api.pref_set(p, api.prop_get(p).min(7));
-                        i += 1;
-                    }
-                    commit_color(api, st, PRESET_COUNT);
-                    enter_presets(api, st, PRESET_COUNT, -16);
-                }
+                apply_hs(api, st, true);
+                set_byte(st.raw_mut(), 160, PRESET_COUNT);
+                st.dirty = 1;
+                enter_presets(api, st, PRESET_COUNT, -16);
                 return 1;
             }
             let _ = api.prop_set(

@@ -1119,7 +1119,7 @@ impl Orchestrator {
             Shortcut::CycleColor => {
                 if bsp::pins::HAS_RGB_BACKLIGHT {
                     let cfg = crate::master_config();
-                    let next = (cfg.display.backlight_color + 1) % 7;
+                    let next = (cfg.display.backlight_color + 1) % 12;
                     let _ = cfg.prop_set(::abi::prop::BACKLIGHT_COLOR, next);
                     let lbl = utils::format::nth_cstr(
                         ::abi::prop::options::BACKLIGHT_COLOR.as_bytes(),

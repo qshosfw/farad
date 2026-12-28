@@ -13,7 +13,7 @@ pub struct DisplayConfig {
     pub shading_mode: u8, // 0=Grayscale (2-bit FRC), 1=Dither (1-bit Bayer), 2=Monochrome (1-bit Binary)
     pub ui_animations: u8, // 0=Off, 1=Fast, 2=Normal, 3=Smooth
     pub refresh_rate: u8, // Animation tick: 0=50ms (Quiet), 1=18ms (Std), 2=15ms (Turbo), 3=12ms (Ultra)
-    pub backlight_color: u8, // K10 Pro RGB theme: 0..=6 presets, 7=Custom
+    pub backlight_color: u8, // K10 Pro RGB theme: 0..=11 presets, 12=Custom
     pub backlight_r: u8,  // Custom RGB Red channel (0..=7 perceptual gamma steps)
     pub backlight_g: u8,  // Custom RGB Green channel (0..=7 perceptual gamma steps)
     pub backlight_b: u8,  // Custom RGB Blue channel (0..=7 perceptual gamma steps)
