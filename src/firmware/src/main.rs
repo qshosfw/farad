@@ -201,13 +201,6 @@ pub unsafe extern "C" fn USART1() {
     hal::uart::on_usart1_irq();
 }
 
-/// USART3_4 interrupt handler (IRQ 29) — zero-drop 256 B SPSC RX ring for K10 Pro BLE RigWire.
-#[cfg(all(not(test), target_arch = "arm", feature = "target_k10pro"))]
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn USART3_4() {
-    hal::uart::on_usart3_irq();
-}
-
 /// USBD (USB 2.0 Full-Speed Device) interrupt handler (IRQ 31).
 /// Services bus resets, EP0 control transfers (`SET_ADDRESS` within 2 ms), and CDC endpoints
 /// immediately so LCD blits, flash I/O, and BK4829 PA ramps never starve USB enumeration or I/O.

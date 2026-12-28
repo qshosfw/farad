@@ -169,13 +169,12 @@ static USART3_RX_HEAD: AtomicU8 = AtomicU8::new(0);
 #[cfg(feature = "target_k10pro")]
 static USART3_RX_TAIL: AtomicU8 = AtomicU8::new(0);
 
-/// Initialize USART3 on `PB10`/`PB11` (`AF4`) with interrupt-driven `256 B` RX ring.
+/// Initialize USART3 on `PB10`/`PB11` (`AF4`) for polled/DMA coprocessor I/O (`Op::IoSerial` slot 2).
+/// Zero resident RX-ring SRAM overhead; `ble.dmn`/`.mod` drivers drain `USART3_SR`/`DR` directly.
 #[cfg(feature = "target_k10pro")]
 pub fn init_usart3(baud: u32) {
     let baud = if baud == 0 { 115_200 } else { baud };
     USART3_BAUD.store(baud, Ordering::Relaxed);
-    USART3_RX_HEAD.store(0, Ordering::Release);
-    USART3_RX_TAIL.store(0, Ordering::Release);
     rcc::enable_usart3();
     rcc::enable_syscfg();
 
@@ -186,14 +185,6 @@ pub fn init_usart3(baud: u32) {
     rx.configure_af(pac::gpio::AF4, pac::gpio::SPEED_HIGH);
 
     UsartInstance::USART3.enable_8n1(baud);
-    unsafe {
-        let cr1 = UsartInstance::USART3.cr1().read_volatile();
-        UsartInstance::USART3
-            .cr1()
-            .write_volatile(cr1 | usart::CR1_RXNEIE);
-        // Unmask NVIC IRQ 29 (USART3_4) via NVIC_ISER0
-        (0xE000_E100 as *mut u32).write_volatile(1u32 << 29);
-    }
 }
 
 /// Power down `USART3`, mask `IRQ 29`, and return `PB10`/`PB11` to Analog Hi-Z (zero back-power).
