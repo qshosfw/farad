@@ -8,7 +8,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    VFO_MENU_OP_COUNT, VFO_MENU_OP_GET_ROW, VfoMenuRow, div_rem_10, icon, krx_entry,
+    VFO_MENU_OP_COUNT, VFO_MENU_OP_GET_ROW, VfoMenuRow, icon, krx_entry,
     nav::{ROW_ARROW_LEFT, ROW_ARROW_RIGHT, ROW_CHEVRON, ROW_OUTLINE, ROW_SELECTED},
     nth_packed_slice,
 };
@@ -59,10 +59,11 @@ fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
             if st.active_zone <= 7 {
                 nth(ZONE_NAMES, st.active_zone)
             } else {
-                let (d1, d0) = div_rem_10(st.active_zone);
+                let z = st.active_zone.min(16);
+                let d1 = u8::from(z >= 10);
                 buf[0] = b'Z';
                 buf[1] = b'0' + d1;
-                buf[2] = b'0' + d0;
+                buf[2] = b'0' + (z - if d1 != 0 { 10 } else { 0 });
                 &buf[..3]
             }
         }
@@ -73,7 +74,7 @@ fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
         }
         4 => nth(MOD_NAMES, ch.modulation),
         5 => nth(STEP_NAMES, st.step_idx[s]),
-        6 => nth(BW_NAMES, u8::from((ch.flags & CH_FLAG_WIDE) == 0)),
+        6 => nth(BW_NAMES, ch_bw_idx(ch)),
         7 => nth(WATCH_NAMES, st.cfg.watch_mode),
         8 => {
             let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
@@ -161,9 +162,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             let ry = 11 + (row as i16) * 10;
             if ed {
                 api.draw_rect(sx + 3, ry, sw - 9, 9, COLOR_FILL);
-                api.clear_corners(sx + 3, ry, sw - 9, 9);
             } else if sel {
                 rect(api, sx + 3, ry, sw - 9, 9, COLOR_FILL);
+            }
+            if ed || sel {
                 api.clear_corners(sx + 3, ry, sw - 9, 9);
             }
             let col = if sel && !ed { COLOR_CLEAR } else { COLOR_FILL };

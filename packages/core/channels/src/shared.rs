@@ -32,6 +32,7 @@ pub const PAGE_BANDS: u8 = 14;
 pub const PAGE_HITS: u8 = 15;
 pub const PAGE_ACTIONS: u8 = 16;
 pub const PAGE_TEXT_IPC: u8 = 17;
+pub const PAGE_PICKER: u8 = 18;
 
 pub const VIEW_HUB: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -102,6 +103,52 @@ pub const MODAL_BATCH: u8 = 8;
 pub const MODAL_HITS_CLEAR: u8 = 9;
 pub const MODAL_SEARCH: u8 = 10;
 pub const MODAL_FILTER: u8 = 11;
+pub const MODAL_PICK_OFFSET: u8 = 12;
+pub const MODAL_PICK_MODE: u8 = 13;
+pub const MODAL_PICK_POWER: u8 = 14;
+pub const MODAL_PICK_BW: u8 = 15;
+pub const MODAL_PICK_ZONE: u8 = 16;
+
+#[inline(always)]
+pub fn hdr_count(hdr: &[u8; 16]) -> u16 {
+    if hdr[4] == 1 {
+        u16::from_le_bytes([hdr[10], hdr[11]])
+    } else {
+        u16::from_le_bytes([hdr[6], hdr[7]])
+    }
+}
+
+#[inline(always)]
+pub fn ch_bw_idx(ch: &ChannelRec) -> u8 {
+    if ch.bandwidth_50hz >= 700 {
+        3
+    } else if ch.bandwidth_50hz == 125 {
+        2
+    } else {
+        u8::from((ch.flags & CH_FLAG_WIDE) == 0)
+    }
+}
+
+#[inline(always)]
+pub fn set_ch_bw(ch: &mut ChannelRec, idx: u8) {
+    const BW_50HZ: [u16; 4] = [500, 250, 125, 800];
+    let i = idx & 3;
+    ch.bandwidth_50hz = BW_50HZ[i as usize];
+    if i == 0 || i == 3 {
+        ch.flags |= CH_FLAG_WIDE;
+    } else {
+        ch.flags &= !CH_FLAG_WIDE;
+    }
+}
+
+#[inline(always)]
+pub fn ch_zone_idx(ch: &ChannelRec) -> u8 {
+    if ch.zone_mask == 0 {
+        0
+    } else {
+        (ch.zone_mask.trailing_zeros() as u8).min(15)
+    }
+}
 
 pub const HANDOFF_DRAFT: u8 = 0x4B; // Volatile SRAM draft across os.textinput / os.iconpicker
 

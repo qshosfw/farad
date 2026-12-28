@@ -382,6 +382,29 @@ pub fn active_ch_mut(st: &mut VfoState) -> &mut ChannelRec {
 }
 
 #[inline(always)]
+pub fn ch_bw_idx(ch: &ChannelRec) -> u8 {
+    if ch.bandwidth_50hz >= 700 {
+        3
+    } else if ch.bandwidth_50hz == 125 {
+        2
+    } else {
+        u8::from((ch.flags & CH_FLAG_WIDE) == 0)
+    }
+}
+
+#[inline(always)]
+pub fn set_ch_bw(ch: &mut ChannelRec, idx: u8) {
+    const BW_50HZ: [u16; 4] = [500, 250, 125, 800];
+    let i = idx & 3;
+    ch.bandwidth_50hz = BW_50HZ[i as usize];
+    if i == 0 || i == 3 {
+        ch.flags |= CH_FLAG_WIDE;
+    } else {
+        ch.flags &= !CH_FLAG_WIDE;
+    }
+}
+
+#[inline(always)]
 pub fn step_hz_for(idx: u8) -> u32 {
     let x10 = unsafe { *STEPS_10HZ.get_unchecked((idx as usize).min(15)) };
     (x10 as u32) * 10

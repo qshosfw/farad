@@ -329,7 +329,9 @@ impl ChannelRecord {
 
     #[inline(always)]
     pub const fn bandwidth(&self) -> Bandwidth {
-        if self.bandwidth_50hz >= 400 || self.has_flag(Self::FLAG_WIDE_FILTER) {
+        if self.bandwidth_50hz >= 700 {
+            Bandwidth::WideOpen
+        } else if self.bandwidth_50hz >= 400 || self.has_flag(Self::FLAG_WIDE_FILTER) {
             Bandwidth::Wide25k
         } else if self.bandwidth_50hz > 0 && self.bandwidth_50hz <= 150 {
             Bandwidth::Narrow6k25

@@ -73,6 +73,7 @@ fn draw_top_meta(api: &KrxApiTable, st: &TextState) {
     api.draw_text(126, y, subslice(&cbuf, 0, cn), FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT);
 }
 
+#[inline(never)]
 fn draw_t9_grid(api: &KrxApiTable, st: &TextState) {
     let mut x = 2i16;
     let mut y = 31i16;

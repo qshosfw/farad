@@ -107,10 +107,9 @@ fn write_hdr(api: &KrxApiTable, st: &mut VfoState, is_zone: bool, cnt: u16) -> b
     let nc = cnt.to_le_bytes();
     let hdr = &mut st.io_buf[..16];
     let _ = cpy(hdr, 0, if is_zone { b"ZONE" } else { b"CHAN" });
-    let _ = cpy(hdr, 4, &[0, 1, nc[0], nc[1], 0, 8, if is_zone { 32 } else { 64 }, 0, 0, 0]);
-    let hc = crc16(&hdr[0..14]).to_le_bytes();
-    hdr[14] = hc[0];
-    hdr[15] = hc[1];
+    let _ = cpy(hdr, 4, &[1, if is_zone { 5 } else { 6 }, 0, 0, nc[0], nc[1], nc[0], nc[1]]);
+    let hc = api.crc32(&hdr[0..12]).to_le_bytes();
+    let _ = cpy(hdr, 12, &hc);
     fs_io(api, u8::from(is_zone) | 2, hdr.as_mut_ptr(), 16) == 0
 }
 
@@ -222,7 +221,12 @@ fn seed_all(api: &KrxApiTable, st: &mut VfoState) {
 fn save_ch(api: &KrxApiTable, st: &mut VfoState) {
     let has_hdr = fs_io(api, 0, st.io_buf.as_mut_ptr(), 16) == 16 && &st.io_buf[0..4] == b"CHAN";
     let count = if has_hdr {
-        u16::from_le_bytes([st.io_buf[6], st.io_buf[7]]).max(st.ch_total)
+        let hc = if st.io_buf[4] == 1 {
+            u16::from_le_bytes([st.io_buf[10], st.io_buf[11]])
+        } else {
+            u16::from_le_bytes([st.io_buf[6], st.io_buf[7]])
+        };
+        hc.max(st.ch_total)
     } else {
         let _ = write_hdr(api, st, false, 0);
         0

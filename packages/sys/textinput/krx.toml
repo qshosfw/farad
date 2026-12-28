@@ -6,6 +6,8 @@ runtime = "paged"
 page_size = 2048
 cache_blocks = 0
 root_max = 3072
+call_stack_max = 200
+combined_stack_max = 304
 icon = "EDIT"
 caps = [
     "DISPLAY_DIRECT",

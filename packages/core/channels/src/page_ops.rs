@@ -44,9 +44,9 @@ fn rewrite_op(api: &KrxApiTable, st: &mut ChState, mode: u8, arg16: u16) -> bool
         _ => st.ch_total,
     };
     let nc = new_count.to_le_bytes();
-    let mut hdr = [b'C', b'H', b'A', b'N', 0, 1, nc[0], nc[1], 0, 8, 64, 0, 0, 0, 0, 0];
-    let c = crc16_ccitt(&hdr[0..14]).to_le_bytes();
-    hdr[14] = c[0]; hdr[15] = c[1];
+    let mut hdr = [b'C', b'H', b'A', b'N', 1, 6, 0, 0, nc[0], nc[1], nc[0], nc[1], 0, 0, 0, 0];
+    let c = api.crc32(&hdr[0..12]).to_le_bytes();
+    hdr[12] = c[0]; hdr[13] = c[1]; hdr[14] = c[2]; hdr[15] = c[3];
     if !api.write_file(CH_TMP_PATH, &hdr) { return false; }
 
     let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();

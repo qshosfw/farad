@@ -125,14 +125,8 @@ fn draw_text_body(api: &KrxApiTable, st: &TextState) {
     }
 }
 
-fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    if arg.is_null() {
-        return 0;
-    }
-    let st = unsafe { &*(arg as *const TextState) };
-
-    draw_text_body(api, st);
-
+#[inline(never)]
+fn draw_badges(api: &KrxApiTable, st: &TextState) {
     // Bottom key badges (y = 55, 7px tall, exact standard Farad UI badge geometry)
     let by = if st.show_grid != 0 { 56i16 } else { 55i16 };
     if (st.req_flags & FLAG_DIGITS_ONLY) == 0 {
@@ -146,6 +140,15 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         if st.sel_anchor != 0xFF { 2 } else if st.len > 0 { 1 } else { 0 },
     );
     draw_key_badge_right(api, 126, by, b"EXIT", exit_lbl);
+}
+
+fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+    if arg.is_null() {
+        return 0;
+    }
+    let st = unsafe { &*(arg as *const TextState) };
+    draw_text_body(api, st);
+    draw_badges(api, st);
     0
 }
 

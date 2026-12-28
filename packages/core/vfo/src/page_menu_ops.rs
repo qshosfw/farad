@@ -62,7 +62,8 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
             st.channels[s].step_hz_x10 = STEPS_10HZ[st.step_idx[s] as usize];
         }
         6 => {
-            st.channels[s].flags ^= CH_FLAG_WIDE;
+            let next = wrap(ch_bw_idx(&st.channels[s]), dir, 4);
+            set_ch_bw(&mut st.channels[s], next);
             push_channel_to_radio(api, st, st.active_slot);
         }
         7 => {

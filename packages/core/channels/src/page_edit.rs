@@ -38,8 +38,12 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     while fs < 3 && fb[fs] == b' ' { fs += 1; }
 
     let sq = [b'0' + ch.squelch_level.min(9)];
-    let zm = (ch.zone_mask & 15) as u8;
-    let zb = [if zm < 10 { b'0' + zm } else { b'A' + zm - 10 }];
+    let zi = ch_zone_idx(ch);
+    let zn_len = if zi < st.zone_count { name_len(&st.zone_names[zi as usize]) } else { 0 };
+    let z1 = zi + 1;
+    let d1 = u8::from(z1 >= 10);
+    let zfallback = [b'Z', b'0' + d1, b'0' + (z1 - if d1 != 0 { 10 } else { 0 })];
+    let zone_lbl: &[u8] = if zn_len > 0 { &st.zone_names[zi as usize][..zn_len.min(8)] } else { &zfallback };
     let off_lbl: &[u8] = if ch.tx_frequency_hz == 0 || ch.tx_frequency_hz == ch.rx_frequency_hz {
         b"Simplex"
     } else if ch.tx_frequency_hz > ch.rx_frequency_hz { b"+Split" } else { b"-Split" };
@@ -51,12 +55,12 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let y = 10 + (row as i16) * 13;
         let is_sel = idx == st.edit_sel;
         let mut flags = if is_sel { ROW_SELECTED } else { 0 };
-        if matches!(idx, 0 | 1 | 3) {
+        if matches!(idx, 0 | 1 | 3 | 4..=7 | 9) {
             flags |= ROW_CHEVRON;
-        } else if is_sel && matches!(idx, 4..=9) {
+        } else if is_sel && idx == 8 {
             flags |= ROW_OUTLINE;
-            if idx != 8 || ch.squelch_level > 0 { flags |= ROW_ARROW_LEFT; }
-            if idx != 8 || ch.squelch_level < 9 { flags |= ROW_ARROW_RIGHT; }
+            if ch.squelch_level > 0 { flags |= ROW_ARROW_LEFT; }
+            if ch.squelch_level < 9 { flags |= ROW_ARROW_RIGHT; }
         }
         let val: &[u8] = match idx {
             0 => if nl > 0 { &ch.name[..nl.min(10)] } else { b"None" },
@@ -66,9 +70,9 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             4 => off_lbl,
             5 => nth_packed_slice(MOD_NAMES, ch.modulation),
             6 => nth_packed_slice(PWR_NAMES, if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 }),
-            7 => nth_packed_slice(BW_NAMES, u8::from((ch.flags & CH_FLAG_WIDE) == 0)),
+            7 => nth_packed_slice(BW_NAMES, ch_bw_idx(ch)),
             8 => &sq,
-            9 => &zb,
+            9 => zone_lbl,
             10..=13 => {
                 let bit = match idx { 10 => CH_FLAG_SKIP, 11 => CH_FLAG_TX_INHIBIT, 12 => CH_FLAG_BCLO, _ => CH_FLAG_REVERSE };
                 flags |= ROW_TOGGLE | if (ch.flags & bit) != 0 { ROW_TOGGLE_ON } else { 0 };

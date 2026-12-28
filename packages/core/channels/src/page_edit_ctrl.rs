@@ -93,23 +93,7 @@ fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
 }
 
 #[inline(never)]
-fn cycle_offset(ch: &mut ChannelRec, dir: i8) {
-    let cur = if ch.tx_frequency_hz == 0 || ch.tx_frequency_hz == ch.rx_frequency_hz { 0u8 }
-        else if ch.tx_frequency_hz == ch.rx_frequency_hz.saturating_sub(600_000) { 1 }
-        else if ch.tx_frequency_hz == ch.rx_frequency_hz.saturating_add(600_000) { 2 }
-        else if ch.tx_frequency_hz == ch.rx_frequency_hz.saturating_sub(5_000_000) { 3 }
-        else { 4 };
-    ch.tx_frequency_hz = match wrap(cur, dir, 5) {
-        1 => ch.rx_frequency_hz.saturating_sub(600_000),
-        2 => ch.rx_frequency_hz.saturating_add(600_000),
-        3 => ch.rx_frequency_hz.saturating_sub(5_000_000),
-        4 => ch.rx_frequency_hz.saturating_add(5_000_000),
-        _ => ch.rx_frequency_hz,
-    };
-}
-
-#[inline(never)]
-fn adjust(api: &KrxApiTable, st: &mut ChState, dir: i8) {
+fn adjust(_api: &KrxApiTable, st: &mut ChState, dir: i8) {
     let ch = &mut st.cur;
     match st.edit_sel {
         0 => { queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH); return; }
@@ -120,19 +104,19 @@ fn adjust(api: &KrxApiTable, st: &mut ChState, dir: i8) {
         }
         2 => rec_toggle_fav(ch),
         3 => { queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_FREQ_RX); return; }
-        4 => cycle_offset(ch, dir),
+        4 => { queue_blk(st, PAGE_PICKER, 0, 4); return; }
         5 => ch.modulation = wrap(ch.modulation, dir, 11),
         6 => {
             let cur = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
             const MW: [u16; 3] = [500, 2000, 5000];
             ch.power_mw = MW[wrap(cur, dir, 3) as usize];
         }
-        7 => ch.flags ^= CH_FLAG_WIDE,
+        7 => set_ch_bw(ch, wrap(ch_bw_idx(ch), dir, 4)),
         8 => ch.squelch_level = (ch.squelch_level as i8 + dir).clamp(0, 9) as u8,
         9 => {
-            let cur_b = (ch.zone_mask & 0x0F).max(1);
-            let next = if dir < 0 { cur_b.wrapping_sub(1) & 0x0F } else { (cur_b + 1) & 0x0F };
-            ch.zone_mask = (ch.zone_mask & !0x0F) | (next.max(1) as u16);
+            let zc = st.zone_count.clamp(1, 16);
+            let next = wrap(ch_zone_idx(ch), dir, zc);
+            ch.zone_mask = 1u16 << next;
         }
         10 => ch.flags ^= CH_FLAG_SKIP,
         11 => ch.flags ^= CH_FLAG_TX_INHIBIT,
@@ -159,9 +143,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             else if st.edit_sel >= st.edit_top + 4 { st.edit_top = st.edit_sel - 3; }
         }
         key::KEY4 => if st.edit_sel < 14 { adjust(api, st, -1); }
-        key::KEY6 | key::MENU | key::STAR => {
+        key::KEY6 => if st.edit_sel < 14 { adjust(api, st, 1); }
+        key::MENU | key::STAR => {
             if st.edit_sel == 14 {
                 queue_blk(st, PAGE_ACTIONS, CMD_SUB_ACTION, 15);
+            } else if matches!(st.edit_sel, 4..=7 | 9) {
+                queue_blk(st, PAGE_PICKER, 0, st.edit_sel);
             } else {
                 adjust(api, st, 1);
             }

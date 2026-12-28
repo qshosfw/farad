@@ -75,6 +75,9 @@ fn handle_modal(api: &KrxApiTable, st: &mut ChState, ev: &KrxEvent) -> u32 {
         MODAL_HITS_CLEAR if res == MODAL_RESULT_CONFIRMED => {
             run_root(api, st, PAGE_HITS, CMD_SUB_ACTION, 0)
         }
+        t if t >= MODAL_PICK_OFFSET && res == MODAL_RESULT_SHEET_SELECTED => {
+            run_root(api, st, PAGE_PICKER, 1, ((t - MODAL_PICK_OFFSET) << 4) | ((ev.payload as u8) & 15))
+        }
         _ => 1,
     }
 }

@@ -42,7 +42,7 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
     let mut z = 0usize;
     while z < 16 { st.zone_counts[z] = 0; z += 1; }
     if api.read_file_at(CH_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"CHAN" {
-        st.ch_total = u16::from_le_bytes([hdr[6], hdr[7]]);
+        st.ch_total = hdr_count(&hdr);
         let mut probe = [0u8; 4];
         while st.ch_total < 2048
             && api.read_file_at(CH_PATH, 16u32 + ((st.ch_total as u32) << 6), &mut probe) == 4
@@ -76,7 +76,7 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
 
     st.zone_count = 0;
     if api.read_file_at(ZONE_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"ZONE" {
-        let zc = u16::from_le_bytes([hdr[6], hdr[7]]).min(16) as u8;
+        let zc = hdr_count(&hdr).min(16) as u8;
         let mut zi = 0u8;
         while zi < zc {
             let mut zbuf = [0u8; 32];

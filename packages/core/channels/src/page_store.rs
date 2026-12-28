@@ -28,11 +28,11 @@ fn zero(buf: &mut [u8]) {
 }
 
 #[inline(never)]
-fn write_hdr(api: &KrxApiTable, path: &[u8], ident: [u8; 4], rec_size: u8, count: u16) -> bool {
+fn write_hdr(api: &KrxApiTable, path: &[u8], ident: [u8; 4], shift: u8, count: u16) -> bool {
     let nc = count.to_le_bytes();
-    let mut hdr = [ident[0], ident[1], ident[2], ident[3], 0, 1, nc[0], nc[1], 0, 8, rec_size, 0, 0, 0, 0, 0];
-    let c = crc16_ccitt(&hdr[0..14]).to_le_bytes();
-    hdr[14] = c[0]; hdr[15] = c[1];
+    let mut hdr = [ident[0], ident[1], ident[2], ident[3], 1, shift, 0, 0, nc[0], nc[1], nc[0], nc[1], 0, 0, 0, 0];
+    let c = api.crc32(&hdr[0..12]).to_le_bytes();
+    hdr[12] = c[0]; hdr[13] = c[1]; hdr[14] = c[2]; hdr[15] = c[3];
     api.write_file(path, &hdr)
 }
 
@@ -40,7 +40,7 @@ fn write_hdr(api: &KrxApiTable, path: &[u8], ident: [u8; 4], rec_size: u8, count
 fn append_ch(api: &KrxApiTable, st: &mut ChState, rec_ptr: *mut ChannelRec, msg: &[u8]) {
     let mut hdr = [0u8; 16];
     if !(api.read_file_at(CH_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"CHAN") {
-        let _ = write_hdr(api, CH_PATH, *b"CHAN", 64, 0);
+        let _ = write_hdr(api, CH_PATH, *b"CHAN", 6, 0);
         st.ch_total = 0;
     }
     let rec = unsafe { &mut *rec_ptr };
@@ -62,7 +62,7 @@ fn append_ch(api: &KrxApiTable, st: &mut ChState, rec_ptr: *mut ChannelRec, msg:
 
 #[inline(never)]
 fn seed_bands(api: &KrxApiTable, st: &mut ChState) {
-    if !write_hdr(api, RNG_PATH, *b"RFSC", 32, FACTORY_BANDS.len() as u16) { return; }
+    if !write_hdr(api, RNG_PATH, *b"RFSC", 5, FACTORY_BANDS.len() as u16) { return; }
     let mut i = 0usize;
     while i < FACTORY_BANDS.len() {
         let b = &FACTORY_BANDS[i];
@@ -94,7 +94,7 @@ fn save_zones(api: &KrxApiTable, st: &mut ChState, add: bool) {
         i += 1;
     }
     let new_cnt = if add { st.zone_count + 1 } else { st.zone_count };
-    if !write_hdr(api, ZONE_TMP_PATH, *b"ZONE", 32, new_cnt as u16) { return; }
+    if !write_hdr(api, ZONE_TMP_PATH, *b"ZONE", 5, new_cnt as u16) { return; }
     let mut zi = 0u8;
     while zi < new_cnt {
         let mut zbuf = [0u8; 32];

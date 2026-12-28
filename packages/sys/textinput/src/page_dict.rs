@@ -29,7 +29,6 @@ fn scan_dict_file(
     wlen: usize,
 ) -> bool {
     let mut off = 0u32;
-    let mut cand = [0u8; 20];
     let mut clen = 0usize;
     let mut match_ok = true;
 
@@ -47,7 +46,13 @@ fn scan_dict_file(
             }
             if b == b'\n' || b == 0 {
                 if match_ok && clen > wlen {
-                    st.sug_len = copy_bytes(&mut st.sug_buf, 0, subslice(&cand, 0, clen)) as u8;
+                    let mut k = 0usize;
+                    while k < clen && k < 16 {
+                        let v = byte_at(&st.io_scratch, 96 + k);
+                        set_byte(&mut st.sug_buf, k, v);
+                        k += 1;
+                    }
+                    st.sug_len = k as u8;
                     return true;
                 }
                 clen = 0;
@@ -59,8 +64,8 @@ fn scan_dict_file(
                     match_ok = false;
                 }
             }
-            if clen < cand.len() {
-                set_byte(&mut cand, clen, b);
+            if clen < 20 {
+                set_byte(&mut st.io_scratch, 96 + clen, b);
                 clen += 1;
             }
         }
@@ -70,13 +75,20 @@ fn scan_dict_file(
         }
     }
     if match_ok && clen > wlen {
-        st.sug_len = copy_bytes(&mut st.sug_buf, 0, subslice(&cand, 0, clen)) as u8;
+        let mut k = 0usize;
+        while k < clen && k < 16 {
+            let v = byte_at(&st.io_scratch, 96 + k);
+            set_byte(&mut st.sug_buf, k, v);
+            k += 1;
+        }
+        st.sug_len = k as u8;
         return true;
     }
     false
 }
 
 /// cmd 0: Update live suggestion in `st.sug_buf` from `/user/dict/user.txt` then `/user/dict/words.txt`.
+#[inline(never)]
 fn update_suggestion(api: &KrxApiTable, st: &mut TextState) {
     st.sug_len = 0;
     let cur = (st.cursor as usize).min(st.len as usize);
@@ -142,6 +154,7 @@ fn load_file_presets(api: &KrxApiTable, st: &mut TextState) -> (usize, u8) {
 }
 
 /// cmd 1: Insert preset `st.pick_idx` at cursor (from `/user/dict/presets.txt` or fallback).
+#[inline(never)]
 fn insert_preset(api: &KrxApiTable, st: &mut TextState) {
     let (plen, pcnt) = load_file_presets(api, st);
     let mut tmp = [0u8; 24];

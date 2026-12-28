@@ -1,8 +1,33 @@
 //! I/O & Hardware Peripheral System Call Handlers (`Op::IoKey`, `Op::IoSerial`, `Op::IoBus`, domain `0x8`).
 
 use super::{ptr_ref, ptr_slice, ptr_slice_mut, slice_or_empty};
+#[cfg(feature = "usb")]
+use core::sync::atomic::{AtomicU8, Ordering};
 use kernel::proc::abi::KrxBusReq;
 use kernel::service::PowerService;
+
+#[cfg(feature = "usb")]
+static USB_EXT_OWNER_PID: AtomicU8 = AtomicU8::new(0);
+
+#[cfg(feature = "usb")]
+#[inline(always)]
+pub(crate) fn usb_ext_owner_pid() -> u8 {
+    USB_EXT_OWNER_PID.load(Ordering::Relaxed)
+}
+
+/// Detach any external USB class module owned by `pid` (preserving background USB daemons
+/// across foreground app exits).
+pub(crate) fn release_usb_for_pid(pid: u8) {
+    #[cfg(feature = "usb")]
+    if pid != 0 && USB_EXT_OWNER_PID.load(Ordering::Relaxed) == pid {
+        USB_EXT_OWNER_PID.store(0, Ordering::Relaxed);
+        if let Some(usb) = crate::hardware::active_usb_driver_mut() {
+            usb.ext_ctl(::abi::sub::io_serial::USB_ATTACH as usize, 0, 0);
+        }
+    }
+    #[cfg(not(feature = "usb"))]
+    let _ = pid;
+}
 
 const HW_GPIO_PINS: [py32_hal::gpio::Pin; 6] = [
     bsp::pins::FLASHLIGHT,
@@ -25,7 +50,7 @@ fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
     let count = tx.len().max(rx.len());
     let mut ok = true;
     for i in 0..count {
-        let out_b = if i < tx.len() { tx[i] } else { 0 };
+        let out_b = tx.get(i).copied().unwrap_or(0);
         let res = if is_flash {
             py32_hal::spi::spi2_transfer(out_b)
         } else {
@@ -33,8 +58,8 @@ fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
         };
         match res {
             Ok(in_b) => {
-                if i < rx.len() {
-                    rx[i] = in_b;
+                if let Some(d) = rx.get_mut(i) {
+                    *d = in_b;
                 }
             }
             Err(_) => {
@@ -62,9 +87,25 @@ fn hw_gpio_pin(pin: u8) -> Option<py32_hal::gpio::Pin> {
     HW_GPIO_PINS.get(idx).copied()
 }
 
+#[inline(always)]
+fn usb_lines_busy() -> bool {
+    #[cfg(feature = "usb")]
+    {
+        crate::hardware::is_active_usb_connected() || USB_EXT_OWNER_PID.load(Ordering::Relaxed) != 0
+    }
+    #[cfg(not(feature = "usb"))]
+    false
+}
+
 fn hw_gpio_read(pin: u8) -> bool {
     if pin == 4 {
         return crate::services::power().is_charging();
+    }
+    if pin == 7 {
+        return usb_lines_busy();
+    }
+    if pin >= 5 && usb_lines_busy() {
+        return true; // Idle-high while USB CDC/RigWire or external USB class owns PA11/PA12
     }
     if let Some(p) = hw_gpio_pin(pin) {
         if pin >= 5 {
@@ -78,7 +119,7 @@ fn hw_gpio_read(pin: u8) -> bool {
 }
 
 fn hw_gpio_write(pin: u8, high: bool) {
-    if !matches!(pin, 0 | 2 | 3 | 5 | 6) {
+    if !matches!(pin, 0 | 2 | 3 | 5 | 6) || (pin >= 5 && usb_lines_busy()) {
         return;
     }
     if let Some(p) = hw_gpio_pin(pin) {
@@ -225,10 +266,22 @@ pub unsafe fn op_io_serial(a0: usize, a1: usize, a2: usize) -> usize {
         }
         #[cfg(feature = "usb")]
         io_serial::USB_ATTACH..=io_serial::USB_EP_IO => {
+            let pid = super::service::active_caller_pid();
+            let owner = USB_EXT_OWNER_PID.load(Ordering::Relaxed);
+            if owner != 0 && owner != pid {
+                return if sub == io_serial::USB_ATTACH && a1 != 0 {
+                    ::abi::Status::Busy.to_raw()
+                } else {
+                    ::abi::Status::PermissionDenied.to_raw()
+                };
+            }
+            if sub == io_serial::USB_ATTACH {
+                USB_EXT_OWNER_PID.store(if a1 != 0 { pid } else { 0 }, Ordering::Relaxed);
+            }
             if let Some(usb) = crate::hardware::active_usb_driver_mut() {
                 usb.ext_ctl(a0, a1, a2)
             } else {
-                0
+                ::abi::Status::Unsupported.to_raw()
             }
         }
         _ => 0,

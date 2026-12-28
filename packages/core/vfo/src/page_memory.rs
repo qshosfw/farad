@@ -14,7 +14,11 @@ fn probe_ch_total(api: &KrxApiTable) -> (bool, u16) {
     if api.read_file_at(CH_PATH, 0, &mut hdr) != 16 || &hdr[0..4] != b"CHAN" {
         return (false, 0);
     }
-    let mut cnt = u16::from_le_bytes([hdr[6], hdr[7]]);
+    let mut cnt = if hdr[4] == 1 {
+        u16::from_le_bytes([hdr[10], hdr[11]])
+    } else {
+        u16::from_le_bytes([hdr[6], hdr[7]])
+    };
     let mut probe = [0u8; 4];
     while cnt < 512 && api.read_file_at(CH_PATH, 16u32 + ((cnt as u32) << 6), &mut probe) == 4 {
         cnt += 1;
@@ -28,12 +32,17 @@ fn read_ch_io(api: &KrxApiTable, st: &mut VfoState, idx: u16) -> bool {
 }
 
 #[inline(never)]
+fn no_ch(api: &KrxApiTable) {
+    api.show_toast(b"No Channels", 900);
+}
+
+#[inline(never)]
 fn step_ch(api: &KrxApiTable, st: &mut VfoState, up: bool) {
     if st.ch_total == 0 {
         st.ch_total = probe_ch_total(api).1;
     }
     if st.ch_total == 0 {
-        api.show_toast(b"No Channels", 900);
+        no_ch(api);
         return;
     }
     let s = (st.active_slot & 3).min(2) as usize;
@@ -62,7 +71,6 @@ fn step_ch(api: &KrxApiTable, st: &mut VfoState, up: bool) {
                 st.mem_idx[s] = idx;
                 st.channels[s] = rec;
                 st.marquee_px = 0;
-                st.digit_roll = [0; 8];
                 st.vfo_slide_q4 = if st.rep.steps == 0 && st.anim_speed != 0 && st.cfg.anim_style == ANIM_SLIDE {
                     if up { 3 << 4 } else { -(3 << 4) }
                 } else {
@@ -89,7 +97,7 @@ fn toggle_vm(api: &KrxApiTable, st: &mut VfoState) -> u32 {
             st.ch_total = cnt;
         }
         if st.ch_total == 0 {
-            api.show_toast(b"No Channels", 900);
+            no_ch(api);
             return 1;
         }
         st.shadow_freqs[s] = st.channels[s].rx_frequency_hz;
@@ -107,7 +115,6 @@ fn toggle_vm(api: &KrxApiTable, st: &mut VfoState) -> u32 {
             st.channels[s].name = [0; 16];
         }
     }
-    st.digit_roll = [0; 8];
     st.vfo_slide_q4 = if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE { 3 << 4 } else { 0 };
     push_channel_to_radio(api, st, st.active_slot);
     st.dirty_vfo_ticks = 60;

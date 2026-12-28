@@ -1,111 +1,110 @@
-//! `cw_suite.mod` — Zero-Idle-RAM VFO Extension Module: CW Keyer, Pitch, Mode & Macro Config.
+//! `cw_suite.mod` — P1 v2 Full CW Suite Root Router (Keyer, USB Paddle, Live Decoder & Setup).
 #![no_std]
 #![no_main]
 
+mod shared;
+
 use kern_sdk::{
-    KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_RENDER, KRX_OP_START,
-    KrxApiTable, KrxEvent, Op, icon, key, krx_entry,
-    nav::{KeyRepeat, ROW_ARROW_LEFT, ROW_ARROW_RIGHT, ROW_OUTLINE, ROW_SELECTED, nav_dir},
-    nth_packed_slice, prop, sub,
+    KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT, KRX_OP_RENDER,
+    KRX_OP_START, KrxApiTable, KrxEvent, key, krx_entry, nav::KeyRepeat, prop, util::call_paged,
 };
+use shared::*;
 
-const CFG_PATH: &[u8] = b"/pref/app/cw.cfg";
-const LABELS: &[u8] = b"CW Keyer\0Speed\0Pitch\0TX Mode\0Test Macro\0";
-const VALS: &[u8] = b"Off\0Str\0IambA\0IambB\0Ulti\0Bug\010W\014W\018W\022W\026W\032W\0500Hz\0600Hz\0700Hz\0800Hz\0Carrier\0ToneFM\0Pract\0CQ\0DE\0RST599\073 TU\0";
-const VAL_BASE: [u8; 5] = [0, 6, 12, 16, 19];
-const VAL_MAX: [u8; 5] = [6, 6, 4, 3, 4];
-const ICONS: [u8; 5] = [icon::VFO, icon::CLOCK, icon::AUDIO, icon::SIGNAL, icon::PLAY];
-
-#[repr(C)]
-struct State {
-    cfg: [u8; 6],
-    sel: u8,
-    top: u8,
-    editing: u8,
-    rep: KeyRepeat,
-}
-
-static mut ST: State = State {
-    cfg: [0, 2, 2, 0, 0, 0],
+static mut ST: CwState = CwState {
+    cfg: [KEYER_IAMBIC_B, 18, 6, TX_TONE_FM, 0, 1, 1, 0],
+    view: VIEW_HUD,
     sel: 0,
     top: 0,
     editing: 0,
     rep: KeyRepeat::new(),
+    key_down: 0,
+    rf_tx_on: 0,
+    pad_dit: 0,
+    pad_dah: 0,
+    last_elem: 0,
+    mem_elem: 0,
+    elem_ms: 0,
+    qsk_ms: 0,
+    beacon_ms: 0,
+    macro_idx: 0xFF,
+    macro_pos: 0,
+    macro_bits: 0,
+    usb_busy: 0,
+    rx_noise_q8: 0,
+    rx_dot_ms: 67,
+    rx_state_ms: 0,
+    rx_mark: 0,
+    rx_tree: 1,
+    rx_rssi: -120,
+    rx_sig_bar: 0,
+    tx_line: [b' '; 20],
+    rx_line: [b' '; 20],
+    base_freq_hz: 0,
+    op_arg: 0,
 };
 
 #[inline(always)]
-fn st() -> &'static mut State {
+fn st() -> &'static mut CwState {
     unsafe { &mut *core::ptr::addr_of_mut!(ST) }
 }
 
-#[inline(always)]
-fn save_cfg(api: &KrxApiTable, s: &State) {
-    let mut buf = [b'C', b'W', 0, 0, 0, 0, 0, 0];
-    let mut i = 0usize;
-    while i < 6 {
-        buf[2 + i] = s.cfg[i];
-        i += 1;
+#[inline(never)]
+fn on_start(api: &KrxApiTable, s: &mut CwState) {
+    s.view = VIEW_HUD;
+    s.sel = 0; s.top = 0; s.editing = 0;
+    s.rep.clear();
+    s.base_freq_hz = api.prop_get(prop::RF_FREQ) as u32;
+    s.rx_noise_q8 = 0;
+    s.rx_tree = 1;
+    s.rx_dot_ms = s.unit_ms();
+    let mut buf = [0u8; 10];
+    if api.read_file_at(CFG_PATH, 0, &mut buf) == 10 && buf[0] == b'C' && buf[1] == b'W' {
+        let mut i = 0usize;
+        while i < 8 { s.cfg[i] = buf[2 + i]; i += 1; }
     }
-    let _ = api.write_file(CFG_PATH, &buf);
+    api.set_status_title(b"CW Keyer");
 }
 
 #[inline(never)]
-fn step_cfg(api: &KrxApiTable, s: &mut State, idx: u8, inc: bool, fire_macro: bool) {
-    let i = idx.min(4) as usize;
-    if fire_macro && i == 4 {
-        let hz: usize = 500 + (s.cfg[2].min(3) as usize) * 100;
-        let _ = api.call_op(Op::Aud, sub::aud::TONE as usize, hz, 80);
-        return;
-    }
-    let m = VAL_MAX[i];
-    let c = s.cfg[i];
-    s.cfg[i] = if inc { if c + 1 >= m { 0 } else { c + 1 } } else if c == 0 { m - 1 } else { c - 1 };
-    save_cfg(api, s);
-}
-
-#[inline(never)]
-fn handle_key(api: &KrxApiTable, s: &mut State, k: u8) -> u32 {
-    let d = nav_dir(k, api.prop_get(prop::NAV_LAYOUT), s.editing != 0);
-    if d != 0 {
-        if !s.rep.is_active() {
-            s.rep.arm(api, k);
-        }
-        if s.editing != 0 || k == key::KEY4 || k == key::KEY6 {
-            step_cfg(api, s, s.sel, d > 0, false);
-        } else {
-            s.sel = if d < 0 {
-                if s.sel == 0 { 4 } else { s.sel - 1 }
-            } else if s.sel >= 4 {
-                0
-            } else {
-                s.sel + 1
-            };
-            if s.sel < s.top {
-                s.top = s.sel;
-            } else if s.sel >= s.top + 4 {
-                s.top = s.sel - 3;
-            }
-        }
+fn handle_hud_key(api: &KrxApiTable, s: &mut CwState, k: u8, pressed: bool) -> u32 {
+    if k == key::PTT || k == key::SIDE1 {
+        s.pad_dit = u8::from(pressed);
+        if pressed { s.macro_idx = 0xFF; }
         return 1;
     }
+    if k == key::SIDE2 {
+        s.pad_dah = u8::from(pressed);
+        if pressed { s.macro_idx = 0xFF; }
+        return 1;
+    }
+    if !pressed {
+        s.rep.clear();
+        return 0;
+    }
     match k {
-        key::MENU => {
-            if s.sel == 4 && s.editing == 0 {
-                step_cfg(api, s, 4, true, true);
-            } else {
-                s.editing ^= 1;
-            }
+        key::UP | key::DOWN => {
+            if !s.rep.is_active() { s.rep.arm(api, k); }
+            s.cfg[1] = if k == key::UP { (s.cfg[1] + 1).min(45) } else { s.cfg[1].saturating_sub(1).max(5) };
             1
         }
-        key::EXIT => {
-            if s.editing != 0 {
-                s.editing = 0;
-                1
-            } else {
-                0
-            }
+        key::KEY1..=key::KEY6 => {
+            s.macro_idx = k - key::KEY1;
+            s.macro_pos = 0;
+            s.macro_bits = 0;
+            1
         }
-        _ => 0,
+        key::STAR => {
+            s.cfg[3] = if s.cfg[3] >= 3 { 0 } else { s.cfg[3] + 1 };
+            1
+        }
+        key::MENU | key::HASH => {
+            s.view = VIEW_CFG;
+            s.editing = 0;
+            api.set_status_title(b"CW Setup");
+            2
+        }
+        key::EXIT => 3,
+        _ => 1,
     }
 }
 
@@ -113,69 +112,70 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let s = st();
     match op {
         KRX_OP_START => {
-            s.sel = 0;
-            s.top = 0;
-            s.editing = 0;
-            s.rep.clear();
-            let mut buf = [0u8; 8];
-            if api.read_file_at(CFG_PATH, 0, &mut buf) == 8 && buf[0] == b'C' && buf[1] == b'W' {
-                let mut i = 0;
-                while i < 6 {
-                    s.cfg[i] = buf[2 + i];
-                    i += 1;
-                }
-            }
-            api.set_status_title(b"CW Suite");
-            1
-        }
-        KRX_OP_RENDER => {
-            api.clear();
-            let mut row = 0u8;
-            while row < 4 {
-                let idx = s.top + row;
-                if idx >= 5 {
-                    break;
-                }
-                let y = 10 + (row as i16) * 13;
-                let is_sel = idx == s.sel;
-                let mut flags = if is_sel { ROW_SELECTED } else { 0 };
-                if is_sel && s.editing != 0 {
-                    flags |= ROW_OUTLINE | ROW_ARROW_LEFT | ROW_ARROW_RIGHT;
-                }
-                let val = nth_packed_slice(VALS, VAL_BASE[idx as usize] + s.cfg[idx as usize]);
-                api.draw_menu_item(y, nth_packed_slice(LABELS, idx), val, ICONS[idx as usize], flags);
-                row += 1;
-            }
-            api.draw_scrollbar(125, 10, 52, s.top as u16, 5, 4);
-            api.commit();
+            on_start(api, s);
             1
         }
         KRX_OP_EVENT if !arg.is_null() => {
             let ev = unsafe { &*(arg as *const KrxEvent) };
             match ev.kind {
-                KRX_EV_TICK => {
-                    if let Some(rk) = s.rep.tick(api, ev.payload as u16) {
-                        handle_key(api, s, rk)
-                    } else {
-                        0
-                    }
-                }
-                KRX_EV_ENCODER if ev.payload != 0 => {
-                    handle_key(api, s, if (ev.payload as i32) > 0 { key::DOWN } else { key::UP })
-                }
                 KRX_EV_KEY => {
-                    if ev.payload == key::STATE_RELEASED {
-                        s.rep.clear();
+                    let pressed = ev.payload == key::STATE_PRESSED;
+                    if ev.payload != key::STATE_PRESSED && ev.payload != key::STATE_RELEASED {
                         return 0;
                     }
-                    if ev.payload == key::STATE_PRESSED {
-                        handle_key(api, s, ev.key)
+                    if s.view == VIEW_CFG {
+                        if !pressed { s.rep.clear(); return 0; }
+                        s.op_arg = ev.key as u16;
+                        call_paged(api, PAGE_CFG, s, 1)
                     } else {
-                        0
+                        let rc = handle_hud_key(api, s, ev.key, pressed);
+                        if rc >= 2 {
+                            let _ = call_paged(api, PAGE_KEYER, s, 1);
+                            return u32::from(rc == 2);
+                        }
+                        rc
                     }
+                }
+                KRX_EV_ENCODER => {
+                    let k = if (ev.payload as i32) < 0 { key::UP } else { key::DOWN };
+                    if s.view == VIEW_CFG {
+                        s.op_arg = k as u16;
+                        call_paged(api, PAGE_CFG, s, 1)
+                    } else {
+                        handle_hud_key(api, s, k, true)
+                    }
+                }
+                KRX_EV_TICK => {
+                    let dt = (ev.payload as u16).max(16);
+                    let mut dirty = false;
+                    if let Some(rk) = s.rep.tick(api, dt) {
+                        if s.view == VIEW_CFG {
+                            s.op_arg = rk as u16;
+                            let _ = call_paged(api, PAGE_CFG, s, 1);
+                        } else {
+                            let _ = handle_hud_key(api, s, rk, true);
+                        }
+                        dirty = true;
+                    }
+                    if s.view == VIEW_HUD {
+                        s.op_arg = dt;
+                        dirty |= call_paged(api, PAGE_KEYER, s, 0) != 0;
+                        let _ = call_paged(api, PAGE_HUD, s, 1);
+                        dirty = true;
+                    }
+                    u32::from(dirty)
                 }
                 _ => 0,
             }
+        }
+        KRX_OP_RENDER => {
+            api.clear();
+            let _ = call_paged(api, if s.view == VIEW_CFG { PAGE_CFG } else { PAGE_HUD }, s, 0);
+            1
+        }
+        KRX_OP_EXIT => {
+            let _ = call_paged(api, PAGE_KEYER, s, 1);
+            1
         }
         _ => 0,
     }

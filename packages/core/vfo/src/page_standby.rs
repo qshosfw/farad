@@ -12,7 +12,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0UP\0";
+const ATTR_TAGS: &[u8] = b"CT\0DN\0DI\0T\0+\0-\0LOW\0MID\0HIGH\0WIDE\0NAR\0VNAR\0OPEN\0UP\0";
 const MICRO_ICONS: [[u8; 5]; 6] = [
     [0x1C, 0x1F, 0x15, 0x1F, 0x1C], // 0: Padlock (TX Inhibit)
     [0x06, 0x09, 0x06, 0x04, 0x1C], // 1: Key (Scrambler)
@@ -87,7 +87,7 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
         let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
         toks[n] = 6 + pi; n += 1;
     }
-    toks[n] = 9 + u8::from((ch.flags & CH_FLAG_WIDE) == 0); n += 1;
+    toks[n] = 9 + ch_bw_idx(&ch); n += 1;
     let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
     if sub != 0 {
         toks[n] = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 2 } else { 1 };
@@ -106,7 +106,7 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
     if (ch.flags & CH_FLAG_BCLO) != 0 && (ch.flags & CH_FLAG_TX_INHIBIT) == 0 && n < 8 {
         toks[n] = TOK_ICON | 3; n += 1;
     }
-    if st.cfg.lo_offset_khz != 0 && n < 8 { toks[n] = 11; n += 1; }
+    if st.cfg.lo_offset_khz != 0 && n < 8 { toks[n] = 13; n += 1; }
     if st.active_zone > 0 && st.op_modes[slot as usize] != 0 && n < 8 {
         toks[n] = TOK_ICON | 5; n += 1;
     }

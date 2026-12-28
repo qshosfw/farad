@@ -54,11 +54,14 @@ def main() -> None:
         ctl_port=4464,
         state_file=Path("/tmp/farad-emu-vfo-e2e.json"),
     ) as emu:
-        # 1. Sideload core packages & Radio modules while at Welcome modal
+        # 1. Sideload core packages, Zone A daemons, textinput & Radio modules while at Welcome modal
         pkgs = [
             ROOT_DIR / "packages/core/vfo/vfo.pkg",
             ROOT_DIR / "packages/core/settings/settings.pkg",
             ROOT_DIR / "packages/core/channels/channels.pkg",
+            ROOT_DIR / "packages/sys/textinput/textinput.mod",
+            ROOT_DIR / "packages/sys/modald/modald.dmn",
+            ROOT_DIR / "packages/sys/notifyd/notifyd.dmn",
             ROOT_DIR / "packages/sys/liveseek/liveseek.mod",
             ROOT_DIR / "packages/sys/pttid/pttid.mod",
             ROOT_DIR / "packages/sys/cw_suite/cw_suite.mod",
@@ -82,16 +85,14 @@ def main() -> None:
         print(render_fb_ascii(fb_vfo))
 
         # 4. Verify 132 starter channels & 7 named zones provisioned in /user/channels.ch & /user/zones.zn
+        #    AND verify 100% binary compatibility with Farad Dock's canonical TableHeader CRC-32 decoder!
         ch_data = emu.wire().pull_bytes("/user/channels.ch", quiet=True)
-        if len(ch_data) < 16 + 132 * 64 or ch_data[:4] != b"CHAN":
-            sys.exit(f"FAIL: /user/channels.ch invalid (len={len(ch_data)}, hdr={ch_data[:4]!r})")
-        ch_count = struct.unpack_from("<H", ch_data, 6)[0]
-        if ch_count != 132:
-            sys.exit(f"FAIL: Expected 132 starter channels, got {ch_count}")
-        names = [
-            ch_data[16 + i * 64 + 38 : 16 + i * 64 + 54].split(b"\x00", 1)[0].decode()
-            for i in range(ch_count)
-        ]
+        sys.path.insert(0, str(ROOT_DIR / "dock" / "src"))
+        from farad_dock.device.chirp import decode_channels_table
+        decoded = decode_channels_table(ch_data)
+        if len(decoded) != 132:
+            sys.exit(f"FAIL: Farad Dock decode_channels_table expected 132 channels, got {len(decoded)}")
+        names = [c.name for c in decoded]
         for expected in ("PMR 01", "PMR 16", "LPD 01", "LPD 69", "FRS 01", "FRS 22", "NOAA WX1", "NOAA WX7", "2m Call", "Marine 16", "Air Guard"):
             if expected not in names:
                 sys.exit(f"FAIL: Missing starter channel {expected!r} in /user/channels.ch")
@@ -104,7 +105,7 @@ def main() -> None:
         ]
         if znames != ["PMR446", "LPD433", "FRS/GMRS", "Amateur", "Weather", "Marine", "Airband"]:
             sys.exit(f"FAIL: Unexpected zone names: {znames}")
-        print(f"  PASS  Provisioned /user/channels.ch ({ch_count} ch) & /user/zones.zn ({', '.join(znames)})")
+        print(f"  PASS  Provisioned /user/channels.ch ({len(decoded)} ch, Farad Dock CRC-32 verified!) & /user/zones.zn ({', '.join(znames)})")
 
         # 5. Exercise VFO tuning (press + hold-repeat) & digit entry
         emu.release_wire()
