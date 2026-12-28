@@ -35,12 +35,14 @@ fn save_cfg(api: &KrxApiTable, st: &mut State) {
 
 fn load_cfg(api: &KrxApiTable, st: &mut State) {
     init_defaults(api, st);
-    let mut raw = [0u8; core::mem::size_of::<HomeConfig>()];
-    if api.read_file(CFG_PATH, &mut raw) == raw.len() {
-        let cfg = unsafe { &*(raw.as_ptr() as *const HomeConfig) };
+    let sz = core::mem::size_of::<HomeConfig>();
+    let mut cfg_u = core::mem::MaybeUninit::<HomeConfig>::uninit();
+    let raw = unsafe { core::slice::from_raw_parts_mut(cfg_u.as_mut_ptr() as *mut u8, sz) };
+    if api.read_file(CFG_PATH, raw) == sz {
+        let cfg = unsafe { &*cfg_u.as_ptr() };
         if cfg.fourcc == CFG_FOURCC
             && cfg.version == 1
-            && cfg.crc32 == api.crc32(&raw[..raw.len() - 4])
+            && cfg.crc32 == api.crc32(&raw[..sz - 4])
         {
             st.cfg = *cfg;
         }
@@ -50,7 +52,7 @@ fn load_cfg(api: &KrxApiTable, st: &mut State) {
 }
 
 fn scan_quick_hooks(api: &KrxApiTable, st: &mut State) {
-    let mut hbuf = [0u8; 160];
+    let mut hbuf = [0u8; 64];
     let (found, _, _, _) = scan_hooks_step(
         api,
         hook_id(b"home.quick"),

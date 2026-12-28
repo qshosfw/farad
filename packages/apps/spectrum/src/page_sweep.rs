@@ -242,16 +242,15 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
 
     // Auto-Peak Focus (`Track` / `AutoRX`), Adaptive Auto-Squelch & Auto-Log Hits
     let pk_dbm = val_to_dbm(st.peak_val);
-    let trig_dbm = sql_thr(st);
-    if pk_dbm >= trig_dbm {
+    if pk_dbm >= sql_thr(st) {
         if st.cfg.auto_log != 0 {
             record_hit(st, bin_freq_hz(st, st.peak_bin), pk_dbm, 0);
         }
-        if st.cfg.auto_listen == 2 {
+        if st.cfg.auto_listen != 0 {
             st.cur_bin = st.peak_bin;
-        } else if st.cfg.auto_listen == 1 {
-            st.cur_bin = st.peak_bin;
-            update_monitor(api, st, 2);
+            if st.cfg.auto_listen == 1 {
+                update_monitor(api, st, 2);
+            }
         }
     }
 }

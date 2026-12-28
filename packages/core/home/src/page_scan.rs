@@ -59,8 +59,9 @@ fn read_cached(
 
 #[inline(never)]
 fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) -> bool {
-    let mut hdr = [0u8; 160];
-    let n = api.read_ino_at(ino, 0, &mut hdr);
+    let mut hdr_u = core::mem::MaybeUninit::<[u8; 32]>::uninit();
+    let hdr = unsafe { &mut *hdr_u.as_mut_ptr() };
+    let n = api.read_ino_at(ino, 0, hdr);
     if n < 24 {
         return false;
     }
@@ -84,7 +85,7 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
 
     while s < sec_cnt && off + 4 <= hdr_len {
         let mut sh = [0u8; 4];
-        if read_cached(api, ino, &hdr, n, off, &mut sh) < 4 {
+        if read_cached(api, ino, hdr, n, off, &mut sh) < 4 {
             break;
         }
         let sid = u16::from_le_bytes([sh[0], sh[1]]);
@@ -98,9 +99,9 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
         if sid == 0x0001 && blen >= 25 {
             if let Some(it) = item.as_deref_mut() {
                 let mut ib = [0u8; 2];
-                let _ = read_cached(api, ino, &hdr, n, boff, &mut ib);
+                let _ = read_cached(api, ino, hdr, n, boff, &mut ib);
                 name_off = u16::from_le_bytes(ib) as usize;
-                let _ = read_cached(api, ino, &hdr, n, boff + 23, &mut ib);
+                let _ = read_cached(api, ino, hdr, n, boff + 23, &mut ib);
                 let ic = u16::from_le_bytes(ib);
                 if ic != 0 {
                     it.icon_id = ic as u8;
@@ -108,7 +109,7 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
             }
         } else if sid == 0x0009 && blen >= 1 {
             let mut b = [0u8; 1];
-            if read_cached(api, ino, &hdr, n, boff, &mut b) == 1 {
+            if read_cached(api, ino, hdr, n, boff, &mut b) == 1 {
                 exec_type = b[0];
             }
         } else if sid == 0x0004 && blen >= 4 {
@@ -131,7 +132,7 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
     // Load null-terminated title from string pool (works for any header size)
     if name_off >= 24 && name_off < hdr_len {
         let mut tbuf = [0u8; 12];
-        let tn = read_cached(api, ino, &hdr, n, name_off, &mut tbuf);
+        let tn = read_cached(api, ino, hdr, n, name_off, &mut tbuf);
         let mut tlen = 0usize;
         while tlen < tn && tlen < 11 && tbuf[tlen] != 0 {
             tlen += 1;
@@ -152,7 +153,7 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
         let aend = assets_off + assets_len;
         while a + 4 <= aend {
             let mut ah = [0u8; 4];
-            if read_cached(api, ino, &hdr, n, a, &mut ah) < 4 {
+            if read_cached(api, ino, hdr, n, a, &mut ah) < 4 {
                 break;
             }
             let kind = ah[0];
@@ -162,10 +163,10 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
                 break;
             }
             if kind == 1 && alen >= 8 {
-                let _ = read_cached(api, ino, &hdr, n, data_off, &mut item.icon_8);
+                let _ = read_cached(api, ino, hdr, n, data_off, &mut item.icon_8);
                 item.has_i8 = 1;
             } else if kind == 2 && alen >= 32 {
-                let _ = read_cached(api, ino, &hdr, n, data_off, &mut item.icon_16);
+                let _ = read_cached(api, ino, hdr, n, data_off, &mut item.icon_16);
                 item.has_i16 = 1;
             }
             a = data_off + ((alen + 3) & !3);
@@ -177,13 +178,8 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
 
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let st = unsafe { &mut *(param as *mut State) };
-    let mut entries = [KrxDirEntry {
-        name: [0; 24],
-        size: 0,
-        is_dir: 0,
-        _pad: 0,
-        ino: 0,
-    }; 4];
+    let mut ent_u = core::mem::MaybeUninit::<[KrxDirEntry; 1]>::uninit();
+    let entries = unsafe { &mut *ent_u.as_mut_ptr() };
 
     let mut dir_off = 0u16;
     let mut seen = 0u16;
@@ -192,7 +188,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     st.settings_dir_off = u16::MAX;
 
     loop {
-        let got = api.list_dir_page(b"/apps", dir_off as u32, &mut entries);
+        let got = api.list_dir_page(b"/apps", dir_off as u32, entries);
         if got == 0 {
             break;
         }

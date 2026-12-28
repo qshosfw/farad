@@ -461,7 +461,7 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State) {
             let clen = d.cancel.len as usize;
             let cptr = d.cancel.buf.as_ptr() as u32;
             let cw = measure_raw(api, cptr, clen);
-            let _ = draw_sys_badge(api, xy(124 - 20 - cw, by), 15);
+            let _ = draw_sys_badge(api, xy(124 - 22 - cw, by), 15);
             draw_raw_text(
                 api,
                 xy(124, by + 5),

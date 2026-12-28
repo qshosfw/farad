@@ -16,7 +16,7 @@ static mut STATE: core::mem::MaybeUninit<State> = core::mem::MaybeUninit::uninit
 #[inline(never)]
 fn call_block(api: &KrxApiTable, blk: usize, cmd: u32, st: *const State) -> u32 {
     let addr = api.call_op(Op::ProcExec, sub::proc_exec::PAGED_FAULT as usize, blk, 0);
-    if addr != 0 {
+    if addr != 0 && (addr & 0xFFFF_F000) != 0xFFFF_F000 {
         let f: extern "C" fn(u32, &KrxApiTable, *const ()) -> u32 =
             unsafe { core::mem::transmute(addr) };
         f(cmd, api, st as *const ())

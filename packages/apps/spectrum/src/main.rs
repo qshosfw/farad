@@ -373,35 +373,22 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
         }
         KRX_OP_RENDER => {
-            match st.active_view {
-                VIEW_HITS => {
-                    call_block(api, BLK_HITS, CMD_RENDER, st);
-                }
-                VIEW_SETTINGS => {
-                    let b = if st.set_cat >= CAT_SIGNAL {
-                        BLK_SETTINGS2
-                    } else {
-                        BLK_SETTINGS
-                    };
-                    call_block(api, b, CMD_SET_RENDER, st);
-                }
-                VIEW_WF => {
+            if st.active_view == VIEW_SETTINGS {
+                let b = if st.set_cat >= CAT_SIGNAL { BLK_SETTINGS2 } else { BLK_SETTINGS };
+                call_block(api, b, CMD_SET_RENDER, st);
+            } else if st.active_view == VIEW_HITS {
+                call_block(api, BLK_HITS, CMD_RENDER, st);
+            } else if st.active_view == VIEW_SCOPE {
+                let b = if st.cfg.scope_fft != 0 { BLK_FFT } else { BLK_SCOPE };
+                call_block(api, b, CMD_RENDER, st);
+            } else {
+                if st.active_view == VIEW_WF {
                     call_block(api, BLK_WATERFALL, CMD_RENDER, st);
-                    call_block(api, BLK_BAR, CMD_RENDER, st);
-                }
-                VIEW_SCOPE => {
-                    let b = if st.cfg.scope_fft != 0 {
-                        BLK_FFT
-                    } else {
-                        BLK_SCOPE
-                    };
-                    call_block(api, b, CMD_RENDER, st);
-                }
-                _ => {
+                } else {
                     call_block(api, BLK_SPEC, CMD_RENDER, st);
                     call_block(api, BLK_HUD, CMD_RENDER, st);
-                    call_block(api, BLK_BAR, CMD_RENDER, st);
                 }
+                call_block(api, BLK_BAR, CMD_RENDER, st);
             }
             if st.active_view < VIEW_SETTINGS {
                 let ov = if st.freq_edit != 0 {

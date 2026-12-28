@@ -53,17 +53,22 @@ fn init_defaults(st: &mut State) {
 
 fn load_and_scan(api: &KrxApiTable, st: &mut State) {
     init_defaults(st);
-    let mut raw = [0u8; core::mem::size_of::<SpecConfig>()];
-    if api.read_file(CFG_PATH, &mut raw) == raw.len() {
-        let cfg = unsafe { &*(raw.as_ptr() as *const SpecConfig) };
+    let sz = core::mem::size_of::<SpecConfig>();
+    let mut cfg_u = core::mem::MaybeUninit::<SpecConfig>::uninit();
+    let raw = unsafe { core::slice::from_raw_parts_mut(cfg_u.as_mut_ptr() as *mut u8, sz) };
+    if api.read_file(CFG_PATH, raw) == sz {
+        let cfg = unsafe { &*cfg_u.as_ptr() };
         if cfg.fourcc == CFG_FOURCC
             && cfg.version == 5
-            && cfg.crc32 == api.crc32(&raw[..raw.len() - 4])
+            && cfg.crc32 == api.crc32(&raw[..sz - 4])
         {
-            st.cfg = *cfg;
+            let dst = unsafe {
+                core::slice::from_raw_parts_mut(&mut st.cfg as *mut SpecConfig as *mut u8, sz)
+            };
+            let _ = copy_bytes(dst, 0, raw);
         }
     }
-    let mut hbuf = [0u8; 160];
+    let mut hbuf = [0u8; 64];
     let (found, _, _, _) = scan_hooks_step(
         api,
         hook_id(b"spectrum.plugin"),

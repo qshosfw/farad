@@ -65,9 +65,12 @@ fn handle_act(api: &KrxApiTable, st: &mut State, dir: u32) -> u32 {
             api.launch_pkg(b"/apps/vfo.pkg");
         }
         9 => {
-            st.spur_mask ^= 1u64 << (st.cur_bin & 63);
-            let on = ((st.spur_mask >> (st.cur_bin & 63)) & 1) != 0;
-            api.show_toast(if on { b"Spur Masked" } else { b"Spur Unmasked" }, 700);
+            let b = (st.cur_bin & 63) as usize;
+            let p = (&raw mut st.spur_mask) as *mut u32;
+            let w = unsafe { &mut *p.add(b >> 5) };
+            let bit = 1u32 << (b & 31);
+            *w ^= bit;
+            api.show_toast(if (*w & bit) != 0 { b"Spur Masked" } else { b"Spur Unmasked" }, 700);
         }
         10 => {
             if st.ref_valid == 0 {
