@@ -502,11 +502,17 @@ impl KeypadLockManager {
             {
                 return;
             }
-            let top = (28i16 + y_offset as i16) as u8;
-            super::compositor::draw_modal_frame(canvas, top, 64 - top, title, msg);
-            if show_bar {
-                canvas.fill_rect(10, top.saturating_add(24), lv.pct.min(108), 4, gfx::Color::Fill);
-            }
+            gfx::views::dialog::draw_lock_sheet(
+                canvas,
+                title,
+                msg,
+                icon,
+                SHEET_H,
+                show_bar.then(|| self.hold.percent()),
+                show_hint,
+                y_offset,
+                self.sheet_anim.progress() >= 8,
+            );
         }
     }
 }

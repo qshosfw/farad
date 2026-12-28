@@ -17,9 +17,9 @@
 #![no_main]
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_DARK_GRAY, COLOR_FILL, FONT_MUMATRIX,
-    FONT_TOMTHUMB, KRX_OP_EXIT, KRX_OP_START, KrxApiTable, Op, div_rem_10, hook_id, krx_entry,
-    sub,
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_DARK_GRAY, COLOR_FILL, COLOR_LIGHT_GRAY,
+    FONT_MUMATRIX, FONT_TOMTHUMB, KRX_OP_EXIT, KRX_OP_START, KrxApiTable, KrxTextReq, Op,
+    div_rem_10, hook_id, krx_entry, sub,
 };
 
 const SVC_MODAL: u16 = hook_id(b"sys.modal.ui");
@@ -164,17 +164,17 @@ fn nth_cstr(ptr: u32, total_len: usize, idx: u8) -> (u32, usize) {
     (0, 0)
 }
 
+#[inline(never)]
 fn sys_str(idx: u8) -> (u32, usize) {
     nth_cstr(SYS_STRS.as_ptr() as u32, SYS_STRS.len(), idx)
 }
 
-/// Draw text safely via a compact stack bounce buffer so kernel-BSS pointers
-/// (e.g. `ACTIVE_MODAL` title/option strings) satisfy the `kern_call` guest-bounds sandbox.
+/// Unified sandbox-safe text draw / measure (`pos == 0` measures width in `FONT_TOMTHUMB`).
 #[inline(never)]
-fn draw_raw_text(api: &KrxApiTable, pos: u32, ptr: u32, meta: u32) {
+fn text_op(api: &KrxApiTable, pos: u32, ptr: u32, meta: u32) -> i16 {
     let len = ((meta & 0xFF) as usize).min(32);
     if ptr == 0 || len == 0 {
-        return;
+        return 0;
     }
     let mut tmp = core::mem::MaybeUninit::<[u8; 32]>::uninit();
     let dst = tmp.as_mut_ptr() as *mut u8;
@@ -184,14 +184,29 @@ fn draw_raw_text(api: &KrxApiTable, pos: u32, ptr: u32, meta: u32) {
         unsafe { *dst.add(i) = *src.add(i) };
         i += 1;
     }
-    api.draw_text(
-        (pos & 0xFFFF) as i16,
-        (pos >> 16) as i16,
-        unsafe { core::slice::from_raw_parts(dst, len) },
-        ((meta >> 8) & 0xFF) as u8,
-        ((meta >> 16) & 0xFF) as u8,
-        (meta >> 24) as i16,
-    );
+    let is_meas = pos == 0;
+    let req = KrxTextReq {
+        text: dst as *const u8,
+        x: (pos & 0xFFFF) as i16,
+        y: (pos >> 16) as i16,
+        len: len as u16,
+        arg: (meta >> 24) as u8 as i16,
+        font: if is_meas { FONT_TOMTHUMB } else { ((meta >> 8) & 0xFF) as u8 },
+        color: ((meta >> 16) & 0xFF) as u8,
+        flags: u8::from(is_meas),
+        _pad: 0,
+    };
+    api.call_op(Op::GfxText, &raw const req as usize, 0, 0) as u16 as i16
+}
+
+#[inline(always)]
+fn draw_raw_text(api: &KrxApiTable, pos: u32, ptr: u32, meta: u32) {
+    let _ = text_op(api, pos, ptr, meta);
+}
+
+#[inline(always)]
+fn measure_raw(api: &KrxApiTable, ptr: u32, len: usize) -> i16 {
+    text_op(api, 0, ptr, len as u32)
 }
 
 #[inline(never)]
@@ -201,12 +216,9 @@ fn draw_tt(api: &KrxApiTable, pos: u32, ptr: u32, len: usize) {
 
 #[inline(never)]
 fn capsule(api: &KrxApiTable, x: i16, y: i16, whc_v: u32) {
-    let w = (whc_v & 0xFF) as u8;
-    let h = ((whc_v >> 8) & 0xFF) as u8;
-    let c = (whc_v >> 16) as u8;
-    api.fill_rect(x, y, w, h, c);
-    if c == COLOR_FILL {
-        api.clear_corners(x, y, w, h);
+    rect(api, x, y, whc_v);
+    if ((whc_v >> 16) as u8) == COLOR_FILL {
+        api.clear_corners(x, y, (whc_v & 0xFF) as u8, ((whc_v >> 8) & 0xFF) as u8);
     }
 }
 
@@ -229,20 +241,24 @@ fn draw_farad_sheet(api: &KrxApiTable, yh: u32, tptr: u32, tlen: usize) {
     );
 }
 
+/// Canonical Farad 7 px inverted keycap box (`gfx::elements::draw_key_badge_box` geometry):
+/// sharp square corners, `box_w = measure_text(key) + 4`, 1 px top/bottom margin (`baseline = y + 5`).
 #[inline(never)]
-fn draw_key_badge(api: &KrxApiTable, pos: u32, kptr: u32, klen_fill: u32) {
+fn draw_key_badge(api: &KrxApiTable, pos: u32, kptr: u32, klen_fill: u32) -> i16 {
     let x = (pos & 0xFFFF) as i16;
     let y = (pos >> 16) as i16;
     let klen = (klen_fill & 0xFF) as usize;
     let fill = ((klen_fill >> 8) & 0xFF) as u8;
-    capsule(api, x, y, whc((klen as u8) * 4 + 3, 7, fill));
-    draw_raw_text(api, xy(x + 2, y + 6), kptr, lfca(klen, FONT_TOMTHUMB, fill ^ 1, ALIGN_LEFT));
+    let bw = (measure_raw(api, kptr, klen) + 4).max(7) as u8;
+    rect(api, x, y, whc(bw, 7, fill));
+    draw_raw_text(api, xy(x + 2, y + 5), kptr, lfca(klen, FONT_TOMTHUMB, fill ^ 1, ALIGN_LEFT));
+    bw as i16
 }
 
 #[inline(never)]
-fn draw_sys_badge(api: &KrxApiTable, pos: u32, idx: u8) {
+fn draw_sys_badge(api: &KrxApiTable, pos: u32, idx: u8) -> i16 {
     let (kp, kl) = sys_str(idx);
-    draw_key_badge(api, pos, kp, (kl as u32) | ((COLOR_FILL as u32) << 8));
+    draw_key_badge(api, pos, kp, (kl as u32) | ((COLOR_FILL as u32) << 8))
 }
 
 #[inline(never)]
@@ -263,11 +279,8 @@ fn draw_counter(api: &KrxApiTable, y: i16, a: u8, b: u8) {
         if done {
             break;
         }
-        unsafe { *p.add(n) = if b == 0xFF { b'%' } else { b'/' } };
+        unsafe { *p.add(n) = b'/' };
         n += 1;
-        if b == 0xFF {
-            break;
-        }
         v = b.min(99);
         done = true;
     }
@@ -275,14 +288,8 @@ fn draw_counter(api: &KrxApiTable, y: i16, a: u8, b: u8) {
 }
 
 #[inline(never)]
-fn udiv_u8(num: u32, den: u32, cap: u8) -> u8 {
-    let mut q = 0u8;
-    let mut acc = 0u32;
-    while den > 0 && acc + den <= num && q < cap {
-        acc += den;
-        q += 1;
-    }
-    q
+fn udiv_u8(api: &KrxApiTable, num: u32, den: u32, cap: u8) -> u8 {
+    (api.udivmod(num, den) as u8).min(cap)
 }
 
 #[inline(never)]
@@ -351,19 +358,29 @@ fn draw_control(api: &KrxApiTable, x: i16, y: i16, spec: u32) {
     }
 }
 
+/// Canonical Farad 6 px bordered progress bar (`gfx::elements::meter::draw_progress_bar` geometry)
+/// with smooth 3x fractional sub-pixel optical grayscale leading edge.
 #[inline(never)]
 fn draw_pct_bar(api: &KrxApiTable, x: i16, y: i16, w_p_fl: u32) {
     let w = (w_p_fl & 0xFF) as u8;
-    let p = (((w_p_fl >> 8) & 0xFF) as u8).min(100);
+    let p = (((w_p_fl >> 8) & 0xFF) as u8).min(100) as u32;
     let fl = (w_p_fl >> 16) as u8;
     let fg = if (fl & 0x81) == 0x81 { COLOR_CLEAR } else { COLOR_FILL };
     let span = w - 2;
-    let fill = ((((span as u32) * (p as u32) * 41) >> 12) as u8).min(span);
-    capsule(api, x, y, whc(w, 7, fg));
-    rect(api, x + 1, y + 1, whc(span, 5, fg ^ 1));
-    rect(api, x + 1, y + 1, whc(fill, 5, fg));
+    rect(api, x, y, whc(w, 6, fg));
+    rect(api, x + 1, y + 1, whc(span, 4, fg ^ 1));
+    let total_steps = ((span as u32 * 3 * p + 50) * 41) >> 12;
+    let full = (((total_steps * 171) >> 9) as u8).min(span);
+    let partial = total_steps.wrapping_sub((full as u32) * 3) as u8;
+    if full > 0 {
+        rect(api, x + 1, y + 1, whc(full, 4, fg));
+    }
+    if partial > 0 && partial < 3 && full < span {
+        let edge = if partial == 2 { COLOR_DARK_GRAY } else { COLOR_LIGHT_GRAY };
+        rect(api, x + 1 + full as i16, y + 1, whc(1, 4, edge));
+    }
     if (fl & 0x80) != 0 {
-        rect(api, x + fill as i16, y - 1, whc(3, 9, fg));
+        rect(api, x + full as i16, y - 1, whc(3, 8, fg));
     }
 }
 
@@ -431,19 +448,26 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State) {
     }
 
     if is_hold && sheet_y + 31 <= 64 {
-        draw_pct_bar(api, 4, sheet_y + 25, whc(120, udiv_u8((d.held_ms as u32) * 100, d.hold_ms as u32, 100), 0));
+        draw_pct_bar(api, 4, sheet_y + 25, whc(120, udiv_u8(api, (d.held_ms as u32) * 100, d.hold_ms as u32, 100), 0));
     }
 
-    let by = sheet_y + sheet_h as i16 - 10;
+    let by = sheet_y + sheet_h as i16 - 9;
     if by < 64 {
         if d.ok.len > 0 {
-            draw_sys_badge(api, xy(3, by), 14);
-            draw_tt(api, xy(12, by + 6), d.ok.buf.as_ptr() as u32, d.ok.len as usize);
+            let bw = draw_sys_badge(api, xy(4, by), 14);
+            draw_tt(api, xy(4 + bw + 2, by + 5), d.ok.buf.as_ptr() as u32, d.ok.len as usize);
         }
         if d.cancel.len > 0 {
             let clen = d.cancel.len as usize;
-            draw_sys_badge(api, xy(104 - (clen as i16) * 4, by), 15);
-            draw_raw_text(api, xy(125, by + 6), d.cancel.buf.as_ptr() as u32, lfca(clen, FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT));
+            let cptr = d.cancel.buf.as_ptr() as u32;
+            let cw = measure_raw(api, cptr, clen);
+            let _ = draw_sys_badge(api, xy(124 - 20 - cw, by), 15);
+            draw_raw_text(
+                api,
+                xy(124, by + 5),
+                cptr,
+                lfca(clen, FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT),
+            );
         }
     }
 }
@@ -533,7 +557,7 @@ fn render_sheet(api: &KrxApiTable, sh_in: &KernelSheet, s: &mut State) -> bool {
 
     if sh_in.count > 4 && list_top < 56 {
         rect(api, 125, list_top, whc(1, 42, COLOR_DARK_GRAY));
-        let off = udiv_u8((sh_in.scroll as u32) * 32, (sh_in.count - 4) as u32, 32);
+        let off = udiv_u8(api, (sh_in.scroll as u32) * 32, (sh_in.count - 4) as u32, 32);
         rect(api, 124, list_top + off as i16, whc(3, 10, COLOR_FILL));
     }
     need_marquee
@@ -546,7 +570,9 @@ fn render_widget(api: &KrxApiTable, wkind: u8, req: &ModalWidgetReq) -> u32 {
         0 => capsule(api, req.x, req.y, whc(req.w, req.h, fg)),
         1 | 2 => draw_pct_bar(api, req.x, req.y, whc(req.w, req.val, if wkind == 2 { 0x80 | (req.flags & 1) } else { 0 })),
         3 | 4 => draw_control(api, req.x, req.y, (if wkind == 3 { 2 } else { ((req.flags >> 1) & 1) as u32 }) | (u32::from(req.val != 0) << 2) | ((fg as u32) << 8)),
-        5 => draw_key_badge(api, xy(req.x, req.y), req.ptr, (req.len as u32) | ((fg as u32) << 8)),
+        5 => {
+            let _ = draw_key_badge(api, xy(req.x, req.y), req.ptr, (req.len as u32) | ((fg as u32) << 8));
+        }
         _ => return 0,
     }
     1
@@ -593,14 +619,14 @@ fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
                     let two = sl >= 17;
                     let klen = 1 + two as u32;
                     let koff = if two { 12 + ((sl - 17) << 1) } else { sl - 5 };
-                    draw_key_badge(api, xy(cx, cy), fkeys + koff as u32, klen | ((COLOR_FILL as u32) << 8));
-                    let mut lx = cx + 5 + (klen as i16) * 4;
+                    let bw = draw_key_badge(api, xy(cx, cy), fkeys + koff as u32, klen | ((COLOR_FILL as u32) << 8));
+                    let mut lx = cx + bw + 2;
                     if ovr {
                         rect(api, lx, cy + 2, whc(2, 3, COLOR_FILL));
                         lx += 3;
                     }
                     let (lp, ll) = sys_str(4 + if id <= 7 { id as u8 } else { 8 });
-                    draw_tt(api, xy(lx, cy + 6), lp, ll);
+                    draw_tt(api, xy(lx, cy + 5), lp, ll);
                 }
                 drawn += 1;
             }
@@ -611,7 +637,7 @@ fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
 }
 
 #[inline(never)]
-fn render_lock_sheet(api: &KrxApiTable, lv: &KernelLockView, mode_anim: u16) {
+fn render_lock_sheet(api: &KrxApiTable, lv: &KernelLockView) {
     let sy = (28 + lv.y_offset as i16).min(64);
     if sy >= 64 {
         return;
@@ -622,23 +648,22 @@ fn render_lock_sheet(api: &KrxApiTable, lv: &KernelLockView, mode_anim: u16) {
     }
     let fl = lv.flags;
     if (fl & 1) != 0 {
-        let bob = if (mode_anim & 0x100) != 0 && ((lv.pct >> 4) & 1) != 0 { 1i16 } else { 0 };
-        draw_counter(api, sy + 6, lv.pct, 0xFF);
-        api.draw_icon(6, sy + 11 + bob, lv.icon_id, COLOR_FILL);
+        // Authentic OG hold sheet (`gfx::views::dialog::draw_lock_sheet`):
+        // 8x8 icon + prompt + crisp 120x6 bordered progress bar with 3x optical grayscale edge
+        api.draw_icon(6, sy + 11, lv.icon_id, COLOR_FILL);
         draw_tt(api, xy(17, sy + 17), lv.msg_ptr, lv.msg_len as usize);
         draw_pct_bar(api, 4, sy + 23, whc(120, lv.pct, 0));
     } else if (fl & 2) != 0 {
-        // Iconic native centered "HOLD [#] TO UNLOCK"
+        // Iconic OG centered "HOLD [#] TO UNLOCK" on unified baseline `sy + 23`
         let (hp, hl) = sys_str(17);
-        draw_raw_text(api, xy(46, sy + 23), hp, lfca(hl, FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT));
-        draw_sys_badge(api, xy(49, sy + 17), 16);
+        draw_raw_text(api, xy(47, sy + 23), hp, lfca(hl, FONT_TOMTHUMB, COLOR_FILL, ALIGN_RIGHT));
+        let bw = draw_sys_badge(api, xy(50, sy + 18), 16);
         let (up, ul) = sys_str(18);
-        draw_tt(api, xy(59, sy + 23), up, ul);
+        draw_tt(api, xy(50 + bw + 2, sy + 23), up, ul);
     } else {
-        // Mathematically centered icon + message for Locked / Unlocked status sheets
+        // Mathematically centered icon + message (sandbox-safe stack-bounced width!)
         let mlen = lv.msg_len as usize;
-        let msg = unsafe { core::slice::from_raw_parts(lv.msg_ptr as *const u8, mlen) };
-        let sx = (64 - ((11 + api.measure_text(msg, FONT_TOMTHUMB)) >> 1)).max(4);
+        let sx = (64 - ((11 + measure_raw(api, lv.msg_ptr, mlen)) >> 1)).max(4);
         api.draw_icon(sx, sy + 17, lv.icon_id, COLOR_FILL);
         draw_tt(api, xy(sx + 11, sy + 23), lv.msg_ptr, mlen);
     }
@@ -664,11 +689,7 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
 
     match kind {
         4 => {
-            render_lock_sheet(
-                api,
-                unsafe { &*(param as *const KernelLockView) },
-                (seq as u16) | (((arg1 & 1) as u16) << 8),
-            );
+            render_lock_sheet(api, unsafe { &*(param as *const KernelLockView) });
             1
         }
         5 => {
