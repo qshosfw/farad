@@ -87,6 +87,7 @@ pub struct BtState {
     pub ver_len: u8,
     pub cfg_flags: u8,
     pub opts: [u8; 4],
+    pub rep: kern_sdk::nav::KeyRepeat,
     pub has_ble_mac: u8,
     pub cap_enhanced: u8,
     pub host_mac: [u8; 6],

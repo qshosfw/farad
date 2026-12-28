@@ -15,7 +15,7 @@ const ALL_LABELS: &[u8] = b"\
 Bluetooth\0Status\0Device Name\0Discoverable\0Connection\0Services\0About\0\
 Status\0Advertise\0Auto-Enable\0Link Mode\0TX Power\0Auto-Sleep\0Flow Control\0\
 Runtime\0Audio Link\0Data Bridge\0Remote Control\0Time & Pos\0Update Mode\0\
-Hardware\0Firmware\0BT Address\0Radio ID\0Traffic\0Clear Stats\0";
+Hardware\0Firmware\0BT MAC\0Radio ID\0Traffic\0Clear Stats\0";
 
 // 0..6: Link States, 6..9: Mode, 9..13: Power, 13..17: Sleep, 17..21: Audio, 21..23: Runtime, 23..25: Hw, 25..28: Misc
 const VALS: &[u8] = b"\

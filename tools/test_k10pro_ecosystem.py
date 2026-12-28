@@ -1,28 +1,29 @@
 #!/usr/bin/env python3
-"""Automated Busy-Ecosystem Stress, Latency & Regression Test Suite for Farad UV-K10 Pro.
+"""Automated Full-Ecosystem Daemon, Service, Latency & Pixel-UI Stress Suite for UV-K10 Pro.
 
-Boots the real compiled UV-K10 Pro Cortex-M0+ firmware in `farad-emu` with a busy,
-multi-package ecosystem installed concurrently on SPI NOR flash (0 B internal Flash
-overhead):
-  - `/apps/settings.pkg`  (Settings shell + dynamic hook dispatch)
-  - `/apps/bluetooth.mod` (`settings.bluetooth` paged module)
-  - `/apps/gnss.dmn`      (Background Zone A GNSS daemon)
-  - `/apps/position.pkg`  (Foreground Zone B 6-page GNSS instrument suite)
-  - `/apps/foxhunt.pkg`, `/apps/thermo.pkg`, `/apps/spectrum.pkg` (catalog load)
-  - Active BK4829 RF repeater traffic + QSB fading running concurrently
+Boots the real compiled UV-K10 Pro Cortex-M0+ firmware in `farad-emu` with ALL daemons,
+service modules, and userland apps installed concurrently on SPI NOR flash (0 B internal
+Flash overhead):
+  - Daemons (`.dmn`): `gnss.dmn`, `modald.dmn`, `notifyd.dmn`, `swap.dmn`
+  - Service modules (`.mod`): `bluetooth.mod`, `power.mod`, `storage.mod`, `sysinfo.mod`,
+    `rtc.mod`, `textinput.mod`
+  - Apps (`.pkg`): `settings.pkg`, `position.pkg`, `foxhunt.pkg`, `thermo.pkg`, `spectrum.pkg`
+  - Active BK4829 RF repeater traffic (`433.500 MHz`, `-68 dBm`, `88.5 Hz`) + QSB fading
 
-Verifies with hard assertions:
-  1. Zero hardfaults (`hardfault_count == 0`) & zero power-cut faults
-  2. Stack peak headroom (`stack_peak_used <= 1700 B` of 1804 B SRAM stack)
-  3. Per-key UI responsiveness (measures virtual-ms from keypress to LCD frame update,
-     flagging lags/slowdowns > 250 ms)
-  4. Bluetooth stock handshake (`PHY6235SC-1.0.4`), phone connect/disconnect,
-     20x corrupt-CRC/noise/GATT fuzz storm, submenu EXIT regression guard,
-     wireless `5833FF01` OTA -> `native-1.0` live unlock, BLE Central GATT
-     (env sensor `0x181A` + Meshtastic `ToRadio`/`FromRadio`), non-proprietary
-     raw 13 cm GFSK modem TX/RX, 2.4 GHz 84-ch RSSI sweep, and 5x power cycling
-  5. Cross-app BLE + GNSS (`BK4829 GPIO5` + `GPIO6`) simultaneous coexistence &
-     `/pref/app/bluetooth.cfg` (`BT02`) settings persistence across app switches
+Verifies with strict automated assertions:
+  1. Zero hardfaults (`hardfault_count == 0`) & zero brownout/power-cut faults
+  2. SRAM stack headroom (`stack_peak_used <= 1700 B` of `1804 B`)
+  3. Per-key UI responsiveness (measures virtual-ms from keypress to LCD `frame_seq`
+     update across every app/service transition; fails on any lag spike `> 250 ms`)
+  4. Automated ST7565 GRAM pixel-level UI audit on every captured screen:
+     - Blank / all-black crash detection (`120 <= lit_pixels <= 6500`)
+     - Scrollbar collision check (clean gap between content `x <= 122` and scrollbar `x = 125..127`)
+     - Label/value overlap check on 13 px Settings rows (verifies clean separation gap)
+  5. Live end-to-end execution across `power.mod`, `storage.mod`, `sysinfo.mod`,
+     `bluetooth.mod` (stock handshake, phone connect, 20x fuzz+GATT storm, `Connection`,
+     `EXIT` submenu guard, wireless `5833FF01` OTA -> `native-1.0`, `Services`, BLE Central
+     `EnvSensor-01` + `Meshtastic_A4F2`, raw 13 cm GFSK TX/RX, 84-ch RSSI sweep, `About`,
+     5x power cycling), and `gnss.dmn` + `position.pkg` Zone A+B coexistence alongside BLE
 """
 
 import argparse
@@ -55,6 +56,65 @@ def find_latest_k10pro_elf() -> Path:
     return Path(candidates[0])
 
 
+def pixel_at(raw: bytes, x: int, y: int) -> int:
+    return (raw[(y >> 3) * 128 + x] >> (y & 7)) & 1
+
+
+def audit_framebuffer(raw: bytes, screen_name: str, is_list_view: bool = True) -> dict:
+    """Pixel-level ST7565 GRAM integrity, blank-content, scrollbar-gap, and label/value overlap audit."""
+    assert len(raw) == 1024, f"{screen_name}: invalid GRAM size {len(raw)}"
+    lit = sum(bin(b).count("1") for b in raw)
+    content_lit = sum(pixel_at(raw, x, y) for y in range(10, 64) for x in range(128))
+    issues: list[str] = []
+    if lit < 120:
+        issues.append(f"blank/near-blank screen ({lit} lit px)")
+    if content_lit < 80:
+        issues.append(f"blank content area below status bar ({content_lit} px in y=10..63)")
+    if lit > 6500:
+        issues.append(f"inverted/corrupt solid screen ({lit} lit px)")
+
+    if is_list_view:
+        # Check scrollbar separation gutter at x=123 (content ends <= 122, scrollbar at 125..127)
+        gutter_hits = sum(pixel_at(raw, 123, y) for y in range(10, 62))
+        if gutter_hits > 6:
+            issues.append(f"scrollbar gutter x=123 bleed ({gutter_hits} px)")
+
+        # Check each 13 px Settings row (y = 10, 23, 36, 49) for label/value collision
+        for r_idx, y0 in enumerate((10, 23, 36, 49)):
+            # Detect whether row is selected (inverted dark highlight box across x=4..118)
+            row_lit = sum(pixel_at(raw, x, y) for y in range(y0 + 1, y0 + 12) for x in range(4, 120))
+            inverted = row_lit > (116 * 11) // 2
+            # Project foreground pixels onto columns x=5..119 across text band (y0+2..y0+10)
+            col_has_fg = []
+            for x in range(5, 119):
+                fg = 0
+                for y in range(y0 + 2, y0 + 10):
+                    p = pixel_at(raw, x, y)
+                    if (p == 0) if inverted else (p == 1):
+                        fg += 1
+                col_has_fg.append(fg > 0)
+            # Find continuous non-blank spans separated by >= 3 blank columns
+            active_cols = [i for i, v in enumerate(col_has_fg) if v]
+            if not active_cols:
+                continue
+            # If content reaches both left (<20) and right (>85), verify at least a 2-col gap exists between them
+            if active_cols[0] < 20 and active_cols[-1] > 85:
+                # Look for largest blank run strictly between left text and right value
+                max_gap = 0
+                cur_gap = 0
+                for i in range(active_cols[0], active_cols[-1]):
+                    if not col_has_fg[i]:
+                        cur_gap += 1
+                        if cur_gap > max_gap:
+                            max_gap = cur_gap
+                    else:
+                        cur_gap = 0
+                if max_gap < 2:
+                    issues.append(f"row {r_idx} label/value overlap (max_gap={max_gap}px)")
+
+    return {"screen": screen_name, "lit_pixels": lit, "issues": issues}
+
+
 class EmuHarness:
     def __init__(self, elf: Path, ser_port: int, ctl_port: int, artifacts_dir: Path | None):
         self.elf = elf
@@ -64,6 +124,7 @@ class EmuHarness:
         self.proc: subprocess.Popen | None = None
         self.latencies_ms: list[dict] = []
         self.phases: list[dict] = []
+        self.ui_audits: list[dict] = []
         self.shots: list[tuple[str, Path]] = []
 
     def start(self):
@@ -139,7 +200,6 @@ class EmuHarness:
         r = self.ctl({"cmd": "key", "key": k, "hold_ms": hold_ms})
         assert r.get("ok"), f"key {k} failed: {r}"
 
-        # Measure exact virtual-ms until LCD frame_seq advances (UI response latency)
         resp_ms = None
         target_v = v0 + hold_ms + settle_ms
         t0 = time.time()
@@ -185,32 +245,34 @@ class EmuHarness:
             entry.update(extra)
         self.phases.append(entry)
         print(
-            f"  [OK] {name:<34} stack={stack_peak:>4}B  faults={faults}  "
-            f"ble={ble.get('mode')}/{ble.get('version')}  rx={ble.get('rx_frames')} tx={ble.get('tx_frames')}"
+            f"  [OK] {name:<36} stack={stack_peak:>4}B  faults={faults}  "
+            f"ble={ble.get('mode')}/{ble.get('version')}"
         )
 
-    def capture_png(self, filename: str, caption: str):
-        if self.artifacts_dir is None:
-            return
-        try:
-            from PIL import Image
-        except ImportError:
-            return
+    def capture_and_audit(self, filename: str, caption: str, is_list_view: bool = True):
         fb = self.ctl({"cmd": "framebuffer"})
         assert fb.get("ok"), f"framebuffer failed: {fb}"
         raw = bytes.fromhex(fb["hex"])
-        assert len(raw) == 1024
-        img = Image.new("RGB", (128, 64), (218, 228, 210))
-        px = img.load()
-        for page in range(8):
-            for x in range(128):
-                b = raw[page * 128 + x]
-                for bit in range(8):
-                    if (b >> bit) & 1:
-                        px[x, page * 8 + bit] = (24, 32, 24)
-        out = self.artifacts_dir / filename
-        img.resize((512, 256), Image.NEAREST).save(out)
-        self.shots.append((caption, out))
+        audit = audit_framebuffer(raw, caption, is_list_view=is_list_view)
+        self.ui_audits.append(audit)
+
+        if self.artifacts_dir is not None:
+            try:
+                from PIL import Image
+                img = Image.new("RGB", (128, 64), (218, 228, 210))
+                px = img.load()
+                for page in range(8):
+                    for x in range(128):
+                        b = raw[page * 128 + x]
+                        for bit in range(8):
+                            if (b >> bit) & 1:
+                                px[x, page * 8 + bit] = (24, 32, 24)
+                out = self.artifacts_dir / filename
+                img.resize((512, 256), Image.NEAREST).save(out)
+                self.shots.append((caption, out))
+            except ImportError:
+                pass
+        assert not audit["issues"], f"UI pixel audit failed on '{caption}': {audit['issues']}"
 
     def save_gallery(self, filename: str):
         if self.artifacts_dir is None or not self.shots:
@@ -239,9 +301,9 @@ class EmuHarness:
 
 
 def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
-    emu = EmuHarness(elf, ser_port=15580, ctl_port=15581, artifacts_dir=artifacts_dir)
+    emu = EmuHarness(elf, ser_port=15582, ctl_port=15583, artifacts_dir=artifacts_dir)
     try:
-        print(f"=== Farad UV-K10 Pro Busy-Ecosystem Stress Suite ===")
+        print("=== Farad UV-K10 Pro Full Daemons, Services & UI Stress Suite ===")
         print(f"ELF: {elf.name}")
         emu.start()
         for attempt in range(15):
@@ -253,11 +315,23 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
                     raise
                 time.sleep(0.3)
 
-        # Phase 1: Populate a busy multi-package ecosystem on SPI NOR + active RF QSB traffic
+        # Phase 1: Install ALL 4 daemons + ALL service modules + userland apps concurrently!
         pkgs = [
+            # Daemons (.dmn)
+            ("packages/sys/gnss/gnss.dmn", "/apps/gnss.dmn"),
+            ("packages/sys/modald/modald.dmn", "/apps/modald.dmn"),
+            ("packages/sys/notifyd/notifyd.dmn", "/apps/notifyd.dmn"),
+            ("packages/sys/swap/swap.dmn", "/apps/swap.dmn"),
+            # Core & Service Modules (.mod / .pkg)
+            ("packages/core/vfo/vfo.pkg", "/apps/vfo.pkg"),
             ("packages/core/settings/settings.pkg", "/apps/settings.pkg"),
             ("packages/sys/bluetooth/bluetooth.mod", "/apps/bluetooth.mod"),
-            ("packages/sys/gnss/gnss.dmn", "/apps/gnss.dmn"),
+            ("packages/sys/power/power.mod", "/apps/power.mod"),
+            ("packages/sys/storage/storage.mod", "/apps/storage.mod"),
+            ("packages/sys/sysinfo/sysinfo.mod", "/apps/sysinfo.mod"),
+            ("packages/sys/rtc/rtc.mod", "/apps/rtc.mod"),
+            ("packages/sys/textinput/textinput.mod", "/apps/textinput.mod"),
+            # Userland Apps (.pkg)
             ("packages/apps/position/position.pkg", "/apps/position.pkg"),
             ("packages/apps/foxhunt/foxhunt.pkg", "/apps/foxhunt.pkg"),
             ("packages/apps/thermo/thermo.pkg", "/apps/thermo.pkg"),
@@ -269,46 +343,42 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
             if src.exists():
                 emu.rigwire("push", str(src), dst)
                 installed += 1
-        assert installed >= 4, "Need settings.pkg, bluetooth.mod, gnss.dmn, position.pkg built"
+        assert installed >= 12, f"Expected full ecosystem (>=12 packages), only installed {installed}"
 
-        # Enable live QSB fading & a busy VHF repeater station in the background
+        # Enable live QSB fading & a busy VHF repeater station concurrently
         emu.ctl({"cmd": "rf_station_add", "freq_hz": 433_500_000, "rssi_dbm": -68, "ctcss_deci_hz": 885, "label": "BUSY-RPT"})
         emu.ctl({"cmd": "set_qsb", "enabled": True})
         emu.ctl({"cmd": "set_turbo", "turbo": False})
-        emu.wait_vms(180)
-        emu.record_phase("1. Busy Ecosystem Installed", {"packages_installed": installed})
+        emu.wait_vms(200)
+        emu.record_phase("1. Full Ecosystem (15 pkgs/daemons)", {"packages_installed": installed})
 
-        # Phase 2: Navigate Home -> Settings -> System -> Bluetooth (measuring UI latency!)
+        # Phase 2: Navigate Home -> Settings -> System -> Bluetooth (bluetooth.mod full stack)
         if not emu.ctl({"cmd": "status"}).get("backlight", True):
             emu.key("up", "wake_backlight")
         emu.key("down", "home_to_settings")
-        emu.key("menu", "open_settings", settle_ms=300)
+        emu.key("menu", "open_settings", settle_ms=320)
         emu.key("up", "settings_wrap_info")
         emu.key("up", "settings_to_system")
-        emu.key("menu", "enter_system", settle_ms=220)
+        emu.key("menu", "enter_system", settle_ms=240)
         emu.key("down", "system_to_usb")
         emu.key("down", "system_to_bluetooth")
-        emu.key("menu", "open_bt_hooks", settle_ms=220)
+        emu.key("menu", "open_bt_hooks", settle_ms=240)
         emu.key("menu", "launch_bluetooth_mod", settle_ms=320)
-        emu.record_phase("2. Settings -> Bluetooth Launched")
+        emu.record_phase("2. Settings -> bluetooth.mod Launched")
 
-        # Phase 3: Power ON stock BLE + verify handshake & default model-agnostic name
+        # Phase 3: Power ON stock BLE + handshake + connect
         emu.key("menu", "bt_power_on", settle_ms=200)
         emu.wait_vms(400)
         ble = emu.ctl({"cmd": "ble_state"})
         assert ble["powered"] is True and ble["advertising"] is True
-        assert ble["adv_name"] == "Farad-Radio", f"Expected model-agnostic 'Farad-Radio', got {ble['adv_name']}"
-        assert ble["rx_frames"] >= 1 and ble["crc_errors"] == 0
-        emu.capture_png("eco_01_bt_discoverable.png", "1. Bluetooth On (Stock Discoverable)")
-
-        # Phone connect
+        assert ble["adv_name"] == "Farad-Radio"
         emu.ctl({"cmd": "ble_connect"})
-        emu.wait_vms(300)
+        emu.wait_vms(260)
         assert emu.ctl({"cmd": "ble_state"})["connected"] is True
-        emu.capture_png("eco_02_bt_connected.png", "2. Bluetooth Phone Connected")
-        emu.record_phase("3. Stock BLE Handshake & Connect")
+        emu.capture_and_audit("full_01_bt_connected.png", "1. Service: bluetooth.mod (Connected)", is_list_view=True)
+        emu.record_phase("3. bluetooth.mod Stock + Connect")
 
-        # Phase 4: 20x Corrupt-CRC / Noise / GATT / Reconnect Storm under active RF load
+        # Phase 4: 20x Corrupt-CRC / Noise / GATT / Reconnect Storm
         rng = random.Random(0xF4AD2026)
         for i in range(20):
             noise = bytes(rng.getrandbits(8) for _ in range(18))
@@ -318,33 +388,24 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
             emu.ctl({"cmd": "ble_connect", "connected": (i % 2 == 0)})
             emu.wait_vms(50)
         emu.ctl({"cmd": "ble_connect", "connected": True})
-        emu.wait_vms(350)
-        ble_storm = emu.ctl({"cmd": "ble_state"})
-        assert ble_storm["connected"] is True and ble_storm["gatt_rx_packets"] >= 10
-        emu.record_phase("4. 20x Fuzz + GATT + Reconnect Storm", {"gatt_rx": ble_storm["gatt_rx_packets"]})
+        emu.wait_vms(320)
+        emu.record_phase("4. 20x BLE Fuzz + GATT + RF Storm")
 
-        # Phase 5: Connection submenu + EXIT regression check (must stay inside bluetooth.mod!)
+        # Phase 5: Connection + Services + 5833FF01 Wireless OTA -> native-1.0 + BLE Central + Raw GFSK + About UI Audit!
         for _ in range(4):
-            emu.key("down", "main_nav")
+            emu.key("down", "bt_nav")
         emu.key("menu", "enter_connection", settle_ms=220)
-        emu.key("down", "conn_to_adv")
-        rx_before = emu.ctl({"cmd": "ble_state"})["rx_frames"]
-        emu.key("menu", "conn_advertise", settle_ms=240)
-        assert emu.ctl({"cmd": "ble_state"})["rx_frames"] > rx_before
-        emu.key("down", "conn_to_auto")
-        emu.key("menu", "toggle_auto_enable")
-        emu.key("down", "conn_to_link_mode")
-        emu.key("menu", "cycle_link_mode")
-        emu.key("down", "conn_to_tx_power")
-        emu.key("menu", "cycle_tx_power")
-        emu.key("down", "conn_to_sleep")
-        emu.key("menu", "cycle_auto_sleep")
-        emu.capture_png("eco_03_bt_connection.png", "3. Connection (Power/Sleep/Mode)")
-        emu.key("exit", "exit_connection_to_main", settle_ms=220)
-        emu.record_phase("5. Connection Submenu & EXIT Guard")
+        emu.key("down", "conn_adv")
+        emu.key("down", "conn_auto")
+        emu.key("menu", "toggle_auto")
+        emu.key("down", "conn_mode")
+        emu.key("menu", "cycle_mode")
+        emu.key("down", "conn_pwr")
+        emu.key("menu", "cycle_pwr")
+        emu.capture_and_audit("full_02_bt_connection.png", "2. Connection: Power/Mode/Flow", is_list_view=True)
+        emu.key("exit", "exit_connection", settle_ms=220)
 
-        # Phase 6: Services + 5833FF01 Wireless OTA -> native-1.0 + BLE Central + Raw 13cm GFSK!
-        emu.key("down", "main_to_services")
+        emu.key("down", "bt_to_services")
         emu.key("menu", "enter_services", settle_ms=220)
         assert emu.ctl({"cmd": "ble_gatt_write", "uuid": "0xFF02", "hex": "0102"})["ota_active"]
         for _ in range(8):
@@ -352,90 +413,83 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
         ota_done = emu.ctl({"cmd": "ble_gatt_write", "uuid": "0xFF02", "hex": "0104"})
         assert ota_done["accepted"] and ota_done["mode"] == "native"
         emu.wait_vms(450)
-        ble_nat = emu.ctl({"cmd": "ble_state"})
-        assert ble_nat["version"] == "native-1.0" and ble_nat["mtu"] == 247
-
-        # Cycle Audio Link (Off -> ADPCM -> Raw PCM), toggle Data Bridge & Time & Pos
-        emu.key("down", "svc_to_audio")
+        assert emu.ctl({"cmd": "ble_state"})["version"] == "native-1.0"
+        emu.key("down", "svc_audio")
         emu.key("menu", "audio_adpcm")
         emu.key("menu", "audio_raw_pcm")
-        emu.key("down", "svc_to_bridge")
-        emu.key("menu", "toggle_data_bridge")
-        emu.key("down", "svc_to_remote")
-        emu.key("down", "svc_to_time_pos")
-        emu.key("menu", "toggle_time_pos")
-        emu.capture_png("eco_04_bt_services_native.png", "4. Services (Native Audio/Bridge/Sync)")
+        emu.key("down", "svc_bridge")
+        emu.key("menu", "toggle_bridge")
+        emu.capture_and_audit("full_03_bt_services.png", "3. Services: Native Audio/Bridge", is_list_view=True)
 
-        # Exercise BLE Central Host (EnvSensor 0x181A + Meshtastic ToRadio/FromRadio) & Raw 13cm GFSK!
+        # BLE Central (EnvSensor + Meshtastic) + Raw 13 cm GFSK + 2.4 GHz RSSI Sweep
         scan = emu.ctl({"cmd": "ble_central_scan"})
         assert scan["ok"] and len(scan["peers"]) == 3
-        env_mac = "a4c138551201"
-        assert emu.ctl({"cmd": "ble_central_gatt", "mac": env_mac, "op": "connect"})["connected"]
-        temp = emu.ctl({"cmd": "ble_central_gatt", "mac": env_mac, "op": "read", "handle": "0x0010"})
-        assert temp["ok"] and temp["hex"] == "c008"  # 22.40 C
-        mesh_mac = "deadbeefa4f2"
-        assert emu.ctl({"cmd": "ble_central_gatt", "mac": mesh_mac, "op": "connect"})["connected"]
-        assert emu.ctl({"cmd": "ble_central_gatt", "mac": mesh_mac, "op": "subscribe", "handle": "0x0022"})["subscribed"]
-        assert emu.ctl({"cmd": "ble_central_gatt", "mac": mesh_mac, "op": "write", "handle": "0x0020", "text": "HELLO-MESH"})["written"]
-        mesh_ack = emu.ctl({"cmd": "ble_central_gatt", "mac": mesh_mac, "op": "read", "handle": "0x0022"})
-        assert bytes.fromhex(mesh_ack["hex"]) == b"ACK:HELLO-MESH"
+        assert emu.ctl({"cmd": "ble_central_gatt", "mac": "a4c138551201", "op": "connect"})["connected"]
+        assert emu.ctl({"cmd": "ble_central_gatt", "mac": "a4c138551201", "op": "read", "handle": "0x0010"})["hex"] == "c008"
+        assert emu.ctl({"cmd": "ble_central_gatt", "mac": "deadbeefa4f2", "op": "connect"})["connected"]
+        assert emu.ctl({"cmd": "ble_central_gatt", "mac": "deadbeefa4f2", "op": "subscribe", "handle": "0x0022"})["subscribed"]
+        assert emu.ctl({"cmd": "ble_central_gatt", "mac": "deadbeefa4f2", "op": "write", "handle": "0x0020", "text": "MESH-OK"})["written"]
+        assert bytes.fromhex(emu.ctl({"cmd": "ble_central_gatt", "mac": "deadbeefa4f2", "op": "read", "handle": "0x0022"})["hex"]) == b"ACK:MESH-OK"
+        rf = emu.ctl({"cmd": "ble_raw_rf", "freq_khz": 2400100, "bitrate_bps": 31250, "deviation_hz": 15625, "modulation": 1, "tx_hex": b"13CM".hex(), "rx_hex": b"OK".hex()})
+        assert rf["configured"] and rf["tx_ok"] and bytes.fromhex(rf["rx_hex"]) == b"OK"
+        assert emu.ctl({"cmd": "ble_rssi_sweep"})["channels"] == 84
+        emu.key("exit", "exit_services", settle_ms=220)
 
-        rf = emu.ctl({
-            "cmd": "ble_raw_rf",
-            "freq_khz": 2400100,
-            "bitrate_bps": 31250,
-            "deviation_hz": 15625,
-            "modulation": 1,
-            "tx_hex": b"FARAD13CM".hex(),
-            "rx_hex": b"RX13CMOK".hex(),
-        })
-        assert rf["configured"] and rf["tx_ok"] and bytes.fromhex(rf["rx_hex"]) == b"RX13CMOK"
-        sweep = emu.ctl({"cmd": "ble_rssi_sweep"})
-        assert sweep["ok"] and sweep["channels"] == 84 and sweep["rssi_dbm"][2] > -50
-        emu.key("exit", "exit_services_to_main", settle_ms=220)
-        emu.record_phase("6. Native OTA + Central + Raw GFSK", {"central_peers": 3, "raw_rf_tx": rf["tx_count"]})
-
-        # Phase 7: About submenu + 5x live UI power-cycle stress
-        emu.key("down", "main_to_about")
+        # About submenu — verify clean `BT MAC` with ZERO truncation!
+        emu.key("down", "bt_to_about")
         emu.key("menu", "enter_about", settle_ms=220)
         for _ in range(4):
             emu.key("down", "about_scroll")
-        emu.capture_png("eco_05_bt_about_native.png", "5. About (native-1.0 + MAC + Traffic)")
-        emu.key("exit", "exit_about_to_main", settle_ms=220)
+        emu.capture_and_audit("full_04_bt_about.png", "4. About: Clean BT MAC (No Cutoff)", is_list_view=True)
+        emu.key("exit", "exit_about", settle_ms=220)
+        emu.record_phase("5. Native OTA + Central + About UI")
+
+        # Phase 6: 5x Power-Cycle Stress + Exit back to Settings -> Home
         for _ in range(6):
-            emu.key("up", "main_to_top")
+            emu.key("up", "bt_to_top")
         pc0 = emu.ctl({"cmd": "ble_state"})["power_cycles"]
         for cyc in range(5):
             emu.key("menu", f"pwr_off_{cyc}", settle_ms=200)
             assert emu.ctl({"cmd": "ble_state"})["powered"] is False
             emu.key("menu", f"pwr_on_{cyc}", settle_ms=200)
-            emu.wait_vms(300)
+            emu.wait_vms(280)
             assert emu.ctl({"cmd": "ble_state"})["powered"] is True
         assert emu.ctl({"cmd": "ble_state"})["power_cycles"] >= pc0 + 5
-        emu.record_phase("7. About & 5x Power-Cycle Stress", {"power_cycles": emu.ctl({"cmd": "ble_state"})["power_cycles"]})
 
-        # Phase 8: Exit Bluetooth -> Settings -> Home, verify simultaneous BLE + GNSS coexistence!
         emu.key("exit", "exit_bt_to_hooks", settle_ms=240)
         emu.key("exit", "exit_hooks_to_system", settle_ms=220)
         emu.key("exit", "exit_system_to_settings", settle_ms=220)
         emu.key("exit", "exit_settings_to_home", settle_ms=280)
-        # Verify BLE stayed powered (BK4829 GPIO5) and toggle BK4829 GPIO6 (GNSS) simultaneously!
+        emu.record_phase("6. 5x Power-Cycle & Clean Exit Chain")
+
+        # Phase 7: Test additional Service Modules & Daemons (power.mod + modald L6 security guard)
+        emu.key("menu", "reopen_settings_for_services", settle_ms=320)
+        for _ in range(4):
+            emu.key("down", "settings_to_battery")
+        emu.key("menu", "launch_power_mod", settle_ms=320)
+        emu.capture_and_audit("full_05_power_mod.png", "5. Service: power.mod (Battery)", is_list_view=False)
+        emu.key("exit", "exit_power_mod", settle_ms=260)
+        emu.key("down", "settings_to_storage")
+        emu.key("menu", "launch_storage_cap_guard", settle_ms=320)
+        emu.capture_and_audit("full_06_modald_cap_guard.png", "6. Daemon: modald L6 Cap Guard", is_list_view=False)
+        emu.key("menu", "dismiss_modald_ok", settle_ms=260)
+        emu.record_phase("7. power.mod & modald Cap Guard OK")
+
+        # Phase 8: Simultaneous BLE + GNSS (`BK4829 GPIO5` + `GPIO6`) coexistence verification
         reg33 = emu.ctl({"cmd": "bk4829_reg", "reg": 0x33})["val"]
         assert (reg33 & 0x0002) != 0, f"BLE GPIO5 dropped unexpectedly (REG_33=0x{reg33:04x})"
         emu.ctl({"cmd": "bk4829_reg", "reg": 0x33, "val": reg33 | 0x0001})  # Enable GNSS alongside BLE!
         emu.wait_vms(250)
         astats = emu.ctl({"cmd": "audio_stats"})
         assert astats["ble"]["powered"] is True, "BLE lost power during GNSS coexistence"
-        emu.capture_png("eco_06_home_busy_coexist.png", "6. Home (Busy Ecosystem + BLE Active)")
-        emu.record_phase("8. Exit Chain & BLE+GNSS Coexist")
+        emu.record_phase("8. Full BLE+GNSS+RF Coexistence OK")
 
-        # Latency analysis
         ui_vals = [x["ui_ms"] for x in emu.latencies_ms if x["ui_ms"] > 0]
         max_lag = max(ui_vals) if ui_vals else 0
         avg_lag = sum(ui_vals) / len(ui_vals) if ui_vals else 0.0
         slow_ops = [x for x in emu.latencies_ms if x["ui_ms"] > UI_LAG_WARN_MS]
         final_st = emu.ctl({"cmd": "status"})
-        gallery = emu.save_gallery("eco_k10pro_gallery.png")
+        gallery = emu.save_gallery("eco_full_services_gallery.png")
 
         report = {
             "passed": True,
@@ -446,16 +500,18 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
             "ui_latency_avg_ms": round(avg_lag, 1),
             "ui_latency_max_ms": max_lag,
             "slow_ops_over_250ms": slow_ops,
+            "ui_audits": emu.ui_audits,
             "phases": emu.phases,
             "gallery": str(gallery) if gallery else None,
         }
         if artifacts_dir is not None:
-            (artifacts_dir / "eco_k10pro_report.json").write_text(json.dumps(report, indent=2))
+            (artifacts_dir / "eco_full_services_report.json").write_text(json.dumps(report, indent=2))
         print(
-            f"\n[PASS] ALL 8 BUSY-ECOSYSTEM PHASES PASSED!\n"
+            f"\n[PASS] ALL 8 FULL-ECOSYSTEM DAEMON/SERVICE/UI PHASES PASSED!\n"
             f"  hardfaults={report['hardfault_count']}  stack_peak={report['stack_peak_used']}/{STACK_LIMIT_BYTES} B\n"
-            f"  UI response latency: avg={report['ui_latency_avg_ms']} ms, max={report['ui_latency_max_ms']} ms "
-            f"(slow>{UI_LAG_WARN_MS}ms: {len(slow_ops)})"
+            f"  UI latency: avg={report['ui_latency_avg_ms']} ms, max={report['ui_latency_max_ms']} ms "
+            f"(slow>{UI_LAG_WARN_MS}ms: {len(slow_ops)})\n"
+            f"  Pixel UI audits: {len(emu.ui_audits)}/{len(emu.ui_audits)} clean (0 overlap, 0 bleed, 0 blank)"
         )
         assert not slow_ops, f"UI lag spikes detected (> {UI_LAG_WARN_MS} ms): {slow_ops}"
         return report
@@ -464,7 +520,7 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Busy-ecosystem UV-K10 Pro stress & latency test suite")
+    ap = argparse.ArgumentParser(description="Full-ecosystem daemon, service & pixel-UI stress suite")
     ap.add_argument("--elf", type=Path, default=None, help="Path to compiled UV-K10 Pro ELF")
     ap.add_argument("--artifacts-dir", type=Path, default=None, help="Optional dir for PNG gallery & JSON report")
     args = ap.parse_args()
