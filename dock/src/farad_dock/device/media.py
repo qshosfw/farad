@@ -64,9 +64,9 @@ FNT_MAGIC = b"FNT1"
 _MEDIA_HDR_STRUCT = struct.Struct("<4sHHBBBBHH")  # 16 bytes
 
 DISPLAY_CFG_VERSION = 5
-AUDIO_CFG_VERSION = 4
+AUDIO_CFG_VERSION = 5
 _DISPLAY_STRUCT = struct.Struct("<16B32s12xI")  # 64 bytes
-_AUDIO_STRUCT = struct.Struct("<12B32s32sI")  # 80 bytes
+_AUDIO_STRUCT = struct.Struct("<16B32s32sI")  # 84 bytes (AudioConfig v5 with 4-band EQ)
 
 KT_MAGIC = b"KT"
 KT_VERSION = 1
@@ -743,12 +743,17 @@ BUILTIN_JINGLE_PRESETS: tuple[tuple[str, str, tuple[tuple[int, int], ...]], ...]
 
 BUILTIN_ROGER_PRESETS: tuple[tuple[str, str, tuple[tuple[int, int], ...]], ...] = (
     ("01_classic.ton", "Classic", ((500, 60), (700, 60))),
-    ("02_tiny.ton", "Tiny", ((1250, 20), (0, 10), (1500, 20))),
-    ("03_quindar.ton", "NASA Quindar", ((2475, 250),)),
-    ("04_apollo.ton", "Apollo", ((1540, 60), (1310, 60))),
-    ("05_morse_k.ton", "Morse K", ((800, 140), (0, 50), (800, 50), (0, 50), (800, 140))),
-    ("06_chirper.ton", "Chirper", ((910, 40), (0, 20), (910, 40), (0, 20), (910, 60))),
-    ("07_upstep.ton", "Up-Step", ((430, 60), (870, 60), (1740, 60))),
+    ("02_mototrbo.ton", "MotoTRBO", ((1500, 45), (0, 20), (1500, 45))),
+    ("03_apx_tpt.ton", "APX TPT", ((910, 45), (0, 15), (910, 45), (0, 15), (910, 90))),
+    ("04_cobra.ton", "Cobra", ((1700, 65), (1400, 65), (1100, 80))),
+    ("05_uv5rc.ton", "UV-5RC", ((1400, 50), (0, 20), (1800, 70))),
+    ("06_police.ton", "Police", ((960, 40), (1440, 40), (960, 40), (1440, 40))),
+    ("07_quindar.ton", "NASA Quindar", ((2475, 250),)),
+    ("08_t40.ton", "T40", ((1000, 40), (1250, 40), (1500, 60))),
+    ("09_tlkr80.ton", "TLKR80", ((1200, 35), (0, 20), (1600, 35), (0, 20), (2000, 60))),
+    ("10_tiny.ton", "Tiny", ((1250, 20), (0, 10), (1500, 20))),
+    ("11_ring1.ton", "Ring 1", ((1046, 70), (1318, 70), (1568, 120))),
+    ("12_ring2.ton", "Ring 2", ((880, 60), (1109, 60), (1318, 60), (1760, 140))),
 )
 
 NOTE_FREQS_HZ: tuple[tuple[str, int], ...] = (
@@ -837,6 +842,7 @@ def patch_display_cfg(data: bytes | None, **updates: Any) -> bytes:
 def default_audio_cfg_bytes() -> bytes:
     body = _AUDIO_STRUCT.pack(
         AUDIO_CFG_VERSION, 5, 1, 20, 0, 1, 5, 1, 0, 0, 0, 1,
+        4, 4, 4, 4,
         _encode_cstr("/user/rogers/01_classic.ton", 32),
         _encode_cstr("/user/jingles/01_chime.ton", 32),
         0,
@@ -860,8 +866,12 @@ def parse_audio_cfg(data: bytes | None) -> dict[str, Any]:
         "compander": vals[9],
         "af_filter": vals[10],
         "squelch_tail": vals[11],
-        "roger_path": _read_cstr(vals[12]),
-        "jingle_path": _read_cstr(vals[13]),
+        "eq_rx_lo": vals[12],
+        "eq_rx_hi": vals[13],
+        "eq_tx_lo": vals[14],
+        "eq_tx_hi": vals[15],
+        "roger_path": _read_cstr(vals[16]),
+        "jingle_path": _read_cstr(vals[17]),
     }
 
 
@@ -881,6 +891,10 @@ def patch_audio_cfg(data: bytes | None, **updates: Any) -> bytes:
         int(cfg["compander"]),
         int(cfg["af_filter"]),
         int(cfg["squelch_tail"]),
+        int(cfg["eq_rx_lo"]),
+        int(cfg["eq_rx_hi"]),
+        int(cfg["eq_tx_lo"]),
+        int(cfg["eq_tx_hi"]),
         _encode_cstr(str(cfg["roger_path"]), 32),
         _encode_cstr(str(cfg["jingle_path"]), 32),
         0,

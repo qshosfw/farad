@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Callable
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk  # noqa: E402
+from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
 import rigwire
 
+from ...device.memories import ID_TO_MODE, VFO_PATHS, VfoSnapshot, decode_vfo_snapshot
 from ..runtime import DockRuntime
 
 MODULATIONS: tuple[str, ...] = tuple(rigwire.MOD_NAMES[k] for k in sorted(rigwire.MOD_NAMES))
@@ -109,10 +111,13 @@ class RadioView:
         vfo_box.add_css_class("linked")
         self.vfo_a_btn = Gtk.ToggleButton(label="VFO A", active=True)
         self.vfo_b_btn = Gtk.ToggleButton(label="VFO B", group=self.vfo_a_btn)
+        self.vfo_c_btn = Gtk.ToggleButton(label="VFO C", group=self.vfo_a_btn)
         self.vfo_a_btn.connect("toggled", lambda b: self._on_vfo_btn(0) if b.get_active() and not self._updating else None)
         self.vfo_b_btn.connect("toggled", lambda b: self._on_vfo_btn(1) if b.get_active() and not self._updating else None)
+        self.vfo_c_btn.connect("toggled", lambda b: self._on_vfo_btn(2) if b.get_active() and not self._updating else None)
         vfo_box.append(self.vfo_a_btn)
         vfo_box.append(self.vfo_b_btn)
+        vfo_box.append(self.vfo_c_btn)
         top.append(vfo_box)
 
         top.append(Gtk.Box(hexpand=True))
@@ -229,6 +234,24 @@ class RadioView:
         fine_grp.add(self.fine_exp)
         page.add(fine_grp)
 
+        # --- Saved VFO A/B/C Snapshots (`/user/vfo_{a,b,c}.vfo`) ---
+        snap_grp = Adw.PreferencesGroup(title="Saved VFO Slots", description="Persisted VFO A, B, and C state from KernFS")
+        ref_vfo_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Read VFO A/B/C from Radio")
+        ref_vfo_btn.add_css_class("flat")
+        ref_vfo_btn.connect("clicked", lambda _b: self._refresh_vfo_snapshots())
+        snap_grp.set_header_suffix(ref_vfo_btn)
+        self._vfo_snap_rows: list[Adw.ActionRow] = []
+        self._vfo_snaps: list[VfoSnapshot | None] = [None, None, None]
+        for idx, lbl in enumerate(("VFO A", "VFO B", "VFO C")):
+            row = Adw.ActionRow(title=lbl, subtitle="Click refresh to read snapshot")
+            tune_b = Gtk.Button(label="Activate", valign=Gtk.Align.CENTER)
+            tune_b.add_css_class("flat")
+            tune_b.connect("clicked", lambda _b, s=idx: self._activate_vfo_snapshot(s))
+            row.add_suffix(tune_b)
+            snap_grp.add(row)
+            self._vfo_snap_rows.append(row)
+        page.add(snap_grp)
+
         self.stack.add_named(page, "online")
         return self.stack
 
@@ -290,6 +313,7 @@ class RadioView:
             self.fine_row.set_value(max(-5000, min(5000, fine)))
             self.vfo_a_btn.set_active(active_vfo == 0)
             self.vfo_b_btn.set_active(active_vfo == 1)
+            self.vfo_c_btn.set_active(active_vfo == 2)
 
             pct = max(0.0, min(100.0, (rssi + 130.0) * 1.1))
             s_unit = f"S9+{rssi + 73}" if rssi >= -70 else f"S{max(0, min(9, int(round(9 + (rssi + 73) / 6.0))))}"
@@ -306,6 +330,54 @@ class RadioView:
 
     def _on_vfo_btn(self, idx: int) -> None:
         self.runtime.link.set_vfo(idx)
+
+    def _refresh_vfo_snapshots(self) -> None:
+        lk = self.runtime.link
+        if not lk.connected or lk.link_mode != "rigwire":
+            return
+
+        def _w() -> None:
+            be = lk.fs_backend
+            snaps: list[VfoSnapshot | None] = [None, None, None]
+            if be is not None:
+                for i, path in enumerate(VFO_PATHS):
+                    try:
+                        raw = be.read_bytes(path)
+                        if raw:
+                            snaps[i] = decode_vfo_snapshot(raw)
+                    except Exception:
+                        snaps[i] = None
+
+            def _apply() -> bool:
+                self._vfo_snaps = snaps
+                for i, snap in enumerate(snaps):
+                    row = self._vfo_snap_rows[i]
+                    if snap is None:
+                        row.set_subtitle("Not yet saved on radio")
+                    else:
+                        ch = snap.channel
+                        mod = ID_TO_MODE.get(ch.modulation, "FM")
+                        mode_s = f"MEM #{snap.mem_idx + 1}" if snap.op_mode else "VFO"
+                        bw_s = f"{ch.bandwidth_hz / 1000.0:g} kHz"
+                        extra = f" · Scram {2600 + ch.scram_param * 100} Hz" if ch.scram_mode else ""
+                        row.set_subtitle(f"{mode_s} · {ch.rx_hz / 1e6:.5f} MHz · {mod} · {bw_s}{extra}")
+                return False
+
+            GLib.idle_add(_apply)
+
+        threading.Thread(target=_w, daemon=True, name="farad-dock-vfo-snaps").start()
+
+    def _activate_vfo_snapshot(self, idx: int) -> None:
+        self.runtime.link.set_vfo(idx)
+        snap = self._vfo_snaps[idx]
+        if snap is not None and snap.channel.rx_hz > 0:
+            self.runtime.link.set_frequency_hz(snap.channel.rx_hz)
+            mod = ID_TO_MODE.get(snap.channel.modulation, "FM")
+            try:
+                self.runtime.link.set_modulation(mod)
+            except Exception:
+                pass
+            self._on_toast(f"Activated VFO {'ABC'[idx]} ({fmt_freq_mhz(snap.channel.rx_hz)} {mod})")
 
     def _nudge(self, direction: int) -> None:
         cur = int((self.runtime.link.radio_state or {}).get("rx_freq_hz") or 145_500_000)

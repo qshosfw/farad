@@ -25,7 +25,51 @@ FLAG_REVERSE = 1 << 2
 FLAG_PRIORITY_1 = 1 << 3
 FLAG_PRIORITY_2 = 1 << 4
 FLAG_TX_INHIBIT = 1 << 5
+FLAG_TONE_BCLO = 1 << 6
+FLAG_PTT_ID_START = 1 << 7
+FLAG_PTT_ID_END = 1 << 8
+FLAG_TALKAROUND = 1 << 9
+FLAG_FAVORITE = 1 << 10
+FLAG_CALL_MATCH_MUTE = 1 << 11
+FLAG_FREQ_LOCK = 1 << 12
 FLAG_WIDE_FILTER = 1 << 13
+FLAG_LNA_BOOST = 1 << 14
+FLAG_VOX_ENABLE = 1 << 15
+
+# Granular bench-calibrated BK4829 IF/AF filter bandwidths (Hz, stored in 50 Hz units)
+BANDWIDTH_OPTIONS_HZ: tuple[tuple[str, int], ...] = (
+    ("6.25 kHz", 6_250),
+    ("7 kHz", 7_000),
+    ("8.33 kHz", 8_350),
+    ("9 kHz", 9_000),
+    ("10 kHz", 10_000),
+    ("12.5 kHz", 12_500),
+    ("14 kHz", 14_000),
+    ("17 kHz", 17_000),
+    ("20 kHz", 20_000),
+    ("23 kHz", 23_000),
+    ("25 kHz", 25_000),
+    ("26 kHz", 26_000),
+    ("40 kHz Open", 40_000),
+)
+
+SCRAMBLER_CHOICES: tuple[str, ...] = (
+    "Off",
+    "2600 Hz",
+    "2700 Hz",
+    "2800 Hz",
+    "2900 Hz",
+    "3000 Hz",
+    "3100 Hz",
+    "3200 Hz",
+    "3300 Hz",
+    "3400 Hz",
+    "3500 Hz",
+)
+
+COMPANDER_CHOICES: tuple[str, ...] = ("Off", "RX & TX", "RX Only", "TX Only")
+STE_CHOICES: tuple[str, ...] = ("Off", "55 Hz", "120°", "180°")
+ROGER_CHANNEL_CHOICES: tuple[str, ...] = ("Global", "Off", "Classic", "Tiny", "Quindar", "MotoTRBO", "APX TPT", "Cobra")
 
 # ModulationMode discriminants (src/kernel/src/service/radio/modulation.rs)
 MOD_FM = 0
@@ -129,11 +173,24 @@ class ChannelEntry:
     zone_mask: int = 0x0001
     flags: int = 0
     power_mw: int = 5000
+    proto_ref: int = 0
+    proto: int = 0
+    scram_mode: int = 0
+    scram_param: int = 0
+    scram_hop: int = 0
+    compand: int = 0
+    mic_gain: int = 0
+    ste: int = 1
+    roger: int = 0
+    tx_limit: int = 0
+    audio_flags: int = 0
+    user_tag: bytes = b"\x00" * 8
 
     def to_bytes(self) -> bytes:
         nm = self.name.encode("ascii", errors="ignore")[:16].ljust(16, b"\x00")
+        ut = (self.user_tag or b"")[:8].ljust(8, b"\x00")
         step_x10 = max(1, min(65535, self.step_hz // 10))
-        bw_50 = max(1, min(65535, self.bandwidth_hz // 50))
+        bw_50 = max(1, min(65535, int(round(self.bandwidth_hz / 50.0))))
         body = _REC_STRUCT.pack(
             self.rx_hz & 0xFFFFFFFF,
             self.tx_hz & 0xFFFFFFFF,
@@ -146,12 +203,20 @@ class ChannelEntry:
             self.zone_mask & 0xFFFF,
             self.flags & 0xFFFF,
             self.power_mw & 0xFFFF,
-            0,  # proto_ref
-            self.location & 0xFFFF,  # uid
-            0,  # proto
-            0, 0, 0, 0, 0, 1, 0, 0, 0,  # audio block (ste=Tone55Hz=1)
+            self.proto_ref & 0xFFFF,
+            self.location & 0xFFFF,
+            self.proto & 0xFF,
+            self.scram_mode & 0xFF,
+            self.scram_param & 0xFF,
+            self.scram_hop & 0xFF,
+            self.compand & 0xFF,
+            self.mic_gain & 0xFF,
+            self.ste & 0xFF,
+            self.roger & 0xFF,
+            self.tx_limit & 0xFF,
+            self.audio_flags & 0xFF,
             nm,
-            b"\x00" * 8,  # user_tag
+            ut,
             0,  # placeholder crc
         )
         crc = crc16_ccitt(body[:0x3E])
@@ -163,9 +228,9 @@ class ChannelEntry:
             raise ValueError(f"Expected {CHANNEL_RECORD_SIZE} B channel record, got {len(data)}")
         fields = _REC_STRUCT.unpack(data)
         rx_hz, tx_hz, step_x10, bw_50, mod, sql, rx_sub, tx_sub, zmask, flags, pwr = fields[:11]
-        uid = fields[12]
-        name_raw = fields[23]
-        stored_crc = fields[25]
+        proto_ref, uid, proto = fields[11], fields[12], fields[13]
+        scram_mode, scram_param, scram_hop, compand, mic_gain, ste, roger, tx_limit, audio_flags = fields[14:23]
+        name_raw, user_tag, stored_crc = fields[23], fields[24], fields[25]
         if stored_crc != 0 and stored_crc != crc16_ccitt(data[:0x3E]):
             raise ValueError(f"Channel #{index} CRC-16 mismatch")
         name = name_raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore")
@@ -183,6 +248,18 @@ class ChannelEntry:
             zone_mask=zmask,
             flags=flags,
             power_mw=pwr if pwr else 5000,
+            proto_ref=proto_ref,
+            proto=proto,
+            scram_mode=scram_mode,
+            scram_param=scram_param,
+            scram_hop=scram_hop,
+            compand=compand,
+            mic_gain=mic_gain,
+            ste=ste,
+            roger=roger,
+            tx_limit=tx_limit,
+            audio_flags=audio_flags,
+            user_tag=bytes(user_tag),
         )
 
 

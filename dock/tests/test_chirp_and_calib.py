@@ -169,6 +169,148 @@ class TestChirpAndStockCalib(unittest.TestCase):
         assert struct.unpack_from("<H", kern_blk, 0x190)[0] == 32772
         assert kern_blk[0x060 + 3] == 116  # VHF open_rssi lvl 3 = 100 + 2*8
 
+    def test_full_channel_dsp_reorder_vfo_snapshot_and_audio_cfg_v5(self):
+        from farad_dock.device.chirp import (
+            BANDWIDTH_OPTIONS_HZ,
+            FLAG_FAVORITE,
+            FLAG_REVERSE,
+            FLAG_TALKAROUND,
+            ChannelEntry,
+            encode_channels_table,
+        )
+        from farad_dock.device.media import (
+            AUDIO_CFG_VERSION,
+            BUILTIN_ROGER_PRESETS,
+            encode_kt_ton,
+            parse_audio_cfg,
+            patch_audio_cfg,
+        )
+        from farad_dock.device.memories import (
+            VFO_SNAPSHOT_SIZE,
+            VfoSnapshot,
+            ZoneEntry,
+            decode_vfo_snapshot,
+            encode_vfo_snapshot,
+            export_full_codeplug_json,
+            import_full_codeplug_json,
+            move_channel,
+            sort_channels,
+            swap_channels,
+        )
+        from farad_dock.device.radio_config import CONFIG_DOMAINS, read_field_from_bytes
+
+        # 1. Lossless 64 B ChannelRecord round-trip with granular BW, scrambler, compander, roger, user_tag
+        assert len(BANDWIDTH_OPTIONS_HZ) == 13
+        ch1 = ChannelEntry(
+            location=0,
+            name="SCRAM-AIR",
+            rx_hz=118_700_000,
+            tx_hz=118_700_000,
+            step_hz=8_330,
+            bandwidth_hz=8_350,
+            modulation=MOD_AM,
+            squelch_level=3,
+            zone_mask=0x0005,
+            flags=FLAG_FAVORITE | FLAG_TALKAROUND | FLAG_REVERSE,
+            power_mw=2000,
+            proto_ref=0x1234,
+            proto=2,
+            scram_mode=1,
+            scram_param=5,
+            scram_hop=3,
+            compand=1,
+            mic_gain=24,
+            ste=2,
+            roger=4,
+            tx_limit=120,
+            audio_flags=0x05,
+            user_tag=b"TEXT\x01ABC",
+        )
+        ch2 = ChannelEntry(location=1, name="OPEN-40K", rx_hz=446_006_250, tx_hz=446_006_250, bandwidth_hz=40_000, zone_mask=0x0002)
+        ch3 = ChannelEntry(location=2, name="VNAR-6K", rx_hz=144_800_000, tx_hz=144_800_000, bandwidth_hz=6_250, zone_mask=0x0001)
+
+        tbl = encode_channels_table([ch1, ch2, ch3])
+        dec = decode_channels_table(tbl)
+        assert len(dec) == 3
+        d0 = dec[0]
+        assert d0.bandwidth_hz == 8_350
+        assert d0.scram_mode == 1 and d0.scram_param == 5 and d0.scram_hop == 3
+        assert d0.compand == 1 and d0.mic_gain == 24 and d0.ste == 2 and d0.roger == 4
+        assert d0.tx_limit == 120 and d0.audio_flags == 0x05
+        assert d0.proto == 2 and d0.proto_ref == 0x1234
+        assert d0.user_tag == b"TEXT\x01ABC"
+        assert (d0.flags & (FLAG_FAVORITE | FLAG_TALKAROUND | FLAG_REVERSE)) == (FLAG_FAVORITE | FLAG_TALKAROUND | FLAG_REVERSE)
+
+        # 2. Move / swap / sort channel ordering helpers
+        move_channel(dec, 0, 2)
+        assert [c.name for c in dec] == ["OPEN-40K", "VNAR-6K", "SCRAM-AIR"]
+        assert [c.location for c in dec] == [0, 1, 2]
+        assert swap_channels(dec, 0, 1)
+        assert [c.name for c in dec] == ["VNAR-6K", "OPEN-40K", "SCRAM-AIR"]
+        sort_channels(dec, key="freq")
+        assert [c.name for c in dec] == ["SCRAM-AIR", "VNAR-6K", "OPEN-40K"]
+        sort_channels(dec, key="bw")
+        assert [c.name for c in dec] == ["VNAR-6K", "SCRAM-AIR", "OPEN-40K"]
+
+        # 3. 160 B VfoSnapshot encode/decode & CRC-32 validation
+        snap = VfoSnapshot(
+            slot=1,
+            channel=ch1,
+            op_mode=1,
+            mem_idx=42,
+            active_zone=3,
+            active_slot=1,
+            fine_dhz=-150,
+            step_idx=7,
+            shadow_freq_hz=433_500_000,
+        )
+        raw_vfo = encode_vfo_snapshot(snap)
+        assert len(raw_vfo) == VFO_SNAPSHOT_SIZE
+        parsed_vfo = decode_vfo_snapshot(raw_vfo)
+        assert parsed_vfo.slot == 1 and parsed_vfo.op_mode == 1 and parsed_vfo.mem_idx == 42
+        assert parsed_vfo.active_zone == 3 and parsed_vfo.fine_dhz == -150 and parsed_vfo.step_idx == 7
+        assert parsed_vfo.shadow_freq_hz == 433_500_000
+        assert parsed_vfo.channel.scram_param == 5 and parsed_vfo.channel.roger == 4
+        tampered_vfo = bytearray(raw_vfo)
+        tampered_vfo[40] ^= 0xFF
+        with self.assertRaisesRegex(ValueError, "CRC"):
+            decode_vfo_snapshot(bytes(tampered_vfo))
+
+        # 4. Full codeplug JSON v2 round-trip (channels + zones + VFOs + custom rogers)
+        assert len(BUILTIN_ROGER_PRESETS) == 12
+        ton_bytes = encode_kt_ton([(1500, 45), (0, 20), (1500, 45)], name="MotoTRBO")
+        cp_blob = export_full_codeplug_json(
+            dec,
+            zones=[ZoneEntry(zone_id=1, name="PMR446"), ZoneEntry(zone_id=2, name="LPD433")],
+            vfos=[snap],
+            rogers={"02_mototrbo.ton": ton_bytes},
+        )
+        restored = import_full_codeplug_json(cp_blob)
+        assert len(restored["channels"]) == 3
+        assert len(restored["zones"]) == 2
+        assert len(restored["vfos"]) == 1 and restored["vfos"][0].mem_idx == 42
+        assert restored["rogers"]["02_mototrbo.ton"] == ton_bytes
+
+        # 5. AudioConfig v5 84-byte binary parity between media.py and radio_config.py
+        aud_raw = patch_audio_cfg(
+            None,
+            roger_beep=1,
+            audio_profile=5,
+            eq_rx_lo=6,
+            eq_tx_hi=7,
+            roger_path="/user/rogers/02_mototrbo.ton",
+            jingle_path="/user/jingles/01_chime.ton",
+        )
+        assert len(aud_raw) == 84 and aud_raw[0] == AUDIO_CFG_VERSION == 5
+        aud_parsed = parse_audio_cfg(aud_raw)
+        assert aud_parsed["roger_path"] == "/user/rogers/02_mototrbo.ton"
+        assert aud_parsed["eq_rx_lo"] == 6 and aud_parsed["eq_tx_hi"] == 7
+        audio_dom = next(d for d in CONFIG_DOMAINS if d.id == "audio")
+        f_map = {f.key: f for f in audio_dom.fields}
+        assert read_field_from_bytes(aud_raw, f_map["roger_path"]) == "/user/rogers/02_mototrbo.ton"
+        assert read_field_from_bytes(aud_raw, f_map["eq_rx_lo"]) == 6
+        assert read_field_from_bytes(aud_raw, f_map["eq_tx_hi"]) == 7
+
 
 if __name__ == "__main__":
     unittest.main()

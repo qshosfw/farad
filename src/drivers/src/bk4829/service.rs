@@ -22,11 +22,15 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
         self.apply_reg_vals_packed(&[r3(0x2B, 0x0000), r3(REG_IF_COEFF, 0x2AAB)]);
         self.rmw_reg_bit(REG_AFC, 1 << 4, false);
         self.set_rx_frequency(config.effective_rx_freq());
-        <Self as kernel::service::radio::RfModulation>::set_bandwidth(self, config.bandwidth());
         <Self as kernel::service::radio::RfModulation>::set_modulation(
             self,
             config.modulation_mode(),
         );
+        if config.bandwidth_50hz > 0 {
+            self.set_filter_bandwidth_50hz(config.bandwidth_50hz);
+        } else {
+            <Self as kernel::service::radio::RfModulation>::set_bandwidth(self, config.bandwidth());
+        }
         <Self as kernel::service::radio::RfModulation>::set_compander(self, config.compander());
         <Self as kernel::service::radio::RfModulation>::set_scrambler(self, config.scrambler());
         if config.mic_gain > 0 {

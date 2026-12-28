@@ -21,8 +21,10 @@ import rigwire
 
 from .chirp import (
     FLAG_BUSY_LOCKOUT,
+    FLAG_FAVORITE,
     FLAG_REVERSE,
     FLAG_SCAN_SKIP,
+    FLAG_TALKAROUND,
     FLAG_TX_INHIBIT,
     FLAG_WIDE_FILTER,
     MOD_AM,
@@ -266,27 +268,105 @@ def export_quansheng_eeprom(channels: list[ChannelEntry]) -> bytes:
 # Farad Codeplug JSON Importer & Exporter (All 11 Modes + Full Fidelity)
 # ---------------------------------------------------------------------------
 
+def _channel_to_dict(idx: int, ch: ChannelEntry) -> dict[str, Any]:
+    d: dict[str, Any] = {
+        "index": idx + 1,
+        "name": ch.name,
+        "rx_hz": ch.rx_hz,
+        "tx_hz": ch.tx_hz,
+        "mode": ID_TO_MODE.get(ch.modulation, "FM"),
+        "bandwidth_hz": ch.bandwidth_hz,
+        "step_hz": ch.step_hz,
+        "power_mw": ch.power_mw,
+        "squelch": ch.squelch_level,
+        "rx_tone": format_tone_string(ch.rx_subaudible),
+        "tx_tone": format_tone_string(ch.tx_subaudible),
+        "zone_mask": ch.zone_mask,
+        "flags": ch.flags,
+        "skip": bool(ch.flags & FLAG_SCAN_SKIP),
+        "busy_lock": bool(ch.flags & FLAG_BUSY_LOCKOUT),
+        "tx_lock": bool(ch.flags & FLAG_TX_INHIBIT),
+        "reverse": bool(ch.flags & FLAG_REVERSE),
+        "talkaround": bool(ch.flags & FLAG_TALKAROUND),
+        "favorite": bool(ch.flags & FLAG_FAVORITE),
+        "scram_mode": ch.scram_mode,
+        "scram_param": ch.scram_param,
+        "scram_hop": ch.scram_hop,
+        "compand": ch.compand,
+        "mic_gain": ch.mic_gain,
+        "ste": ch.ste,
+        "roger": ch.roger,
+        "tx_limit": ch.tx_limit,
+        "audio_flags": ch.audio_flags,
+        "proto": ch.proto,
+        "proto_ref": ch.proto_ref,
+    }
+    if ch.user_tag and any(ch.user_tag):
+        d["user_tag"] = ch.user_tag.hex()
+    return d
+
+
+def _dict_to_channel(idx: int, row: dict[str, Any]) -> ChannelEntry | None:
+    rx_hz = int(row.get("rx_hz") or round(float(row.get("rx_mhz", 0)) * 1_000_000))
+    if rx_hz <= 0:
+        return None
+    tx_hz = int(row.get("tx_hz") or rx_hz)
+    mode_s = str(row.get("mode", "FM")).upper()
+    bw_hz = int(row.get("bandwidth_hz") or (12_500 if mode_s == "NFM" else 25_000))
+    mod = MODE_TO_ID.get("FM" if mode_s == "NFM" else mode_s, MOD_FM)
+    if "flags" in row and row["flags"] is not None:
+        flags = int(row["flags"]) & 0xFFFF
+    else:
+        flags = FLAG_WIDE_FILTER if bw_hz >= 20_000 else 0
+    if row.get("skip"):
+        flags |= FLAG_SCAN_SKIP
+    if row.get("busy_lock"):
+        flags |= FLAG_BUSY_LOCKOUT
+    if row.get("tx_lock"):
+        flags |= FLAG_TX_INHIBIT
+    if row.get("reverse"):
+        flags |= FLAG_REVERSE
+    if row.get("talkaround"):
+        flags |= FLAG_TALKAROUND
+    if row.get("favorite"):
+        flags |= FLAG_FAVORITE
+    ut_hex = row.get("user_tag")
+    try:
+        user_tag = bytes.fromhex(str(ut_hex))[:8].ljust(8, b"\x00") if ut_hex else b"\x00" * 8
+    except ValueError:
+        user_tag = b"\x00" * 8
+    return ChannelEntry(
+        location=idx,
+        name=str(row.get("name", f"CH-{idx + 1:03d}"))[:16],
+        rx_hz=rx_hz,
+        tx_hz=tx_hz,
+        step_hz=int(row.get("step_hz") or 12_500),
+        bandwidth_hz=bw_hz,
+        modulation=mod,
+        squelch_level=int(row.get("squelch") if row.get("squelch") is not None else 4),
+        rx_subaudible=parse_tone_string(str(row.get("rx_tone", ""))),
+        tx_subaudible=parse_tone_string(str(row.get("tx_tone", ""))),
+        zone_mask=int(row.get("zone_mask") if row.get("zone_mask") is not None else 1),
+        flags=flags,
+        power_mw=int(row.get("power_mw") or 5000),
+        proto_ref=int(row.get("proto_ref") or 0),
+        proto=int(row.get("proto") or 0),
+        scram_mode=int(row.get("scram_mode") or 0),
+        scram_param=int(row.get("scram_param") or 0),
+        scram_hop=int(row.get("scram_hop") or 0),
+        compand=int(row.get("compand") or 0),
+        mic_gain=int(row.get("mic_gain") or 0),
+        ste=int(row.get("ste") if row.get("ste") is not None else 1),
+        roger=int(row.get("roger") or 0),
+        tx_limit=int(row.get("tx_limit") or 0),
+        audio_flags=int(row.get("audio_flags") or 0),
+        user_tag=user_tag,
+    )
+
+
 def export_codeplug_json(channels: list[ChannelEntry]) -> bytes:
-    items = []
-    for idx, ch in enumerate(channels):
-        items.append({
-            "index": idx + 1,
-            "name": ch.name,
-            "rx_hz": ch.rx_hz,
-            "tx_hz": ch.tx_hz,
-            "mode": ID_TO_MODE.get(ch.modulation, "FM"),
-            "bandwidth_hz": ch.bandwidth_hz,
-            "step_hz": ch.step_hz,
-            "power_mw": ch.power_mw,
-            "squelch": ch.squelch_level,
-            "rx_tone": format_tone_string(ch.rx_subaudible),
-            "tx_tone": format_tone_string(ch.tx_subaudible),
-            "zone_mask": ch.zone_mask,
-            "skip": bool(ch.flags & FLAG_SCAN_SKIP),
-            "busy_lock": bool(ch.flags & FLAG_BUSY_LOCKOUT),
-            "tx_lock": bool(ch.flags & FLAG_TX_INHIBIT),
-        })
-    doc = {"schema": "farad-memories/1", "channels": items}
+    items = [_channel_to_dict(idx, ch) for idx, ch in enumerate(channels)]
+    doc = {"schema": "farad-memories/2", "channels": items}
     return (json.dumps(doc, indent=2) + "\n").encode("utf-8")
 
 
@@ -299,38 +379,60 @@ def import_codeplug_json(data: bytes) -> list[ChannelEntry]:
     for idx, row in enumerate(raw_list):
         if not isinstance(row, dict):
             continue
-        rx_hz = int(row.get("rx_hz") or round(float(row.get("rx_mhz", 0)) * 1_000_000))
-        if rx_hz <= 0:
-            continue
-        tx_hz = int(row.get("tx_hz") or rx_hz)
-        mode_s = str(row.get("mode", "FM")).upper()
-        bw_hz = int(row.get("bandwidth_hz") or (12_500 if mode_s == "NFM" else 25_000))
-        mod = MODE_TO_ID.get("FM" if mode_s == "NFM" else mode_s, MOD_FM)
-        flags = FLAG_WIDE_FILTER if bw_hz >= 20_000 else 0
-        if row.get("skip"):
-            flags |= FLAG_SCAN_SKIP
-        if row.get("busy_lock"):
-            flags |= FLAG_BUSY_LOCKOUT
-        if row.get("tx_lock"):
-            flags |= FLAG_TX_INHIBIT
-        out.append(
-            ChannelEntry(
-                location=idx,
-                name=str(row.get("name", f"CH-{idx + 1:03d}"))[:16],
-                rx_hz=rx_hz,
-                tx_hz=tx_hz,
-                step_hz=int(row.get("step_hz") or 12_500),
-                bandwidth_hz=bw_hz,
-                modulation=mod,
-                squelch_level=int(row.get("squelch") if row.get("squelch") is not None else 4),
-                rx_subaudible=parse_tone_string(str(row.get("rx_tone", ""))),
-                tx_subaudible=parse_tone_string(str(row.get("tx_tone", ""))),
-                zone_mask=int(row.get("zone_mask") or 1),
-                flags=flags,
-                power_mw=int(row.get("power_mw") or 5000),
-            )
-        )
+        ch = _dict_to_channel(len(out), row)
+        if ch is not None:
+            out.append(ch)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Channel Reordering, Moving & Sorting Helpers
+# ---------------------------------------------------------------------------
+
+def reindex_channels(channels: list[ChannelEntry]) -> list[ChannelEntry]:
+    """Normalize `ChannelEntry.location` sequentially (`0..N-1`) in place."""
+    for i, ch in enumerate(channels):
+        ch.location = i
+    return channels
+
+
+def move_channel(channels: list[ChannelEntry], src: int, dst: int) -> int:
+    """Move channel at `src` to `dst` in place, reindexing locations. Returns new index."""
+    n = len(channels)
+    if n == 0 or not (0 <= src < n):
+        return src
+    dst = max(0, min(n - 1, dst))
+    if src == dst:
+        return dst
+    item = channels.pop(src)
+    channels.insert(dst, item)
+    reindex_channels(channels)
+    return dst
+
+
+def swap_channels(channels: list[ChannelEntry], a: int, b: int) -> bool:
+    """Swap two channel slots in place and reindex locations."""
+    n = len(channels)
+    if not (0 <= a < n and 0 <= b < n) or a == b:
+        return False
+    channels[a], channels[b] = channels[b], channels[a]
+    reindex_channels(channels)
+    return True
+
+
+def sort_channels(channels: list[ChannelEntry], key: str = "freq", *, reverse: bool = False) -> list[ChannelEntry]:
+    """Sort channels in place by `'freq'`, `'name'`, `'zone'`, `'mode'`, or `'bw'`."""
+    if key == "name":
+        channels.sort(key=lambda c: (c.name.lower(), c.rx_hz), reverse=reverse)
+    elif key == "zone":
+        channels.sort(key=lambda c: (c.zone_mask, c.rx_hz, c.name.lower()), reverse=reverse)
+    elif key == "mode":
+        channels.sort(key=lambda c: (c.modulation, c.rx_hz), reverse=reverse)
+    elif key == "bw":
+        channels.sort(key=lambda c: (c.bandwidth_hz, c.rx_hz), reverse=reverse)
+    else:
+        channels.sort(key=lambda c: (c.rx_hz, c.name.lower()), reverse=reverse)
+    return reindex_channels(channels)
 
 
 # ---------------------------------------------------------------------------
@@ -809,3 +911,171 @@ def decode_fm_table(raw: bytes) -> list[FmPresetEntry]:
         if s.freq_khz or (s.flags & 1):
             out.append(s)
     return out
+
+
+# ---------------------------------------------------------------------------
+# Live VFO Snapshot Codec (`/user/vfo_a.vfo`, `vfo_b.vfo`, `vfo_c.vfo` — 160 B)
+# Matches `packages/core/vfo/src/page_storage.rs` bit-for-bit.
+# ---------------------------------------------------------------------------
+
+VFO_SNAPSHOT_SIZE = 160
+VFO_IDENT = b"VFO \x00\x01"
+VFO_PATHS: tuple[str, str, str] = ("/user/vfo_a.vfo", "/user/vfo_b.vfo", "/user/vfo_c.vfo")
+
+
+def _vfo_crc(buf: bytes) -> int:
+    c1 = zlib.crc32(buf[:28]) & 0xFFFFFFFF
+    c2 = zlib.crc32(buf[32:160]) & 0xFFFFFFFF
+    rot = ((c2 << 1) | (c2 >> 31)) & 0xFFFFFFFF
+    return (c1 ^ rot) & 0xFFFFFFFF
+
+
+@dataclasses.dataclass
+class VfoSnapshot:
+    slot: int
+    channel: ChannelEntry
+    op_mode: int = 0          # 0 = VFO, 1 = Memory
+    mem_idx: int = 0
+    active_zone: int = 0
+    active_slot: int = 0
+    fine_dhz: int = 0
+    step_idx: int = 12
+    shadow_freq_hz: int = 0
+
+    def to_bytes(self) -> bytes:
+        buf = bytearray(VFO_SNAPSHOT_SIZE)
+        buf[0:6] = VFO_IDENT
+        buf[6] = self.slot & 0xFF
+        buf[7] = self.op_mode & 0xFF
+        struct.pack_into("<H", buf, 8, self.mem_idx & 0xFFFF)
+        buf[10] = self.active_zone & 0xFF
+        buf[11] = self.active_slot & 0xFF
+        struct.pack_into("<h", buf, 12, max(-32768, min(32767, int(self.fine_dhz))))
+        buf[14] = self.step_idx & 0xFF
+        buf[32:96] = self.channel.to_bytes()
+        struct.pack_into("<I", buf, 96, self.shadow_freq_hz & 0xFFFFFFFF)
+        struct.pack_into("<I", buf, 28, _vfo_crc(bytes(buf)))
+        return bytes(buf)
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "VfoSnapshot":
+        if len(data) != VFO_SNAPSHOT_SIZE or data[0:6] != VFO_IDENT:
+            raise ValueError(f"Invalid VFO snapshot ({len(data)} B)")
+        stored = struct.unpack_from("<I", data, 28)[0]
+        calc = _vfo_crc(data)
+        if stored != calc:
+            raise ValueError(f"VFO snapshot CRC mismatch (stored=0x{stored:08x}, calc=0x{calc:08x})")
+        slot = data[6]
+        op_mode = data[7]
+        mem_idx = struct.unpack_from("<H", data, 8)[0]
+        active_zone = data[10]
+        active_slot = data[11]
+        fine_dhz = struct.unpack_from("<h", data, 12)[0]
+        step_idx = data[14]
+        ch = ChannelEntry.from_bytes(data[32:96], index=mem_idx)
+        shadow = struct.unpack_from("<I", data, 96)[0]
+        return cls(
+            slot=slot,
+            channel=ch,
+            op_mode=op_mode,
+            mem_idx=mem_idx,
+            active_zone=active_zone,
+            active_slot=active_slot,
+            fine_dhz=fine_dhz,
+            step_idx=step_idx,
+            shadow_freq_hz=shadow,
+        )
+
+
+def encode_vfo_snapshot(snap: VfoSnapshot) -> bytes:
+    return snap.to_bytes()
+
+
+def decode_vfo_snapshot(data: bytes) -> VfoSnapshot:
+    return VfoSnapshot.from_bytes(data)
+
+
+def export_full_codeplug_json(
+    channels: list[ChannelEntry],
+    *,
+    zones: list[ZoneEntry] | None = None,
+    vfos: list[VfoSnapshot] | None = None,
+    rogers: dict[str, bytes] | None = None,
+) -> bytes:
+    """Export a complete portable Farad codeplug (channels, zones, live VFO A/B/C, custom rogers)."""
+    doc: dict[str, Any] = {
+        "schema": "farad-codeplug/2",
+        "channels": [_channel_to_dict(i, ch) for i, ch in enumerate(channels)],
+    }
+    if zones is not None:
+        doc["zones"] = [
+            {
+                "zone_id": z.zone_id,
+                "name": z.name,
+                "flags": z.flags,
+                "home_uid": z.home_uid,
+                "dwell_100ms": z.dwell_100ms,
+            }
+            for z in zones
+        ]
+    if vfos is not None:
+        doc["vfos"] = [
+            {
+                "slot": v.slot,
+                "op_mode": v.op_mode,
+                "mem_idx": v.mem_idx,
+                "active_zone": v.active_zone,
+                "active_slot": v.active_slot,
+                "fine_dhz": v.fine_dhz,
+                "step_idx": v.step_idx,
+                "shadow_freq_hz": v.shadow_freq_hz,
+                "channel": _channel_to_dict(v.mem_idx, v.channel),
+            }
+            for v in vfos
+        ]
+    if rogers is not None:
+        doc["rogers"] = {name: raw.hex() for name, raw in sorted(rogers.items())}
+    return (json.dumps(doc, indent=2) + "\n").encode("utf-8")
+
+
+def import_full_codeplug_json(data: bytes) -> dict[str, Any]:
+    """Import a complete Farad codeplug JSON returning `{channels, zones, vfos, rogers}`."""
+    doc = json.loads(data.decode("utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError("Invalid Farad codeplug JSON")
+    channels = import_codeplug_json(data)
+    zones: list[ZoneEntry] = []
+    for row in doc.get("zones") or []:
+        if isinstance(row, dict):
+            zones.append(
+                ZoneEntry(
+                    zone_id=int(row.get("zone_id") or (len(zones) + 1)),
+                    name=str(row.get("name") or f"Zone {len(zones) + 1}")[:16],
+                    flags=int(row.get("flags") if row.get("flags") is not None else 1),
+                    home_uid=int(row.get("home_uid") or 0),
+                    dwell_100ms=int(row.get("dwell_100ms") or 0),
+                )
+            )
+    vfos: list[VfoSnapshot] = []
+    for row in doc.get("vfos") or []:
+        if isinstance(row, dict) and isinstance(row.get("channel"), dict):
+            ch = _dict_to_channel(int(row.get("mem_idx") or 0), row["channel"])
+            if ch is not None:
+                vfos.append(
+                    VfoSnapshot(
+                        slot=int(row.get("slot") or 0),
+                        channel=ch,
+                        op_mode=int(row.get("op_mode") or 0),
+                        mem_idx=int(row.get("mem_idx") or 0),
+                        active_zone=int(row.get("active_zone") or 0),
+                        active_slot=int(row.get("active_slot") or 0),
+                        fine_dhz=int(row.get("fine_dhz") or 0),
+                        step_idx=int(row.get("step_idx") if row.get("step_idx") is not None else 12),
+                        shadow_freq_hz=int(row.get("shadow_freq_hz") or 0),
+                    )
+                )
+    rogers: dict[str, bytes] = {}
+    for name, hx in (doc.get("rogers") or {}).items():
+        if isinstance(name, str) and isinstance(hx, str):
+            rogers[name] = bytes.fromhex(hx)
+    return {"channels": channels, "zones": zones, "vfos": vfos, "rogers": rogers}

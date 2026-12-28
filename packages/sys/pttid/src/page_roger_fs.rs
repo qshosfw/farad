@@ -64,7 +64,7 @@ fn sync_audio_roger(api: &KrxApiTable, roger_idx: u8) {
         let plen = build_roger_path(roger_idx - 1, &mut path);
         let mut i = 0usize;
         while i < 32 {
-            cfg[12 + i] = if i < plen { path[i] } else { 0 };
+            cfg[16 + i] = if i < plen { path[i] } else { 0 };
             i += 1;
         }
     }

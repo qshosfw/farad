@@ -74,6 +74,32 @@ pub enum SquelchType {
     Cdcss = 2,
 }
 
+/// Map 50 Hz-unit channel bandwidth (`125` = 6.25 kHz .. `800` = 40 kHz Open)
+/// to the bench-calibrated BK4829 `REG_43` IF/AF filter control word.
+#[inline(never)]
+fn filter_bw_reg_50hz(bw_50hz: u16) -> u16 {
+    const STEPS: [(u16, u16); 12] = [
+        (130, 0x2058), // 6.25 kHz
+        (150, 0x109C), // 7.0 kHz
+        (173, 0x345C), // 8.33 kHz (Airband AM)
+        (190, 0x120C), // 9.0 kHz
+        (225, 0x34CC), // 10.0 kHz
+        (265, 0x4048), // 12.5 kHz (Narrow FM)
+        (310, 0x2428), // 14.0 kHz
+        (370, 0x35E8), // 17.0 kHz
+        (430, 0x47A8), // 20.0 kHz
+        (480, 0x5968), // 23.0 kHz
+        (510, 0x3028), // 25.0 kHz (Wide FM)
+        (600, 0x7D28), // 26.0 kHz
+    ];
+    for &(limit, reg) in &STEPS {
+        if bw_50hz <= limit {
+            return reg;
+        }
+    }
+    0x7E28 // 40 kHz Open
+}
+
 // ── BK4829 Driver ───────────────────────────────────────────────────────────
 
 const fn build_volatile_mask() -> [u32; 4] {
@@ -803,6 +829,13 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     pub fn set_filter_bandwidth_raw(&mut self, idx: u8) {
         const BW_REGS: [u16; 4] = [0x3028, 0x4048, 0x2058, 0x7E28];
         self.write_reg(REG_FILTER_BW, BW_REGS[(idx as usize) & 3]);
+    }
+
+    /// Program bench-calibrated BK4829 `REG_43` IF/AF filter bandwidth from 50 Hz units
+    /// (`125` = 6.25 kHz, `167` = 8.33 kHz AM, `250` = 12.5 kHz, `500` = 25 kHz, `800` = 40 kHz Open).
+    #[inline]
+    pub fn set_filter_bandwidth_50hz(&mut self, bw_50hz: u16) {
+        self.write_reg(REG_FILTER_BW, filter_bw_reg_50hz(bw_50hz));
     }
 
     pub fn set_filter_bandwidth(&mut self, bw: FilterBw) {

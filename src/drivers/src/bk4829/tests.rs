@@ -98,13 +98,32 @@ fn bk4829_init_rx_switch_fm_tx_dev_and_mic_gain_registers() {
     // 5. TX conclude must restore exact 16-bit REG_AF_LEVEL without volume escalation!
     assert_eq!(bk.bus.regs[REG_AF_LEVEL as usize], pre_tx_af);
 
-    // 6. Filter bandwidth presets must match BK4829 register table (0x3028 / 0x4048 / 0x2058).
+    // 6. Filter bandwidth presets must match BK4829 register table (0x3028 / 0x4048 / 0x2058)
+    // plus all 13 granular 50 Hz-unit filter steps (6.25 kHz .. 40 kHz Open).
     bk.set_filter_bandwidth(FilterBw::Wide);
     assert_eq!(bk.bus.regs[REG_FILTER_BW as usize], 0x3028);
     bk.set_filter_bandwidth(FilterBw::Narrow);
     assert_eq!(bk.bus.regs[REG_FILTER_BW as usize], 0x4048);
     bk.set_filter_bandwidth(FilterBw::UltraNarrow);
     assert_eq!(bk.bus.regs[REG_FILTER_BW as usize], 0x2058);
+    for &(bw50, expected) in &[
+        (125u16, 0x2058u16), // 6.25 kHz
+        (140, 0x109C),       // 7.0 kHz
+        (167, 0x345C),       // 8.33 kHz AM
+        (180, 0x120C),       // 9.0 kHz
+        (200, 0x34CC),       // 10.0 kHz
+        (250, 0x4048),       // 12.5 kHz
+        (280, 0x2428),       // 14.0 kHz
+        (340, 0x35E8),       // 17.0 kHz
+        (400, 0x47A8),       // 20.0 kHz
+        (460, 0x5968),       // 23.0 kHz
+        (500, 0x3028),       // 25.0 kHz
+        (520, 0x7D28),       // 26.0 kHz
+        (800, 0x7E28),       // 40.0 kHz Open
+    ] {
+        bk.set_filter_bandwidth_50hz(bw50);
+        assert_eq!(bk.bus.regs[REG_FILTER_BW as usize], expected, "bw_50hz={bw50}");
+    }
 
     // 7. Band jump must pulse REG_30 VCO calibration (0x0000 -> SYS_POWER_RX).
     bk.set_frequency(Frequency::new(433_500_000));

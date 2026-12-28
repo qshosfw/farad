@@ -1014,7 +1014,7 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         self.assertEqual(apply_boot_transition(banner, 1, 16, 16), banner)
 
         a_raw = patch_audio_cfg(None, roger_beep=1, roger_path="/user/rogers/03_quindar.ton", jingle_path="/user/jingles/02_nokia.ton")
-        self.assertEqual(len(a_raw), 80)
+        self.assertEqual(len(a_raw), 84)
         self.assertEqual(int.from_bytes(a_raw[-4:], "little"), zlib.crc32(a_raw[:-4]) & 0xFFFFFFFF)
         a_parsed = parse_audio_cfg(a_raw)
         self.assertEqual(a_parsed["roger_beep"], 1)
@@ -1039,7 +1039,7 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         self.assertGreaterEqual(counts["rogers"], 7)
         self.assertIn(f"{SPLASH_DIR}/01_quansheng.rle", mem.files)
         self.assertIn(f"{JINGLE_DIR}/01_chime.ton", mem.files)
-        self.assertIn(f"{ROGER_DIR}/03_quindar.ton", mem.files)
+        self.assertIn(f"{ROGER_DIR}/07_quindar.ton", mem.files)
         self.assertIn(DISPLAY_CFG_PATH, mem.files)
         self.assertIn(AUDIO_CFG_PATH, mem.files)
 
