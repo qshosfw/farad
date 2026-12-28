@@ -12,8 +12,9 @@
 
 use crate::wire::header::{WireHeader, CH_COPROC, WIRE_IDENT_V2};
 
-/// Version prefix emitted by native `Farad-Coproc` firmware (`"FARAD-CP"`).
-/// (`"FARAD-BT"` is also accepted as a Bluetooth-specific alias.)
+/// Version prefix emitted by standard `CPRC` coprocessor runtimes (`"CPRC-"`).
+/// Legacy `"FARAD-CP"` / `"FARAD-BT"` prefixes remain accepted for backwards compatibility.
+pub const CPRC_BANNER_PREFIX: &[u8] = b"CPRC-";
 pub const FARAD_COPROC_BANNER_PREFIX: &[u8] = b"FARAD-CP";
 pub const FARAD_BT_BANNER_ALIAS: &[u8] = b"FARAD-BT";
 
@@ -108,7 +109,11 @@ pub mod ctrl_op {
     pub const FLOW_CREDITS: u8 = 0x07;
 }
 
-/// Canonical `CPRC` peripheral-hub sub-opcodes (`CprcClass::PeriphHub`, `0..=15`).
+/// Canonical `CPRC` peripheral-hub & BLE Central/GATT host sub-opcodes (`CprcClass::PeriphHub`, `0..=15`).
+///
+/// Enables any app to scan passive telemetry broadcasts (BTHome, RuuviTag, GATT `0x181A`),
+/// connect as a BLE Central to arbitrary GATT peripherals (Meshtastic nodes, environmental
+/// sensors, wireless PTT fobs, external GNSS), and read/write/subscribe characteristics.
 pub mod hub_op {
     pub const SCAN_SET: u8 = 0x01;
     pub const SCAN_RESULT_IND: u8 = 0x02;
@@ -116,6 +121,18 @@ pub mod hub_op {
     pub const REMOTE_PTT_IND: u8 = 0x04;
     pub const SENSOR_SAMPLE_IND: u8 = 0x05;
     pub const PEER_DISCONNECT: u8 = 0x06;
+    /// Discover 16-bit or 128-bit GATT services and characteristics on a connected peer.
+    pub const GATT_DISCOVER: u8 = 0x07;
+    /// Read a GATT characteristic handle (`peer_handle`, `attr_handle`).
+    pub const GATT_READ: u8 = 0x08;
+    /// Write a GATT characteristic (`peer_handle`, `attr_handle`, `with_response`, payload).
+    pub const GATT_WRITE: u8 = 0x09;
+    /// Enable/disable GATT CCCD notifications or indications on a characteristic handle.
+    pub const GATT_SUBSCRIBE: u8 = 0x0A;
+    /// Asynchronous GATT read response, notification, or indication payload from a peer.
+    pub const GATT_DATA_IND: u8 = 0x0B;
+    /// Configure passive scan filter (service UUID, manufacturer ID, minimum RSSI).
+    pub const ADV_FILTER_SET: u8 = 0x0C;
 }
 
 /// Canonical `CPRC` authentication / pairing sub-opcodes (`CprcClass::SecurityAuth`, `0..=15`).
@@ -145,6 +162,10 @@ pub mod radio_op {
     pub const MODEM_CAPS_REQ: u8 = 0x08;
     /// Response carrying [`RadioModemCaps`] (`16 B`).
     pub const MODEM_CAPS_RSP: u8 = 0x09;
+    /// Apply a full non-proprietary 32-byte [`kern_platform_traits::coproc::RawRfModemConfig`].
+    pub const SET_MODEM_CFG: u8 = 0x0A;
+    /// Read back the active 32-byte [`kern_platform_traits::coproc::RawRfModemConfig`].
+    pub const GET_MODEM_CFG: u8 = 0x0B;
 }
 
 /// Canonical `CPRC` GNSS & timing sub-opcodes (`CprcClass::GnssTiming`, `0..=15`).

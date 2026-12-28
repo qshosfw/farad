@@ -89,6 +89,9 @@ enum CtlReq {
     BleGattWrite { uuid: u16, data: Vec<u8> },
     BleInjectRaw { data: Vec<u8> },
     BleRssiSweep,
+    BleCentralScan { uuid: Option<u16> },
+    BleCentralGatt { mac: [u8; 6], op: String, handle: u16, data: Vec<u8> },
+    BleRawRf { freq_khz: u32, bitrate_bps: u32, deviation_hz: u32, modulation: u8, tx: Vec<u8>, rx: Vec<u8> },
     SetTurbo { turbo: bool },
     Peek { addr: u32, len: usize },
     Poke { addr: u32, data: Vec<u8> },
@@ -395,6 +398,34 @@ fn handle_ctl_client(stream: TcpStream, tx: Sender<(CtlReq, Sender<String>)>) {
                 data: hex_decode(json_str(trimmed, "hex").unwrap_or("")),
             },
             "ble_rssi_sweep" => CtlReq::BleRssiSweep,
+            "ble_central_scan" => CtlReq::BleCentralScan {
+                uuid: json_addr(trimmed, "uuid").map(|v| v as u16),
+            },
+            "ble_central_gatt" => {
+                let raw_mac = hex_decode(json_str(trimmed, "mac").unwrap_or(""));
+                let mut mac = [0u8; 6];
+                if raw_mac.len() >= 6 {
+                    mac.copy_from_slice(&raw_mac[..6]);
+                }
+                CtlReq::BleCentralGatt {
+                    mac,
+                    op: json_str(trimmed, "op").unwrap_or("read").to_string(),
+                    handle: json_addr(trimmed, "handle").unwrap_or(0) as u16,
+                    data: if let Some(h) = json_str(trimmed, "hex") {
+                        hex_decode(h)
+                    } else {
+                        json_str(trimmed, "text").unwrap_or("").as_bytes().to_vec()
+                    },
+                }
+            }
+            "ble_raw_rf" => CtlReq::BleRawRf {
+                freq_khz: json_i64(trimmed, "freq_khz").unwrap_or(2_402_000).max(0) as u32,
+                bitrate_bps: json_i64(trimmed, "bitrate_bps").unwrap_or(31_250).max(0) as u32,
+                deviation_hz: json_i64(trimmed, "deviation_hz").unwrap_or(15_625).max(0) as u32,
+                modulation: json_i64(trimmed, "modulation").unwrap_or(1).clamp(0, 6) as u8,
+                tx: hex_decode(json_str(trimmed, "tx_hex").unwrap_or("")),
+                rx: hex_decode(json_str(trimmed, "rx_hex").unwrap_or("")),
+            },
             "set_turbo" => CtlReq::SetTurbo {
                 turbo: json_bool(trimmed, "turbo").unwrap_or(false),
             },
@@ -1518,6 +1549,52 @@ fn main() {
                     soc.ble.sweep_2g4_rssi(&mut sweep);
                     let vals: Vec<String> = sweep.iter().map(|v| v.to_string()).collect();
                     format!("{{\"ok\":true,\"channels\":84,\"rssi_dbm\":[{}]}}", vals.join(","))
+                }
+                CtlReq::BleCentralScan { uuid } => {
+                    let peers = soc.ble.central_scan(uuid);
+                    let items: Vec<String> = peers
+                        .iter()
+                        .map(|p| {
+                            format!(
+                                "{{\"mac\":\"{}\",\"name\":\"{}\",\"rssi_dbm\":{},\"uuid\":{},\"connected\":{}}}",
+                                hex_encode(&p.mac),
+                                json_escape(&p.name),
+                                p.rssi_dbm,
+                                p.service_uuid16,
+                                p.connected
+                            )
+                        })
+                        .collect();
+                    format!("{{\"ok\":true,\"scanning\":{},\"peers\":[{}]}}", soc.ble.central_scanning, items.join(","))
+                }
+                CtlReq::BleCentralGatt { mac, op, handle, data } => match op.as_str() {
+                    "connect" => format!("{{\"ok\":true,\"connected\":{}}}", soc.ble.central_connect(mac)),
+                    "subscribe" => format!("{{\"ok\":true,\"subscribed\":{}}}", soc.ble.central_gatt_subscribe(mac, handle)),
+                    "write" => format!("{{\"ok\":true,\"written\":{}}}", soc.ble.central_gatt_write(mac, handle, &data)),
+                    _ => match soc.ble.central_gatt_read(mac, handle) {
+                        Some(v) => format!("{{\"ok\":true,\"hex\":\"{}\"}}", hex_encode(&v)),
+                        None => "{\"ok\":false,\"error\":\"not connected or handle missing\"}".to_string(),
+                    },
+                },
+                CtlReq::BleRawRf { freq_khz, bitrate_bps, deviation_hz, modulation, tx, rx } => {
+                    let mut cfg = soc.ble.raw_rf;
+                    cfg.freq_khz = freq_khz;
+                    cfg.bitrate_bps = bitrate_bps;
+                    cfg.deviation_hz = deviation_hz;
+                    cfg.modulation = modulation;
+                    let ok = soc.ble.configure_raw_rf(cfg);
+                    let tx_ok = if !tx.is_empty() { soc.ble.raw_rf_tx(&tx) } else { false };
+                    if !rx.is_empty() {
+                        let _ = soc.ble.raw_rf_inject_rx(&rx);
+                    }
+                    let popped = soc.ble.raw_rf_pop_rx().unwrap_or_default();
+                    format!(
+                        "{{\"ok\":true,\"configured\":{},\"tx_ok\":{},\"tx_count\":{},\"rx_hex\":\"{}\"}}",
+                        ok,
+                        tx_ok,
+                        soc.ble.raw_rf_tx_packets.len(),
+                        hex_encode(&popped)
+                    )
                 }
                 CtlReq::SetTurbo { turbo: t } => {
                     turbo = t;

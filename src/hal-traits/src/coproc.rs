@@ -296,6 +296,104 @@ pub trait CoprocLink {
     fn try_read_byte(&mut self) -> Option<u8>;
 }
 
+/// 32-byte (`2^5`) non-proprietary, chip-agnostic raw RF modem configuration
+/// (`CprcClass::Radio2g4` / `CprcClass::RadioSubGhz`, `radio_op::SET_MODEM_CFG`).
+///
+/// Gives applications full low-level control over arbitrary FSK, GFSK, 4-FSK, MSK, OOK,
+/// and CW links (sync word, deviation, bitrate, CRC, FEC, whitening, promiscuous mode)
+/// without hardcoding any vendor or proprietary protocol into the kernel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct RawRfModemConfig {
+    /// Center carrier frequency in kHz (e.g. `2_402_000` ISM, `2_400_100` 13 cm / QO-100, `433_920` sub-GHz).
+    pub freq_khz: u32,
+    /// Symbol / bit rate in bps (`1_200..=2_000_000`).
+    pub bitrate_bps: u32,
+    /// FSK frequency deviation in Hz (`0` for CW/OOK).
+    pub deviation_hz: u32,
+    /// Arbitrary 1..4 byte sync / access word.
+    pub sync_word: [u8; 4],
+    /// Receiver IF bandwidth in kHz (`0` = auto from bitrate + deviation).
+    pub rx_bw_khz: u16,
+    /// Sync word length in bytes (`0..=4`; `0` = raw unframed bitstream).
+    pub sync_len: u8,
+    /// Preamble length in bytes (`0..=32`).
+    pub preamble_bytes: u8,
+    /// Modulation: `0=FSK2`, `1=GFSK(BT0.5)`, `2=GFSK(BT1.0)`, `3=FSK4`, `4=MSK`, `5=OOK`, `6=CW`.
+    pub modulation: u8,
+    /// Hardware/software CRC: `0=None`, `1=CRC16-CCITT`, `2=CRC16-IBM`, `3=CRC24-BLE`, `4=CRC32`.
+    pub crc_mode: u8,
+    /// Forward error correction: `0=None`, `1=Golay(24,12)`, `2=Conv(1/2,K=7)`, `3=Manchester`.
+    pub fec_mode: u8,
+    /// Framing flags: `bit0=Whiten`, `bit1=VarLen`, `bit2=LsbFirst`, `bit3=Promiscuous`, `bit4=AutoAck`.
+    pub frame_flags: u8,
+    /// Output transmit power in dBm.
+    pub tx_dbm: i8,
+    /// Maximum packet payload length in bytes (`1..=255`).
+    pub max_payload: u8,
+    /// Reserved alignment padding.
+    pub reserved: [u8; 6],
+}
+
+const _: () = assert!(core::mem::size_of::<RawRfModemConfig>() == 32);
+
+impl RawRfModemConfig {
+    pub const MOD_FSK2: u8 = 0;
+    pub const MOD_GFSK_BT05: u8 = 1;
+    pub const MOD_GFSK_BT10: u8 = 2;
+    pub const MOD_FSK4: u8 = 3;
+    pub const MOD_MSK: u8 = 4;
+    pub const MOD_OOK: u8 = 5;
+    pub const MOD_CW: u8 = 6;
+
+    pub const CRC_NONE: u8 = 0;
+    pub const CRC_16_CCITT: u8 = 1;
+    pub const CRC_16_IBM: u8 = 2;
+    pub const CRC_24_BLE: u8 = 3;
+    pub const CRC_32: u8 = 4;
+
+    pub const FEC_NONE: u8 = 0;
+    pub const FEC_GOLAY_24_12: u8 = 1;
+    pub const FEC_CONV_HALF_K7: u8 = 2;
+    pub const FEC_MANCHESTER: u8 = 3;
+
+    pub const FLAG_WHITENING: u8 = 1 << 0;
+    pub const FLAG_VAR_LEN: u8 = 1 << 1;
+    pub const FLAG_LSB_FIRST: u8 = 1 << 2;
+    pub const FLAG_PROMISCUOUS: u8 = 1 << 3;
+    pub const FLAG_AUTO_ACK: u8 = 1 << 4;
+}
+
+/// 32-byte (`2^5`) BLE Central scan result / broadcast telemetry record (`hub_op::SCAN_RESULT_IND`).
+///
+/// Allows any app (environmental sensor telemetry, Meshtastic node discovery, wireless PTT
+/// fobs, external GNSS, or peer radios) to inspect nearby peripherals or passive broadcasts
+/// (e.g. BTHome, RuuviTag, GATT `0x181A`) with zero heap allocation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct BleScanEntry {
+    /// 6-byte peer Bluetooth device address (big-endian display order).
+    pub mac: [u8; 6],
+    /// Address type (`0 = Public`, `1 = Random`).
+    pub addr_type: u8,
+    /// Received signal strength in dBm.
+    pub rssi_dbm: i8,
+    /// Advertising flags (`bit0=Connectable`, `bit1=Scannable`, `bit2=HasServiceData`, `bit3=HasMfgData`).
+    pub adv_flags: u8,
+    /// Length of UTF-8 name or raw service payload stored in `data`.
+    pub data_len: u8,
+    /// Primary advertised 16-bit GATT Service UUID (e.g. `0x181A` Env Sensing, `0x1812` HID; `0` if 128-bit/none).
+    pub service_uuid16: u16,
+    /// Bluetooth SIG Manufacturer ID (e.g. `0x0499` Ruuvi, `0x038F` Xiaomi; `0` if none).
+    pub mfg_id: u16,
+    /// Reserved alignment padding.
+    pub reserved: [u8; 2],
+    /// Short device name or compact broadcast service/manufacturer payload.
+    pub data: [u8; 16],
+}
+
+const _: () = assert!(core::mem::size_of::<BleScanEntry>() == 32);
+
 /// Optional facet: raw 2.4 GHz GFSK packet radio, spectrum sweep, direct carrier & raw sniffing
 /// (`CoprocClass::RADIO_2G4`).
 ///

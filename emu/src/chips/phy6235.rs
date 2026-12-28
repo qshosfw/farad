@@ -63,8 +63,8 @@ impl BleFirmwareMode {
         let mut out = [0u8; 16];
         let src: &[u8] = match self {
             Self::StockOem => b"PHY6235SC-1.0.4",
-            Self::RamHook => b"FARAD-RAM-1.0",
-            Self::FaradBt => b"FARAD-BT-2.0.0",
+            Self::RamHook => b"CPRC-1.0",
+            Self::FaradBt => b"CPRC-2.0",
             Self::RomBootloader => b"PHY-ROM-80K",
         };
         let n = src.len().min(16);
@@ -116,6 +116,59 @@ pub fn encode_frame(mtype: u16, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
+/// Emulated nearby BLE peripheral visible to BLE Central (`CprcClass::PeriphHub`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VirtualBlePeer {
+    pub mac: [u8; 6],
+    pub name: String,
+    pub rssi_dbm: i8,
+    pub service_uuid16: u16,
+    pub mfg_id: u16,
+    pub adv_payload: Vec<u8>,
+    pub connectable: bool,
+    pub connected: bool,
+    pub subscribed_handles: Vec<u16>,
+    pub gatt_chars: Vec<(u16, Vec<u8>)>,
+}
+
+/// Non-proprietary raw RF modem state matching `kern_platform_traits::coproc::RawRfModemConfig`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VirtualRawRfModem {
+    pub freq_khz: u32,
+    pub bitrate_bps: u32,
+    pub deviation_hz: u32,
+    pub sync_word: [u8; 4],
+    pub sync_len: u8,
+    pub preamble_bytes: u8,
+    pub modulation: u8,
+    pub crc_mode: u8,
+    pub fec_mode: u8,
+    pub frame_flags: u8,
+    pub tx_dbm: i8,
+    pub rx_bw_khz: u16,
+    pub active: bool,
+}
+
+impl Default for VirtualRawRfModem {
+    fn default() -> Self {
+        Self {
+            freq_khz: 2_402_000,
+            bitrate_bps: 1_000_000,
+            deviation_hz: 250_000,
+            sync_word: [0xD6, 0xBE, 0x89, 0x8E],
+            sync_len: 4,
+            preamble_bytes: 1,
+            modulation: 1, // GFSK BT=0.5
+            crc_mode: 3,   // CRC24-BLE
+            fec_mode: 0,
+            frame_flags: 1, // Whitening
+            tx_dbm: 0,
+            rx_bw_khz: 1000,
+            active: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Phy6235Ble {
     pub powered: bool,
@@ -154,6 +207,13 @@ pub struct Phy6235Ble {
     pub power_cycles: u64,
     pub gatt_rx_packets: u64,
     pub gatt_tx_packets: u64,
+    /// Virtual BLE peripherals for Central scan/connect/GATT host testing (env sensors, Meshtastic, PTT).
+    pub virtual_peers: Vec<VirtualBlePeer>,
+    pub central_scanning: bool,
+    /// Full non-proprietary raw FSK/GFSK/4-FSK/MSK/OOK/CW RF modem state.
+    pub raw_rf: VirtualRawRfModem,
+    pub raw_rf_tx_packets: Vec<Vec<u8>>,
+    pub raw_rf_rx_queue: VecDeque<Vec<u8>>,
 }
 
 impl Phy6235Ble {
@@ -196,7 +256,164 @@ impl Phy6235Ble {
             power_cycles: 0,
             gatt_rx_packets: 0,
             gatt_tx_packets: 0,
+            virtual_peers: vec![
+                // Environmental sensor broadcasting BTHome/0x181A telemetry (22.4 C, 48.5% RH, 1013.2 hPa, 94% bat)
+                VirtualBlePeer {
+                    mac: [0xA4, 0xC1, 0x38, 0x55, 0x12, 0x01],
+                    name: "EnvSensor-01".to_string(),
+                    rssi_dbm: -61,
+                    service_uuid16: 0x181A,
+                    mfg_id: 0x0499,
+                    adv_payload: vec![0x40, 0x02, 0xC0, 0x08, 0x03, 0xF2, 0x12, 0x01, 0x5E],
+                    connectable: true,
+                    connected: false,
+                    subscribed_handles: Vec::new(),
+                    gatt_chars: vec![
+                        (0x0010, vec![0xC0, 0x08]), // Temp 22.40 C (0.01 C LE)
+                        (0x0012, vec![0xF2, 0x12]), // Humidity 48.50% (0.01% LE)
+                    ],
+                },
+                // Meshtastic BLE node (ToRadio 0x0020 write, FromRadio 0x0022 read/notify, FromNum 0x0024 notify)
+                VirtualBlePeer {
+                    mac: [0xDE, 0xAD, 0xBE, 0xEF, 0xA4, 0xF2],
+                    name: "Meshtastic_A4F2".to_string(),
+                    rssi_dbm: -54,
+                    service_uuid16: 0x180F,
+                    mfg_id: 0,
+                    adv_payload: b"MESH-NODE".to_vec(),
+                    connectable: true,
+                    connected: false,
+                    subscribed_handles: Vec::new(),
+                    gatt_chars: vec![
+                        (0x0020, Vec::new()),            // ToRadio
+                        (0x0022, b"NODEINFO:A4F2".to_vec()), // FromRadio
+                        (0x0024, vec![0x01, 0x00, 0x00, 0x00]), // FromNum
+                    ],
+                },
+                // Wireless BLE HID PTT fob
+                VirtualBlePeer {
+                    mac: [0x11, 0x22, 0x33, 0x44, 0x55, 0x66],
+                    name: "PTT-Fob".to_string(),
+                    rssi_dbm: -49,
+                    service_uuid16: 0x1812,
+                    mfg_id: 0,
+                    adv_payload: vec![0x00],
+                    connectable: true,
+                    connected: false,
+                    subscribed_handles: Vec::new(),
+                    gatt_chars: vec![(0x0030, vec![0x00])],
+                },
+            ],
+            central_scanning: false,
+            raw_rf: VirtualRawRfModem::default(),
+            raw_rf_tx_packets: Vec::new(),
+            raw_rf_rx_queue: VecDeque::new(),
         }
+    }
+
+    /// BLE Central (`CprcClass::PeriphHub`): scan virtual nearby peripherals (env sensors, Meshtastic, PTT).
+    pub fn central_scan(&mut self, uuid_filter: Option<u16>) -> Vec<VirtualBlePeer> {
+        if !self.powered || self.mode == BleFirmwareMode::StockOem || self.mode == BleFirmwareMode::RomBootloader {
+            return Vec::new();
+        }
+        self.central_scanning = true;
+        self.virtual_peers
+            .iter()
+            .filter(|p| uuid_filter.is_none_or(|u| p.service_uuid16 == u))
+            .cloned()
+            .collect()
+    }
+
+    /// BLE Central: connect to a peer by MAC address.
+    pub fn central_connect(&mut self, mac: [u8; 6]) -> bool {
+        if !self.powered || self.mode == BleFirmwareMode::StockOem || self.mode == BleFirmwareMode::RomBootloader {
+            return false;
+        }
+        if let Some(p) = self.virtual_peers.iter_mut().find(|p| p.mac == mac && p.connectable) {
+            p.connected = true;
+            return true;
+        }
+        false
+    }
+
+    /// BLE Central: read a GATT characteristic handle from a connected peer.
+    pub fn central_gatt_read(&self, mac: [u8; 6], handle: u16) -> Option<Vec<u8>> {
+        let p = self.virtual_peers.iter().find(|p| p.mac == mac && p.connected)?;
+        p.gatt_chars.iter().find(|(h, _)| *h == handle).map(|(_, v)| v.clone())
+    }
+
+    /// BLE Central: write a GATT characteristic on a connected peer (e.g. Meshtastic `ToRadio`).
+    pub fn central_gatt_write(&mut self, mac: [u8; 6], handle: u16, data: &[u8]) -> bool {
+        let Some(p) = self.virtual_peers.iter_mut().find(|p| p.mac == mac && p.connected) else {
+            return false;
+        };
+        if let Some((_, val)) = p.gatt_chars.iter_mut().find(|(h, _)| *h == handle) {
+            *val = data.to_vec();
+            // If writing to Meshtastic ToRadio (0x0020), synthesize an ACK on FromRadio (0x0022)
+            if handle == 0x0020 {
+                if let Some((_, from_radio)) = p.gatt_chars.iter_mut().find(|(h, _)| *h == 0x0022) {
+                    let mut ack = b"ACK:".to_vec();
+                    ack.extend_from_slice(data);
+                    *from_radio = ack;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// BLE Central: subscribe to GATT notifications on a connected peer handle.
+    pub fn central_gatt_subscribe(&mut self, mac: [u8; 6], handle: u16) -> bool {
+        let Some(p) = self.virtual_peers.iter_mut().find(|p| p.mac == mac && p.connected) else {
+            return false;
+        };
+        if !p.subscribed_handles.contains(&handle) {
+            p.subscribed_handles.push(handle);
+        }
+        true
+    }
+
+    /// Configure full non-proprietary raw RF modem (FSK/GFSK/4-FSK/MSK/OOK/CW) on `CPRC` runtime.
+    pub fn configure_raw_rf(&mut self, cfg: VirtualRawRfModem) -> bool {
+        if !self.powered || self.mode == BleFirmwareMode::StockOem || self.mode == BleFirmwareMode::RomBootloader {
+            return false;
+        }
+        // Validate realistic PHY6235SC frac-N VCO range (2300..2560 MHz) & bitrate (1.2 kbps..2 Mbps)
+        if !(2_300_000..=2_560_000).contains(&cfg.freq_khz)
+            || !(1_200..=2_000_000).contains(&cfg.bitrate_bps)
+            || cfg.sync_len > 4
+        {
+            return false;
+        }
+        self.raw_rf = cfg;
+        self.raw_rf.active = true;
+        true
+    }
+
+    /// Transmit a raw packet using the active non-proprietary FSK/GFSK/MSK modem configuration.
+    pub fn raw_rf_tx(&mut self, payload: &[u8]) -> bool {
+        if !self.powered || !self.raw_rf.active || payload.is_empty() || payload.len() > 255 {
+            return false;
+        }
+        self.raw_rf_tx_packets.push(payload.to_vec());
+        true
+    }
+
+    /// Inject a simulated over-the-air raw RF packet into the active FSK/GFSK receiver queue.
+    pub fn raw_rf_inject_rx(&mut self, payload: &[u8]) -> bool {
+        if !self.powered || !self.raw_rf.active || payload.is_empty() || payload.len() > 255 {
+            return false;
+        }
+        self.raw_rf_rx_queue.push_back(payload.to_vec());
+        true
+    }
+
+    /// Pop the next received raw RF packet from the FSK/GFSK receiver queue.
+    pub fn raw_rf_pop_rx(&mut self) -> Option<Vec<u8>> {
+        if !self.powered || !self.raw_rf.active {
+            return None;
+        }
+        self.raw_rf_rx_queue.pop_front()
     }
 
     pub fn set_mode(&mut self, mode: BleFirmwareMode) {
@@ -746,7 +963,7 @@ mod tests {
         let boot = extract_frames(&drain_bytes(&mut ble));
         assert_eq!(boot.len(), 1);
         assert_eq!(boot[0].0, MSG_STARTUP_IND);
-        assert!(String::from_utf8_lossy(&boot[0].1[..16]).starts_with("FARAD-BT"));
+        assert!(String::from_utf8_lossy(&boot[0].1[..16]).starts_with("CPRC-2.0"));
 
         let mut sweep = [0i8; 84];
         ble.sweep_2g4_rssi(&mut sweep);
@@ -848,12 +1065,66 @@ mod tests {
         assert_eq!(ble.ram_hook_bytes, 16);
         let boot_frames = extract_frames(&drain_bytes(&mut ble));
         assert_eq!(boot_frames.len(), 1);
-        assert!(String::from_utf8_lossy(&boot_frames[0].1[..16]).starts_with("FARAD-RAM"));
+        assert!(String::from_utf8_lossy(&boot_frames[0].1[..16]).starts_with("CPRC-1.0"));
 
         // Power-off wipes volatile SRAM -> cleanly restores StockOem (zero brick risk!)
         ble.set_powered(false);
         assert_eq!(ble.mode, BleFirmwareMode::StockOem);
         assert_eq!(ble.mtu, 148);
         assert_eq!(ble.ram_hook_bytes, 0);
+    }
+
+    #[test]
+    fn phy6235_ble_central_env_sensor_meshtastic_and_raw_fsk_modem() {
+        let mut ble = Phy6235Ble::new();
+        ble.set_powered(true);
+        // Stock OEM cannot act as BLE Central or raw FSK modem
+        assert!(ble.central_scan(None).is_empty());
+        assert!(!ble.configure_raw_rf(VirtualRawRfModem::default()));
+
+        // Switch to CPRC runtime (either volatile RAM hook or flashed runtime)
+        ble.set_mode(BleFirmwareMode::RamHook);
+
+        // 1. Passive BLE Central scan finds env sensor (0x181A), Meshtastic node, and PTT fob
+        let all = ble.central_scan(None);
+        assert_eq!(all.len(), 3);
+        let env = ble.central_scan(Some(0x181A));
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].name, "EnvSensor-01");
+        assert!(ble.central_connect(env[0].mac));
+        let temp_raw = ble.central_gatt_read(env[0].mac, 0x0010).unwrap();
+        assert_eq!(u16::from_le_bytes([temp_raw[0], temp_raw[1]]), 2240); // 22.40 C
+
+        // 2. Connect to Meshtastic BLE node, subscribe FromRadio, write ToRadio, read ACK
+        let mesh_mac = [0xDE, 0xAD, 0xBE, 0xEF, 0xA4, 0xF2];
+        assert!(ble.central_connect(mesh_mac));
+        assert!(ble.central_gatt_subscribe(mesh_mac, 0x0022));
+        assert!(ble.central_gatt_write(mesh_mac, 0x0020, b"PING-MESH"));
+        assert_eq!(
+            ble.central_gatt_read(mesh_mac, 0x0022).unwrap(),
+            b"ACK:PING-MESH"
+        );
+
+        // 3. Configure complex non-proprietary 31.25 kbps GFSK + Golay FEC on 13 cm (2400.1 MHz)
+        let cfg = VirtualRawRfModem {
+            freq_khz: 2_400_100,
+            bitrate_bps: 31_250,
+            deviation_hz: 15_625,
+            sync_word: [0x2D, 0xD4, 0x00, 0x00],
+            sync_len: 2,
+            preamble_bytes: 4,
+            modulation: 1, // GFSK BT=0.5
+            crc_mode: 1,   // CRC16-CCITT
+            fec_mode: 1,   // Golay(24,12)
+            frame_flags: 0x02, // VarLen, no proprietary whitening
+            tx_dbm: 10,
+            rx_bw_khz: 100,
+            active: false,
+        };
+        assert!(ble.configure_raw_rf(cfg));
+        assert!(ble.raw_rf_tx(b"CQ DE FARAD 13CM GFSK"));
+        assert_eq!(ble.raw_rf_tx_packets.len(), 1);
+        assert!(ble.raw_rf_inject_rx(b"RX 13CM GFSK OK"));
+        assert_eq!(ble.raw_rf_pop_rx().unwrap(), b"RX 13CM GFSK OK");
     }
 }

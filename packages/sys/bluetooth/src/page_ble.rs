@@ -157,19 +157,18 @@ fn init_state(api: &KrxApiTable, st: &mut BtState) {
 
 #[inline(never)]
 fn check_farad_bt(ver: &[u8; 16], len: usize) -> u8 {
-    if len < 6 {
+    if len < 5 {
         return 0;
     }
-    // Matches both persistent `FARAD-BT*` firmware and volatile `FARAD-RAM*` SRAM hooks.
-    const PREFIX: &[u8; 6] = b"FARAD-";
-    let mut i = 0usize;
-    while i < 6 {
-        if byte_at(ver, i) != byte_at(PREFIX, i) {
-            return 0;
-        }
-        i += 1;
-    }
-    1
+    // Standard `CPRC-*` runtime banner (plus legacy `FARAD-*` compatibility).
+    let b0 = byte_at(ver, 0);
+    let b1 = byte_at(ver, 1);
+    let b2 = byte_at(ver, 2);
+    let b3 = byte_at(ver, 3);
+    let b4 = byte_at(ver, 4);
+    let is_cprc = b0 == b'C' && b1 == b'P' && b2 == b'R' && b3 == b'C' && b4 == b'-';
+    let is_farad = b0 == b'F' && b1 == b'A' && b2 == b'R' && b3 == b'A' && b4 == b'D';
+    u8::from(is_cprc || is_farad)
 }
 
 #[inline(never)]
