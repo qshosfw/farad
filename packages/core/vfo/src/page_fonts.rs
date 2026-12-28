@@ -13,7 +13,6 @@ static MODERN_13X14: &[u8; 260] = include_bytes!("../assets/modern_13x16.bin");
 static BOLD_12X14: &[u8; 240] = include_bytes!("../assets/modern_11x14.bin");
 static NARROW_12X14: &[u8; 240] = include_bytes!("../assets/narrow_11x16.bin");
 static COMPACT_11X11: &[u8; 220] = include_bytes!("../assets/compact_10x11.bin");
-static SMALL_7X8: &[u8; 77] = include_bytes!("../assets/delta_7x8.bin");
 
 #[inline(never)]
 fn set_font(st: &mut VfoState, data: &[u8], w: u8, h: u8, fid: u8) {
@@ -42,10 +41,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let fid = st.cfg.digit_font_id;
     if st.loaded_font_id == fid && st.hero_w > 0 {
         return 1;
-    }
-    if st.has_small_digits == 0 {
-        let _ = copy_bytes(&mut st.small_digits, 0, SMALL_7X8);
-        st.has_small_digits = 1;
     }
     if fid == 0x80 && st.cfg.digit_font_file[0] != 0 {
         let mut path = [0u8; 32];

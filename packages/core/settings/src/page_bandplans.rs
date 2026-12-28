@@ -121,7 +121,11 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         9 => {
             let nav_dst = unsafe { core::slice::from_raw_parts_mut(&mut st.view as *mut u8, 10) };
             let restored = api.ipc_handoff_take(HANDOFF_NAV, nav_dst) >= 10;
+            st.hook_count = 0;
+            st.hook_win_base = 0;
             st.hook_win_cat = 0xFF;
+            st.hook_scan_cat = 0xFF;
+            st.hook_scan_off = 0;
             let mut title = b"Settings" as &[u8];
             if restored {
                 if st.view == VIEW_CATEGORY {

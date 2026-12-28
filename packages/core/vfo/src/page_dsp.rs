@@ -1,18 +1,20 @@
 //! P1 v2 Block 17 (`PAGE_DSP`): Native Farad Channel Audio & RF DSP Configurator
-//! (Scrambler 2600..3500 Hz, Compander, 4-Way Bandwidth, STE, Roger Beep, Mic Gain, BCLO, TX Lock).
+//! (Scrambler 2600..3500 Hz, Compander, 4-Way Bandwidth, STE, Roger Beep, Mic Gain, BCLO, TX Lock)
+//! with Settings-Style Outline Edit Mode (`ROW_OUTLINE` + arrows) & Fast Key-Hold Repeat.
 #![no_std]
 #![no_main]
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, div_rem_10, key, krx_entry, nth_packed_slice, prop};
+use kern_sdk::{
+    KrxApiTable, div_rem_10, key, krx_entry,
+    nav::{ROW_ARROW_LEFT, ROW_ARROW_RIGHT, ROW_OUTLINE, ROW_SELECTED, ROW_TOGGLE, ROW_TOGGLE_ON, nav_dir},
+    nth_packed_slice, prop,
+};
 use shared::*;
 
-const ROW_SELECTED: u8 = 1 << 0;
-const ROW_TOGGLE: u8 = 1 << 3;
-const ROW_TOGGLE_ON: u8 = 1 << 4;
-
 const ITEM_COUNT: u8 = 8;
+const TOGGLE_MASK: u8 = (1 << 6) | (1 << 7);
 const LABELS: &[u8] =
     b"Scrambler\0Compander\0Bandwidth\0Tail Elim\0Roger Beep\0Mic Gain\0Busy Lock\0TX Inhibit\0";
 const SCRAM_NAMES: &[u8] =
@@ -53,9 +55,15 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
     let mut row = 0u8;
     while row < 4 {
         let idx = st.dsp_top + row;
-        if idx >= ITEM_COUNT { break; }
+        if idx >= ITEM_COUNT {
+            break;
+        }
         let y = 10 + (row as i16) * 13;
-        let mut flags = if idx == st.dsp_sel { ROW_SELECTED } else { 0 };
+        let is_sel = idx == st.dsp_sel;
+        let mut flags = if is_sel { ROW_SELECTED } else { 0 };
+        if is_sel && st.menu_editing != 0 {
+            flags |= ROW_OUTLINE | ROW_ARROW_LEFT | ROW_ARROW_RIGHT;
+        }
         let val: &[u8] = match idx {
             0 => nth(SCRAM_NAMES, if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) }),
             1 => nth(COMP_NAMES, ch.compand & 3),
@@ -122,41 +130,46 @@ fn adjust_dsp(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
 fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state == key::STATE_RELEASED { return 1; }
+    if state == key::STATE_RELEASED {
+        return 1;
+    }
     if state == key::STATE_HELD {
-        if k == key::EXIT { return 0; }
-        if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
-            st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
-            st.hold_key = k;
+        return u32::from(k != key::EXIT);
+    }
+    if state != key::STATE_PRESSED {
+        return 1;
+    }
+    let d = nav_dir(k, st.nav_layout, st.menu_editing != 0);
+    if d != 0 {
+        if st.menu_editing != 0 || k == key::KEY4 || k == key::KEY6 {
+            adjust_dsp(api, st, d);
+        } else {
+            st.dsp_sel = wrap(st.dsp_sel, d, ITEM_COUNT);
+            if st.dsp_sel < st.dsp_top {
+                st.dsp_top = st.dsp_sel;
+            } else if st.dsp_sel >= st.dsp_top + 4 {
+                st.dsp_top = st.dsp_sel - 3;
+            }
         }
         return 1;
     }
-    if state != key::STATE_PRESSED { return 1; }
     match k {
-        key::UP | key::KEY2 | key::DOWN | key::KEY8 => {
-            let d: i8 = if k == key::UP || k == key::KEY2 { -1 } else { 1 };
-            st.dsp_sel = wrap(st.dsp_sel, d, ITEM_COUNT);
-            if st.dsp_sel < st.dsp_top { st.dsp_top = st.dsp_sel; }
-            else if st.dsp_sel >= st.dsp_top + 4 { st.dsp_top = st.dsp_sel - 3; }
-        }
-        key::KEY4 | key::STAR => adjust_dsp(api, st, -1),
-        key::KEY6 => adjust_dsp(api, st, 1),
-        key::MENU => {
-            if st.dsp_sel == 5 {
-                st.nav_prev = UI_DSP;
-                st.ui_mode = UI_POPOVER;
-                st.pop_kind = POP_MIC_GAIN;
-                st.pop_val = (api.prop_get32(prop::MIC_GAIN) as i32).clamp(0, 31);
-                st.sel_y_q4 = 0;
-                st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
-            } else {
+        key::STAR => adjust_dsp(api, st, -1),
+        key::MENU | key::KEY5 => {
+            if ((TOGGLE_MASK >> st.dsp_sel) & 1) != 0 {
                 adjust_dsp(api, st, 1);
+            } else {
+                st.menu_editing ^= 1;
             }
         }
         key::EXIT => {
-            st.ui_mode = st.nav_prev;
-            st.exit_swallow = 1;
-            queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
+            if st.menu_editing != 0 {
+                st.menu_editing = 0;
+            } else {
+                st.ui_mode = st.nav_prev;
+                st.exit_swallow = 1;
+                queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
+            }
         }
         _ => {}
     }
@@ -164,12 +177,15 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    if arg.is_null() { return 0; }
+    if arg.is_null() {
+        return 0;
+    }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     match cmd as u8 {
         CMD_SET_OPEN => {
             st.dsp_sel = 0;
             st.dsp_top = 0;
+            st.menu_editing = 0;
             api.set_status_title(b"Audio & DSP");
         }
         CMD_SET_RENDER => render_dsp(api, st),

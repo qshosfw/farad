@@ -55,10 +55,10 @@ pub fn flush_crash_log_if_pending(fs: &mut KernFS<'_, Py25q16FlashDriver<bsp::Fl
 #[cfg(feature = "filesystem")]
 utils::static_bytes!(
     static BOOT_STRS = b"\
-Storage Corrupt\0Calib safe\0Default calib\0Restoring\0Calibration...\0\
-First-Time Setup\0Formatting\0Initializing...\0Safe Mode\0\
-Storage unmounted.\nRepair in Farad Dock.\0Default Calib\0\
-Factory calib missing.\nRestore in Farad Dock.\0";
+Storage Corrupt\0Calib OK\0No Calib\0Restoring\0Calib...\0\
+First Setup\0Format\0Init...\0Safe Mode\0\
+Storage unmounted.\nUse Farad Dock.\0No Calib\0\
+Factory calib missing.\nUse Farad Dock.\0";
 );
 
 #[cfg(feature = "filesystem")]
@@ -258,23 +258,9 @@ pub fn mount_or_format<'a>(
 
 #[cfg(feature = "filesystem")]
 const INIT_MARK_BASE: u8 = 1 << 0;
-#[cfg(feature = "filesystem")]
-const INIT_MARK_SPLASHES: u8 = if cfg!(feature = "boot_assets") {
-    1 << 1
-} else {
-    0
-};
-#[cfg(feature = "filesystem")]
-const INIT_MARK_JINGLES: u8 = if cfg!(feature = "boot_jingle") {
-    1 << 3
-} else {
-    0
-};
 
 #[cfg(feature = "filesystem")]
 pub fn ensure_default_files(filesystem: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>) {
-    let desired: u8 = INIT_MARK_BASE | INIT_MARK_SPLASHES | INIT_MARK_JINGLES;
-
     let mut init_buf = [0u8; 8];
     let done_mask = match filesystem.read_file("/sys/init.done", &mut init_buf) {
         Ok(n) if n >= 5 && &init_buf[..4] == b"INIT" => init_buf[4],
@@ -282,21 +268,11 @@ pub fn ensure_default_files(filesystem: &mut KernFS<'_, Py25q16FlashDriver<bsp::
         _ => 0,
     };
 
-    if (done_mask & desired) != desired {
-        if (done_mask & INIT_MARK_BASE) == 0 {
-            crate::security::ensure_keychain(filesystem);
-            let _ = filesystem.create_dir("/apps");
-        }
-        #[cfg(feature = "boot_assets")]
-        if (done_mask & INIT_MARK_SPLASHES) == 0 {
-            super::splash::provision_splashes(filesystem);
-        }
-        #[cfg(feature = "boot_jingle")]
-        if (done_mask & INIT_MARK_JINGLES) == 0 {
-            crate::services::melody::provision_jingles(filesystem);
-        }
-
-        let updated = [b'I', b'N', b'I', b'T', done_mask | desired];
+    if (done_mask & INIT_MARK_BASE) == 0 {
+        crate::security::ensure_keychain(filesystem);
+        let _ = filesystem.create_dir("/apps");
+        let _ = filesystem.create_dir("/user");
+        let updated = [b'I', b'N', b'I', b'T', done_mask | INIT_MARK_BASE];
         let _ = filesystem.write_file("/sys/init.done", &updated);
     }
 }

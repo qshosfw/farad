@@ -6,6 +6,8 @@ runtime = "paged"
 page_size = 2048
 cache_blocks = 1
 root_max = 2048
+call_stack_max = 240
+combined_stack_max = 336
 icon = "APP_RADIO"
 caps = [
     "DISPLAY_DIRECT",
@@ -41,6 +43,7 @@ blocks = [
     "page_dsp.rs",
     "page_boot.rs",
     "page_pop_key.rs",
+    "page_seed.rs",
 ]
 
 [[action]]

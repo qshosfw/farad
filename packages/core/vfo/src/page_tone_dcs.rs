@@ -149,12 +149,6 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
     if state != key::STATE_PRESSED {
-        if state == key::STATE_HELD
-            && (k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6)
-        {
-            st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
-            st.hold_key = k;
-        }
         return u32::from(state != key::STATE_HELD || k != key::EXIT);
     }
     match k {

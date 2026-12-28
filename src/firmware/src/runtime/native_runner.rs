@@ -551,6 +551,13 @@ pub(crate) unsafe fn native_on_exit_inner(resume_bg: bool) {
     let persist_tray = slot.status_bar_has_custom
         && (slot.status_bar.custom_flags & kernel::proc::abi::KRX_CUSTOM_TRAY_PERSIST) != 0;
     teardown_slot_and_hw(pid, persist_tray);
+    #[cfg(all(feature = "filesystem", not(test)))]
+    {
+        let cfg = crate::master_config();
+        if cfg.is_dirty() {
+            let _ = cfg.flush_dirty(crate::services::storage_mut());
+        }
+    }
     #[cfg(feature = "filesystem")]
     if resume_bg {
         super::loader::resume_suspended_daemons();

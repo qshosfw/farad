@@ -37,7 +37,6 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             active_ch_mut(st).rx_frequency_hz = 162_400_000;
             push_channel_to_radio(api, st, st.active_slot);
             st.dirty_vfo_ticks = 60;
-            api.show_toast(b"WX 162.400", 800);
         }
         key::KEY6 => {
             let ch = active_ch_mut(st);
@@ -138,8 +137,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let hflag = (sa >> 16) as u8;
     let hval = (sa & 0xFFFF) as u16;
     st.anim_speed = api.prop_get(prop::UI_ANIMATIONS).min(3);
+    st.nav_layout = api.prop_get(prop::NAV_LAYOUT);
     queue_blk(st, PAGE_STORAGE, CMD_STO_BOOT, 0);
-    queue_blk(st, PAGE_OPS, CMD_OPS_DISCOVER, 0);
     if hval == settings_radio_hook() || hval == settings_display_hook() || hflag == 1 || hflag == 2 {
         st.return_to_settings = 1;
         st.ui_mode = UI_SETTINGS;

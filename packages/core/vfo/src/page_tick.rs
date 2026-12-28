@@ -12,12 +12,13 @@ use kern_sdk::{
 use shared::*;
 
 #[inline(never)]
-fn dispatch_pipe(api: &KrxApiTable, st: &VfoState, svc: kern_sdk::svc::Service, kind: u8) {
+fn dispatch_pipe(api: &KrxApiTable, st: &mut VfoState, svc: kern_sdk::svc::Service, kind: u8) {
     if !svc.available(api) {
         return;
     }
-    let ch = active_ch(st);
-    let ctx = VfoPipeCtx {
+    let ch = *active_ch(st);
+    let ctx = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut VfoPipeCtx) };
+    *ctx = VfoPipeCtx {
         rx_freq_hz: ch.rx_frequency_hz,
         tx_freq_hz: ch.tx_frequency_hz,
         duration_ms: 0,
@@ -33,7 +34,7 @@ fn dispatch_pipe(api: &KrxApiTable, st: &VfoState, svc: kern_sdk::svc::Service, 
         flags: st.radio.squelch_open | (st.radio.ptt_active << 1),
         aux: [ch.scram_mode, ch.scram_param, ch.scram_hop, 0, 0, 0],
     };
-    let _ = svc.call_with(api, kind as u32, &ctx);
+    let _ = svc.call_with(api, kind as u32, ctx);
 }
 
 #[inline(never)]
@@ -44,6 +45,29 @@ fn q(st: &mut VfoState, b: u8, c: u8, a: u8) {
 #[inline(never)]
 fn sp_step(cur: i16, tgt: i16, sp: u8) -> i16 {
     spring_step(cur, tgt, sp)
+}
+
+#[inline(never)]
+fn tick_rep(api: &KrxApiTable, st: &mut VfoState) -> u8 {
+    if st.rep.held_key == 0 {
+        return 0;
+    }
+    if st.rep.rem_ms == 0xFFFF {
+        st.rep.rem_ms = 200 + (api.prop_get(prop::HOLD_DELAY).min(3) as u16) * 110;
+        return 0;
+    }
+    let dt = st.tick_dt;
+    if st.rep.rem_ms > dt {
+        st.rep.rem_ms -= dt;
+        return 0;
+    }
+    let mut ms = 40u16 + (api.prop_get(prop::REPEAT_RATE).min(3) as u16) * 28;
+    if st.rep.steps >= 4 && api.prop_get(prop::FAST_SCROLL) != 0 {
+        ms = (ms >> 1).max(20);
+    }
+    st.rep.steps = st.rep.steps.saturating_add(1);
+    st.rep.rem_ms = ms;
+    st.rep.held_key
 }
 
 #[inline(never)]
@@ -113,7 +137,7 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
     let mut ri = 0usize;
     while ri < 8 {
         if st.digit_roll[ri] > 0 {
-            let step = if s1 == 0 { 16 } else { ((st.digit_roll[ri] + 2) >> 2).max(1) };
+            let step = if s1 == 0 { 16 } else { ((st.digit_roll[ri] + 1) >> 1).max(1) };
             st.digit_roll[ri] = st.digit_roll[ri].saturating_sub(step);
             dirty = true;
         }
@@ -169,6 +193,9 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
 #[inline(never)]
 fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
     st.tick_div = st.tick_div.wrapping_add(1);
+    if st.tick_div == 1 {
+        q(st, PAGE_MEMORY, CMD_STO_SEED_CH, 0);
+    }
     let mut dirty = false;
 
     let mut next = st.radio;
@@ -218,21 +245,7 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         dirty = true;
     }
 
-    if st.hold_dir != 0 && (st.tick_div & 1) == 0 {
-        const REP: [[u8; 2]; 6] = [
-            [PAGE_TUNING, CMD_TUN_STEP],
-            [PAGE_MENU_OPS, CMD_MENU_KEY],
-            [PAGE_POPOVER, CMD_MENU_KEY],
-            [PAGE_SETTINGS, CMD_SET_KEY],
-            [PAGE_TONE_DCS, CMD_MENU_KEY],
-            [PAGE_DSP, CMD_SET_KEY],
-        ];
-        let m = (st.ui_mode as usize).min(5);
-        let arg = if m == 0 { u8::from(st.hold_dir > 0) } else { st.hold_key & 0x3F };
-        st.dirty_mask |= if m == 0 { DIRTY_HUD } else { DIRTY_ALL };
-        q(st, REP[m][0], REP[m][1], arg);
-        dirty = true;
-    }
+    let rk = tick_rep(api, st);
     let rf_free = st.radio.ptt_active == 0 && st.radio.lock_active == 0;
     if st.scanning != 0 && rf_free {
         q(st, PAGE_TUNING, CMD_TUN_SCAN, 0);
@@ -255,6 +268,9 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         dirty = true;
     }
     dirty |= tick_kinetic(api, st, rx_live);
+    if rk != 0 {
+        return chain_page(PAGE_CTRL, CMD_CTRL_KEY, (rk - 1) & 0x3F);
+    }
     u32::from(dirty)
 }
 

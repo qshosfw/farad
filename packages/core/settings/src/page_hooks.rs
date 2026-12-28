@@ -87,6 +87,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         st.hook_scan_cat = st.cat_idx;
         st.hook_scan_off = 0;
         st.hook_count = 0;
+        st.hook_win_base = 0;
     }
     let (want, skip, filled, start, pages) = if is_ti {
         (hook_id(kern_sdk::textinput::HOOK_POINT), 0, 0, 0u32, 255u8)
@@ -115,7 +116,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return u32::from(found > 0);
     }
     st.hook_count = st.hook_count.saturating_add(total as u8);
-    st.hook_scan_off = next as u8;
+    st.hook_scan_off = next as u16;
     if done {
         st.hook_scan_cat = 0xFF;
         st.hook_win_base = skip as u8;
@@ -132,7 +133,11 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 255,
             );
             st.slice_count = (if st.cat_idx == 1 { 10 } else { 5 }) + u8::from(sp_tot > 0);
-            st.sel = st.sel.min(st.slice_count + st.hook_count - 1);
+        }
+        let tot = st.slice_count.saturating_add(st.hook_count);
+        if tot > 0 {
+            st.sel = st.sel.min(tot - 1);
+            scroll_adjust(st, st.sel, tot, false);
         }
     }
     u32::from(total != 0 || done)

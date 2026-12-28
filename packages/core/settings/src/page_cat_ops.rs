@@ -18,8 +18,10 @@ const CAT_HAS_CHOICES: u16 = 0x0247; // Display(0), Audio(1), Buttons(2), Apps(6
 #[inline(never)]
 fn reset_hooks(st: &mut SharedState) {
     st.hook_count = 0;
+    st.hook_win_base = 0;
     st.hook_win_cat = 0xFF;
     st.hook_scan_cat = 0xFF;
+    st.hook_scan_off = 0;
 }
 
 #[inline(never)]
@@ -176,6 +178,10 @@ fn on_back(api: &KrxApiTable, st: &mut SharedState) -> u32 {
             return 1;
         }
         VIEW_CATEGORY => {
+            if st.dirty != 0 {
+                let _ = api.flush();
+                st.dirty = 0;
+            }
             if st.cat_idx == CAT_USB || st.cat_idx == CAT_BT {
                 st.cat_idx = CAT_SYSTEM;
                 reset_hooks(st);

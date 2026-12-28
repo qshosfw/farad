@@ -35,12 +35,12 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
                 let mut k = 0usize;
                 while k < 6 {
                     if api.udivmod(cur, DIVS[k]) != api.udivmod(hz, DIVS[k]) {
-                        st.digit_roll[k] = 10;
+                        st.digit_roll[k] = 5;
                     }
                     k += 1;
                 }
             } else if st.cfg.anim_style == ANIM_SLIDE {
-                st.vfo_slide_q4 = if hz > cur { 6 << 4 } else { -(6 << 4) };
+                st.vfo_slide_q4 = if hz > cur { 4 << 4 } else { -(4 << 4) };
             }
         }
         st.channels[s].rx_frequency_hz = hz;
@@ -59,15 +59,16 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
     }
 
     if SVC_TUNE.available(api) {
-        let ch = &st.channels[s];
-        let ctx = VfoPipeCtx {
+        let ch = st.channels[s];
+        let ctx = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut VfoPipeCtx) };
+        *ctx = VfoPipeCtx {
             rx_freq_hz: ch.rx_frequency_hz, tx_freq_hz: ch.tx_frequency_hz, duration_ms: 0,
             rx_subaudible: ch.rx_subaudible, tx_subaudible: ch.tx_subaudible, ch_uid: ch.uid,
             rssi_dbm: st.radio.rssi_dbm, vfo_slot: st.active_slot, mod_mode: ch.modulation,
             power_lvl: 0, event_kind: if dir != 0 { VFO_PIPE_TUNE_STEP } else { VFO_PIPE_TUNE_SET },
             step_dir: dir, flags: st.radio.squelch_open, aux: [0; 6],
         };
-        let _ = SVC_TUNE.call_with(api, ctx.event_kind as u32, &ctx);
+        let _ = SVC_TUNE.call_with(api, ctx.event_kind as u32, ctx);
     }
 }
 
@@ -146,9 +147,9 @@ fn fast_scan_step(api: &KrxApiTable, st: &mut VfoState) {
     // Blazing-fast hardware burst scanner: sweep 8 frequencies per tick via Op::RfBulk (~240 ch/s!)
     let step = step_hz_for(st.step_idx[s]);
     let start = st.channels[s].rx_frequency_hz.saturating_add(step);
-    let mut rssi = [-127i16; 8];
+    let rssi_ptr = st.io_buf.as_mut_ptr() as *mut i16;
     let req = KrxSweepReq {
-        out_rssi: rssi.as_mut_ptr(),
+        out_rssi: rssi_ptr,
         start_hz: start,
         step_hz: step,
         count: 8,
@@ -157,7 +158,7 @@ fn fast_scan_step(api: &KrxApiTable, st: &mut VfoState) {
     let got = api.call_op(Op::RfBulk, sub::rf_bulk::SWEEP as usize, &req as *const KrxSweepReq as usize, 0).min(8);
     let thresh = -124i16 + ((st.channels[s].squelch_level.min(9) as i16) * 6);
     let mut i = 0usize;
-    while i < got && rssi[i] < thresh { i += 1; }
+    while i < got && unsafe { *rssi_ptr.add(i) } < thresh { i += 1; }
     let adv = if i < got { i } else { 7 };
     let mut next_f = start.saturating_add((adv as u32) * step);
     if next_f > MAX_FREQ_HZ { next_f = MIN_FREQ_HZ; }

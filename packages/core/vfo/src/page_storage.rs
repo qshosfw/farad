@@ -1,4 +1,5 @@
 //! P1 v2 Block 5 (`PAGE_STORAGE`): Two-Tier `160 B` `.vfo` Persistence & `64 B` `VfoCfg`.
+//! Uses `st.io_buf` in `.bss` so every FS syscall runs with minimal stack (< 80 B).
 #![no_std]
 #![no_main]
 
@@ -41,12 +42,17 @@ fn save_cfg(api: &KrxApiTable, st: &mut VfoState) {
 }
 
 #[inline(never)]
-fn flush_vfo_files(api: &KrxApiTable, st: &VfoState) {
-    let mut buf = [0u8; 160];
+fn flush_vfo_files(api: &KrxApiTable, st: &mut VfoState) {
     let mut path = [0u8; 15];
     let mut s = 0usize;
     while s < 3 {
-        let _ = copy_bytes(&mut buf, 0, b"VFO \x00\x01");
+        let buf = &mut st.io_buf;
+        let mut i = 0usize;
+        while i < 32 {
+            buf[i] = 0;
+            i += 1;
+        }
+        let _ = copy_bytes(buf, 0, b"VFO \x00\x01");
         buf[6] = s as u8;
         buf[7] = st.op_modes[s];
         let mi = st.mem_idx[s];
@@ -56,14 +62,16 @@ fn flush_vfo_files(api: &KrxApiTable, st: &VfoState) {
         let fd = st.fine_dhz[s] as u16;
         buf[12] = fd as u8;
         buf[13] = (fd >> 8) as u8;
-        let ch_b = unsafe { core::slice::from_raw_parts(&st.channels[s] as *const ChannelRec as *const u8, 64) };
-        let _ = copy_bytes(&mut buf, 32, ch_b);
-        let _ = copy_bytes(&mut buf, 96, ch_b);
-        let _ = copy_bytes(&mut buf, 96, &st.shadow_freqs[s].to_le_bytes());
-        let crc = vfo_crc(api, &buf);
-        let _ = copy_bytes(&mut buf, 28, &crc.to_le_bytes());
+        let ch_b = unsafe {
+            core::slice::from_raw_parts(&st.channels[s] as *const ChannelRec as *const u8, 64)
+        };
+        let _ = copy_bytes(buf, 32, ch_b);
+        let _ = copy_bytes(buf, 96, ch_b);
+        let _ = copy_bytes(buf, 96, &st.shadow_freqs[s].to_le_bytes());
+        let crc = vfo_crc(api, buf);
+        let _ = copy_bytes(buf, 28, &crc.to_le_bytes());
         vfo_path(s as u8, &mut path);
-        let _ = api.write_file(&path, &buf);
+        let _ = api.write_file(&path, buf);
         s += 1;
     }
 }
@@ -74,16 +82,19 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
         st.cfg.ident = VFOC_IDENT;
         st.cfg.version = 0x0100;
         st.cfg.meter_style = METER_SEGMENTS;
+        st.cfg.ch_display_mode = 2; // Name + Freq default in Memory mode (Matoz/Fagci/DeltaFW style)
         st.cfg.watch_hang_100ms = 25;
         st.cfg.flags = CFG_FLAG_AFC_PIP;
         st.step_idx = [12, 12, 12];
         st.loaded_font_id = 0xFF;
-        let cbuf = &mut st.hero_digits[..64];
+        let cbuf = &mut st.io_buf[..64];
         if api.read_file(CFG_PATH, cbuf) == 64 {
             let id = u32::from_le_bytes([cbuf[0], cbuf[1], cbuf[2], cbuf[3]]);
             let crc = u32::from_le_bytes([cbuf[60], cbuf[61], cbuf[62], cbuf[63]]);
             if id == VFOC_IDENT && crc == api.crc32(&cbuf[..60]) {
-                let dst = unsafe { core::slice::from_raw_parts_mut(&mut st.cfg as *mut VfoCfg as *mut u8, 64) };
+                let dst = unsafe {
+                    core::slice::from_raw_parts_mut(&mut st.cfg as *mut VfoCfg as *mut u8, 64)
+                };
                 let _ = copy_bytes(dst, 0, cbuf);
             }
         }
@@ -97,19 +108,25 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     let mut path = [0u8; 15];
     let mut s = 0u8;
     while s < 3 {
-        let _ = pull_channel_from_radio(api, st, s);
+        let mem_raw = pull_channel_from_radio(api, st, s);
         let idx = s as usize;
-        vfo_path(s, &mut path);
-        let vbuf = &mut st.hero_digits[..160];
-        if api.read_file(&path, vbuf) == 160
-            && u32::from_le_bytes([vbuf[0], vbuf[1], vbuf[2], vbuf[3]]) == 0x204F_4656
-        {
-            let crc = vfo_crc(api, vbuf);
-            if crc == u32::from_le_bytes([vbuf[28], vbuf[29], vbuf[30], vbuf[31]]) {
-                st.op_modes[idx] = vbuf[7].min(2);
-                st.mem_idx[idx] = u16::from_le_bytes([vbuf[8], vbuf[9]]);
-                st.fine_dhz[idx] = i16::from_le_bytes([vbuf[12], vbuf[13]]);
-                st.shadow_freqs[idx] = u32::from_le_bytes([vbuf[96], vbuf[97], vbuf[98], vbuf[99]]);
+        if mem_raw > 0 {
+            // Respect explicit channel selection handed off from Channels app!
+            st.op_modes[idx] = 1;
+        } else {
+            vfo_path(s, &mut path);
+            let vbuf = &mut st.io_buf;
+            if api.read_file(&path, vbuf) == 160
+                && u32::from_le_bytes([vbuf[0], vbuf[1], vbuf[2], vbuf[3]]) == 0x204F_4656
+            {
+                let crc = vfo_crc(api, vbuf);
+                if crc == u32::from_le_bytes([vbuf[28], vbuf[29], vbuf[30], vbuf[31]]) {
+                    st.op_modes[idx] = vbuf[7].min(2);
+                    st.mem_idx[idx] = u16::from_le_bytes([vbuf[8], vbuf[9]]);
+                    st.fine_dhz[idx] = i16::from_le_bytes([vbuf[12], vbuf[13]]);
+                    st.shadow_freqs[idx] =
+                        u32::from_le_bytes([vbuf[96], vbuf[97], vbuf[98], vbuf[99]]);
+                }
             }
         }
         if st.shadow_freqs[idx] < MIN_FREQ_HZ {
@@ -118,7 +135,10 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
         let sx10 = st.channels[idx].step_hz_x10;
         let mut si = 0usize;
         while si < 16 {
-            if STEPS_10HZ[si] == sx10 { st.step_idx[idx] = si as u8; break; }
+            if STEPS_10HZ[si] == sx10 {
+                st.step_idx[idx] = si as u8;
+                break;
+            }
             si += 1;
         }
         s += 1;
@@ -128,21 +148,21 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
 }
 
 #[inline(never)]
-fn call_contact(api: &KrxApiTable, st: &VfoState) {
+fn call_contact(api: &KrxApiTable, st: &mut VfoState) {
     if st.ct_total == 0 {
         api.show_toast(b"No Contacts", 900);
         return;
     }
     let idx = (st.pop_val as u16).min(st.ct_total - 1);
-    let mut raw = [0u8; 32];
-    if api.read_file_at(CONTACT_PATH, 16u32 + ((idx as u32) << 5), &mut raw) != 32 {
+    let raw = &mut st.io_buf[..32];
+    if api.read_file_at(CONTACT_PATH, 16u32 + ((idx as u32) << 5), raw) != 32 {
         return;
     }
-    // Protocol-agnostic dispatch: delegate full 32 B ContactRecord to any registered Zone A
-    // signaling plugin (MDC-1200, FleetSync, 5-Tone ZVEI/CCIR/EEA, APRS, DMR, M17, etc.) first.
     let handled = SVC_PTT.available(api)
-        && matches!(SVC_PTT.call_with(api, 9, &raw), Some(v) if v != 0);
-    // Fallback to native BK4829 DTMF digits for Any(0) / ToneSignaling(1) contacts.
+        && matches!(
+            SVC_PTT.call_with(api, 9, unsafe { &*(raw.as_ptr() as *const [u8; 32]) }),
+            Some(v) if v != 0
+        );
     if !handled && raw[14] <= 1 {
         let mut i = 0usize;
         while i < 8 && raw[i] != 0 {
@@ -161,12 +181,16 @@ fn call_contact(api: &KrxApiTable, st: &VfoState) {
         }
     }
     let mut n = 0usize;
-    while n < 12 && raw[18 + n] != 0 { n += 1; }
+    while n < 12 && raw[18 + n] != 0 {
+        n += 1;
+    }
     api.show_toast(if n > 0 { &raw[18..18 + n] } else { b"Calling..." }, 1000);
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    if arg.is_null() { return 0; }
+    if arg.is_null() {
+        return 0;
+    }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     match cmd as u8 {
         CMD_STO_BOOT => boot_load(api, st),

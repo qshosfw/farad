@@ -365,9 +365,10 @@ pub struct SharedState {
     pub hook_count: u8,
     pub hook_win_base: u8,
     pub hook_win_cat: u8,
-    /// Gradual hook scan cursor (`/apps` dir offset) and the category it belongs to (`0xFF` = idle).
-    pub hook_scan_off: u8,
+    /// Gradual hook scan cursor (`/apps` inode cursor, `u16` so inodes >= 255 never wrap!)
+    /// and the category it belongs to (`0xFF` = idle).
     pub hook_scan_cat: u8,
+    pub hook_scan_off: u16,
     /// `[0]=Splash, [1]=Roger, [2]=Jingle, [3]=Lang, [4]=Model, [5]=Owner, [6]=Tag, [7]=RadioID`
     pub str_fields: [[u8; 12]; 8],
     pub sheet_title: [u8; 16],
@@ -425,8 +426,8 @@ impl SharedState {
             hook_count: 0,
             hook_win_base: 0,
             hook_win_cat: 0xFF,
-            hook_scan_off: 0,
             hook_scan_cat: 0xFF,
+            hook_scan_off: 0,
             str_fields: [[0; 12]; 8],
             sheet_title: [0; 16],
             sheet_buf: [0; 120],
@@ -901,7 +902,11 @@ pub const HANDOFF_NAV: u8 = 0x4E; // 'N'
 
 /// Stage the 10 contiguous navigation bytes (`view..=saved_cat_top`) directly in volatile SRAM (`0 B` stack).
 #[inline(always)]
-pub fn save_nav_frame(api: &KrxApiTable, st: &SharedState) {
+pub fn save_nav_frame(api: &KrxApiTable, st: &mut SharedState) {
+    if st.dirty != 0 {
+        let _ = api.flush();
+        st.dirty = 0;
+    }
     let nav = unsafe { core::slice::from_raw_parts(&st.view as *const u8, 10) };
     let _ = api.ipc_handoff_put(HANDOFF_NAV, nav);
 }

@@ -38,6 +38,7 @@ pub const PAGE_TONE_DCS: u8 = 16;
 pub const PAGE_DSP: u8 = 17;
 pub const PAGE_BOOT: u8 = 18;
 pub const PAGE_POP_KEY: u8 = 19;
+pub const PAGE_SEED: u8 = 20;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;
@@ -142,6 +143,7 @@ pub const CMD_STO_STEP_CH: u8 = 4;
 pub const CMD_STO_SAVE_CH: u8 = 5;
 pub const CMD_STO_TOGGLE_VM: u8 = 6;
 pub const CMD_STO_CALL_CT: u8 = 7;
+pub const CMD_STO_SEED_CH: u8 = 8;
 
 pub const CMD_OPS_SCAN_TICK: u8 = 0;
 pub const CMD_OPS_SNIFF_TONE: u8 = 1;
@@ -180,6 +182,8 @@ pub const METER_NAMES: &[u8] = b"Segments\0Blocks\0Solid\0Slim\0";
 pub const TX_STYLE_NAMES: &[u8] = b"Invert\0Border\0Clean\0";
 pub const RX_STYLE_NAMES: &[u8] = b"Border\0Dither\0Invert\0Clean\0";
 pub const ANIM_STYLE_NAMES: &[u8] = b"Roll\0Slide\0Off\0";
+pub const CH_DISP_NAMES: &[u8] = b"Freq\0Name\0Name+Frq\0Frq+Name\0";
+pub const TEXT_FONT_NAMES: &[u8] = b"Normal\0Compact\0";
 
 /// 64-byte canonical ChannelRecord mirror (`size == 64`, `align == 4`, zero-copy with `Op::RfVfo`).
 #[repr(C)]
@@ -289,10 +293,13 @@ pub struct VfoState {
     pub f_mod: u8,
     pub nav_prev: u8,
     pub menu_expanded: u8,
+    pub menu_editing: u8,
+    pub nav_layout: u8,
     pub pending_num: u8,
+    pub tick_dt: u16,
+    pub rep: kern_sdk::nav::KeyRepeat,
     pub digit_roll_dir: i8,
     pub digit_roll: [u8; 8],
-    pub prev_disp_hz: u32,
     pub scanning: u8,
     pub sniffing_tone: u8,
     pub sniffed_ctcss: u16,
@@ -319,11 +326,9 @@ pub struct VfoState {
     pub menu_sel: u8,
     pub menu_top: u8,
     pub pop_kind: u8,
-    pub pop_field: u8,
     pub pop_val: i32,
     pub set_sel: u8,
     pub set_top: u8,
-    pub set_cat: u8,
     pub op_arg: u8,
     pub dirty_mask: u8,
     pub dsp_sel: u8,
@@ -340,14 +345,11 @@ pub struct VfoState {
     pub hero_h: u8,
     pub hero_stride: u8,
     pub hero_fmt: u8, // 0=page-major 13x16, 1=row-major 11x12
-    pub has_small_digits: u8,
     pub hero_digits: [u8; 286],
-    pub small_digits: [u8; 77],
     pub ptt_latched: u8,
 
     // Built-in 64-bin inline Split-Scope ring
     pub scope_idx: u8,
-    pub scope_span: u8,
     pub scope_bins: [u8; 64],
 
     // Cached declarative hooks (`vfo.menu` / `vfo.slot`)
@@ -361,7 +363,12 @@ pub struct VfoState {
     pub q_head: u8,
     pub q_tail: u8,
     pub q: [[u8; 3]; 8],
+    pub _io_pad: [u8; 2],
+    // Shared 4-byte-aligned 160 B .bss scratch buffer so P1 v2 pages never allocate large structs/I/O buffers on stack!
+    pub io_buf: [u8; 160],
 }
+
+const _: () = assert!(core::mem::offset_of!(VfoState, io_buf) % 4 == 0);
 
 #[inline(always)]
 pub fn active_ch(st: &VfoState) -> &ChannelRec {
@@ -394,7 +401,7 @@ pub fn push_channel_to_radio(api: &KrxApiTable, st: &VfoState, slot: u8) {
 }
 
 #[inline(always)]
-pub fn pull_channel_from_radio(api: &KrxApiTable, st: &mut VfoState, slot: u8) -> bool {
+pub fn pull_channel_from_radio(api: &KrxApiTable, st: &mut VfoState, slot: u8) -> u16 {
     let s = (slot & 3).min(2);
     let ptr = unsafe { st.channels.as_mut_ptr().add(s as usize) } as usize;
     let rc = api.call_op(Op::RfVfo, sub::rf_vfo::GET_CHANNEL as usize, s as usize, ptr);
@@ -403,9 +410,9 @@ pub fn pull_channel_from_radio(api: &KrxApiTable, st: &mut VfoState, slot: u8) -
         if mem_raw > 0 {
             st.mem_idx[s as usize] = mem_raw - 1;
         }
-        true
+        mem_raw
     } else {
-        false
+        0
     }
 }
 

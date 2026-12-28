@@ -152,6 +152,12 @@ pub struct MasterConfig {
 }
 
 const _: () = {
+    assert!(core::mem::size_of::<DisplayConfig>() <= 96);
+    assert!(core::mem::size_of::<AudioConfig>() <= 96);
+    assert!(core::mem::size_of::<KeyConfig>() <= 96);
+    assert!(core::mem::size_of::<SystemConfig>() <= 96);
+    assert!(core::mem::size_of::<BatteryConfig>() <= 96);
+    assert!(core::mem::size_of::<AppsConfig>() <= 96);
     assert!(core::mem::size_of::<DisplayConfig>() == 64);
     assert!(core::mem::offset_of!(DisplayConfig, crc32) == 60);
     assert!(core::mem::size_of::<AudioConfig>() == 84);
@@ -186,7 +192,7 @@ pub fn load_or_init_raw(
     path: &str,
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
 ) {
-    let n = buf.len().min(80);
+    let n = buf.len().min(96);
     #[cfg(not(test))]
     let loaded = crate::data::arena::try_staging_buf().is_some_and(|staging| {
         let tmp = unsafe { staging.get_unchecked_mut(..n) };
@@ -198,7 +204,7 @@ pub fn load_or_init_raw(
     });
     #[cfg(test)]
     let loaded = {
-        let mut temp_buf = [0u8; 80];
+        let mut temp_buf = [0u8; 96];
         let ok = read_valid_domain(storage, path, version, &mut temp_buf[..n]);
         if ok {
             buf[..n].copy_from_slice(&temp_buf[..n]);
@@ -610,7 +616,7 @@ impl MasterConfig {
         &mut self,
         storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     ) {
-        let mut tmp = [0u8; 80];
+        let mut tmp = [0u8; 96];
         let mut changed = 0u8;
         for (i, meta) in CONFIG_METAS.iter().enumerate() {
             let n = (meta.size as usize).min(tmp.len());

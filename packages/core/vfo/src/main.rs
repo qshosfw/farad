@@ -24,26 +24,29 @@ fn st_mut() -> &'static mut VfoState {
 #[inline(never)]
 fn run_root(api: &KrxApiTable, st: &mut VfoState, mut blk: u8, mut cmd: u8, mut arg: u8) -> u32 {
     let mut rc = 0u32;
+    let mut guard = 0u8;
     loop {
         st.op_arg = arg;
-        rc = call_paged(api, blk, st, cmd);
-        if (rc & 0x8000_0000) != 0 {
-            blk = ((rc >> 16) & 0xFF) as u8;
-            cmd = ((rc >> 8) & 0xFF) as u8;
-            arg = (rc & 0xFF) as u8;
+        let sub_rc = call_paged(api, blk, st, cmd);
+        if (sub_rc & 0x8000_0000) != 0 {
+            blk = ((sub_rc >> 16) & 0xFF) as u8;
+            cmd = ((sub_rc >> 8) & 0xFF) as u8;
+            arg = (sub_rc & 0xFF) as u8;
             continue;
         }
-        break;
-    }
-    let mut guard = 0u8;
-    while st.q_head != st.q_tail && guard < 16 {
-        let item = st.q[(st.q_head & 7) as usize];
-        st.q_head = (st.q_head + 1) & 7;
-        st.op_arg = item[2];
-        let sub_rc = call_paged(api, item[0], st, item[1]);
-        if sub_rc != 0 {
+        if guard == 0 {
+            rc = sub_rc;
+        } else if sub_rc != 0 {
             rc |= 1;
         }
+        if st.q_head == st.q_tail || guard >= 16 {
+            break;
+        }
+        let item = st.q[(st.q_head & 7) as usize];
+        st.q_head = (st.q_head + 1) & 7;
+        blk = item[0];
+        cmd = item[1];
+        arg = item[2];
         guard += 1;
     }
     rc
@@ -58,22 +61,35 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.dirty_mask = DIRTY_ALL;
             st.nav_prev = UI_VFO;
             st.menu_expanded = 0;
+            st.menu_editing = 0;
+            st.rep.clear();
             st.start_arg = arg as usize;
             run_root(api, st, PAGE_BOOT, 0, 0)
         }
         KRX_OP_EVENT if !arg.is_null() => {
             let ev = unsafe { &*(arg as *const KrxEvent) };
             match ev.kind {
-                KRX_EV_TICK => run_root(api, st, PAGE_TICK, CMD_CTRL_TICK, 0),
+                KRX_EV_TICK => {
+                    st.tick_dt = (ev.payload as u16).max(16);
+                    run_root(api, st, PAGE_TICK, CMD_CTRL_TICK, 0)
+                }
                 KRX_EV_ENCODER => {
                     let d = ev.payload as i32;
                     if d == 0 {
                         0
                     } else {
-                        let list_mode =
-                            st.ui_mode != UI_VFO && st.ui_mode != UI_POPOVER && st.ui_mode != UI_TONE_DCS;
+                        let list_mode = st.menu_editing == 0
+                            && st.ui_mode != UI_VFO
+                            && st.ui_mode != UI_POPOVER
+                            && st.ui_mode != UI_TONE_DCS;
                         st.dirty_mask |= if st.ui_mode == UI_VFO { DIRTY_HUD } else { DIRTY_ALL };
-                        let k = (if (d > 0) ^ list_mode { key::UP } else { key::DOWN }) & 0x3F;
+                        let k = if st.menu_editing != 0 {
+                            if d > 0 { key::KEY6 } else { key::KEY4 }
+                        } else if (d > 0) ^ list_mode {
+                            key::UP
+                        } else {
+                            key::DOWN
+                        } & 0x3F;
                         let mut n = d.unsigned_abs().min(8);
                         while n > 0 {
                             let _ = run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k);

@@ -242,9 +242,8 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             1
         }
         KRX_OP_EXIT => {
-            if st.dirty != 0 {
-                let _ = api.flush();
-            }
+            let _ = api.flush();
+            st.dirty = 0;
             1
         }
         _ => 0,

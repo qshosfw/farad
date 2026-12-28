@@ -62,10 +62,21 @@ fn tok_width(tok: u8, tier: u8) -> i16 {
 
 #[inline(never)]
 fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
-    let ch = &st.channels[slot as usize];
+    let su = slot as usize;
+    let ch = &st.channels[su];
     let fb = api.framebuffer_ptr();
     let ay = if slot == 0 { 29i16 } else { 61i16 };
     let iy = ay - 4;
+
+    // Mode 3 (`Freq + Name`): show channel name cleanly on the attribute line!
+    if st.op_modes[su] != 0 && (st.cfg.ch_display_mode & 3) == 3 && ch.name[0] != 0 {
+        let mut n = 0usize;
+        while n < 16 && ch.name[n] != 0 {
+            n += 1;
+        }
+        api.draw_text(24, ay, &ch.name[..n], FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        return;
+    }
 
     // Pass 1: Declarative token collection (max 8 active attributes, zero overlap)
     let mut toks = [0u8; 8];
@@ -182,13 +193,14 @@ fn apply_half_fx(api: &KrxApiTable, st: &VfoState, top: bool) {
 
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
-    let st = unsafe { &*(arg as *const VfoState) };
+    let st = unsafe { &mut *(arg as *mut VfoState) };
     render_attrs(api, st, 0);
     render_attrs(api, st, 1);
     if st.has_slot_plugin != 0 {
-        let ch = active_ch(st);
+        let ch = *active_ch(st);
         let opp_y = if st.active_slot == 0 { 40i16 } else { 8i16 };
-        let mut ctx = VfoSlotCtx {
+        let ctx = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut VfoSlotCtx) };
+        *ctx = VfoSlotCtx {
             fb_ptr: api.framebuffer_ptr() as u32,
             active_freq_hz: ch.rx_frequency_hz,
             rssi_dbm: st.radio.rssi_dbm,
@@ -207,13 +219,13 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             priority: 0,
             aux: [0; 4],
         };
-        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, &ctx) == Some(1) {
-            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, &ctx);
+        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, ctx) == Some(1) {
+            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, ctx);
         }
         ctx.region_id = VFO_SLOT_ATTR_LINE;
         ctx.x = 24; ctx.y = if st.active_slot == 0 { 24 } else { 56 }; ctx.w = 76; ctx.h = 7;
-        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, &ctx) == Some(1) {
-            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, &ctx);
+        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, ctx) == Some(1) {
+            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, ctx);
         }
     }
     let on_top = if st.radio.ptt_active != 0 {

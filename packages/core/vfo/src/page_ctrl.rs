@@ -19,13 +19,13 @@ fn q(st: &mut VfoState, p: u8, c: u8, a: u8) {
     queue_blk(st, p, c, a);
 }
 
-#[inline(never)]
+#[inline(always)]
 fn push_ch(api: &KrxApiTable, st: &mut VfoState) {
     push_channel_to_radio(api, st, st.active_slot);
     st.dirty_vfo_ticks = 60;
 }
 
-#[inline(never)]
+#[inline(always)]
 fn open_sq(st: &mut VfoState) {
     st.nav_prev = UI_VFO;
     st.ui_mode = UI_POPOVER;
@@ -36,13 +36,13 @@ fn open_sq(st: &mut VfoState) {
     st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
 }
 
-#[inline(never)]
+#[inline(always)]
 fn cycle_layout(st: &mut VfoState) {
     st.cfg.layout_id = inc_wrap(st.cfg.layout_id, LAYOUT_COUNT);
     q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
 }
 
-#[inline(never)]
+#[inline(always)]
 fn toggle_rev(api: &KrxApiTable, st: &mut VfoState) {
     active_ch_mut(st).flags ^= CH_FLAG_REVERSE;
     push_ch(api, st);
@@ -59,7 +59,7 @@ fn cycle_power(api: &KrxApiTable, st: &mut VfoState) {
     st.dirty_vfo_ticks = 60;
 }
 
-#[inline(never)]
+#[inline(always)]
 fn swap_vfo(api: &KrxApiTable, st: &mut VfoState) {
     st.entry_len = 0;
     let lim = if st.cfg.watch_mode == 4 || st.cfg.layout_id == LAYOUT_HERO_XL { 3 } else { 2 };
@@ -70,7 +70,7 @@ fn swap_vfo(api: &KrxApiTable, st: &mut VfoState) {
     q(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
 }
 
-#[inline(never)]
+#[inline(always)]
 fn handle_f_chord(st: &mut VfoState, k: u8) -> u32 {
     st.f_mod = 0;
     chain_page(PAGE_BOOT, 1, k)
@@ -87,8 +87,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         return 1;
     }
     if state == key::STATE_RELEASED {
-        st.hold_dir = 0;
-        st.hold_key = 0;
+        st.rep.clear();
         if k == key::SIDE1 && st.cfg.ptt_mode == 2 {
             let _ = api.prop_set(prop::RF_TX, 0);
             return 1;
@@ -97,11 +96,24 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             let d = st.pending_num - 1;
             st.pending_num = 0;
             if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE {
-                st.digit_roll[0] = 8;
+                st.digit_roll[0] = 5;
                 st.digit_roll_dir = 1;
             }
             q(st, PAGE_TUNING, CMD_TUN_DIGIT, d);
             return 1;
+        }
+    }
+    if state == key::STATE_PRESSED && !st.rep.is_active() {
+        const REP_MASK: u32 = (1 << key::UP)
+            | (1 << key::DOWN)
+            | (1 << key::KEY2)
+            | (1 << key::KEY4)
+            | (1 << key::KEY6)
+            | (1 << key::KEY8);
+        if ((REP_MASK >> (k & 31)) & 1) != 0 {
+            st.rep.held_key = k + 1;
+            st.rep.steps = 0;
+            st.rep.rem_ms = 0xFFFF;
         }
     }
     if st.ui_mode == UI_SETTINGS { return chain_page(PAGE_SETTINGS, CMD_SET_KEY, packed); }
@@ -124,8 +136,6 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             return handle_f_chord(st, k);
         }
         match k {
-            key::UP => st.hold_dir = 1,
-            key::DOWN => st.hold_dir = -1,
             key::MENU => { st.nav_prev = UI_VFO; st.ui_mode = UI_SETTINGS; q(st, PAGE_SETTINGS, CMD_SET_OPEN, 0); }
             key::STAR => st.cursor_pos = if st.cursor_pos == 0 { 6 } else { 0 },
             key::HASH | key::AB => {
@@ -141,8 +151,12 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
                 st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
             }
             key::EXIT => {
-                if st.entry_len > 0 { st.entry_len = 0; st.exit_swallow = 1; }
-                else { q(st, PAGE_TUNING, CMD_TUN_SWAP_LAST, 0); }
+                if st.entry_len > 0 {
+                    st.entry_len = 0;
+                    st.exit_swallow = 1;
+                } else {
+                    return 0;
+                }
             }
             key::SIDE1 => { st.sniffing_tone ^= 1; st.sniffed_ctcss = 0; }
             key::SIDE2 => cycle_power(api, st),
@@ -178,7 +192,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         if st.entry_len > 0 {
             let idx = (st.entry_len as usize).min(5);
             if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE {
-                st.digit_roll[idx] = 8;
+                st.digit_roll[idx] = 5;
                 st.digit_roll_dir = 1;
             }
             q(st, PAGE_TUNING, CMD_TUN_DIGIT, d);

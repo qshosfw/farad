@@ -1,14 +1,16 @@
-//! P1 v2 Block 10 (`PAGE_MENU_OPS`): Morphing Side/Full Menu Input with Full Key Repeat,
-//! `#` Expand/Collapse Toggle, `nav_prev` Stack Preservation & Safe `EXIT`.
+//! P1 v2 Block 10 (`PAGE_MENU_OPS`): Morphing Side/Full Menu Input with Settings-Style Outline
+//! Edit Mode, Standardized `NAV_LAYOUT` + Fast Key-Hold Repeat, Fast Zone Toggling & Safe `EXIT`.
 #![no_std]
 #![no_main]
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_OPEN, key, krx_entry, prop};
+use kern_sdk::{KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_OPEN, key, krx_entry, nav::nav_dir, prop};
 use shared::*;
 
-const BASE_ITEMS: u8 = 17;
+const BASE_ITEMS: u8 = 15;
+// Bitmask of inline-editable items in BASE_ITEMS: 1=Zone, 2=Power, 3=Squelch, 4=Mode, 5=Step, 6=BW, 7=Watch
+const EDITABLE_MASK: u16 = 0b0000_0000_1111_1110;
 
 #[inline(always)]
 fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
@@ -22,62 +24,61 @@ fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
 }
 
 #[inline(never)]
+fn q(st: &mut VfoState, p: u8, c: u8, a: u8) {
+    queue_blk(st, p, c, a);
+}
+
+#[inline(never)]
 fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
     let s = (st.active_slot & 3).min(2) as usize;
     match idx {
-        0 => {
+        0 => q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
+        1 => {
+            let max_z = st.zone_total.max(16) + 1;
+            st.active_zone = wrap(st.active_zone, dir, max_z);
+            if st.op_modes[s] != 0 {
+                q(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1);
+            }
+        }
+        2 => {
             let cur = if st.channels[s].power_mw >= 4000 { 2 } else if st.channels[s].power_mw >= 1500 { 1 } else { 0 };
             let next = wrap(cur, dir, 3);
             const MW: [u16; 3] = [500, 2000, 5000];
             st.channels[s].power_mw = MW[next as usize];
             let _ = api.prop_set(prop::RF_TX_POWER, next);
         }
-        1 => {
+        3 => {
             let next = wrap(st.channels[s].squelch_level.min(9), dir, 10);
             st.channels[s].squelch_level = next;
             let _ = api.prop_set(prop::RF_SQUELCH, next);
         }
-        2 => {
+        4 => {
             let next = wrap(st.channels[s].modulation, dir, 11);
             st.channels[s].modulation = next;
             let _ = api.prop_set(prop::RF_MODULATION, next);
         }
-        3 => {
+        5 => {
             st.step_idx[s] = wrap(st.step_idx[s], dir, 16);
             st.channels[s].step_hz_x10 = STEPS_10HZ[st.step_idx[s] as usize];
         }
-        4 => { st.channels[s].flags ^= CH_FLAG_WIDE; push_channel_to_radio(api, st, st.active_slot); }
-        5 => {
+        6 => {
+            st.channels[s].flags ^= CH_FLAG_WIDE;
+            push_channel_to_radio(api, st, st.active_slot);
+        }
+        7 => {
             st.cfg.watch_mode = wrap(st.cfg.watch_mode, dir, 5);
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
-            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
+            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        12 => {
-            st.cfg.layout_id = wrap(st.cfg.layout_id, dir, LAYOUT_COUNT);
-            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
-        }
-        13 => {
-            st.cfg.digit_font_id = wrap(st.cfg.digit_font_id, dir, FONT_COUNT);
-            q(st, PAGE_FONTS, 0);
-            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
-        }
-        14 => {
-            st.cfg.meter_style = wrap(st.cfg.meter_style, dir, METER_COUNT);
-            q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG);
-        }
-        15 => st.scanning ^= 1,
+        13 => st.scanning ^= 1,
         _ => {}
     }
     st.dirty_vfo_ticks = 60;
 }
 
 #[inline(never)]
-fn q(st: &mut VfoState, p: u8, c: u8) {
-    queue_blk(st, p, c, 0);
-}
-
-#[inline(never)]
 fn open_pop(st: &mut VfoState, kind: u8, val: i32) {
+    st.menu_editing = 0;
     st.ui_mode = UI_POPOVER;
     st.pop_kind = kind;
     st.pop_val = val;
@@ -86,7 +87,9 @@ fn open_pop(st: &mut VfoState, kind: u8, val: i32) {
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    if arg.is_null() { return 0; }
+    if arg.is_null() {
+        return 0;
+    }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd as u8 == CMD_MENU_APPLY_SHIFT {
         let s = (st.active_slot & 3).min(2) as usize;
@@ -110,78 +113,115 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let packed = st.op_arg;
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    if state == key::STATE_RELEASED { return 1; }
-    if state == key::STATE_HELD {
-        if k == key::EXIT { return 0; }
-        if k == key::UP || k == key::DOWN || k == key::KEY4 || k == key::KEY6 {
-            st.hold_dir = if k == key::UP || k == key::KEY6 { 1 } else { -1 };
-            st.hold_key = k;
-        }
+    if state == key::STATE_RELEASED {
         return 1;
     }
-    if state != key::STATE_PRESSED { return 1; }
+    if state == key::STATE_HELD {
+        return u32::from(k != key::EXIT);
+    }
+    if state != key::STATE_PRESSED {
+        return 1;
+    }
     let total = BASE_ITEMS + st.plugin_menu_count.min(6) + st.hook_count.min(3);
-    match k {
-        key::UP | key::KEY2 => st.menu_sel = wrap(st.menu_sel, -1, total),
-        key::DOWN | key::KEY8 => st.menu_sel = wrap(st.menu_sel, 1, total),
-        key::HASH | key::F | key::KEY0 => {
-            st.menu_expanded ^= 1;
-            let tx = if st.menu_expanded != 0 { 0 } else { 46 << 4 };
-            st.menu_target_x_q4 = tx;
-            if st.anim_speed == 0 { st.menu_x_q4 = tx; }
-        }
-        key::KEY4 | key::KEY6 | key::STAR => {
-            let dir: i8 = if k == key::KEY4 || k == key::STAR { -1 } else { 1 };
-            if st.menu_sel < BASE_ITEMS { adjust_base(api, st, st.menu_sel, dir); }
-            else if st.menu_sel < BASE_ITEMS + st.plugin_menu_count {
-                let a = ((st.menu_sel - BASE_ITEMS) as usize) | ((u8::from(dir > 0) as usize) << 16);
+    let d = nav_dir(k, st.nav_layout, st.menu_editing != 0);
+    if d != 0 {
+        if st.menu_editing != 0 || k == key::KEY4 || k == key::KEY6 {
+            if st.menu_sel < BASE_ITEMS {
+                adjust_base(api, st, st.menu_sel, d);
+            } else if st.menu_sel < BASE_ITEMS + st.plugin_menu_count {
+                let a = ((st.menu_sel - BASE_ITEMS) as usize) | ((u8::from(d > 0) as usize) << 16);
                 let _ = SVC_MENU.call(api, VFO_MENU_OP_ADJUST, a as *const ());
             }
+        } else {
+            st.menu_sel = wrap(st.menu_sel, d, total);
         }
-        key::MENU => {
-            st.nav_prev = UI_FLOAT_MENU;
-            match st.menu_sel {
-                1 => open_pop(st, POP_SLIDER, active_ch(st).squelch_level as i32),
-                6 => {
-                    st.ui_mode = UI_TONE_DCS;
-                    st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
-                    q(st, PAGE_TONE_DCS, CMD_MENU_OPEN);
-                }
-                7 => open_pop(st, POP_OFFSET, 0),
-                8 => { st.ui_mode = UI_DSP; q(st, PAGE_DSP, CMD_SET_OPEN); }
-                9 => { st.save_slot = st.ch_total.min(254); open_pop(st, POP_SAVE_CH, 0); }
-                10 => open_pop(st, POP_ZONE, st.active_zone as i32),
-                11 => open_pop(st, POP_CONTACT, 0),
-                13 => open_pop(st, POP_FONT, st.cfg.digit_font_id as i32),
-                16 => { st.ui_mode = UI_SETTINGS; q(st, PAGE_SETTINGS, CMD_SET_OPEN); }
-                m if m < BASE_ITEMS => adjust_base(api, st, m, 1),
-                m if m < BASE_ITEMS + st.plugin_menu_count => {
-                    let _ = SVC_MENU.call(api, VFO_MENU_OP_OPEN, (m - BASE_ITEMS) as usize as *const ());
-                }
-                m => {
-                    let hi = (m - BASE_ITEMS - st.plugin_menu_count) as usize;
-                    if hi < st.hook_count as usize { let _ = st.hooks[hi].invoke(api); }
+    } else {
+        match k {
+            key::HASH | key::F | key::KEY0 => {
+                st.menu_editing = 0;
+                st.menu_expanded ^= 1;
+                let tx = if st.menu_expanded != 0 { 0 } else { 46 << 4 };
+                st.menu_target_x_q4 = tx;
+                if st.anim_speed == 0 {
+                    st.menu_x_q4 = tx;
                 }
             }
-        }
-        key::EXIT => {
-            if st.menu_expanded != 0 {
-                st.menu_expanded = 0;
-                st.menu_target_x_q4 = 46 << 4;
-                if st.anim_speed == 0 { st.menu_x_q4 = 46 << 4; }
-            } else {
-                st.ui_mode = UI_VFO;
-                st.exit_swallow = 1;
+            key::STAR => {
+                if st.menu_sel < BASE_ITEMS {
+                    adjust_base(api, st, st.menu_sel, -1);
+                }
             }
+            key::MENU | key::KEY5 => {
+                if st.menu_editing != 0 {
+                    st.menu_editing = 0;
+                } else if st.menu_sel < BASE_ITEMS && ((EDITABLE_MASK >> st.menu_sel) & 1) != 0 {
+                    st.menu_editing = 1;
+                } else {
+                    st.nav_prev = UI_FLOAT_MENU;
+                    match st.menu_sel {
+                        0 => {
+                            q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0);
+                            st.ui_mode = UI_VFO;
+                        }
+                        8 => {
+                            st.ui_mode = UI_TONE_DCS;
+                            st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+                            q(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0);
+                        }
+                        9 => open_pop(st, POP_OFFSET, 0),
+                        10 => {
+                            st.ui_mode = UI_DSP;
+                            q(st, PAGE_DSP, CMD_SET_OPEN, 0);
+                        }
+                        11 => {
+                            st.save_slot = st.ch_total.min(254);
+                            open_pop(st, POP_SAVE_CH, 0);
+                        }
+                        12 => open_pop(st, POP_CONTACT, 0),
+                        13 => st.scanning ^= 1,
+                        14 => {
+                            st.ui_mode = UI_SETTINGS;
+                            q(st, PAGE_SETTINGS, CMD_SET_OPEN, 0);
+                        }
+                        m if m < BASE_ITEMS + st.plugin_menu_count => {
+                            let _ = SVC_MENU.call(
+                                api,
+                                VFO_MENU_OP_OPEN,
+                                (m - BASE_ITEMS) as usize as *const (),
+                            );
+                        }
+                        m => {
+                            let hi = (m - BASE_ITEMS - st.plugin_menu_count) as usize;
+                            if hi < st.hook_count as usize {
+                                let _ = st.hooks[hi].invoke(api);
+                            }
+                        }
+                    }
+                }
+            }
+            key::EXIT => {
+                if st.menu_editing != 0 {
+                    st.menu_editing = 0;
+                } else if st.menu_expanded != 0 {
+                    st.menu_expanded = 0;
+                    st.menu_target_x_q4 = 46 << 4;
+                    if st.anim_speed == 0 {
+                        st.menu_x_q4 = 46 << 4;
+                    }
+                } else {
+                    st.ui_mode = UI_VFO;
+                    st.exit_swallow = 1;
+                }
+            }
+            _ => {}
         }
-        _ if k >= key::KEY1 && k <= key::KEY9 => {
-            st.menu_sel = (k - key::KEY1).min(total.saturating_sub(1));
-        }
-        _ => {}
     }
     let vis = if st.menu_expanded != 0 { 4u8 } else { 5u8 };
-    if st.menu_sel < st.menu_top { st.menu_top = st.menu_sel; }
-    else if st.menu_sel >= st.menu_top + vis { st.menu_top = st.menu_sel - (vis - 1); }
+    if st.menu_sel < st.menu_top {
+        st.menu_top = st.menu_sel;
+    } else if st.menu_sel >= st.menu_top + vis {
+        st.menu_top = st.menu_sel - (vis - 1);
+    }
     1
 }
 

@@ -139,11 +139,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         _ => 0,
     };
     if state == key::STATE_HELD {
-        if d != 0 {
-            st.hold_dir = d as i8;
-            st.hold_key = k;
-            return 1;
-        }
         return u32::from(k != key::EXIT);
     }
     if state != key::STATE_PRESSED { return 1; }

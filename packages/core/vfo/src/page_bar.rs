@@ -191,19 +191,20 @@ fn apply_outline(fb: *mut u8, x0: usize, p0: usize) {
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
-    let st = unsafe { &*(arg as *const VfoState) };
+    let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && st.vfo_slide_q4 == 0 {
         let p0 = if st.active_slot == 0 { 1usize } else { 5usize };
         apply_outline(api.framebuffer_ptr(), 104 - (st.hero_w.min(13) as usize) * 6, p0);
     }
-    let ch = active_ch(st);
+    let ch = *active_ch(st);
     let sp = st.has_slot_plugin != 0;
     let mic_db = if st.radio.ptt_active != 0 || sp {
         (api.prop_get32(prop::AUD_MIC_LEVEL) & 0x7F) as u8
     } else { 0 };
     let mut handled = false;
     if sp {
-        let mut ctx = VfoSlotCtx {
+        let ctx = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut VfoSlotCtx) };
+        *ctx = VfoSlotCtx {
             fb_ptr: api.framebuffer_ptr() as u32,
             active_freq_hz: ch.rx_frequency_hz,
             rssi_dbm: st.radio.rssi_dbm,
@@ -222,13 +223,13 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             priority: 0,
             aux: [0; 4],
         };
-        handled = try_slot(api, &ctx);
+        handled = try_slot(api, ctx);
         ctx.region_id = VFO_SLOT_HEADER_BADGE;
         ctx.x = 64; ctx.y = 8; ctx.w = 32; ctx.h = 7;
-        let _ = try_slot(api, &ctx);
+        let _ = try_slot(api, ctx);
         ctx.region_id = VFO_SLOT_POPOVER;
         ctx.x = 12; ctx.y = 14; ctx.w = 104; ctx.h = 38;
-        let _ = try_slot(api, &ctx);
+        let _ = try_slot(api, ctx);
     }
     if !handled {
         draw_center(api, st, mic_db);
