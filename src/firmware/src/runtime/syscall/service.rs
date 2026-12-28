@@ -70,7 +70,7 @@ pub fn dispatch_kernel_hook(hook_id: u16, op: u32, param: *const ()) -> Option<u
                 #[cfg(all(feature = "filesystem", not(test)))]
                 {
                     let ino = if hook_id != ::abi::SVC_SWAP
-                        && kernel::sys::SystemDiagnostics::stack_margin_bytes() >= 512
+                        && kernel::sys::SystemDiagnostics::stack_margin_bytes() >= 768
                     {
                         super::super::background::BgManager::take_parked_hook(hook_id)
                     } else {

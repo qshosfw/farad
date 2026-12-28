@@ -33,6 +33,7 @@ pub(super) fn require_write_auth(hw: &SystemHardware<'_>) -> Result<(), Status> 
 
 struct FirmwareDataHost<'a, 'b> {
     hw: &'a mut SystemHardware<'b>,
+    pending_dmn: &'a mut bool,
 }
 
 #[cfg(all(feature = "krx_native", not(test)))]
@@ -95,13 +96,9 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
         if path.starts_with("/apps/") {
             #[cfg(all(feature = "krx_native", not(test)))]
             {
-                let reaped_bg =
-                    crate::runtime::background::BgManager::reap_stale_inos(crate::kern_fs());
-                if reaped_bg > 0
-                    && path.ends_with(".dmn")
-                    && crate::kern_fs().file_size(path).is_ok()
-                {
-                    let _ = crate::runtime::launch_krx_package(path, 0);
+                let _ = crate::runtime::background::BgManager::reap_stale_inos(crate::kern_fs());
+                if path.ends_with(".dmn") && crate::kern_fs().file_size(path).is_ok() {
+                    *self.pending_dmn = true;
                 }
                 reap_running_pkg(self.hw, path);
             }
@@ -182,6 +179,7 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
         )
     };
     let mut reboot_mode = 0xFFu8;
+    let mut pending_dmn = false;
 
     let res = {
         let mut c = WireCursor::new(inp, out, out_cap);
@@ -208,7 +206,10 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
                             drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>,
                         >)
                 };
-                let mut host = FirmwareDataHost { hw };
+                let mut host = FirmwareDataHost {
+                    hw,
+                    pending_dmn: &mut pending_dmn,
+                };
                 dispatch_data_op(header.op, &mut c, fs, t, next_tid, now, &mut host)
             }
             _ => {
@@ -240,6 +241,11 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
         }
     }
     let _ = hw.wire.send_response_from_rx(header, status, resp_len);
+    if pending_dmn {
+        hw.wire.port.flush();
+        #[cfg(all(feature = "krx_native", not(test)))]
+        crate::runtime::autostart_daemons();
+    }
     if reboot_mode != 0xFF {
         hw.wire.port.flush();
         kernel::power::PowerControl::reboot_with(kernel::power::RebootMode::from_u8(reboot_mode));

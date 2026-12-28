@@ -202,7 +202,8 @@ pub(super) fn validate_and_reclaim<'a>(
                     )
                 });
             zone_a_off = BgManager::reclaim_for_foreground(needed);
-            if BgManager::has_parked_hooks() {
+            let is_paged = summary.exec().is_some_and(|e| e.page_size > 0);
+            if BgManager::has_parked_hooks() && !is_paged {
                 let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
                     .saturating_sub(needed)
                     .min(crate::data::arena::ZONE_A_MAX_BYTES)
@@ -221,14 +222,9 @@ pub(super) fn validate_and_reclaim<'a>(
         }
         Err(e) => return Err(e),
     };
-    if !is_bg && zone_a_off == 0 && BgManager::has_parked_hooks() {
-        let base = if exec.page_size > 0 {
-            (((exec.got_offset as usize) + 7) & !7).saturating_add(exec.page_size as usize)
-        } else {
-            exec.payload_size as usize
-        };
+    if !is_bg && zone_a_off == 0 && exec.page_size == 0 && BgManager::has_parked_hooks() {
         let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
-            .saturating_sub(base)
+            .saturating_sub(exec.payload_size as usize)
             .min(crate::data::arena::ZONE_A_MAX_BYTES)
             & !7;
         if spare >= 512 {

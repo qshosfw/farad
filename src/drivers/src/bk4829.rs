@@ -79,9 +79,9 @@ pub enum SquelchType {
 const fn build_volatile_mask() -> [u32; 4] {
     let mut m = [0u32; 4];
     const VOL: &[u8] = &[
-        0x00, 0x02, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x30, 0x32, 0x58, 0x59, 0x5E,
-        0x5F, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D, 0x6E,
-        0x6F, 0x7E,
+        0x00, 0x02, 0x07, 0x08, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x30, 0x32, 0x33, 0x58, 0x59,
+        0x5E, 0x5F, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0x6B, 0x6C, 0x6D,
+        0x6E, 0x6F, 0x7E,
     ];
     let mut i = 0;
     while i < VOL.len() {
@@ -111,6 +111,7 @@ pub struct Bk4829<'a, B> {
     pub(crate) tone_hold_polls: u8,
     pub(crate) tail_burst_latched: bool,
     pub(crate) loopback_active: bool,
+    pub(crate) disable_gpio_led: bool,
     pub(crate) saved_tx_af_level: u16,
     pub(crate) saved_mod_dev: u16,
     pub(crate) baseline_xtal_trim: i16,
@@ -938,8 +939,14 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.update_reg_bits(REG_GPIO, clear_mask, set_mask);
     }
 
+    pub fn set_gpio_led_disabled(&mut self, disabled: bool) {
+        self.disable_gpio_led = disabled;
+    }
+
     pub fn set_status_led(&mut self, led: StatusLed) {
-        self.update_gpio_reg(0x0003, led as u16);
+        if !self.disable_gpio_led {
+            self.update_gpio_reg(0x0003, led as u16);
+        }
     }
 
     /// Returns the shadowed BK4829 GPIO output register (`REG_GPIO`).
@@ -983,6 +990,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
             tone_hold_polls: 0,
             tail_burst_latched: false,
             loopback_active: false,
+            disable_gpio_led: false,
             saved_tx_af_level: 0,
             saved_mod_dev: 0,
             shadow_valid,

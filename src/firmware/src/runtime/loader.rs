@@ -570,11 +570,26 @@ pub fn autostart_daemons() {
 }
 
 /// Demand-wake a single parked Zone A service/driver inode into SRAM (restoring its hibernated
-/// mutable state via `SVC_SWAP` inside `activate_bg_slot`).
+/// mutable state via `SVC_SWAP` inside `activate_bg_slot`), using a lean 22 B path buffer.
 #[cfg(feature = "filesystem")]
-pub fn wake_parked_ino(ino: u16) {
-    let list = [ino, 0, 0, 0, 0, 0];
-    spawn_apps_matching(Some(&list));
+#[inline(never)]
+pub fn wake_parked_ino(target_ino: u16) {
+    let mut path_buf = *b"/apps/\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+    let mut found = 0usize;
+    let _ = crate::services::storage_mut().list_dir("/apps", 0, &mut |name, size, _, is_dir, ino| {
+        let b = name.as_bytes();
+        if !is_dir && size != 0 && ino == target_ino && b.len() <= 16 {
+            path_buf[6..6 + b.len()].copy_from_slice(b);
+            found = 6 + b.len();
+            return false;
+        }
+        true
+    });
+    if found > 6
+        && let Some(path) = utils::format::ascii_str(&path_buf[..found])
+    {
+        let _ = launch_krx_package(path, 0);
+    }
 }
 
 /// Automatically respawn Zone A daemons that were temporarily suspended to satisfy a heavy

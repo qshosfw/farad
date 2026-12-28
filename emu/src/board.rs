@@ -565,10 +565,7 @@ impl Bk4829Chip {
                     };
                 }
             } else if (self.cmd_byte & 0x80) != 0 {
-                // Read cycle: present MSB first during SCL high
-                let shift = 15u8.saturating_sub(self.bit_idx - 8);
-                self.sda_out = ((self.read_val >> shift) & 1) != 0;
-                self.bit_idx = self.bit_idx.saturating_add(1);
+                // Read cycle bits are shifted out on SCL falling edges below; keep SDA stable during SCL high.
             } else if self.bit_idx < 24 {
                 self.write_val = (self.write_val << 1) | u16::from(sda_mosi);
                 self.bit_idx += 1;
@@ -602,6 +599,16 @@ impl Bk4829Chip {
                         }
                     }
                 }
+            }
+        } else if self.scl && !scl && (self.cmd_byte & 0x80) != 0 && self.bit_idx >= 8 {
+            // BK4829 silicon shifts readback data MSB-first onto SDATA on each SCL falling edge
+            // starting right after the 8th command bit so the host can sample during SCL low or high.
+            if self.bit_idx < 24 {
+                let shift = 15u8 - (self.bit_idx - 8);
+                self.sda_out = ((self.read_val >> shift) & 1) != 0;
+                self.bit_idx = self.bit_idx.saturating_add(1);
+            } else {
+                self.sda_out = true;
             }
         }
         self.scl = scl;
@@ -1368,5 +1375,44 @@ mod tests {
         assert_eq!(bk.fsk_rx_fifo.len(), 2);
         bk_write(&mut bk, 0x5F, 0xCAFE);
         assert_eq!(bk.drain_fsk_tx_bytes(), vec![0xFE, 0xCA]);
+    }
+
+    fn bk_read(bk: &mut Bk4829Chip, reg: u8) -> u16 {
+        // Exact match for `src/board/uv-k1/src/board/buses.rs::RadioBus::read_reg`
+        bk.on_pins(true, false, false);
+        bk.on_pins(false, false, false);
+        let cmd = reg | 0x80;
+        for bit in (0..8).rev() {
+            let sda = ((cmd >> bit) & 1) != 0;
+            bk.on_pins(false, false, sda);
+            bk.on_pins(false, true, sda);
+        }
+        bk.on_pins(false, false, true);
+        let mut val = 0u16;
+        for _ in 0..16 {
+            val <<= 1;
+            if bk.sda_out {
+                val |= 1;
+            }
+            bk.on_pins(false, true, true);
+            bk.on_pins(false, false, true);
+        }
+        bk.on_pins(true, true, true);
+        val
+    }
+
+    #[test]
+    fn bk4829_spi_readback_preserves_all_16_bits_without_shift() {
+        let mut bk = Bk4829Chip::new();
+        assert_eq!(bk_read(&mut bk, 0x00), 0x4829);
+        assert_eq!(bk_read(&mut bk, 0x33), 0x9000);
+        bk_write(&mut bk, 0x33, 0x9043);
+        assert_eq!(bk_read(&mut bk, 0x33), 0x9043);
+        // Repeated read-modify-write must never shift or drop bits [1:0] (BT_EN / GPS_EN)
+        for _ in 0..10 {
+            let v = bk_read(&mut bk, 0x33);
+            bk_write(&mut bk, 0x33, v);
+        }
+        assert_eq!(bk_read(&mut bk, 0x33), 0x9043);
     }
 }

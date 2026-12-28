@@ -434,7 +434,9 @@ fn init_subsystems() -> (&'static mut SystemHardware<'static>, u32) {
             bsp::BspAudioPa,
         );
         kernel::service::radio::Radio::init_zeroed_with(core::ptr::addr_of_mut!((*p).radio), |c| {
-            Bk4829::init_zeroed(c, bsp::RadioBus)
+            Bk4829::init_zeroed(c, bsp::RadioBus);
+            #[cfg(feature = "target_k10pro")]
+            (*c).set_gpio_led_disabled(true);
         });
         core::ptr::write(core::ptr::addr_of_mut!((*p).filesystem), filesystem);
         #[cfg(feature = "usb")]

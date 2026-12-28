@@ -272,17 +272,26 @@ pub struct Board {
 
 impl Board {
     pub fn set_status_led(bus: &mut RadioBus, led: StatusLed) {
-        use kern_platform_traits::radio::RadioBus as _;
-        board_pins::BK_CSN.configure_output(py32_pac::gpio::SPEED_LOW);
-        board_pins::BK_SCL.configure_output(py32_pac::gpio::SPEED_MEDIUM);
-        board_pins::BK_SDA.configure_output(py32_pac::gpio::SPEED_LOW);
-
-        let mut reg33 = bus.read_reg(0x33);
-        if reg33 == 0xFFFF || (reg33 & 0x9000) != 0x9000 {
-            reg33 = 0x9000;
+        // On UV-K10 Pro, BK4829 Reg 0x33 bit 1 (GPIO5) gates BT_EN (PHY6235SC) and bit 0 (GPIO6)
+        // gates GPS_EN + BL1551B mux — never clobber them for status LEDs!
+        #[cfg(feature = "target_k10pro")]
+        {
+            let _ = (bus, led);
         }
-        reg33 = (reg33 & !0x0003) | (led as u16);
-        bus.write_reg(0x33, reg33);
+        #[cfg(not(feature = "target_k10pro"))]
+        {
+            use kern_platform_traits::radio::RadioBus as _;
+            board_pins::BK_CSN.configure_output(py32_pac::gpio::SPEED_LOW);
+            board_pins::BK_SCL.configure_output(py32_pac::gpio::SPEED_MEDIUM);
+            board_pins::BK_SDA.configure_output(py32_pac::gpio::SPEED_LOW);
+
+            let mut reg33 = bus.read_reg(0x33);
+            if reg33 == 0xFFFF || (reg33 & 0x9000) != 0x9000 {
+                reg33 = 0x9000;
+            }
+            reg33 = (reg33 & !0x0003) | (led as u16);
+            bus.write_reg(0x33, reg33);
+        }
     }
 
     /// Control an individual BK4829 GPIO output pin (0..=6) in Reg 0x33 without altering other bits.

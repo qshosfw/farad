@@ -316,9 +316,10 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
                 time.sleep(0.3)
 
         # Phase 1: Install ALL 4 daemons + ALL service modules + userland apps concurrently!
+        # Note: push `gnss.dmn` LAST because hot-loading `gnss.dmn` immediately leases `USART1`
+        # (`BL1551B` mux on K10 Pro) for ATGM336H NMEA traffic.
         pkgs = [
-            # Daemons (.dmn)
-            ("packages/sys/gnss/gnss.dmn", "/apps/gnss.dmn"),
+            # Daemons (.dmn) — hot-loaded immediately on install!
             ("packages/sys/modald/modald.dmn", "/apps/modald.dmn"),
             ("packages/sys/notifyd/notifyd.dmn", "/apps/notifyd.dmn"),
             ("packages/sys/swap/swap.dmn", "/apps/swap.dmn"),
@@ -336,6 +337,8 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
             ("packages/apps/foxhunt/foxhunt.pkg", "/apps/foxhunt.pkg"),
             ("packages/apps/thermo/thermo.pkg", "/apps/thermo.pkg"),
             ("packages/apps/spectrum/spectrum.pkg", "/apps/spectrum.pkg"),
+            # GNSS daemon pushed last (hot-loads and claims K10 Pro USART1 mux!)
+            ("packages/sys/gnss/gnss.dmn", "/apps/gnss.dmn"),
         ]
         installed = 0
         for rel, dst in pkgs:
