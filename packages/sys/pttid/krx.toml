@@ -17,12 +17,14 @@ caps = [
     "AUDIO_OUTPUT",
     "STORAGE_READ",
     "STORAGE_WRITE",
+    "PREFERENCES",
     "SERVICE_REGISTRY",
     "TASK_CONTROL",
 ]
 root = "main.rs"
 blocks = [
     "page_tone.rs",
+    "page_roger_fs.rs",
 ]
 
 icon_8 = """

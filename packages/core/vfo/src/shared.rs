@@ -366,6 +366,8 @@ pub struct VfoState {
     pub _io_pad: [u8; 2],
     // Shared 4-byte-aligned 160 B .bss scratch buffer so P1 v2 pages never allocate large structs/I/O buffers on stack!
     pub io_buf: [u8; 160],
+    // Per-slot last-flushed CRC-32 for 0-read wear-leveled VFO persistence
+    pub last_vfo_crc: [u32; 3],
 }
 
 const _: () = assert!(core::mem::offset_of!(VfoState, io_buf) % 4 == 0);

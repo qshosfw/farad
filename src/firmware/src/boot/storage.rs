@@ -272,6 +272,7 @@ pub fn ensure_default_files(filesystem: &mut KernFS<'_, Py25q16FlashDriver<bsp::
         crate::security::ensure_keychain(filesystem);
         let _ = filesystem.create_dir("/apps");
         let _ = filesystem.create_dir("/user");
+        let _ = filesystem.create_dir("/user/rogers");
         let updated = [b'I', b'N', b'I', b'T', done_mask | INIT_MARK_BASE];
         let _ = filesystem.write_file("/sys/init.done", &updated);
     }

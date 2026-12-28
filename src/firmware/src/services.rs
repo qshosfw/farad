@@ -255,10 +255,23 @@ pub fn play_roger_path(path: &str) {
 }
 
 /// Play currently configured active roger beep (non-blocking).
+/// Prefers the configured `/user/rogers/*.ton` file when present; falls back cleanly to built-in
+/// `Tiny` (`2`) or `Classic` (`1`) presets.
 pub fn play_active_roger() {
     let audio = &config().audio;
-    if audio.roger_beep != 0 {
-        play_roger_path(audio.roger_path_str());
+    let mode = audio.roger_beep;
+    if mode == 0 {
+        return;
+    }
+    let path = audio.roger_path_str();
+    if !path.is_empty() && storage_mut().file_size(path).is_ok() {
+        play_roger_path(path);
+    } else {
+        let _g = AudioIrqGuard::lock();
+        let notes = melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(mode));
+        crate::radio_state()
+            .tone_seq
+            .enqueue_at(radio_mut(), kernel::service::AudioPriority::TxRoger, notes, py32_hal::delay::millis());
     }
 }
 
@@ -401,8 +414,20 @@ pub fn handle_system_ptt(state: kernel::event::KeyState) {
                 py32_hal::delay::millis() | 1,
                 core::sync::atomic::Ordering::Relaxed,
             );
-            if roger_beep != 0 {
-                play_active_roger();
+            let ch_roger = radio_mut().active().roger;
+            if ch_roger != 0 || roger_beep != 0 {
+                if roger_beep != 0 {
+                    play_active_roger();
+                } else {
+                    let _g = AudioIrqGuard::lock();
+                    let notes = melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(ch_roger));
+                    crate::radio_state().tone_seq.enqueue_at(
+                        radio_mut(),
+                        kernel::service::AudioPriority::TxRoger,
+                        notes,
+                        py32_hal::delay::millis(),
+                    );
+                }
             }
         }
         _ => {}

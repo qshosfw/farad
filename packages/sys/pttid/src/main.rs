@@ -63,12 +63,15 @@ fn save_cfg(api: &KrxApiTable, s: &PttState) {
 
 #[inline(never)]
 fn step_cfg(api: &KrxApiTable, s: &mut PttState, idx: u8, inc: bool) {
-    const MAX: [u8; 6] = [4, 7, 9, 2, 4, 5];
+    const MAX: [u8; 6] = [4, 7, 13, 2, 4, 5];
     let i = idx.min(5) as usize;
     let m = MAX[i];
     let c = s.cfg[i];
     s.cfg[i] = if inc { if c + 1 >= m { 0 } else { c + 1 } } else if c == 0 { m - 1 } else { c - 1 };
     save_cfg(api, s);
+    if i == 2 {
+        let _ = call_paged(api, PAGE_ROGER_FS, s, 1);
+    }
 }
 
 #[inline(never)]
@@ -127,6 +130,7 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     match op {
         KRX_OP_START => {
             on_start(api, s);
+            let _ = call_paged(api, PAGE_ROGER_FS, s, 0);
             1
         }
         KRX_OP_EVENT if !arg.is_null() => {

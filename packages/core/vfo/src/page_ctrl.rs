@@ -72,6 +72,7 @@ fn swap_vfo(api: &KrxApiTable, st: &mut VfoState) {
     st.entry_len = 0;
     let lim = if st.cfg.watch_mode == 4 || st.cfg.layout_id == LAYOUT_HERO_XL { 3 } else { 2 };
     st.active_slot = inc_wrap(st.active_slot, lim);
+    st.dirty_vfo_ticks = 60;
     if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 = 3 << 4; }
     st.dirty_mask = DIRTY_ALL;
     select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
