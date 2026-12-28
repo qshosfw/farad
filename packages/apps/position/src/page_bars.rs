@@ -1,12 +1,12 @@
-//! Block 2 (`page_bars`): Borderless 3-Tier Dithered C/N0 Signal & Multi-Band RF Health Analyzer.
+//! Block 2 (`page_bars`): Clean Borderless 3-Tier Dithered C/N0 Signal Histogram.
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_DARK_GRAY, COLOR_FILL,
-    COLOR_LIGHT_GRAY, FONT_TOMTHUMB, GNSS_CONST_BEIDOU, GNSS_CONST_GPS, KrxApiTable, krx_entry,
+    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_DARK_GRAY, COLOR_FILL, COLOR_LIGHT_GRAY,
+    FONT_TOMTHUMB, KrxApiTable, krx_entry,
 };
 use shared::*;
 
@@ -15,26 +15,6 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut State) };
-
-    // Top-right RF / Coax multi-band health verdict pill (y = 10..17)
-    let rf_lbl: &[u8] = if st.gnss_avail == 0 || st.sky_cnt == 0 {
-        b"NO RX"
-    } else if (st.fix.constellations & GNSS_CONST_BEIDOU) != 0
-        && (st.fix.constellations & GNSS_CONST_GPS) == 0
-        && st.sats.peak_cn0_db[1] >= 20
-    {
-        // Classic UV-K10 Pro pinched U.FL coax signature (1561 MHz BDS survives, 1575 MHz GPS dead)
-        b"COAX!"
-    } else if st.fix.peak_cn0_db >= 35 {
-        b"RF OK"
-    } else if st.fix.peak_cn0_db >= 25 {
-        b"FAIR"
-    } else {
-        b"WEAK"
-    };
-    api.fill_rect(94, 10, 32, 7, COLOR_FILL);
-    api.clear_corners(94, 10, 32, 7);
-    api.draw_text(110, 16, rf_lbl, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_CENTER);
 
     // Dithered 40 dB / 25 dB reference gridlines + solid 0 dB baseline
     api.draw_line(14, 21, 125, 21, COLOR_LIGHT_GRAY);

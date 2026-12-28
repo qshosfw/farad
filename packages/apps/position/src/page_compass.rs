@@ -6,7 +6,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_LIGHT_GRAY, FONT_TOMTHUMB, KrxApiTable,
-    krx_entry,
+    krx_entry, util::draw_key_badge,
 };
 use shared::*;
 
@@ -61,46 +61,28 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut State) };
 
-    // 1. 32-step precision bezel with 3-tier graduated ticks (cardinal 3px, intercardinal 2px, minor 1px)
+    // 1. 32-step precision bezel with 3-tier graduated ticks
     let mut i = 0usize;
     while i < 32 {
         let a = pt(i, RY as i32);
         let b = pt(i + 1, RY as i32);
         line(api, a.0, a.1, b.0, b.1, COLOR_FILL);
-        if (i & 1) == 0 {
-            let tlen = if (i & 7) == 0 {
-                3
-            } else if (i & 3) == 0 {
-                2
-            } else {
-                1
-            };
-            let t = pt(i, RY as i32 - tlen);
-            line(
-                api,
-                a.0,
-                a.1,
-                t.0,
-                t.1,
-                if tlen > 1 {
-                    COLOR_FILL
-                } else {
-                    COLOR_LIGHT_GRAY
-                },
-            );
+        if (i & 3) == 0 {
+            let t = pt(i, RY as i32 - if (i & 7) == 0 { 3 } else { 2 });
+            line(api, a.0, a.1, t.0, t.1, COLOR_FILL);
+        } else if (i & 1) == 0 {
+            let d = pt(i, RY as i32 - 2);
+            frect(api, d.0, d.1, 1, 1, COLOR_LIGHT_GRAY);
         }
         i += 1;
     }
 
-    // 2. Inverted North lubber badge top-left + subtle inner rose & E/W cardinal markers
-    frect(api, 2, 10, 7, 7, COLOR_FILL);
-    api.clear_corners(2, 10, 7, 7);
+    // 2. Properly Y-centered North lubber badge top-left + E/W markers + subtle inner reticle
+    frect(api, 2, 10, 7, 8, COLOR_FILL);
+    api.clear_corners(2, 10, 7, 8);
     api.draw_text(4, 16, b"N", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
     txt(api, 59, 34, b"E", ALIGN_LEFT);
     txt(api, 2, 34, b"W", ALIGN_LEFT);
-    // Subtle 4-point inner star reticle
-    line(api, CX - 6, CY, CX + 6, CY, COLOR_LIGHT_GRAY);
-    line(api, CX, CY - 5, CX, CY + 5, COLOR_LIGHT_GRAY);
 
     // 3. Waypoint distance & 16-sector bearing computation
     if st.wp_valid != 0 && st.fix.valid != 0 {
@@ -139,10 +121,8 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     line(api, CX, CY, bx, by, COLOR_LIGHT_GRAY);
     line(api, lw, ly, tx, ty, COLOR_FILL);
     line(api, rw, ry, tx, ty, COLOR_FILL);
-    line(api, lw, ly, rw, ry, COLOR_FILL);
     line(api, CX, CY, tx, ty, COLOR_FILL);
-    frect(api, CX - 1, CY - 2, 3, 5, COLOR_FILL);
-    frect(api, CX - 2, CY - 1, 5, 3, COLOR_FILL);
+    frect(api, CX - 1, CY - 1, 3, 3, COLOR_FILL);
     frect(api, CX, CY, 1, 1, COLOR_CLEAR);
 
     // 5. Borderless right column: hero pill with live degree + 8-point cardinal ("058d NE")
@@ -194,9 +174,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     txt(api, 124, 46, fmt_slice(&st.fmt_buf, p), ALIGN_RIGHT);
 
-    frect(api, 3, 56, 9, 7, COLOR_FILL);
-    api.draw_text(5, 62, b"M", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
-    txt(api, 14, 62, b"Mark", ALIGN_LEFT);
+    draw_key_badge(api, 3, 56, b"M", b"Mark");
     1
 }
 

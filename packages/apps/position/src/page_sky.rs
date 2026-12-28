@@ -116,9 +116,9 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     line(api, CX, CY, s0x, s0y, COLOR_LIGHT_GRAY);
     line(api, CX, CY, s1x, s1y, COLOR_LIGHT_GRAY);
 
-    // 4. Crisp cardinal North badge top-left + subtle E/W/S rim markers (zero overlap)
-    frect(api, 2, 10, 7, 7, COLOR_FILL);
-    api.clear_corners(2, 10, 7, 7);
+    // 4. Crisp cardinal North badge top-left (properly Y-centered in 8px pill) + E/W rim markers
+    frect(api, 2, 10, 7, 8, COLOR_FILL);
+    api.clear_corners(2, 10, 7, 8);
     api.draw_text(4, 16, b"N", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
     txt(api, 61, 36, b"E", ALIGN_LEFT);
     txt(api, 1, 36, b"W", ALIGN_LEFT);
