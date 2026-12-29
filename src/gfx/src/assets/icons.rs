@@ -147,25 +147,23 @@ pub fn draw_status_glyph(canvas: &mut Canvas, x: i16, y: i16, glyph: &StatusGlyp
     }
 }
 
-/// Built-in 5x5 empty tofu box `□` fallback for missing external font glyphs.
+/// Built-in 5x5 empty tofu box `□` fallback for missing external glyphs.
 pub const FALLBACK_BOX_5: [u8; 5] = [0xF8, 0x88, 0x88, 0x88, 0xF8];
-/// Clean 5x5 rounded circle-dot emblem for missing/unknown status icons.
-pub const FALLBACK_QMARK_5: [u8; 5] = [0x70, 0x88, 0xA8, 0x88, 0x70];
-/// Clean 8x8 aspect-compensated rounded squircle-dot emblem for unknown or unprovisioned icons.
-/// Designed for ST7565 1.3x tall pixels — crisp on both light and inverted-selected rows
-/// without harsh rectangular `[ ]` tofu corners or cramped `[?]` glyphs.
-pub const ICON_UNKNOWN_8: &[u8; 8] = &[0x3C, 0x42, 0x99, 0x99, 0x42, 0x3C, 0x00, 0x00];
-/// Built-in 8x8 fallback glyph for missing external 8x8 icons.
-pub const FALLBACK_BOX_8: [u8; 8] = *ICON_UNKNOWN_8;
-/// Built-in 8x8 fallback glyph for unknown icons.
-pub const FALLBACK_QMARK_8: &[u8; 8] = ICON_UNKNOWN_8;
+/// Built-in 5x5 `?` fallback for missing external status glyphs.
+pub const FALLBACK_QMARK_5: [u8; 5] = [0x70, 0x90, 0x20, 0x00, 0x20];
+/// Built-in 8x8 crisp hollow tofu box `□` fallback for missing/unknown 8x8 glyphs.
+pub const FALLBACK_BOX_8: [u8; 8] = [0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, 0x00];
+/// Canonical 8x8 unknown-icon fallback (crisp hollow tofu box `□`).
+pub const ICON_UNKNOWN_8: &[u8; 8] = &FALLBACK_BOX_8;
+/// Built-in 8x8 boxed `[?]` fallback for missing external or unknown icons.
+pub const FALLBACK_QMARK_8: &[u8; 8] = sys(icon::MISSING);
 
-/// 8x8 system glyph for an `abi::icon` identifier, falling back to [`ICON_UNKNOWN_8`] when absent.
+/// 8x8 system glyph for an `abi::icon` identifier, falling back to `[?]` when absent.
 #[inline(always)]
 pub const fn system_icon_or_missing(id: u8) -> &'static [u8; 8] {
     match system_icon(id) {
         Some(bits) => bits,
-        None => ICON_UNKNOWN_8,
+        None => FALLBACK_QMARK_8,
     }
 }
 

@@ -33,6 +33,7 @@ blocks = [
     "page_hooks.rs",
     "page_rgb.rs",
     "page_eq.rs",
+    "page_home.rs",
 ]
 
 icon_8 = """

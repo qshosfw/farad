@@ -9,7 +9,7 @@ mod shared;
 
 use kern_sdk::{
     KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
-    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, Op, key, krx_entry, prop, sub,
+    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, key, krx_entry, prop,
 };
 use shared::*;
 
@@ -187,7 +187,7 @@ fn render(api: &KrxApiTable, st: &mut SharedState) {
     let v = st.view;
     // Table-driven view render dispatch `(page_id, cmd)` for all 10 views (`0 = VIEW_HOME`).
     const VIEW_PAGES: [(u8, u8); 10] = [
-        (PAGE_SUB_RENDER, 2),
+        (PAGE_HOME, 0),
         (PAGE_CAT_RENDER, CMD_CAT_RENDER),
         (PAGE_SUB_RENDER, CMD_CAT_RENDER),
         (PAGE_SC_RENDER, CMD_SC_RENDER),

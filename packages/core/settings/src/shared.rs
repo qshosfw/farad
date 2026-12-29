@@ -25,6 +25,7 @@ pub const PAGE_SUB_RENDER: u8 = 10;
 pub const PAGE_HOOKS: u8 = 11;
 pub const PAGE_RGB: u8 = 12;
 pub const PAGE_EQ: u8 = 13;
+pub const PAGE_HOME: u8 = 14;
 
 // ── Views ────────────────────────────────────────────────────────────────────
 pub const VIEW_HOME: u8 = 0;
