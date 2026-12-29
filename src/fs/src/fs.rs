@@ -38,6 +38,7 @@ pub(crate) enum MetaQuery<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
+#[repr(C)]
 pub struct FsStats {
     pub active_files: u16,
     pub used_sectors: u16,
@@ -71,7 +72,7 @@ pub struct KernFS<'a, D: BlockDevice> {
     pub(crate) block_seq: u16,
     pub(crate) cur_alloc_block: u16,
     pub(crate) hot_next: u8,
-    pub(crate) _pad_hot: u8,
+    pub(crate) in_write_batch: bool,
     pub(crate) active_files: u16,
     pub(crate) cur_page: u16,
     pub(crate) data_ino: u16,
@@ -512,6 +513,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
     ) -> Result<(), FsError> {
         let erases_before = self.total_erases;
         let new_mp = self.alloc_page(true)?;
+        if inode.is_none() && self.cur_inode.ino != 0 {
+            self.cur_inode.generation = self.global_gen + 1;
+        }
         let g = (((target_ino - 2) >> 2) as usize) & (MAX_META_GROUPS - 1);
         let slot = ((target_ino - 2) & 3) as usize;
         let old_mp = self.meta_pages[g];

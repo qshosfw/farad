@@ -166,7 +166,12 @@ fn push_and_pull_roundtrip(
     close_req.extend_from_slice(&tid.to_le_bytes());
     close_req.extend_from_slice(&expected_crc.to_le_bytes());
     let (st, close_resp) = call(OP_TRANSFER_CLOSE, &close_req, fs, t, next_tid, 100, host);
-    assert_eq!(st, Status::Ok);
+    if st != Status::Ok {
+        let stat_tmp = fs.stat_info("/apps/.wire.tmp");
+        let stat_dst = fs.stat_info(path);
+        let fs_st = fs.stats();
+        panic!("close failed for {path} sz={} expected={expected_crc:#x} st={st:?} is_staged={} stat_tmp={stat_tmp:?} stat_dst={stat_dst:?} fs={fs_st:?}", payload.len(), t.is_staged);
+    }
     let actual_crc = u32::from_le_bytes(close_resp[2..6].try_into().unwrap());
     assert_eq!(actual_crc, expected_crc);
 
@@ -482,4 +487,84 @@ fn sys_media_icons_and_fonts_are_writable_while_calib_stays_protected() {
         &mut host,
     );
     assert_eq!(st, Status::SafetyBlocked);
+}
+
+#[test]
+fn staged_app_update_preserves_live_pkg_on_abort_and_bad_crc_then_swaps_atomically() {
+    let mut dev = MemFlash::new();
+    let mut fs = kernfs::KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+    let mut t = ActiveTransfer::empty();
+    let mut next_tid = 1u16;
+    let mut host = TestHost::new();
+
+    let path = "/apps/settings.pkg";
+    let orig: Vec<u8> = (0..1024).map(|k| ((k * 13 + 7) & 0xFF) as u8).collect();
+    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, path, &orig, 256);
+
+    // 1) Start an update to `/apps/settings.pkg`, write half of it, then ABORT mid-stream.
+    let partial: Vec<u8> = (0..1200).map(|k| ((k * 53 + 1) & 0xFF) as u8).collect();
+    let (st, open_resp) = call(
+        OP_TRANSFER_OPEN,
+        &req_open(TRANSFER_MODE_WRITE, partial.len() as u32, 256, path),
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        200,
+        &mut host,
+    );
+    assert_eq!(st, Status::Ok);
+    assert!(t.is_staged, "expected atomic staging for existing /apps/* update");
+    let tid = u16::from_le_bytes([open_resp[0], open_resp[1]]);
+    let mut creq = Vec::new();
+    creq.extend_from_slice(&tid.to_le_bytes());
+    creq.extend_from_slice(&0u32.to_le_bytes());
+    creq.extend_from_slice(&256u16.to_le_bytes());
+    creq.extend_from_slice(&partial[..256]);
+    assert_eq!(call(OP_TRANSFER_CHUNK, &creq, &mut fs, &mut t, &mut next_tid, 200, &mut host).0, Status::Ok);
+    let abort_req = [tid.to_le_bytes()[0], tid.to_le_bytes()[1], 0u8];
+    assert_eq!(call(OP_TRANSFER_ABORT, &abort_req, &mut fs, &mut t, &mut next_tid, 200, &mut host).0, Status::Ok);
+
+    // Original `/apps/settings.pkg` must be 100% intact and `/apps/.wire.tmp` must be gone.
+    assert!(!fs.exists("/apps/.wire.tmp"));
+    let mut readback = std::vec![0u8; orig.len()];
+    assert_eq!(fs.read_file(path, &mut readback).unwrap(), orig.len());
+    assert_eq!(readback, orig);
+
+    // 2) Start another update, stream all bytes, then CLOSE with a corrupted CRC.
+    let (st, open_resp) = call(
+        OP_TRANSFER_OPEN,
+        &req_open(TRANSFER_MODE_WRITE, partial.len() as u32, 256, path),
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        300,
+        &mut host,
+    );
+    assert_eq!(st, Status::Ok);
+    assert!(t.is_staged);
+    let tid = u16::from_le_bytes([open_resp[0], open_resp[1]]);
+    let mut off = 0usize;
+    while off < partial.len() {
+        let take = (partial.len() - off).min(256);
+        let mut req = Vec::with_capacity(8 + take);
+        req.extend_from_slice(&tid.to_le_bytes());
+        req.extend_from_slice(&(off as u32).to_le_bytes());
+        req.extend_from_slice(&(take as u16).to_le_bytes());
+        req.extend_from_slice(&partial[off..off + take]);
+        assert_eq!(call(OP_TRANSFER_CHUNK, &req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0, Status::Ok);
+        off += take;
+    }
+    let mut bad_close = Vec::new();
+    bad_close.extend_from_slice(&tid.to_le_bytes());
+    bad_close.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+    assert_eq!(call(OP_TRANSFER_CLOSE, &bad_close, &mut fs, &mut t, &mut next_tid, 300, &mut host).0, Status::CorruptData);
+    assert!(!fs.exists("/apps/.wire.tmp"));
+    let mut readback2 = std::vec![0u8; orig.len()];
+    assert_eq!(fs.read_file(path, &mut readback2).unwrap(), orig.len());
+    assert_eq!(readback2, orig);
+
+    // 3) Complete a valid staged update and verify atomic swap to the new payload.
+    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, path, &partial, 256);
+    assert!(!fs.exists("/apps/.wire.tmp"));
 }

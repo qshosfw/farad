@@ -12,6 +12,7 @@ pub const CH_PATH: &[u8] = b"/user/channels.ch";
 pub const ZONE_PATH: &[u8] = b"/user/zones.zn";
 pub const CONTACT_PATH: &[u8] = b"/user/contacts.ct";
 pub const BAND_PATH: &[u8] = b"/user/bandplans.bnd";
+pub const KIT_PACK_PATH: &[u8] = b"/sys/icons/kern_kit.icn";
 pub const VFO_PATH_TPL: &[u8; 15] = b"/user/vfo_a.vfo";
 
 pub const MIN_FREQ_HZ: u32 = 18_000_000;
@@ -70,10 +71,10 @@ pub const CH_ALIGN_LEFT: u8 = 1;
 pub const CH_ALIGN_RIGHT: u8 = 2;
 pub const CH_ALIGN_COUNT: u8 = 3;
 
-pub const NAME_STYLE_BOLD: u8 = 0;
-pub const NAME_STYLE_CLEAN: u8 = 1;
+pub const NAME_STYLE_NORMAL: u8 = 0;
+pub const NAME_STYLE_BOLD: u8 = 1;
 pub const NAME_STYLE_PILL: u8 = 2;
-pub const NAME_STYLE_COMPACT: u8 = 3;
+pub const NAME_STYLE_BOX: u8 = 3;
 pub const NAME_STYLE_COUNT: u8 = 4;
 
 #[inline(always)]
@@ -409,6 +410,9 @@ pub struct VfoState {
     pub io_buf: [u8; 160],
     // Per-slot last-flushed CRC-32 for 0-read wear-leveled VFO persistence
     pub last_vfo_crc: [u32; 3],
+    // Per-slot cached 8x8 channel icon (.icn / built-in, 0 SPI reads per frame!)
+    pub ch_icons: [[u8; 8]; 3],
+    pub ch_icon_ok: [u8; 3],
 }
 
 const _: () = assert!(core::mem::offset_of!(VfoState, io_buf) % 4 == 0);

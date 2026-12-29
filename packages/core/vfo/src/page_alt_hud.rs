@@ -111,7 +111,7 @@ fn draw_aligned_name(
             draw_x = x0 - pos.saturating_sub(8).min(span) as i16;
         }
     } else {
-        let al = ch_align(st.cfg.ch_display_mode);
+        let al = (st.cfg.ch_display_mode >> 4) & 3;
         if al == CH_ALIGN_CENTER {
             draw_x = x0 + (free >> 1);
         } else if al == CH_ALIGN_RIGHT {
@@ -140,13 +140,14 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
     let dm = ch_disp(st.cfg.ch_display_mode);
     let al = ch_align(st.cfg.ch_display_mode);
     let show_nm = is_mr && (dm == 1 || dm == 2 || dm == 4) && st.channels[su].name[0] != 0;
-    let tfont = if st.cfg.text_font_id == NAME_STYLE_COMPACT { FONT_TOMTHUMB } else { FONT_MUMATRIX };
+    let tfont = FONT_MUMATRIX;
     let fp = unsafe { st.io_buf.as_mut_ptr().add(32) };
     let foff = fmt_freq(api, st.channels[su].rx_frequency_hz, fp);
 
-    // Dual-VFO style center hero (aligned name or frequency)
+    // Dual-VFO style center hero (aligned name or frequency) + optional left 8x8 channel icon
+    let has_ico = is_mr && st.ch_icon_ok[su] != 0;
     if show_nm {
-        draw_aligned_name(api, st, 16, ry + 8, 94, su, tfont);
+        draw_aligned_name(api, st, if has_ico { 26 } else { 16 }, ry + 8, if has_ico { 84 } else { 94 }, su, tfont);
         rect(api, 111, ry, 17, 10, COLOR_CLEAR);
     } else {
         dtxt(
@@ -159,8 +160,11 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
         tt(api, 105, ry + 8, unsafe { core::slice::from_raw_parts(fp.add(7), 2) }, ALIGN_RIGHT);
     }
 
-    // Left gutter: Dual-VFO [A]/[B]/[C] rounded badge + M001/VFO micro-tag
-    rect(api, 0, ry, 16, 10, COLOR_CLEAR);
+    // Left gutter: Dual-VFO [A]/[B]/[C] rounded badge + optional 8x8 .icn icon + M001/VFO micro-tag
+    rect(api, 0, ry, if has_ico { 25 } else { 16 }, 10, COLOR_CLEAR);
+    if has_ico {
+        api.draw_bitmap_color(16, ry + 1, 8, 8, &st.ch_icons[su], COLOR_FILL);
+    }
     let tag = [b'A' + slot.min(2)];
     rect(api, 2, ry + 1, 11, 9, COLOR_FILL);
     api.clear_corners(2, ry + 1, 11, 9);

@@ -8,7 +8,6 @@ mod shared;
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB,
     KrxApiTable, KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice,
-    types::{KRX_TEXT_CLIP, KRX_TEXT_MEASURE},
 };
 use shared::*;
 
@@ -89,63 +88,6 @@ fn blit_big(fb: *mut u8, x: i16, y: i16, dy: u8, g: u8, st: &VfoState) {
     }
 }
 
-#[inline(never)]
-fn draw_aligned_name(api: &KrxApiTable, st: &mut VfoState, x0: i16, y: i16, slot: usize, style: u8) {
-    let font = style & 3;
-    let rp = st.channels[slot].name.as_ptr();
-    let mut n = 0usize;
-    while n < 16 && unsafe { *rp.add(n) } != 0 {
-        n += 1;
-    }
-    let req = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut KrxTextReq) };
-    req.text = rp;
-    req.x = x0;
-    req.y = y;
-    req.len = n as u16;
-    req.arg = 0;
-    req.font = font;
-    req.color = COLOR_FILL;
-    req.flags = KRX_TEXT_MEASURE;
-    req._pad = 0;
-    let tw = call_text(api, req) + i16::from((style & 4) != 0);
-    let free = 116 - tw;
-    let mut draw_x = x0;
-    if free < 0 {
-        if st.anim_speed != 0 {
-            let span = (-free) as u32;
-            let half = span + 16;
-            let cyc = half << 1;
-            let mut ph = 0u32;
-            let _ = api.udivmod_rem(st.marquee_px as u32, cyc, &mut ph);
-            let pos = if ph < half { ph } else { cyc - ph };
-            draw_x = x0 - pos.saturating_sub(8).min(span) as i16;
-        }
-    } else {
-        let al = ch_align(st.cfg.ch_display_mode);
-        if al == CH_ALIGN_CENTER {
-            draw_x = x0 + (free >> 1);
-        } else if al == CH_ALIGN_RIGHT {
-            draw_x = x0 + free;
-        }
-    }
-    if (style & 8) != 0 {
-        let pw = (tw + 4).min(116) as u8;
-        let px = (draw_x - 2).max(x0);
-        rect(api, px, y - 7, pw, 9, COLOR_FILL);
-        api.clear_corners(px, y - 7, pw, 9);
-        req.color = COLOR_CLEAR;
-    }
-    req.x = draw_x;
-    req.arg = (x0 + 116) - draw_x;
-    req.flags = KRX_TEXT_CLIP;
-    let _ = call_text(api, req);
-    if (style & 4) != 0 {
-        req.x = draw_x + 1;
-        req.arg -= 1;
-        let _ = call_text(api, req);
-    }
-}
-
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 1;
@@ -197,64 +139,61 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         b"VFO"
     };
     tt(api, 17, 16, left_lbl, ALIGN_LEFT);
+    if is_mr && !ent && st.ch_icon_ok[su] != 0 {
+        api.draw_bitmap_color(38, 9, 8, 8, &st.ch_icons[su], COLOR_FILL);
+    }
     tt(api, 125, 16, nth_packed_slice(STEP_NAMES, st.step_idx[su]), ALIGN_RIGHT);
     tt(api, 98, 16, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
 
-    // 2. Hero Band (y = 18..43): Mono VFO shows Styled Name ABOVE Big Hero Digits in Name+Frq!
+    // 2. Hero Band (y = 18..43): Mono VFO delegates styled Name to PAGE_MEM_HUD (cmd=2)
     let dm = ch_disp(st.cfg.ch_display_mode);
     let slide = if st.cfg.anim_style != ANIM_NONE { (st.vfo_slide_q4 >> 4).min(4).max(-4) } else { 0 };
     let has_name = is_mr && !ent && st.channels[su].name[0] != 0;
-    let ns = st.cfg.text_font_id;
-    let nstyle = (if ns == NAME_STYLE_COMPACT { FONT_TOMTHUMB } else { FONT_MUMATRIX })
-        | (if ns == NAME_STYLE_BOLD { 4 } else { 0 })
-        | (if ns == NAME_STYLE_PILL { 8 } else { 0 });
     if has_name && dm == 1 {
-        draw_aligned_name(api, st, 6 + slide, 34, su, nstyle);
-    } else {
-        let show_top_nm = has_name && (dm == 2 || dm == 4);
-        if show_top_nm {
-            draw_aligned_name(api, st, 6 + slide, 25, su, nstyle);
-        }
-        let fb = api.framebuffer_ptr();
-        let sw = st.hero_w.max(10) as i16;
-        let hh = st.hero_h.max(11) as i16;
-        let y = if show_top_nm {
-            28
-        } else if has_name && dm == 3 {
-            20
-        } else {
-            23 + ((15 - hh) >> 1)
-        };
-        let mut x = ((108 - (sw * 6 + 4)) >> 1) + 4 + slide;
-        let mut i = 0usize;
-        while i < 6 {
-            if i == 3 {
-                rect(api, x + 1, y + hh - 2, 2, 2, COLOR_FILL);
-                x += 4;
-            }
-            if !ent || i < st.entry_len as usize {
-                let d = if ent { st.entry_digits[i] } else { unsafe { *sb.add(5 + i + usize::from(i >= 3)) - b'0' } };
-                if !(i == 0 && d == 0 && !ent) {
-                    blit_big(fb, x, y, st.digit_roll[i], d, st);
-                }
-            } else {
-                rect(api, x + 2, y + (hh >> 1), (sw - 4) as u8, 2, COLOR_FILL);
-            }
-            x += sw;
-            i += 1;
-        }
-        dtxt(
-            api,
-            124,
-            y + hh,
-            unsafe { core::slice::from_raw_parts(sb.add(12), 2) },
-            FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4),
-        );
-        if has_name && dm == 3 {
-            draw_aligned_name(api, st, 6, 42, su, FONT_TOMTHUMB);
-        }
+        tt(api, 64, 41, unsafe { core::slice::from_raw_parts(sb, 4) }, ALIGN_CENTER);
+        return chain_page(PAGE_MEM_HUD, 2, 0);
     }
-    chain_page(PAGE_MONO_BAR, 0, 0)
+    let show_top_nm = has_name && (dm == 2 || dm == 4);
+    let fb = api.framebuffer_ptr();
+    let sw = st.hero_w.max(10) as i16;
+    let hh = st.hero_h.max(11) as i16;
+    let y = if show_top_nm {
+        28
+    } else if has_name && dm == 3 {
+        20
+    } else {
+        23 + ((15 - hh) >> 1)
+    };
+    let mut x = ((108 - (sw * 6 + 4)) >> 1) + 4 + slide;
+    let mut i = 0usize;
+    while i < 6 {
+        if i == 3 {
+            rect(api, x + 1, y + hh - 2, 2, 2, COLOR_FILL);
+            x += 4;
+        }
+        if !ent || i < st.entry_len as usize {
+            let d = if ent { st.entry_digits[i] } else { unsafe { *sb.add(5 + i + usize::from(i >= 3)) - b'0' } };
+            if !(i == 0 && d == 0 && !ent) {
+                blit_big(fb, x, y, st.digit_roll[i], d, st);
+            }
+        } else {
+            rect(api, x + 2, y + (hh >> 1), (sw - 4) as u8, 2, COLOR_FILL);
+        }
+        x += sw;
+        i += 1;
+    }
+    dtxt(
+        api,
+        124,
+        y + hh,
+        unsafe { core::slice::from_raw_parts(sb.add(12), 2) },
+        FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4),
+    );
+    if has_name && dm >= 2 && dm <= 4 {
+        chain_page(PAGE_MEM_HUD, 2, 0)
+    } else {
+        chain_page(PAGE_MONO_BAR, 0, 0)
+    }
 }
 
 krx_entry!(entry);

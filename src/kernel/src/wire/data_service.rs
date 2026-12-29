@@ -108,6 +108,13 @@ fn stream_file_crc32<D: kernfs::BlockDevice>(
     !crc
 }
 
+const STAGE_PATH: &str = "/apps/.wire.tmp";
+
+#[inline(always)]
+fn active_write_path(t: &ActiveTransfer) -> &str {
+    if t.is_staged { STAGE_PATH } else { t.path_str() }
+}
+
 #[inline(never)]
 fn flush_write_stage<D: kernfs::BlockDevice, H: WireDataHost>(
     fs: &mut kernfs::KernFS<'_, D>,
@@ -121,7 +128,7 @@ fn flush_write_stage<D: kernfs::BlockDevice, H: WireDataHost>(
     let off = t.stage_off as usize;
     t.stage_len = 0;
     let staging = host.staging_buf();
-    fs.write_at(t.path_str(), off, &staging[..len])
+    fs.write_at(active_write_path(t), off, &staging[..len])
         .map_err(map_fs_err)
 }
 
@@ -188,6 +195,7 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
     }
     let existing = validate_regular_file(fs, path, is_write, is_write)?;
     let is_calib = is_write && path == CALIB_PATH;
+    let mut is_staged = false;
     let open_ino = if is_write {
         let req_sz = total_size as usize;
         if req_sz > MAX_WIRE_FILE_SIZE {
@@ -205,8 +213,16 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
             return Err(Status::NoSpace);
         }
         if !is_calib {
-            host.on_write_open(path, total_size, existing > 0);
-            fs.write_file(path, &[]).map_err(map_fs_err)?;
+            // Atomic staging for updates to existing `/apps/*` packages when flash has headroom:
+            // never truncate or corrupt the live app if the RigWire link drops mid-transfer!
+            let _ = fs.remove(STAGE_PATH);
+            if path.starts_with("/apps/") && existing > 0 && fs.has_space_for(req_sz + 32_768) {
+                is_staged = true;
+                fs.write_file(STAGE_PATH, &[]).map_err(map_fs_err)?;
+            } else {
+                host.on_write_open(path, total_size, existing > 0);
+                fs.write_file(path, &[]).map_err(map_fs_err)?;
+            }
         }
         0
     } else {
@@ -226,6 +242,7 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
     t.total_size = total_size;
     t.last_activity_ms = now;
     t.is_calib = is_calib;
+    t.is_staged = is_staged;
     t.path.set(path);
 
     #[repr(C)]
@@ -353,11 +370,19 @@ fn op_transfer_close<D: kernfs::BlockDevice, H: WireDataHost>(
             }
         } else {
             flush_write_stage(fs, t, host)?;
-            let path = t.path_str();
-            actual_crc = stream_file_crc32(fs, path, total_len, host.staging_buf());
+            let check_path = active_write_path(t);
+            actual_crc = stream_file_crc32(fs, check_path, total_len, host.staging_buf());
             if expected_crc != 0 && expected_crc != actual_crc {
-                let _ = fs.remove(path);
+                let _ = fs.remove(check_path);
                 return Err(Status::CorruptData);
+            }
+            if t.is_staged {
+                let final_path = t.path_str();
+                host.on_write_open(final_path, total_len as u32, true);
+                if let Err(e) = fs.rename(STAGE_PATH, final_path) {
+                    let _ = fs.remove(STAGE_PATH);
+                    return Err(map_fs_err(e));
+                }
             }
         }
         host.on_path_mutated(t.path_str());
@@ -450,7 +475,11 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
                 t.stage_len = 0;
                 let path = t.path_str();
                 if t.mode == TRANSFER_MODE_WRITE && !t.is_calib {
-                    let _ = remove_and_notify(fs, host, path);
+                    if t.is_staged {
+                        let _ = fs.remove(STAGE_PATH);
+                    } else {
+                        let _ = remove_and_notify(fs, host, path);
+                    }
                 }
             }
             c.wr_u16(tid);

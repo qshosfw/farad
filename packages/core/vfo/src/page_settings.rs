@@ -24,7 +24,7 @@ Dual\0Mono\0Triple\0Scope\0DX/CW\0\
 Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0Ch+Frq\0\
 Center\0Left\0Right\0\
 Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
-Bold\0Clean\0Pill\0Tiny\0\
+Normal\0Bold\0Pill\0Box\0\
 Roll\0Slide\0Off\0\
 Segments\0Blocks\0Solid\0Slim\0\
 Invert\0Border\0Clean\0\

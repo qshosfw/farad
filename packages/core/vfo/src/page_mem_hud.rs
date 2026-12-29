@@ -1,21 +1,27 @@
-//! P1 v2 Block 24 (`PAGE_MEM_HUD`): Dedicated Dual-VFO Memory Channel Half Renderer
-//! (`Name`, `Name+Frq`, `Name+Ch`, `Ch+Frq`) with `Bold`/`Clean`/`Pill`/`Compact` Name Styles,
-//! crisp `5x7` frequency sub-line, Center/Left/Right alignment, and smooth ping-pong marquee.
+//! P1 v2 Block 24 (`PAGE_MEM_HUD`): Unified Dual & Mono VFO Memory Name Renderer
+//! (`Normal`/`Bold`/`Pill`/`Box`, symmetric Left/Center/Right alignment, inline icon, marquee).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice,
+    COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable, KrxTextReq, Op, krx_entry,
+    sub,
     types::{KRX_TEXT_CLIP, KRX_TEXT_MEASURE},
 };
 use shared::*;
 
 #[inline(never)]
+fn gdraw(api: &KrxApiTable, sub_c: usize, x: i16, y: i16, w: u8, h: u8) {
+    let xy = (x as u16 as usize) | ((y as u16 as usize) << 16);
+    let wh = (w as usize) | ((h as usize) << 16);
+    let _ = api.call_op(Op::GfxDraw, sub_c, xy, wh);
+}
+
+#[inline(always)]
 fn rect(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, c: u8) {
-    api.fill_rect(x, y, w, h, c);
+    gdraw(api, (sub::gfx_draw::FILL_RECT as usize) | ((c as usize) << 8), x, y, w, h);
 }
 
 #[inline(never)]
@@ -23,49 +29,25 @@ fn call_text(api: &KrxApiTable, req: &KrxTextReq) -> i16 {
     api.call_op(Op::GfxText, req as *const KrxTextReq as usize, 0, 0) as i16
 }
 
+/// `xy`: `(x0 as u16) | ((y as u16) << 16)`.
+/// `w_ls`: `(w_max as u32) | ((len as u32) << 8) | ((flags as u32) << 16) | ((slot as u32) << 24)`.
+/// `flags`: bits 0..1 font, bits 2..3 name style (0=Normal,1=Bold,2=Pill,3=Box), bit 4 tall, bit 5 icon.
 #[inline(never)]
-fn dtxt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], fca: u8) {
-    let req = KrxTextReq {
-        text: s.as_ptr(),
-        x,
-        y,
-        len: s.len() as u16,
-        arg: (fca >> 4) as i16,
-        font: fca & 7,
-        color: (fca >> 3) & 1,
-        flags: 0,
-        _pad: 0,
-    };
-    let _ = call_text(api, &req);
-}
+fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_ls: u32) {
+    let x0 = (xy & 0xFFFF) as i16;
+    let y = (xy >> 16) as i16;
+    let w_max = (w_ls & 0xFF) as i16;
+    let len = ((w_ls >> 8) & 0xFF) as u16;
+    let fl = ((w_ls >> 16) & 0xFF) as u8;
+    let slot = (w_ls >> 24) as usize;
+    let font = fl & 3;
+    let ns = (fl >> 2) & 3;
+    let is_bold = ns == NAME_STYLE_BOLD;
+    let is_pill = ns == NAME_STYLE_PILL;
+    let is_box = ns == NAME_STYLE_BOX;
+    let is_tall = (fl & 16) != 0;
+    let has_ico = (fl & 32) != 0;
 
-#[inline(always)]
-fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], align: i16) {
-    dtxt(api, x, y, s, FONT_TOMTHUMB | (COLOR_FILL << 3) | ((align as u8) << 4));
-}
-
-#[inline(never)]
-fn split3(v: u16, out: *mut u8) {
-    let (q, r) = div_rem_10_u16(v);
-    let (d2, d1) = div_rem_10(q as u8);
-    unsafe {
-        *out = b'0' + d2;
-        *out.add(1) = b'0' + d1;
-        *out.add(2) = b'0' + r;
-    }
-}
-
-#[inline(never)]
-fn draw_styled(
-    api: &KrxApiTable,
-    st: &mut VfoState,
-    x0: i16,
-    y: i16,
-    ptr: *const u8,
-    len: u16,
-    style: u8, // bits 0..1: font, bit 2: bold, bit 3: pill
-) {
-    let font = style & 3;
     let req = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut KrxTextReq) };
     req.text = ptr;
     req.x = x0;
@@ -76,9 +58,17 @@ fn draw_styled(
     req.color = COLOR_FILL;
     req.flags = KRX_TEXT_MEASURE;
     req._pad = 0;
-    let tw = call_text(api, req) + i16::from((style & 4) != 0);
-    let free = 96 - tw;
-    let mut draw_x = x0;
+    let mut ink_w = call_text(api, req).saturating_sub(1);
+    if is_bold {
+        ink_w += len as i16;
+    }
+    let ico_w = if has_ico { 10i16 } else { 0 };
+    let pad = if is_pill || is_box { 3i16 } else { 0 };
+    let total_w = ico_w + ink_w + (pad << 1);
+    let free = w_max - total_w;
+
+    let mut box_x = x0;
+    let mut scroll = 0i16;
     if free < 0 {
         if st.anim_speed != 0 {
             let span = (-free) as u32;
@@ -87,32 +77,72 @@ fn draw_styled(
             let mut ph = 0u32;
             let _ = api.udivmod_rem(st.marquee_px as u32, cyc, &mut ph);
             let pos = if ph < half { ph } else { cyc - ph };
-            draw_x = x0 - pos.saturating_sub(8).min(span) as i16;
+            scroll = pos.saturating_sub(8).min(span) as i16;
         }
     } else {
         let al = (st.cfg.ch_display_mode >> 4) & 3;
         if al == CH_ALIGN_CENTER {
-            draw_x = x0 + (free >> 1);
+            box_x = x0 + (free >> 1);
         } else if al == CH_ALIGN_RIGHT {
-            draw_x = x0 + free;
+            box_x = x0 + free;
         }
     }
-    if (style & 8) != 0 {
-        let pw = (tw + 4).min(96) as u8;
-        let px = (draw_x - 2).max(x0);
-        rect(api, px, y - 7, pw, 9, COLOR_FILL);
-        api.clear_corners(px, y - 7, pw, 9);
-        req.color = COLOR_CLEAR;
+
+    let box_w = total_w.min(w_max) as u8;
+    if is_pill || is_box {
+        let (py, ph) = if is_tall { (y - 8, 11u8) } else { (y - 7, 9u8) };
+        if is_pill || is_tall {
+            let op = if is_pill { sub::gfx_draw::FILL_RECT } else { sub::gfx_draw::RECT };
+            gdraw(api, (op as usize) | ((COLOR_FILL as usize) << 8), box_x, py, box_w, ph);
+            gdraw(api, sub::gfx_draw::CLR_CORNER as usize, box_x, py, box_w, ph);
+        } else {
+            rect(api, box_x, y - 6, 1, 7, COLOR_FILL);
+            rect(api, box_x + box_w as i16 - 1, y - 6, 1, 7, COLOR_FILL);
+        }
     }
-    req.x = draw_x;
-    req.arg = (x0 + 96) - draw_x;
-    req.flags = KRX_TEXT_CLIP;
-    let _ = call_text(api, req);
-    if (style & 4) != 0 {
-        req.x = draw_x + 1;
-        req.arg -= 1;
+
+    let fg = if is_pill { COLOR_CLEAR } else { COLOR_FILL };
+    let content_x = box_x + pad - scroll;
+    if has_ico && content_x >= x0 && content_x + 8 <= x0 + w_max {
+        api.draw_bitmap_color(content_x, y - 7, 8, 8, &st.ch_icons[slot], fg);
+    }
+    let mut cx = content_x + ico_w;
+    let clip_r = (box_x + box_w as i16 - pad).min(x0 + w_max);
+    req.color = fg;
+    if is_bold {
+        let mut i = 0usize;
+        while i < len as usize && cx < clip_r {
+            req.text = unsafe { ptr.add(i) };
+            req.len = 1;
+            req.flags = KRX_TEXT_MEASURE;
+            let cw = call_text(api, req);
+            req.flags = KRX_TEXT_CLIP;
+            let mut p = 0i16;
+            while p < 2 && cx + p < clip_r {
+                req.x = cx + p;
+                req.arg = clip_r - req.x;
+                let _ = call_text(api, req);
+                p += 1;
+            }
+            cx += cw + 1;
+            i += 1;
+        }
+    } else {
+        req.x = cx;
+        req.arg = (clip_r - cx).max(0);
+        req.flags = KRX_TEXT_CLIP;
         let _ = call_text(api, req);
     }
+}
+
+#[inline(always)]
+fn pack_xy(x: i16, y: i16) -> u32 {
+    (x as u16 as u32) | ((y as u16 as u32) << 16)
+}
+
+#[inline(always)]
+fn pack_wls(w: i16, len: u16, fl: u8, slot: usize) -> u32 {
+    (w as u32 & 0xFF) | ((len as u32) << 8) | ((fl as u32) << 16) | ((slot as u32) << 24)
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -120,88 +150,79 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
-    let slot = (cmd as u8) & 1;
-    let su = slot as usize;
-    let y0 = if slot == 0 { 8i16 } else { 40i16 };
-    let ay = y0 + 21;
-    rect(api, 0, y0, 128, 24, COLOR_CLEAR);
-
-    let is_sel = st.active_slot == slot;
-    let is_tx = st.radio.ptt_active != 0 && st.radio.active_vfo == slot;
-    let ch_rx = st.channels[su].rx_frequency_hz;
-    let ch_tx = st.channels[su].tx_frequency_hz;
-    let ch_mod = st.channels[su].modulation;
-    let ch_sql = st.channels[su].squelch_level;
-    let hz = if is_tx && ch_tx >= MIN_FREQ_HZ { ch_tx } else { ch_rx };
-    let disp_hz = hz.saturating_sub((st.cfg.lo_offset_khz as u32) * 1_000);
-
     let dm = st.cfg.ch_display_mode & 7;
-    let ns = st.cfg.text_font_id;
-    let tfont = if ns == NAME_STYLE_COMPACT { FONT_TOMTHUMB } else { FONT_MUMATRIX };
-    let style = tfont
-        | (if is_sel && ns == NAME_STYLE_BOLD { 4 } else { 0 })
-        | (if is_sel && ns == NAME_STYLE_PILL { 8 } else { 0 });
-    let slide = if is_sel && st.cfg.anim_style != ANIM_NONE {
+    let ns = st.cfg.text_font_id & 3;
+    let slide = if st.cfg.anim_style != ANIM_NONE {
         (st.vfo_slide_q4 >> 4).min(4).max(-4)
     } else {
         0
     };
-    let x0 = 16 + slide;
-    let ny = if dm == 1 { y0 + 13 } else { y0 + 8 };
+    let is_mono = (cmd as u8) == 2;
+    let slot = if is_mono { st.active_slot.min(2) } else { (cmd as u8) & 1 };
+    let su = slot as usize;
+    let rp = st.channels[su].name.as_ptr();
+    let mut nlen = 0u16;
+    while (nlen as usize) < 16 && unsafe { *rp.add(nlen as usize) } != 0 {
+        nlen += 1;
+    }
+    if is_mono {
+        let (ny, fl) = if dm == 3 {
+            (42i16, FONT_TOMTHUMB)
+        } else {
+            (if dm == 1 { 31i16 } else { 25i16 }, FONT_MUMATRIX | (ns << 2) | (if dm == 1 { 16 } else { 0 }))
+        };
+        draw_styled(api, st, pack_xy(6 + slide, ny), rp, pack_wls(116, nlen, fl, su));
+        return chain_page(PAGE_MONO_BAR, 0, 0);
+    }
 
+    let y0 = if slot == 0 { 8i16 } else { 40i16 };
+    let is_sel = st.active_slot == slot;
+    let name_only = dm == 1;
+    let fl = FONT_MUMATRIX
+        | (if is_sel { ns << 2 } else { 0 })
+        | (if name_only { 16 } else { 0 })
+        | (if st.ch_icon_ok[su] != 0 { 32 } else { 0 });
+    let x0 = 16 + if is_sel { slide } else { 0 };
+    let ny = if name_only { y0 + 11 } else { y0 + 8 };
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
-    split3(st.mem_idx[su] + 1, unsafe { p.add(1) });
+
     if dm == 5 {
-        let mut cb = [b'C', b'H', b'-', 0, 0, 0];
-        split3(st.mem_idx[su] + 1, unsafe { cb.as_mut_ptr().add(3) });
-        draw_styled(api, st, x0, ny, cb.as_ptr(), 6, style);
+        let cb = [b'C', b'H', b'-', unsafe { *p.add(1) }, unsafe { *p.add(2) }, unsafe { *p.add(3) }];
+        draw_styled(api, st, pack_xy(x0, ny), cb.as_ptr(), pack_wls(96, 6, fl, su));
     } else {
-        let rp = st.channels[su].name.as_ptr();
-        let mut n = 0usize;
-        while n < 16 && unsafe { *rp.add(n) } != 0 {
-            n += 1;
-        }
-        draw_styled(api, st, x0, ny, rp, n as u16, style);
+        draw_styled(api, st, pack_xy(x0, ny), rp, pack_wls(96, nlen, fl, su));
     }
 
-    if dm != 1 {
-        let mut rem = 0u32;
-        let m = api.udivmod_rem(disp_hz, 1_000_000, &mut rem) as u16;
-        let mut r2 = 0u32;
-        let k = api.udivmod_rem(rem, 1_000, &mut r2) as u16;
-        let t = div_rem_10_u16(r2 as u16).0 as u8;
-        let (t1, t0) = div_rem_10(t);
-        unsafe {
-            *p = b'#';
-            *p.add(4) = b' ';
-            *p.add(8) = b'.';
-            *p.add(12) = b'0' + t1;
-            *p.add(13) = b'0' + t0;
-        }
-        split3(m, unsafe { p.add(5) });
-        split3(k, unsafe { p.add(9) });
+    if !name_only {
         let start = if dm == 4 { 0 } else { 5 + usize::from(unsafe { *p.add(5) } == b'0') };
-        let ffont = if dm == 4 { FONT_TOMTHUMB } else { FONT_MUMATRIX };
-        draw_styled(api, st, x0, y0 + 16, unsafe { p.add(start) }, (14 - start) as u16, ffont);
+        draw_styled(api, st, pack_xy(x0, y0 + 15), unsafe { p.add(start) }, pack_wls(96, (14 - start) as u16, FONT_TOMTHUMB, su));
     }
 
-    // Clear left gutter so marquee never bleeds under [A]/[B] badge
+    // Clear left gutter so marquee/slide never bleeds under [A]/[B] badge
     rect(api, 0, y0, 15, 17, COLOR_CLEAR);
     let vtag = [b'A' + slot];
-    rect(api, 2, y0 + 3, 11, 9, COLOR_FILL);
-    api.clear_corners(2, y0 + 3, 11, 9);
+    let by = if name_only { y0 + 4 } else { y0 + 3 };
+    rect(api, 2, by, 11, 9, COLOR_FILL);
+    gdraw(api, sub::gfx_draw::CLR_CORNER as usize, 2, by, 11, 9);
+    let req = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut KrxTextReq) };
+    req.text = vtag.as_ptr();
+    req.len = 1;
+    req.arg = 0;
+    req.flags = 0;
+    req._pad = 0;
     if is_sel {
-        dtxt(api, 5, y0 + 10, &vtag, FONT_MUMATRIX | (COLOR_CLEAR << 3));
+        req.x = 5;
+        req.y = by + 7;
+        req.font = FONT_MUMATRIX;
+        req.color = COLOR_CLEAR;
     } else {
-        rect(api, 3, y0 + 4, 9, 7, COLOR_CLEAR);
-        txt(api, 6, y0 + 9, &vtag, ALIGN_LEFT);
+        rect(api, 3, by + 1, 9, 7, COLOR_CLEAR);
+        req.x = 6;
+        req.y = by + 6;
+        req.font = FONT_TOMTHUMB;
+        req.color = COLOR_FILL;
     }
-    unsafe { *p = b'M'; }
-    txt(api, 2, ay, unsafe { core::slice::from_raw_parts(p, 4) }, ALIGN_LEFT);
-    txt(api, 126, y0 + 5, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
-    let sq = [b'S', b'Q', b'0' + ch_sql.min(9)];
-    let right_lbl = if is_sel { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
-    txt(api, 126, ay, right_lbl, ALIGN_RIGHT);
+    let _ = call_text(api, req);
     1
 }
 

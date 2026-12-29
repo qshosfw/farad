@@ -1610,15 +1610,15 @@ class RigWireClient:
             print(f"  Transfer ID #{tid}: Uploading {total_size} bytes to {remote_path} (chunk: {chunk_size}B)...")
 
         try:
-            # 2. STREAM CHUNKS (adaptive sliding-window pipeline: overlaps USB/UART RX with SPI2 page program,
-            #    auto-backing off to window=1 if RTT rises so firmware UI/radio/RX-ring are never starved)
+            # 2. STREAM CHUNKS (safe sliding window + automatic per-chunk retry on transient link glitches:
+            #    capped at window=2 so the radio's 256 B UART RX ring is never overflowed during SPI2 GC)
             offset = 0
             acked = 0
             t0 = time.monotonic()
             last_draw = 0.0
             max_win = 2 if self.max_payload >= 256 else 1
             win = max_win
-            inflight: list[tuple[int, int, float]] = []  # (seq, chunk_len, t_send)
+            inflight: list[tuple[int, int, int, bytes, float]] = []  # (seq, chunk_off, chunk_len, chunk_bytes, t_send)
 
             if progress_cb is not None:
                 progress_cb(0, total_size, 0.0)
@@ -1629,21 +1629,42 @@ class RigWireClient:
                     req_chunk = struct.pack("<HIH", tid, offset, len(chunk)) + chunk
                     frame, seq = self._encode_record_with_seq(SERVICE_DATA, OP_TRANSFER_CHUNK, req_chunk)
                     self.ser.write(frame)
-                    inflight.append((seq, len(chunk), time.monotonic()))
+                    inflight.append((seq, offset, len(chunk), chunk, time.monotonic()))
                     offset += len(chunk)
                 if inflight:
                     self.ser.flush()
-                    seq, clen, t_send = inflight.pop(0)
-                    self.read_response(SERVICE_DATA, OP_TRANSFER_CHUNK, expected_seq=seq)
-                    rtt_ms = (time.monotonic() - t_send) * 1000.0
-                    # Dynamic congestion / firmware-headroom controller:
-                    # keep window=2 (or 3 on very fast USB/emulator links) when RTT is crisp,
-                    # immediately drop to window=1 if MCU flash GC or UART latency spikes.
-                    if rtt_ms > 40.0:
+                    seq, coff, clen, cdata, t_send = inflight.pop(0)
+                    try:
+                        self.read_response(SERVICE_DATA, OP_TRANSFER_CHUNK, expected_seq=seq)
+                    except (TimeoutError, ValueError):
+                        # Drop pipeline to window=1, drain stale RX bytes, and retry this chunk (idempotent at coff).
                         win = 1
-                    elif max_win >= 2 and rtt_ms < 12.0:
-                        win = 3
-                    elif max_win >= 2 and rtt_ms < 25.0:
+                        max_win = 1
+                        # Roll back any speculative pipelined chunks so we resume cleanly at coff.
+                        if inflight:
+                            offset = inflight[0][1]
+                            inflight.clear()
+                        for attempt in range(3):
+                            try:
+                                if hasattr(self.ser, "reset_input_buffer"):
+                                    self.ser.reset_input_buffer()
+                            except Exception:
+                                pass
+                            time.sleep(0.04 * (attempt + 1))
+                            req_retry = struct.pack("<HIH", tid, coff, clen) + cdata
+                            frame, rseq = self._encode_record_with_seq(SERVICE_DATA, OP_TRANSFER_CHUNK, req_retry)
+                            self.ser.write(frame)
+                            self.ser.flush()
+                            try:
+                                self.read_response(SERVICE_DATA, OP_TRANSFER_CHUNK, expected_seq=rseq)
+                                break
+                            except (TimeoutError, ValueError):
+                                if attempt == 2:
+                                    raise
+                    rtt_ms = (time.monotonic() - t_send) * 1000.0
+                    if rtt_ms > 25.0:
+                        win = 1
+                    elif max_win >= 2 and rtt_ms < 14.0:
                         win = 2
                     acked += clen
 

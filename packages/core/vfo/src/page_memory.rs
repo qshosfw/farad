@@ -53,6 +53,7 @@ fn apply_mem_io(api: &KrxApiTable, st: &mut VfoState, idx: u16, off: usize, slid
         unsafe { *dst.add(w) = *src.add(w); }
         w += 1;
     }
+    queue_blk(st, PAGE_SCOPE_HUD, 2, s as u8);
     st.marquee_px = 0;
     st.vfo_slide_q4 = if slide_dir != 0 && st.rep.steps == 0 && st.anim_speed != 0 && st.cfg.anim_style == ANIM_SLIDE {
         if slide_dir > 0 { 3 << 4 } else { -(3 << 4) }
@@ -238,6 +239,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
         }
         CMD_STO_SEED_CH => {
+            queue_blk(st, PAGE_SCOPE_HUD, 2, 3);
             if st.hook_scanned == 0 {
                 queue_blk(st, PAGE_OPS, CMD_OPS_DISCOVER, 0);
             }

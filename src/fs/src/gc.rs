@@ -164,6 +164,27 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         Ok(())
     }
 
+    /// Returns `true` if `block` contains any uncommitted page belonging to an active
+    /// `write_at` batch (`generation > self.cur_inode.generation`).
+    #[inline(never)]
+    fn block_has_uncommitted(&mut self, block: usize) -> bool {
+        if !self.in_write_batch || self.cur_inode.ino == 0 {
+            return false;
+        }
+        let ino = self.cur_inode.ino;
+        let cur_gen = self.cur_inode.generation;
+        for s in 1..PAGES_PER_BLOCK {
+            if self.read_tag(make_phys_page(block, s)).is_ok()
+                && self.cur_tag.state == TAG_STATE_COMMITTED
+                && self.cur_tag.ino == ino
+                && self.cur_tag.generation > cur_gen
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Reclaim one block via GC (or static wear leveling every 256 erases). Returns `true` if a block was erased.
     #[inline(never)]
     pub(crate) fn gc_reclaim_one(&mut self) -> Result<bool, FsError> {
@@ -196,7 +217,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 max_ec = ec;
             }
             if reclaimable == 0 {
-                if ec < cold_ec {
+                if ec < cold_ec && !self.block_has_uncommitted(b) {
                     cold_ec = ec;
                     cold_block = b;
                 }
@@ -204,7 +225,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             }
             // Full 16-bit wear-cycle differentiation (up to 65,535 erases/block) instead of saturating at 100.
             let score = (reclaimable << 16) | 0xFFFFu32.saturating_sub(ec.min(0xFFFF));
-            if score > best_score {
+            if score > best_score && !self.block_has_uncommitted(b) {
                 best_score = score;
                 best_block = b;
                 best_ec = ec;
@@ -267,13 +288,14 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
     fn is_page_live(&mut self, phys: u16, inode: &mut Inode) -> Result<bool, FsError> {
         let ino = self.cur_tag.ino;
         let idx = self.cur_tag.page_idx as usize;
-        match self.cur_tag.kind {
+        let kind = self.cur_tag.kind;
+        match kind {
             TAG_KIND_META => Ok(idx < MAX_META_GROUPS && self.meta_pages[idx] == phys),
             TAG_KIND_DATA | TAG_KIND_INDEX1 => {
                 if !self.read_inode(ino, Some(inode))? {
                     return Ok(false);
                 }
-                let expected = if self.cur_tag.kind == TAG_KIND_INDEX1 {
+                let expected = if kind == TAG_KIND_INDEX1 {
                     inode.l1_page(idx)
                 } else {
                     self.resolve_inode_page(Some(inode), idx)?
@@ -404,6 +426,13 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             self.cur_inode.depth = DEPTH_DIRECT;
         }
 
+        let res = self.write_at_inner(ino, offset, data);
+        self.in_write_batch = false;
+        res
+    }
+
+    #[inline(never)]
+    fn write_at_inner(&mut self, ino: u16, offset: usize, data: &[u8]) -> Result<(), FsError> {
         let mut pos = 0usize;
         while pos < data.len() {
             let start_lpage = (offset + pos) >> 8;
@@ -417,6 +446,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 max_run = max_run.min(MAX_L1_ROOTS - start_lpage);
             }
 
+            self.in_write_batch = true;
             let mut new_pages = [0u16; 8];
             let mut run_cnt = 0usize;
             while pos < data.len() && run_cnt < max_run {
@@ -485,8 +515,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 }
             }
 
-            self.cur_inode.generation = self.global_gen + 1;
             self.commit_cur_inode(&obs_batch[..obs_cnt])?;
+            self.in_write_batch = false;
         }
         Ok(())
     }
@@ -529,7 +559,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             return Ok(());
         }
         self.lookup_inode(src)?;
-        let mut src_inode = self.cur_inode;
+        let src_inode = self.cur_inode;
         if (src_inode.perm & (ATTR_SYSTEM | ATTR_READ_ONLY)) != 0
             || src.starts_with("/sys/calib.")
             || dst.starts_with("/sys/calib.")
@@ -546,9 +576,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             return Err(FsError::InvalidPath);
         }
         let dst_existed = self.resolve_path(dst, true)?;
-        src_inode.parent_ino = self.cur_inode.parent_ino;
-        src_inode.name = self.cur_inode.name;
-        src_inode.name_len = self.cur_inode.name_len;
+        let dst_parent = self.cur_inode.parent_ino;
+        let dst_name = self.cur_inode.name;
+        let dst_name_len = self.cur_inode.name_len;
         if dst_existed {
             if (self.cur_inode.perm & (ATTR_SYSTEM | ATTR_READ_ONLY)) != 0 {
                 return Err(FsError::AccessDenied);
@@ -557,10 +587,15 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 return Err(FsError::InvalidPath);
             }
             self.remove(dst)?;
+            // `remove()` may trigger GC and relocate `src`'s data/L1 pages; reload the fresh inode.
+            self.lookup_inode(src)?;
+        } else {
+            self.cur_inode = src_inode;
         }
 
-        src_inode.generation = self.global_gen + 1;
-        self.cur_inode = src_inode;
+        self.cur_inode.parent_ino = dst_parent;
+        self.cur_inode.name = dst_name;
+        self.cur_inode.name_len = dst_name_len;
         self.commit_cur_inode(&[])?;
         self.hot_cache_clear();
         self.cur_inode.ino = 0;

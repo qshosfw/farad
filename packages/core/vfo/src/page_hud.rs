@@ -123,9 +123,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let is_mr = st.op_modes[su] != 0;
     let ent = is_sel && st.entry_len > 0 && !is_mr;
     let dm = st.cfg.ch_display_mode & 7;
-    if is_mr && !ent && dm != 0 && dm != 3 && (dm == 5 || st.channels[su].name[0] != 0) {
-        return chain_page(PAGE_MEM_HUD, slot, 0);
-    }
+    let use_mem = is_mr && !ent && dm != 0 && dm != 3 && (dm == 5 || st.channels[su].name[0] != 0);
     let mut digs = [0u8; 8];
     let disp_hz = hz.saturating_sub((st.cfg.lo_offset_khz as u32) * 1_000);
     split_freq(api, disp_hz, &mut digs);
@@ -141,6 +139,40 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
     if is_mr {
         split3(st.mem_idx[su] + 1, unsafe { p.add(1) });
+    }
+    unsafe { *p = b'M'; }
+    let left_lbl: &[u8] = if ent {
+        b"ENT"
+    } else if is_mr {
+        unsafe { core::slice::from_raw_parts(p, 4) }
+    } else {
+        b"VFO"
+    };
+    txt(api, 2, ay, left_lbl, ALIGN_LEFT);
+    let sq = [b'S', b'Q', b'0' + ch_sql.min(9)];
+    let right_lbl = if is_sel { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
+    txt(api, 126, ay, right_lbl, ALIGN_RIGHT);
+
+    if use_mem {
+        txt(api, 126, y0 + 6, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
+        unsafe {
+            *p = b'#';
+            *p.add(4) = b' ';
+            *p.add(5) = digs[0];
+            *p.add(6) = digs[1];
+            *p.add(7) = digs[2];
+            *p.add(8) = b'.';
+            *p.add(9) = digs[3];
+            *p.add(10) = digs[4];
+            *p.add(11) = digs[5];
+            *p.add(12) = digs[6];
+            *p.add(13) = digs[7];
+        }
+        return chain_page(PAGE_MEM_HUD, slot, 0);
+    }
+
+    if is_mr && !ent && st.ch_icon_ok[su] != 0 {
+        api.draw_bitmap_color(16, y + ((hh - 8) >> 1), 8, 8, &st.ch_icons[su], COLOR_FILL);
     }
     let mut x = 112 - (sw * 6 + 4) + slide;
     let mut i = 0usize;
@@ -171,24 +203,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         rect(api, 3, y0 + 4, 9, 7, COLOR_CLEAR);
         txt(api, 6, y0 + 9, &vtag, ALIGN_LEFT);
     }
-    unsafe { *p = b'M'; }
-    let left_lbl: &[u8] = if ent {
-        b"ENT"
-    } else if is_mr {
-        unsafe { core::slice::from_raw_parts(p, 4) }
-    } else {
-        b"VFO"
-    };
-    txt(api, 2, ay, left_lbl, ALIGN_LEFT);
 
     let tail_y = (y + hh).min(y0 + 15);
     let fm_y = (y + 4).min(tail_y - 8);
     txt(api, 126, fm_y, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
     dtxt(api, 126, tail_y, &digs[6..8], FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4));
-
-    let sq = [b'S', b'Q', b'0' + ch_sql.min(9)];
-    let right_lbl = if is_sel { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
-    txt(api, 126, ay, right_lbl, ALIGN_RIGHT);
     1
 }
 

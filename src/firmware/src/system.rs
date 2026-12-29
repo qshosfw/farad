@@ -554,7 +554,11 @@ fn poll_periodic_services(
     }
 
     #[cfg(feature = "animations")]
-    let ui_tick_interval = if is_anim {
+    let ui_tick_interval = if crate::services::wire::is_write_transfer_active() {
+        // Yield CPU & SPI2 flash bus to active RigWire file uploads so VFO page faults never
+        // starve UART/USB RX or slow down package updates.
+        200u32
+    } else if is_anim {
         let base =
             crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate);
         if is_wire_streaming() {
@@ -568,7 +572,9 @@ fn poll_periodic_services(
         250u32
     };
     #[cfg(not(feature = "animations"))]
-    let ui_tick_interval = if is_anim {
+    let ui_tick_interval = if crate::services::wire::is_write_transfer_active() {
+        200u32
+    } else if is_anim {
         25u32
     } else if is_ui_live {
         100u32
