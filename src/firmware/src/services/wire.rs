@@ -14,6 +14,47 @@ use kernel::wire::*;
 pub static mut CURRENT_TRANSFER: ActiveTransfer = ActiveTransfer::empty();
 static mut NEXT_TRANSFER_ID: u16 = 0;
 
+#[cfg(all(feature = "krx_native", not(test)))]
+const ACT_RELOAD_HOME: u8 = 1 << 0;
+#[cfg(all(feature = "krx_native", not(test)))]
+const ACT_CLOSE_APP: u8 = 1 << 1;
+#[cfg(all(feature = "krx_native", not(test)))]
+const ACT_AUTOSTART_DMN: u8 = 1 << 2;
+#[cfg(all(feature = "krx_native", not(test)))]
+static mut PENDING_ACTIONS: u8 = 0;
+
+/// Execute deferred RigWire package reloads/reaps/daemon autostarts at top-level loop stack depth
+/// (avoids stacking ~496 B of RigWire dispatch frames underneath `load_krx_into_slot` + KernFS GC).
+#[inline(never)]
+pub fn service_pending_actions(hw: &mut SystemHardware, dirty_render: &mut bool) {
+    #[cfg(all(feature = "krx_native", not(test)))]
+    {
+        let acts = unsafe {
+            let p = core::ptr::addr_of_mut!(PENDING_ACTIONS);
+            let v = *p;
+            *p = 0;
+            v
+        };
+        if acts == 0 {
+            return;
+        }
+        hw.wire.port.flush();
+        if (acts & ACT_RELOAD_HOME) != 0 {
+            hw.orchestrator.reload_dynamic_home();
+            *dirty_render = true;
+        } else if (acts & ACT_CLOSE_APP) != 0 {
+            hw.orchestrator.force_close_stale_active_app();
+            *dirty_render = true;
+        }
+        if (acts & ACT_AUTOSTART_DMN) != 0 {
+            crate::runtime::autostart_daemons();
+            *dirty_render = true;
+        }
+    }
+    #[cfg(not(all(feature = "krx_native", not(test))))]
+    let _ = (hw, dirty_render);
+}
+
 /// Returns `true` while a RigWire `CH_DATA` write transfer owns `KERNEL_IO_SCRATCH` (`staging_buf()`).
 #[inline(always)]
 pub fn is_write_transfer_active() -> bool {
@@ -33,21 +74,23 @@ pub(super) fn require_write_auth(hw: &SystemHardware<'_>) -> Result<(), Status> 
 
 struct FirmwareDataHost<'a, 'b> {
     hw: &'a mut SystemHardware<'b>,
-    pending_dmn: &'a mut bool,
 }
 
 #[cfg(all(feature = "krx_native", not(test)))]
 #[inline(never)]
-fn reap_running_pkg(hw: &mut SystemHardware, path: &str) {
+fn reap_running_pkg(hw: &SystemHardware, path: &str) {
     if hw.orchestrator.active_app_id() < crate::AppRegistry::count()
         || !crate::runtime::native_runner::active_pkg_matches(path)
     {
         return;
     }
-    if path == "/apps/home.pkg" {
-        hw.orchestrator.reload_dynamic_home();
+    let bit = if path == "/apps/home.pkg" {
+        ACT_RELOAD_HOME
     } else {
-        hw.orchestrator.force_close_stale_active_app();
+        ACT_CLOSE_APP
+    };
+    unsafe {
+        *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= bit;
     }
 }
 
@@ -58,6 +101,17 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
 
     fn require_write_auth(&self) -> Result<(), Status> {
         require_write_auth(self.hw)
+    }
+
+    fn is_staging_busy(&self) -> bool {
+        #[cfg(all(feature = "krx_native", feature = "audio_dma"))]
+        {
+            crate::runtime::syscall::audio::uses_kernel_scratch()
+        }
+        #[cfg(not(all(feature = "krx_native", feature = "audio_dma")))]
+        {
+            false
+        }
     }
 
     fn staging_buf(&mut self) -> &mut [u8; 512] {
@@ -89,7 +143,7 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
 
     fn on_path_mutated(&mut self, path: &str) {
         if path == "/sys/icons.icn" {
-            #[cfg(all(feature = "filesystem", not(test)))]
+            #[cfg(not(test))]
             crate::runtime::syscall::display::bind_external_icon_pack(crate::kern_fs());
             return;
         }
@@ -98,11 +152,13 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
             {
                 let _ = crate::runtime::background::BgManager::reap_stale_inos(crate::kern_fs());
                 if path.ends_with(".dmn") && crate::kern_fs().file_size(path).is_ok() {
-                    *self.pending_dmn = true;
+                    unsafe {
+                        *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= ACT_AUTOSTART_DMN;
+                    }
                 }
                 reap_running_pkg(self.hw, path);
             }
-            #[cfg(not(test))]
+            #[cfg(all(not(test), not(feature = "krx_native")))]
             if self.hw.orchestrator.active_app_id() == crate::apps::APP_ID_LAUNCHER {
                 crate::apps::launcher::reload_launcher(crate::kern_fs());
             } else {
@@ -179,7 +235,6 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
         )
     };
     let mut reboot_mode = 0xFFu8;
-    let mut pending_dmn = false;
 
     let res = {
         let mut c = WireCursor::new(inp, out, out_cap);
@@ -206,10 +261,7 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
                             drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>,
                         >)
                 };
-                let mut host = FirmwareDataHost {
-                    hw,
-                    pending_dmn: &mut pending_dmn,
-                };
+                let mut host = FirmwareDataHost { hw };
                 dispatch_data_op(header.op, &mut c, fs, t, next_tid, now, &mut host)
             }
             _ => {
@@ -241,11 +293,6 @@ pub fn dispatch_wire_record(header: &WireHeader, hw: &mut SystemHardware, now: u
         }
     }
     let _ = hw.wire.send_response_from_rx(header, status, resp_len);
-    if pending_dmn {
-        hw.wire.port.flush();
-        #[cfg(all(feature = "krx_native", not(test)))]
-        crate::runtime::autostart_daemons();
-    }
     if reboot_mode != 0xFF {
         hw.wire.port.flush();
         kernel::power::PowerControl::reboot_with(kernel::power::RebootMode::from_u8(reboot_mode));

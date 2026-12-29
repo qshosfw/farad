@@ -2,7 +2,9 @@
 
 #[cfg(feature = "usb_cdc")]
 use super::cdc;
-use super::descriptors::{self, *};
+#[cfg(feature = "usb_cdc")]
+use super::descriptors;
+use super::descriptors::*;
 #[cfg(feature = "usb_msc")]
 use super::msc;
 use super::regs::*;
@@ -211,14 +213,52 @@ impl<B: UsbBus> UsbDriver<B> {
             self.ep0_start_string_transfer(s, max_len);
             return;
         }
-        let mut uninit = core::mem::MaybeUninit::<[u8; 22]>::uninit();
-        let buf = unsafe { &mut *uninit.as_mut_ptr() };
-        for (d, &s) in buf[..5].iter_mut().zip(b"MAC: ") {
-            *d = s;
+        // Stream "MAC: XX:XX:XX:XX:XX:XX" (22 ASCII chars -> 46 B UTF-16LE) directly into EP0 FIFO
+        // with 0 B stack buffer so the USB IRQ frame stays lean under Cortex-M0+ nested-IRQ budgets.
+        const TOTAL_BYTES: usize = 2 + 22 * 2;
+        const PREFIX: &[u8; 5] = b"MAC: ";
+        let total = TOTAL_BYTES.min(max_len as usize);
+        self.ep0_rem = 0;
+        self.ep0_need_zlp = needs_ep0_zlp(total, max_len);
+        if total == 0 {
+            self.ep0_send_zlp();
+            return;
         }
-        let mac_dst = unsafe { &mut *(buf.as_mut_ptr().add(5) as *mut [u8; 17]) };
-        let _ = utils::format::format_mac_address(&self.mac_addr, mac_dst);
-        self.ep0_start_string_transfer(buf, max_len);
+        self.ep0_write_csr(EP0_SVRXPKTRDY);
+        for i in 0..total {
+            let b = if i == 0 {
+                TOTAL_BYTES as u8
+            } else if i == 1 {
+                DESC_TYPE_STRING
+            } else if (i & 1) != 0 {
+                0
+            } else {
+                let c = (i - 2) >> 1;
+                if c < 5 {
+                    PREFIX[c]
+                } else {
+                    let m = c - 5;
+                    let q = (m * 11) >> 5; // exact m / 3 for m in 0..=16 (zero division on M0+)
+                    let r = m - q * 3;
+                    if r == 2 {
+                        b':'
+                    } else {
+                        let byte = self.mac_addr[q];
+                        let nib = if r == 0 { byte >> 4 } else { byte & 0x0F };
+                        utils::format::HEX_CHARS[nib as usize]
+                    }
+                }
+            };
+            self.bus.fifo_write_byte(0, b);
+        }
+        self.wr(
+            0x10,
+            if self.ep0_need_zlp {
+                EP0_TXPKTRDY
+            } else {
+                EP0_TXPKTRDY | EP0_DATAEND
+            },
+        );
     }
 
     fn handle_get_descriptor(&mut self, w_value: u16, w_length: u16) {
