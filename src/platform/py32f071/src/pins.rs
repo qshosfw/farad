@@ -16,6 +16,16 @@ pub struct BoardSpec {
     pub internal_model_id: &'static str,
     /// User-facing USB / product name (`"Quansheng UV-K1"` vs `"Quansheng UV-K10 Pro"`).
     pub usb_product_default: &'static str,
+    /// RigWire HELLO hardware profile identifier.
+    pub hw_profile_id: u8,
+    /// Default `SystemConfig::model` index for this board.
+    pub default_model_id: u8,
+    /// Default 12-byte space-padded model name for `SystemConfig::custom_model`.
+    pub default_model_name: [u8; 12],
+    /// MCU display name (from platform layer, never hardcoded in firmware).
+    pub mcu_name: &'static str,
+    /// MCU SRAM capacity in KiB (from platform layer).
+    pub sram_kb: u16,
     /// Orthogonal RF + I/O capability bitmask pair.
     pub hw_caps: kern_platform_traits::caps::HwCaps,
     /// Board-provided power supply, voltage bounds & supported battery pack list.
@@ -42,6 +52,20 @@ pub const BOARD_SPEC: BoardSpec = BoardSpec {
     } else {
         "Quansheng UV-K1"
     },
+    #[cfg(feature = "target_k10pro")]
+    hw_profile_id: bsp_uv_k10pro::HW_PROFILE_ID,
+    #[cfg(not(feature = "target_k10pro"))]
+    hw_profile_id: bsp_uv_k1::HW_PROFILE_ID,
+    #[cfg(feature = "target_k10pro")]
+    default_model_id: bsp_uv_k10pro::DEFAULT_MODEL_ID,
+    #[cfg(not(feature = "target_k10pro"))]
+    default_model_id: bsp_uv_k1::DEFAULT_MODEL_ID,
+    #[cfg(feature = "target_k10pro")]
+    default_model_name: bsp_uv_k10pro::DEFAULT_MODEL_NAME,
+    #[cfg(not(feature = "target_k10pro"))]
+    default_model_name: bsp_uv_k1::DEFAULT_MODEL_NAME,
+    mcu_name: "PY32F071xB",
+    sram_kb: 16,
     #[cfg(feature = "target_k10pro")]
     hw_caps: bsp_uv_k10pro::HW_CAPS,
     #[cfg(not(feature = "target_k10pro"))]

@@ -20,7 +20,7 @@ pub const STATUS_FLAG_INVERTED: u8 = 1 << 6;
 pub const STATUS_FLAG_PARTIAL: u8 = 1 << 7;
 
 pub fn draw_f_key(canvas: &mut Canvas, x: i16, y: i16) {
-    if x < 0 || y != 0 || x + 5 > 128 {
+    if x < 0 || y != 0 || x + 5 > canvas.width() as i16 {
         return;
     }
     const F_KEY_COLS: [u8; 5] = [0x1F, 0x11, 0x19, 0x1D, 0x1F];
@@ -386,12 +386,13 @@ pub fn draw_status_bar_layout(
     config: &kernel::app::StatusBarConfig<'_>,
     right_limit: i16,
 ) {
+    let screen_w = canvas.width();
     if config.show_divider {
-        let clear_w = (right_limit.max(0) as u8).min(128);
+        let clear_w = (right_limit.max(0) as u8).min(screen_w);
         if clear_w > 0 {
             canvas.fill_rect(0, 0, clear_w, 7, Color::Clear);
         }
-        canvas.draw_horizontal_line(0, 6, 128, Color::DarkGray);
+        canvas.draw_horizontal_line(0, 6, screen_w, Color::DarkGray);
     }
 
     let mut left_x = 1i16;
@@ -424,7 +425,7 @@ pub fn draw_status_bar_layout(
             if bw >= 5 {
                 const PAT: [[u8; 2]; 3] = [[0x3E, 0x3F], [0x1F, 0x20], [0x15, 0x20]];
                 let ux0 = left_x as usize;
-                let ux1 = ((left_x + bw) as usize).min(128);
+                let ux1 = ((left_x + bw) as usize).min(screen_w as usize);
                 let p = unsafe { *PAT.get_unchecked(style as usize) };
                 let mut ux = ux0;
                 while ux < ux1 {
@@ -548,15 +549,19 @@ impl View<ToastState> for ToastBanner {
         if !model.is_active || model.message.is_empty() {
             return;
         }
-        let text_w = text::str_width(model.message.as_str(), &TOMTHUMB).min(112);
-        let badge_w = (text_w + 12).min(124) as u8;
-        let badge_x = (128 - badge_w) >> 1;
-        canvas.fill_rect(badge_x, 26, badge_w, 13, Color::Fill);
-        canvas.draw_rect(badge_x, 26, badge_w, 13, Color::Clear);
+        let screen_w = canvas.width();
+        let screen_h = canvas.height();
+        let text_w = text::str_width(model.message.as_str(), &TOMTHUMB)
+            .min(screen_w.saturating_sub(16) as i16);
+        let badge_w = (text_w + 12).min(screen_w.saturating_sub(4) as i16) as u8;
+        let badge_x = (screen_w - badge_w) >> 1;
+        let badge_y = (screen_h.saturating_sub(13) >> 1) + 1;
+        canvas.fill_rect(badge_x, badge_y, badge_w, 13, Color::Fill);
+        canvas.draw_rect(badge_x, badge_y, badge_w, 13, Color::Clear);
         text::draw_str_align(
             canvas,
-            64,
-            34,
+            (screen_w >> 1) as i16,
+            (badge_y + 8) as i16,
             model.message.as_str(),
             &TOMTHUMB,
             Color::Clear,

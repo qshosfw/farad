@@ -11,6 +11,9 @@ use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
 use kern_platform_traits::power::{BatteryChemistry, BatteryPackSpec, PowerSource, PowerSpec};
 
 pub const BOARD_NAME: &str = "Quansheng UV-K1";
+pub const HW_PROFILE_ID: u8 = 0x01;
+pub const DEFAULT_MODEL_ID: u8 = 0;
+pub const DEFAULT_MODEL_NAME: [u8; 12] = *b"UV-K1       ";
 pub const BOOTLOADER_SIZE_BYTES: u32 = 10_240;
 pub const APP_VTOR_BASE: u32 = 0x0800_2800;
 

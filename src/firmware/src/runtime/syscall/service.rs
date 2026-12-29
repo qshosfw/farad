@@ -193,7 +193,7 @@ unsafe fn fill_sys_info(out_info: *mut KrxSysInfo) -> usize {
     unsafe { core::ptr::write_bytes(out as *mut KrxSysInfo, 0, 1) };
 
     out.flash_kb = py32_hal::uid::SystemInfo::flash_size_kb();
-    out.sram_kb = 16;
+    out.sram_kb = bsp::BOARD_SPEC.sram_kb;
     if bsp::uid::is_mcu_read_protected() {
         out.flags |= KRX_SYS_INFO_FLAG_RDP_PROTECTED;
     }
@@ -201,31 +201,35 @@ unsafe fn fill_sys_info(out_info: *mut KrxSysInfo) -> usize {
         out.flags |= KRX_SYS_INFO_FLAG_CALIB_VALID;
     }
     // Compile-time constant hardware capability flags (zero runtime branching / Flash overhead).
-    const HW_CAP_FLAGS: u16 = (if bsp::pins::HAS_FLASHLIGHT {
-        KRX_SYS_INFO_FLAG_HAS_FLASHLIGHT
-    } else {
-        0
-    }) | (if bsp::pins::HAS_RGB_BACKLIGHT {
-        kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_RGB_BL
-    } else {
-        0
-    }) | (if bsp::pins::HAS_VBAT_RTC {
-        kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_SOFT_PWR
-    } else {
-        0
-    }) | (if bsp::pins::HAS_GNSS {
-        kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_GNSS
-    } else {
-        0
-    }) | (if bsp::pins::HAS_COPROC {
-        kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_SI4732
-    } else {
-        0
-    }) | (if bsp::pins::HAS_BLUETOOTH {
-        kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_BLUETOOTH
-    } else {
-        0
-    });
+    const HW_CAP_FLAGS: u16 = {
+        use kern_platform_traits::caps::{IoCaps, RfCaps};
+        let caps = bsp::BOARD_SPEC.hw_caps;
+        (if caps.has_io(IoCaps::TORCH) {
+            KRX_SYS_INFO_FLAG_HAS_FLASHLIGHT
+        } else {
+            0
+        }) | (if caps.has_io(IoCaps::RGB_BACKLIGHT) {
+            kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_RGB_BL
+        } else {
+            0
+        }) | (if caps.has_io(IoCaps::SOFT_POWER_OFF) {
+            kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_SOFT_PWR
+        } else {
+            0
+        }) | (if caps.has_io(IoCaps::GNSS) {
+            kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_GNSS
+        } else {
+            0
+        }) | (if caps.has_rf(RfCaps::HF_RX) {
+            kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_SI4732
+        } else {
+            0
+        }) | (if caps.has_io(IoCaps::WIRELESS_LINK) {
+            kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_BLUETOOTH
+        } else {
+            0
+        })
+    };
     out.flags |= HW_CAP_FLAGS;
     let model = crate::services::config().system.model_str().as_bytes();
     bsp::uid::fill_device_identity(&mut out.mac, &mut out.serial);
@@ -238,7 +242,7 @@ unsafe fn fill_sys_info(out_info: *mut KrxSysInfo) -> usize {
     out.target_id = meta.target_id;
 
     copy_cstr(&mut out.model, model);
-    copy_cstr(&mut out.mcu, b"PY32F071xB");
+    copy_cstr(&mut out.mcu, bsp::BOARD_SPEC.mcu_name.as_bytes());
     copy_cstr(
         &mut out.boot_ver,
         bsp::uid::bootloader_version_str().as_bytes(),

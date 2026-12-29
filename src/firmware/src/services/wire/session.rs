@@ -107,11 +107,7 @@ pub(super) fn handle_core_service(
             }
             let mtu = req_mtu.clamp(32, MAX_PAYLOAD_LEN as u16);
             hw.wire.session.begin_session(epoch, mtu);
-            let hw_prof: u8 = if cfg!(feature = "target_k10pro") {
-                0x10
-            } else {
-                0x01
-            };
+            let hw_prof: u8 = bsp::BOARD_SPEC.hw_profile_id;
             let mtu_b = mtu.to_le_bytes();
             // Bit 8 (0x0100) advertises lossless hardware NAK flow control (USB CDC only).
             // Raw UART0 (`USART1`, 256 B DMA ring) clears bit 8 so hosts cap writes to 1 frame <= 256 B.

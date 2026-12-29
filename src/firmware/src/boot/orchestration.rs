@@ -15,6 +15,9 @@ fn init_system_services(hw: &mut SystemHardware, master_cfg: &MasterConfig, adc:
     let calibration = unsafe { &mut *core::ptr::addr_of_mut!(CALIBRATION) };
     crate::services::calibration::load_active_calib(calibration, hw.filesystem, &mcu_uid);
     let power_service = unsafe { &mut *core::ptr::addr_of_mut!(POWER_SERVICE) };
+    power_service
+        .battery_driver
+        .apply_power_spec(bsp::BOARD_SPEC.power);
     power_service.load_battery_config(&master_cfg.battery);
     power_service
         .battery_driver

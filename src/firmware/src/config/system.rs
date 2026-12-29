@@ -36,10 +36,8 @@ impl SystemConfig {
     pub const DEFAULT: Self = Self::new();
 
     pub const fn new() -> Self {
-        #[cfg(feature = "target_k10pro")]
-        let (model, custom_model) = (3u8, *b"UV-K10 Pro  ");
-        #[cfg(not(feature = "target_k10pro"))]
-        let (model, custom_model) = (0u8, *b"UV-K1       ");
+        let model = bsp::BOARD_SPEC.default_model_id;
+        let custom_model = bsp::BOARD_SPEC.default_model_name;
         Self {
             version: 6,
             model,

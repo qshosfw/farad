@@ -26,6 +26,9 @@ use py32_hal::gpio::Pin;
 use py32_pac::gpio;
 
 pub const BOARD_NAME: &str = "Quansheng UV-K10 Pro";
+pub const HW_PROFILE_ID: u8 = 0x10;
+pub const DEFAULT_MODEL_ID: u8 = 3;
+pub const DEFAULT_MODEL_NAME: [u8; 12] = *b"UV-K10 Pro  ";
 pub const BOOTLOADER_SIZE_BYTES: u32 = 8192;
 pub const APP_VTOR_BASE: u32 = 0x0800_2000;
 

@@ -123,16 +123,26 @@ impl View<DialogState> for DialogView {
             );
         }
 
+        let screen_w = canvas.width();
+        let screen_h = canvas.height() as i16;
         let vis = visible_lines(model);
         if anim_p >= 8 {
             for (idx, line) in text::lines(msg).take(vis).enumerate() {
                 let line_y = sheet_y + 14 + (idx as i16 * 7);
-                if line_y < 64 {
+                if line_y < screen_h {
                     text::draw_str(canvas, 4, line_y, line, &TOMTHUMB, Color::Fill);
                 }
             }
             if model.hold.required_ms > 0 {
-                draw_progress_bar(canvas, 4, sheet_y + 25, 120, 6, model.hold_percent(), true);
+                draw_progress_bar(
+                    canvas,
+                    4,
+                    sheet_y + 25,
+                    screen_w.saturating_sub(8),
+                    6,
+                    model.hold_percent(),
+                    true,
+                );
             }
         }
     }
@@ -169,14 +179,16 @@ pub fn draw_lock_sheet(
     y_offset: i8,
     visible_body: bool,
 ) {
+    let screen_w = canvas.width();
+    let screen_h = canvas.height() as i16;
     let sheet_y = draw_sheet_slide_up(canvas, title, sheet_h, y_offset);
-    if sheet_y >= 64 || !visible_body {
+    if sheet_y >= screen_h || !visible_body {
         return;
     }
     if let Some(pct) = hold_pct {
         crate::icons::draw_icon(canvas, 6, sheet_y + 11, icon, Color::Fill);
         text::draw_str(canvas, 17, sheet_y + 17, msg, &TOMTHUMB, Color::Fill);
-        draw_progress_bar(canvas, 4, sheet_y + 23, 120, 6, pct, true);
+        draw_progress_bar(canvas, 4, sheet_y + 23, screen_w.saturating_sub(8), 6, pct, true);
     } else if unlock_hint {
         text::draw_str_align(
             canvas,
@@ -190,7 +202,7 @@ pub fn draw_lock_sheet(
         draw_key_badge(canvas, 50, sheet_y + 18, "#", "TO UNLOCK");
     } else {
         let total_w = 11 + text::str_width(msg, &TOMTHUMB);
-        let start_x = 64 - (total_w >> 1);
+        let start_x = ((screen_w >> 1) as i16) - (total_w >> 1);
         crate::icons::draw_icon(canvas, start_x, sheet_y + 17, icon, Color::Fill);
         text::draw_str(
             canvas,
@@ -274,10 +286,13 @@ pub fn draw_text_screen(
     lines: &[TextLine],
     dyn_fn: Option<fn(&mut Canvas)>,
 ) {
+    let screen_w = canvas.width();
+    let center_x = (screen_w >> 1) as i16;
+    let right_x = screen_w.saturating_sub(4) as i16;
     canvas.clear();
     if !title.is_empty() {
-        canvas.fill_rect(0, 0, 128, 10, Color::Fill);
-        text::draw_str_align(canvas, 64, 7, title, &TOMTHUMB, Color::Clear, Align::Center);
+        canvas.fill_rect(0, 0, screen_w, 10, Color::Fill);
+        text::draw_str_align(canvas, center_x, 7, title, &TOMTHUMB, Color::Clear, Align::Center);
     }
     for line in lines {
         let font = match line.font {
@@ -285,8 +300,8 @@ pub fn draw_text_screen(
             _ => &TOMTHUMB,
         };
         let (x, align) = match line.align {
-            1 => (64i16, Align::Center),
-            2 => (124i16, Align::Right),
+            1 => (center_x, Align::Center),
+            2 => (right_x, Align::Right),
             _ => (4i16, Align::Left),
         };
         text::draw_str_align(

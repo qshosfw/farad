@@ -28,6 +28,9 @@ use kern_platform_traits::radio::{
 };
 
 pub const BOARD_NAME: &str = "Quansheng TK11";
+pub const HW_PROFILE_ID: u8 = 0x20;
+pub const DEFAULT_MODEL_ID: u8 = 4;
+pub const DEFAULT_MODEL_NAME: [u8; 12] = *b"TK11        ";
 pub const BOOTLOADER_SIZE_BYTES: u32 = 32_768;
 pub const APP_VTOR_BASE: u32 = 0x0000_8000;
 
