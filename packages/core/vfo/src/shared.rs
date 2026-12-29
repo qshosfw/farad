@@ -39,6 +39,9 @@ pub const PAGE_DSP: u8 = 17;
 pub const PAGE_BOOT: u8 = 18;
 pub const PAGE_POP_KEY: u8 = 19;
 pub const PAGE_SEED: u8 = 20;
+pub const PAGE_MONO_HUD: u8 = 21;
+pub const PAGE_SCOPE_HUD: u8 = 22;
+pub const PAGE_MONO_BAR: u8 = 23;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;
@@ -54,10 +57,34 @@ pub const SVC_TUNER: Service = Service(SVC_RF_TUNER);
 
 // ── Layouts, Digit Fonts & Bar Modes ─────────────────────────────────────────
 pub const LAYOUT_PRO_DUAL: u8 = 0;
-pub const LAYOUT_HERO_XL: u8 = 1;
-pub const LAYOUT_SPLIT_SCOPE: u8 = 2;
-pub const LAYOUT_DX_COCKPIT: u8 = 3;
-pub const LAYOUT_COUNT: u8 = 4;
+pub const LAYOUT_MONO: u8 = 1;
+pub const LAYOUT_TRIPLE: u8 = 2;
+pub const LAYOUT_SPLIT_SCOPE: u8 = 3;
+pub const LAYOUT_DX_COCKPIT: u8 = 4;
+pub const LAYOUT_COUNT: u8 = 5;
+
+pub const CH_DISP_COUNT: u8 = 5;
+pub const CH_ALIGN_CENTER: u8 = 0;
+pub const CH_ALIGN_LEFT: u8 = 1;
+pub const CH_ALIGN_RIGHT: u8 = 2;
+pub const CH_ALIGN_COUNT: u8 = 3;
+
+#[inline(always)]
+pub const fn ch_disp(m: u8) -> u8 {
+    let v = m & 0x07;
+    if v < CH_DISP_COUNT { v } else { 2 }
+}
+
+#[inline(always)]
+pub const fn ch_align(m: u8) -> u8 {
+    let a = (m >> 4) & 0x03;
+    if a < CH_ALIGN_COUNT { a } else { CH_ALIGN_CENTER }
+}
+
+#[inline(always)]
+pub const fn pack_ch_disp(disp: u8, align: u8) -> u8 {
+    (disp & 0x07) | ((align & 0x03) << 4)
+}
 
 pub const FONT_MODERN: u8 = 0;
 pub const FONT_CLASSIC: u8 = 1;
@@ -175,14 +202,15 @@ pub const MOD_NAMES: &[u8] =
 pub const BW_NAMES: &[u8] = b"WIDE\0NAR\0VNAR\0OPEN\0";
 pub const PWR_NAMES: &[u8] = b"LOW\0MID\0HIGH\0";
 pub const WATCH_NAMES: &[u8] = b"Off\0Dual\0Prio\0Adap\0Trip\0";
-pub const LAYOUT_NAMES: &[u8] = b"Dual\0Triple\0Scope\0DX/CW\0";
+pub const LAYOUT_NAMES: &[u8] = b"Dual\0Mono\0Triple\0Scope\0DX/CW\0";
 pub const FONT_NAMES: &[u8] =
     b"Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0";
 pub const METER_NAMES: &[u8] = b"Segments\0Blocks\0Solid\0Slim\0";
 pub const TX_STYLE_NAMES: &[u8] = b"Invert\0Border\0Clean\0";
 pub const RX_STYLE_NAMES: &[u8] = b"Border\0Dither\0Invert\0Clean\0";
 pub const ANIM_STYLE_NAMES: &[u8] = b"Roll\0Slide\0Off\0";
-pub const CH_DISP_NAMES: &[u8] = b"Freq\0Name\0Name+Frq\0Frq+Name\0";
+pub const CH_DISP_NAMES: &[u8] = b"Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0";
+pub const CH_ALIGN_NAMES: &[u8] = b"Center\0Left\0Right\0";
 pub const TEXT_FONT_NAMES: &[u8] = b"Normal\0Compact\0";
 
 /// 64-byte canonical ChannelRecord mirror (`size == 64`, `align == 4`, zero-copy with `Op::RfVfo`).

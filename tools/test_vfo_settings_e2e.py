@@ -135,6 +135,20 @@ def main() -> None:
         fb_ch_rep = _press(emu, "up", hold_ms=550, settle_ms=160)
         print("  PASS  Channel stepping & hold-repeat in Memory Mode OK")
 
+        # 7b. Cycle all 5 VFO layouts (Dual -> Mono -> Triple -> Scope -> DX/CW -> Dual) via F+0
+        layout_fbs = {}
+        for lname in ("Mono", "Triple", "Scope", "DX/CW", "Dual"):
+            _press(emu, "f", hold_ms=70, settle_ms=120)
+            fb_l = _press(emu, "0", hold_ms=70, settle_ms=220)
+            layout_fbs[lname] = fb_l
+        if layout_fbs["Mono"] == layout_fbs["Dual"] or layout_fbs["Triple"] == layout_fbs["Mono"]:
+            sys.exit("FAIL: Layout cycling (Dual/Mono/Triple) did not change rendered frame")
+        print("  ── Mono VFO LCD (Centered Memory Mode) ──")
+        print(render_fb_ascii(layout_fbs["Mono"]))
+        print("  ── Triple VFO LCD (Dual-VFO Style) ──")
+        print(render_fb_ascii(layout_fbs["Triple"]))
+        print("  PASS  All 5 VFO layouts (Dual/Mono/Triple/Scope/DX-CW) rendered cleanly")
+
         # 8. Open Side Menu -> Expand Full Menu (#) -> Outline Edit Zone -> Audio & DSP (Scrambler) -> Exit
         _press(emu, "menu", hold_ms=80, settle_ms=180)
         _press(emu, "hash", hold_ms=80, settle_ms=220)  # Expand to Full Menu

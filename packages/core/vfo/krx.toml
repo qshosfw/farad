@@ -44,6 +44,9 @@ blocks = [
     "page_boot.rs",
     "page_pop_key.rs",
     "page_seed.rs",
+    "page_mono_hud.rs",
+    "page_scope_hud.rs",
+    "page_mono_bar.rs",
 ]
 
 [[action]]

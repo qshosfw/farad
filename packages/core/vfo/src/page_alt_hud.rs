@@ -1,13 +1,14 @@
 //! P1 v2 Block 1 (`PAGE_ALT_HUD`): Flagship Alternate VFO Layouts
-//! (`Triple VFO A/B/C`, `Split Scope`, `DX Cockpit`) with Channel Name support & low stack.
+//! (`Triple VFO A/B/C` matching Dual-VFO visual grammar, `Split Scope`, `DX Cockpit`).
 #![no_std]
 #![no_main]
 
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice, prop,
+    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB,
+    KrxApiTable, KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice,
+    types::{KRX_TEXT_CLIP, KRX_TEXT_MEASURE},
 };
 use shared::*;
 
@@ -23,88 +24,94 @@ fn rbox(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8) {
 }
 
 #[inline(never)]
-fn dither(api: &KrxApiTable, x0: u8, y0: u8, w: u8, h: u8) {
-    let fb = api.framebuffer_ptr();
-    if fb.is_null() {
-        return;
-    }
-    let mut y = y0;
-    while y < y0 + h {
-        let row = ((y as usize) >> 3) << 7;
-        let bit = 1u8 << (y & 7);
-        let mut x = x0;
-        while x < x0 + w {
-            if ((x ^ y) & 1) == 0 {
-                unsafe { *fb.add(row + x as usize) |= bit };
-            }
-            x += 1;
-        }
-        y += 1;
-    }
+fn call_text(api: &KrxApiTable, req: &KrxTextReq) -> i16 {
+    api.call_op(Op::GfxText, req as *const KrxTextReq as usize, 0, 0) as i16
 }
 
 #[inline(never)]
+fn dtxt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], fca: u8) {
+    let req = KrxTextReq {
+        text: s.as_ptr(),
+        x,
+        y,
+        len: s.len() as u16,
+        arg: (fca >> 4) as i16,
+        font: fca & 7,
+        color: (fca >> 3) & 1,
+        flags: 0,
+        _pad: 0,
+    };
+    let _ = call_text(api, &req);
+}
+
+#[inline(always)]
 fn tt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], align: i16) {
-    api.draw_text(x, y, s, FONT_TOMTHUMB, COLOR_FILL, align);
+    dtxt(api, x, y, s, FONT_TOMTHUMB | (COLOR_FILL << 3) | ((align as u8) << 4));
 }
 
 #[inline(never)]
-fn d3_into(v: u16, out: &mut [u8]) {
+fn d3_into(v: u16, out: *mut u8) {
     let (q, r) = div_rem_10_u16(v);
     let (a, b) = div_rem_10(q as u8);
-    out[0] = b'0' + a;
-    out[1] = b'0' + b;
-    out[2] = b'0' + r;
+    unsafe {
+        *out = b'0' + a;
+        *out.add(1) = b'0' + b;
+        *out.add(2) = b'0' + r;
+    }
 }
 
 #[inline(never)]
-fn draw_vfo_line(api: &KrxApiTable, st: &mut VfoState, slot: u8, y: i16, filled: bool) {
-    let su = slot.min(2) as usize;
-    let tag = [b'A' + slot.min(2)];
-    rect(api, 3, y - 7, 11, 9, COLOR_FILL);
-    api.clear_corners(3, y - 7, 11, 9);
-    if filled {
-        api.draw_text(6, y, &tag, FONT_MUMATRIX, COLOR_CLEAR, ALIGN_LEFT);
-    } else {
-        rect(api, 4, y - 6, 9, 7, COLOR_CLEAR);
-        tt(api, 7, y - 1, &tag, ALIGN_LEFT);
+fn fmt_freq(api: &KrxApiTable, hz: u32, out: *mut u8) -> usize {
+    let mut rem = 0u32;
+    let m = api.udivmod_rem(hz, 1_000_000, &mut rem) as u16;
+    let mut r2 = 0u32;
+    let k = api.udivmod_rem(rem, 1_000, &mut r2) as u16;
+    d3_into(m, out);
+    unsafe { *out.add(3) = b'.'; }
+    d3_into(k, unsafe { out.add(4) });
+    d3_into(r2 as u16, unsafe { out.add(7) });
+    usize::from(unsafe { *out } == b'0')
+}
+
+#[inline(never)]
+fn draw_aligned_name(
+    api: &KrxApiTable,
+    st: &mut VfoState,
+    x0: i16,
+    y: i16,
+    w_max: i16,
+    slot: usize,
+    font: u8,
+) {
+    let rp = st.channels[slot].name.as_ptr();
+    let mut n = 0usize;
+    while n < 16 && unsafe { *rp.add(n) } != 0 {
+        n += 1;
     }
-    let mod_i = st.channels[su].modulation;
-    if st.op_modes[su] != 0 && (st.cfg.ch_display_mode & 3) != 0 && st.channels[su].name[0] != 0 {
-        let mut n = 0usize;
-        while n < 14 && st.channels[su].name[n] != 0 {
-            n += 1;
+    let req = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut KrxTextReq) };
+    req.text = rp;
+    req.x = x0;
+    req.y = y;
+    req.len = n as u16;
+    req.arg = 0;
+    req.font = font;
+    req.color = COLOR_FILL;
+    req.flags = KRX_TEXT_MEASURE;
+    req._pad = 0;
+    let free = w_max - call_text(api, req);
+    let mut draw_x = x0;
+    if free > 0 {
+        let al = ch_align(st.cfg.ch_display_mode);
+        if al == CH_ALIGN_CENTER {
+            draw_x = x0 + (free >> 1);
+        } else if al == CH_ALIGN_RIGHT {
+            draw_x = x0 + free;
         }
-        api.draw_text(17, y, &st.channels[su].name[..n], FONT_MUMATRIX, COLOR_FILL, ALIGN_LEFT);
-    } else {
-        let mut rem = 0u32;
-        let m = api.udivmod_rem(st.channels[su].rx_frequency_hz, 1_000_000, &mut rem) as u16;
-        let mut r2 = 0u32;
-        let k = api.udivmod_rem(rem, 1_000, &mut r2) as u16;
-        let buf = &mut st.io_buf[..10];
-        d3_into(m, &mut buf[0..3]);
-        buf[3] = b'.';
-        d3_into(k, &mut buf[4..7]);
-        d3_into(r2 as u16, &mut buf[7..10]);
-        let off = usize::from(buf[0] == b'0');
-        api.draw_text(
-            102,
-            y,
-            unsafe { core::slice::from_raw_parts(buf.as_ptr().add(off), 7 - off) },
-            FONT_MUMATRIX,
-            COLOR_FILL,
-            ALIGN_RIGHT,
-        );
-        tt(api, 113, y, &buf[7..9], ALIGN_RIGHT);
     }
-    tt(api, 125, y, nth_packed_slice(MOD_NAMES, mod_i), ALIGN_RIGHT);
-}
-
-#[inline(never)]
-fn draw_attrs(api: &KrxApiTable, ch: &ChannelRec, y: i16) {
-    let p = if ch.power_mw >= 4000 { b'H' } else if ch.power_mw >= 1500 { b'M' } else { b'L' };
-    let b = [p, b' ', if (ch.flags & CH_FLAG_WIDE) != 0 { b'W' } else { b'N' }];
-    tt(api, 17, y, &b, ALIGN_LEFT);
+    req.x = draw_x;
+    req.arg = (x0 + w_max) - draw_x;
+    req.flags = KRX_TEXT_CLIP;
+    let _ = call_text(api, req);
 }
 
 #[inline(never)]
@@ -116,72 +123,117 @@ fn capsule_bar(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, fill: u8) {
     }
 }
 
+#[inline(never)]
+fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_act: bool) {
+    let su = slot.min(2) as usize;
+    let is_mr = st.op_modes[su] != 0;
+    let dm = ch_disp(st.cfg.ch_display_mode);
+    let al = ch_align(st.cfg.ch_display_mode);
+    let show_nm = is_mr && (dm == 1 || dm == 2 || dm == 4) && st.channels[su].name[0] != 0;
+    let tfont = if st.cfg.text_font_id != 0 { FONT_TOMTHUMB } else { FONT_MUMATRIX };
+    let fp = unsafe { st.io_buf.as_mut_ptr().add(32) };
+    let foff = fmt_freq(api, st.channels[su].rx_frequency_hz, fp);
+
+    // Dual-VFO style center hero (aligned name or frequency)
+    if show_nm {
+        draw_aligned_name(api, st, 18, ry + 8, 86, su, tfont);
+    } else {
+        dtxt(
+            api,
+            95,
+            ry + 8,
+            unsafe { core::slice::from_raw_parts(fp.add(foff), 7 - foff) },
+            FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4),
+        );
+        tt(api, 105, ry + 8, unsafe { core::slice::from_raw_parts(fp.add(7), 2) }, ALIGN_RIGHT);
+    }
+
+    // Left gutter: Dual-VFO [A]/[B]/[C] rounded badge + M001/VFO micro-tag
+    rect(api, 0, ry, 16, 10, COLOR_CLEAR);
+    let tag = [b'A' + slot.min(2)];
+    rect(api, 2, ry + 1, 11, 9, COLOR_FILL);
+    api.clear_corners(2, ry + 1, 11, 9);
+    if is_act {
+        dtxt(api, 5, ry + 8, &tag, FONT_MUMATRIX | (COLOR_CLEAR << 3));
+    } else {
+        rect(api, 3, ry + 2, 9, 7, COLOR_CLEAR);
+        tt(api, 6, ry + 7, &tag, ALIGN_LEFT);
+    }
+    let mp = unsafe { st.io_buf.as_mut_ptr().add(48) };
+    let left_lbl: &[u8] = if is_mr {
+        unsafe { *mp = b'M'; }
+        d3_into(st.mem_idx[su] + 1, unsafe { mp.add(1) });
+        unsafe { core::slice::from_raw_parts(mp, 4) }
+    } else {
+        b"VFO"
+    };
+    tt(api, 2, ry + 16, left_lbl, ALIGN_LEFT);
+
+    // Right gutter: Modulation + Step (active) / SQ (inactive) or live S/MIC bar
+    tt(api, 126, ry + 7, nth_packed_slice(MOD_NAMES, st.channels[su].modulation), ALIGN_RIGHT);
+    let rx_live = st.radio.squelch_open != 0 || (st.radio._reserved & 1) != 0;
+    let is_tx = st.radio.ptt_active != 0;
+    if is_act && (rx_live || is_tx) {
+        let seg = if is_tx { (st.mic_q4 >> 4) as u8 } else { (st.s_bar_q4 >> 4) as u8 };
+        capsule_bar(api, 74, ry + 11, 52, 5, seg.min(12) * 4);
+        rbox(api, 0, ry, 128, 18);
+        return;
+    }
+    let sq = [b'S', b'Q', b'0' + st.channels[su].squelch_level.min(9)];
+    let rlbl = if is_act { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
+    tt(api, 126, ry + 16, rlbl, ALIGN_RIGHT);
+
+    // Sub-line (y = ry + 16): Aligned Frequency, Name (Frq+Name), or Attributes
+    if show_nm && (dm == 2 || dm == 4) {
+        let (sx, s_al) = if al == CH_ALIGN_CENTER {
+            (61, ALIGN_CENTER)
+        } else if al == CH_ALIGN_RIGHT {
+            (102, ALIGN_RIGHT)
+        } else {
+            (22, ALIGN_LEFT)
+        };
+        tt(api, sx, ry + 16, unsafe { core::slice::from_raw_parts(fp.add(foff), 9 - foff) }, s_al);
+    } else if is_mr && dm == 3 && st.channels[su].name[0] != 0 {
+        draw_aligned_name(api, st, 22, ry + 16, 78, su, FONT_TOMTHUMB);
+    } else {
+        let ch = &st.channels[su];
+        let p = if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 {
+            b'X'
+        } else if ch.power_mw >= 4000 {
+            b'H'
+        } else if ch.power_mw >= 1500 {
+            b'M'
+        } else {
+            b'L'
+        };
+        let bw = nth_packed_slice(BW_NAMES, ch_bw_idx(ch));
+        let ab = [
+            p,
+            b' ',
+            bw[0],
+            b' ',
+            if ch.tx_subaudible != 0 || ch.rx_subaudible != 0 { b'C' } else { b' ' },
+            if ch.scram_mode != 0 { b'S' } else { b' ' },
+        ];
+        tt(api, 24, ry + 16, &ab, ALIGN_LEFT);
+    }
+}
+
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 1;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     api.clear();
-    if st.cfg.layout_id == LAYOUT_HERO_XL {
-        let act = st.active_slot.min(2);
-        let rx_live = st.radio.squelch_open != 0 || (st.radio._reserved & 1) != 0;
-        let is_tx = st.radio.ptt_active != 0;
-        let mut s = 0u8;
-        while s < 3 {
-            let ry = 9 + (s as i16) * 18;
-            let is_act = s == act;
-            draw_vfo_line(api, st, s, ry + 8, is_act);
-            draw_attrs(api, &st.channels[s as usize], ry + 14);
-            if is_act && (rx_live || is_tx) {
-                let seg = if is_tx { (st.mic_q4 >> 4) as u8 } else { (st.s_bar_q4 >> 4) as u8 };
-                capsule_bar(api, 76, ry + 10, 48, 5, seg.min(12) * 4);
-            } else {
-                let sq = [b'S', b'Q', b'0' + st.channels[s as usize].squelch_level.min(9)];
-                tt(api, 125, ry + 14, &sq, ALIGN_RIGHT);
-            }
-            if is_act {
-                rbox(api, 0, ry, 128, 17);
-            } else if s < 2 {
-                dither(api, 2, (ry + 17) as u8, 124, 1);
-            }
-            s += 1;
+    let act = st.active_slot.min(2);
+    let mut s = 0u8;
+    while s < 3 {
+        let ry = 8 + (s as i16) * 19;
+        draw_triple_row(api, st, s, ry, s == act);
+        if s < 2 {
+            api.draw_dotted_h(2, 125, ry + 18, 2, COLOR_FILL);
         }
-        return 1;
-    }
-
-    let s = st.active_slot.min(2);
-    draw_vfo_line(api, st, s, 17, true);
-    draw_attrs(api, &st.channels[s as usize], 25);
-    if st.cfg.layout_id == LAYOUT_DX_COCKPIT {
-        let dhz = st.fine_dhz[s as usize];
-        let mut vb = [if dhz < 0 { b'-' } else { b'+' }, 0, 0, 0, b'H', b'z'];
-        d3_into(dhz.unsigned_abs().min(999), &mut vb[1..4]);
-        tt(api, 3, 25, b"DX", ALIGN_LEFT);
-        tt(api, 125, 25, &vb, ALIGN_RIGHT);
-        tt(api, 2, 41, b"AFC", ALIGN_LEFT);
-        rbox(api, 18, 35, 108, 7);
-        rect(api, 72, 36, 1, 5, COLOR_FILL);
-        let afc = (api.prop_get32(prop::RF_AFC) as i16 >> 3).clamp(-49, 49);
-        rect(api, 70 + afc, 36, 5, 5, COLOR_FILL);
-        tt(api, 2, 54, b"SIG", ALIGN_LEFT);
-        capsule_bar(api, 18, 48, 108, 7, ((st.s_bar_q4 >> 4) as u8).min(12) * 9);
-    } else {
-        rbox(api, 0, 28, 128, 35);
-        dither(api, 2, 45, 124, 1);
-        dither(api, 64, 29, 1, 32);
-        let mut i = 0usize;
-        while i < 62 {
-            let h = (st.scope_bins[i] >> 3).min(30);
-            if h > 0 {
-                let top = 61 - h as i16;
-                let x = 2 + ((i as i16) << 1);
-                dither(api, x as u8, (top + 1) as u8, 2, h - 1);
-                rect(api, x, top, 2, 1, COLOR_FILL);
-            }
-            i += 1;
-        }
-        tt(api, 3, 35, b"-400k", ALIGN_LEFT);
-        tt(api, 125, 35, b"+400k", ALIGN_RIGHT);
+        s += 1;
     }
     1
 }

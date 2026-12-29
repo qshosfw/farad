@@ -12,10 +12,28 @@ use kern_sdk::{
 };
 use shared::*;
 
-const ITEM_COUNT: u8 = 12;
-// Toggles: 8=Outline, 9=SQL Caret, 11=Auto DX
-const TOGGLE_MASK: u16 = (1 << 8) | (1 << 9) | (1 << 11);
-const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Digit Font\0Text Font\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0Watch\0Auto DX\0";
+const ITEM_COUNT: u8 = 13;
+// Toggles: 9=Outline, 10=SQL Caret, 12=Auto DX
+const TOGGLE_MASK: u16 = (1 << 9) | (1 << 10) | (1 << 12);
+const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Ch Align\0Digit Font\0Text Font\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0Watch\0Auto DX\0";
+// Single flat value pool (zero per-table fat-pointer overhead):
+// 0..5 Layout, 5..10 ChDisp, 10..13 ChAlign, 13..22 Font, 22..24 TextFont,
+// 24..27 Anim, 27..31 Meter, 31..34 TxStyle, 34..38 RxStyle, 38..43 Watch
+const VAL_POOL: &[u8] = b"\
+Dual\0Mono\0Triple\0Scope\0DX/CW\0\
+Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0\
+Center\0Left\0Right\0\
+Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
+Normal\0Compact\0\
+Roll\0Slide\0Off\0\
+Segments\0Blocks\0Solid\0Slim\0\
+Invert\0Border\0Clean\0\
+Border\0Dither\0Invert\0Clean\0\
+Off\0Dual\0Prio\0Adap\0Trip\0";
+const VAL_BASE: [u8; 13] = [0, 5, 10, 13, 22, 24, 27, 31, 34, 0, 0, 38, 0];
+// Byte offset inside `VfoCfg` for simple u8 settings (0xFF = special/toggle)
+const CFG_OFF: [u8; 13] = [12, 0xFF, 0xFF, 15, 16, 58, 13, 57, 56, 0xFF, 0xFF, 18, 0xFF];
+const CFG_MAX: [u8; 13] = [LAYOUT_COUNT, CH_DISP_COUNT, CH_ALIGN_COUNT, FONT_COUNT, 2, ANIM_COUNT, METER_COUNT, TX_STYLE_COUNT, RX_STYLE_COUNT, 0, 0, 5, 0];
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
@@ -23,13 +41,14 @@ fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
 }
 
 #[inline(always)]
-fn tog_flags(cfg_flags: u16, mask: u16) -> u8 {
-    ROW_TOGGLE | if (cfg_flags & mask) != 0 { ROW_TOGGLE_ON } else { 0 }
+fn tog_mask(idx: u8) -> u16 {
+    if idx == 9 { CFG_FLAG_HALO } else if idx == 10 { CFG_FLAG_SQL_CARET } else { CFG_FLAG_AUTO_DX }
 }
 
 #[inline(never)]
 fn render_settings(api: &KrxApiTable, st: &VfoState) {
     api.clear();
+    let cfg_ptr = &st.cfg as *const VfoCfg as *const u8;
     let mut row = 0u8;
     while row < 4 {
         let idx = st.set_top + row;
@@ -43,21 +62,19 @@ fn render_settings(api: &KrxApiTable, st: &VfoState) {
             flags |= ROW_OUTLINE | ROW_ARROW_LEFT | ROW_ARROW_RIGHT;
         }
         let val: &[u8] = if ((TOGGLE_MASK >> idx) & 1) != 0 {
-            let m = if idx == 8 { CFG_FLAG_HALO } else if idx == 9 { CFG_FLAG_SQL_CARET } else { CFG_FLAG_AUTO_DX };
-            flags |= tog_flags(st.cfg.flags, m);
+            flags |= ROW_TOGGLE | if (st.cfg.flags & tog_mask(idx)) != 0 { ROW_TOGGLE_ON } else { 0 };
             b""
         } else {
-            match idx {
-                0 => nth(LAYOUT_NAMES, st.cfg.layout_id),
-                1 => nth(CH_DISP_NAMES, st.cfg.ch_display_mode & 3),
-                2 => nth(FONT_NAMES, st.cfg.digit_font_id),
-                3 => nth(TEXT_FONT_NAMES, st.cfg.text_font_id & 1),
-                4 => nth(ANIM_STYLE_NAMES, st.cfg.anim_style),
-                5 => nth(METER_NAMES, st.cfg.meter_style),
-                6 => nth(TX_STYLE_NAMES, st.cfg.tx_style),
-                7 => nth(RX_STYLE_NAMES, st.cfg.rx_style),
-                _ => nth(WATCH_NAMES, st.cfg.watch_mode),
-            }
+            let off = unsafe { *CFG_OFF.as_ptr().add(idx as usize) };
+            let v = if off != 0xFF {
+                unsafe { *cfg_ptr.add(off as usize) }
+            } else if idx == 1 {
+                ch_disp(st.cfg.ch_display_mode)
+            } else {
+                ch_align(st.cfg.ch_display_mode)
+            };
+            let base = unsafe { *VAL_BASE.as_ptr().add(idx as usize) };
+            nth(VAL_POOL, base + v)
         };
         api.draw_menu_item(y, nth(ITEM_LABELS, idx), val, 0xFF, flags);
         row += 1;
@@ -79,29 +96,27 @@ fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
 
 #[inline(never)]
 fn adjust_setting(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
-    match st.set_sel {
-        0 => st.cfg.layout_id = wrap(st.cfg.layout_id, dir, LAYOUT_COUNT),
-        1 => {
-            st.cfg.ch_display_mode = wrap(st.cfg.ch_display_mode & 3, dir, 4);
-            st.marquee_px = 0;
-        }
-        2 => {
-            st.cfg.digit_font_id = wrap(st.cfg.digit_font_id, dir, FONT_COUNT);
+    let idx = st.set_sel;
+    if ((TOGGLE_MASK >> idx) & 1) != 0 {
+        st.cfg.flags ^= tog_mask(idx);
+    } else if idx == 1 {
+        let d = wrap(ch_disp(st.cfg.ch_display_mode), dir, CH_DISP_COUNT);
+        st.cfg.ch_display_mode = pack_ch_disp(d, ch_align(st.cfg.ch_display_mode));
+        st.marquee_px = 0;
+    } else if idx == 2 {
+        let a = wrap(ch_align(st.cfg.ch_display_mode), dir, CH_ALIGN_COUNT);
+        st.cfg.ch_display_mode = pack_ch_disp(ch_disp(st.cfg.ch_display_mode), a);
+        st.marquee_px = 0;
+    } else {
+        let off = unsafe { *CFG_OFF.as_ptr().add(idx as usize) };
+        let max = unsafe { *CFG_MAX.as_ptr().add(idx as usize) };
+        let p = unsafe { (&mut st.cfg as *mut VfoCfg as *mut u8).add(off as usize) };
+        unsafe { *p = wrap(*p, dir, max); }
+        if idx == 3 {
             queue_blk(st, PAGE_FONTS, 0, 0);
-        }
-        3 => st.cfg.text_font_id ^= 1,
-        4 => st.cfg.anim_style = wrap(st.cfg.anim_style, dir, ANIM_COUNT),
-        5 => st.cfg.meter_style = wrap(st.cfg.meter_style, dir, METER_COUNT),
-        6 => st.cfg.tx_style = wrap(st.cfg.tx_style, dir, TX_STYLE_COUNT),
-        7 => st.cfg.rx_style = wrap(st.cfg.rx_style, dir, RX_STYLE_COUNT),
-        8 => st.cfg.flags ^= CFG_FLAG_HALO,
-        9 => st.cfg.flags ^= CFG_FLAG_SQL_CARET,
-        10 => {
-            st.cfg.watch_mode = wrap(st.cfg.watch_mode, dir, 5);
+        } else if idx == 11 {
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
         }
-        11 => st.cfg.flags ^= CFG_FLAG_AUTO_DX,
-        _ => {}
     }
     queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
 }
@@ -161,7 +176,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_SET_RENDER => render_settings(api, st),
         CMD_SET_KEY => return on_settings_key(api, st, st.op_arg),
         CMD_SET_OPEN => {
-            st.set_sel = if st.op_arg == 1 { 2 } else { 0 };
+            st.set_sel = if st.op_arg == 1 { 3 } else { 0 };
             st.set_top = 0;
             st.menu_editing = 0;
             api.set_status_title(b"VFO & Radio");

@@ -25,7 +25,7 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
         key::KEY1 => queue_blk(st, PAGE_TUNING, CMD_TUN_BAND, 0),
         key::KEY2 => {
             st.entry_len = 0;
-            let lim = if st.cfg.watch_mode == 4 || st.cfg.layout_id == LAYOUT_HERO_XL { 3 } else { 2 };
+            let lim = if st.cfg.watch_mode == 4 || st.cfg.layout_id == LAYOUT_TRIPLE { 3 } else { 2 };
             st.active_slot = inc_wrap(st.active_slot, lim);
             if st.anim_speed != 0 && st.cfg.anim_style != ANIM_NONE { st.vfo_slide_q4 = 3 << 4; }
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
@@ -85,7 +85,8 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
         key::SIDE3 => {
-            st.cfg.ch_display_mode = (st.cfg.ch_display_mode + 1) & 3;
+            let d = inc_wrap(ch_disp(st.cfg.ch_display_mode), CH_DISP_COUNT);
+            st.cfg.ch_display_mode = pack_ch_disp(d, ch_align(st.cfg.ch_display_mode));
             st.marquee_px = 0;
             queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }

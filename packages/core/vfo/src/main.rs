@@ -133,7 +133,14 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         run_root(api, st, PAGE_BAR, 0, 0);
                         run_root(api, st, PAGE_STANDBY, 0, 0);
                     } else {
-                        run_root(api, st, PAGE_ALT_HUD, 0, 0);
+                        const ALT_BLK: [u8; 4] = [
+                            PAGE_MONO_HUD,
+                            PAGE_ALT_HUD,
+                            PAGE_SCOPE_HUD,
+                            PAGE_SCOPE_HUD,
+                        ];
+                        let bi = (st.cfg.layout_id.saturating_sub(1) as usize).min(3);
+                        run_root(api, st, ALT_BLK[bi], 0, 0);
                     }
                 }
                 if st.ui_mode == UI_FLOAT_MENU {

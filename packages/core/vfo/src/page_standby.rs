@@ -6,9 +6,9 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, VFO_SLOT_ATTR_LINE,
-    VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx, krx_entry,
-    nth_packed_slice, prop,
+    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
+    VFO_SLOT_ATTR_LINE, VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER, VFO_SLOT_OPPOSITE_HALF, VfoSlotCtx,
+    krx_entry, nth_packed_slice, prop,
 };
 use shared::*;
 
@@ -68,13 +68,22 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
     let ay = if slot == 0 { 29i16 } else { 61i16 };
     let iy = ay - 4;
 
-    // Mode 3 (`Freq + Name`): show channel name cleanly on the attribute line!
-    if st.op_modes[su] != 0 && (st.cfg.ch_display_mode & 3) == 3 && ch.name[0] != 0 {
+    // Mode 3 (`Frq+Name`): show channel name cleanly aligned on the attribute line!
+    if st.op_modes[su] != 0 && (st.cfg.ch_display_mode & 7) == 3 && ch.name[0] != 0 {
+        let p = ch.name.as_ptr();
         let mut n = 0usize;
-        while n < 16 && ch.name[n] != 0 {
+        while n < 16 && unsafe { *p.add(n) } != 0 {
             n += 1;
         }
-        api.draw_text(24, ay, &ch.name[..n], FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        let al = (st.cfg.ch_display_mode >> 4) & 3;
+        let (nx, na) = if al == 0 {
+            (64, ALIGN_CENTER)
+        } else if al == 1 {
+            (24, ALIGN_LEFT)
+        } else {
+            (102, ALIGN_RIGHT)
+        };
+        api.draw_text(nx, ay, unsafe { core::slice::from_raw_parts(p, n) }, FONT_TOMTHUMB, COLOR_FILL, na);
         return;
     }
 
@@ -133,7 +142,7 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
     } else {
         let extra = (avail_w - sum_w).max(0);
         let g = api.udivmod(extra as u32, (n - 1) as u32) as i16;
-        g.clamp(3, 6)
+        g.min(6).max(3)
     };
 
     let mut tx = 26i16;
@@ -149,6 +158,13 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
         }
         tx += w + gap;
         i += 1;
+    }
+}
+
+#[inline(never)]
+fn try_slot(api: &KrxApiTable, ctx: &VfoSlotCtx) {
+    if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, ctx) == Some(1) {
+        let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, ctx);
     }
 }
 
@@ -170,17 +186,18 @@ fn apply_half_fx(api: &KrxApiTable, st: &VfoState, top: bool) {
     };
     if fx == 0 { return; }
     let y0 = if top { 8i16 } else { 40i16 };
-    if fx == 2 {
-        let fb = api.framebuffer_ptr();
-        if fb.is_null() { return; }
-        let (mut i, end) = if top { (128usize, 512usize) } else { (640usize, 1024usize) };
-        while i < end {
-            unsafe { *fb.add(i) ^= 0xFF; }
-            i += 1;
+    if fx <= 2 {
+        if fx == 2 {
+            let fb = api.framebuffer_ptr();
+            if fb.is_null() { return; }
+            let (mut i, end) = if top { (128usize, 512usize) } else { (640usize, 1024usize) };
+            while i < end {
+                unsafe { *fb.add(i) ^= 0xFF; }
+                i += 1;
+            }
+        } else {
+            api.draw_rect(0, y0, 128, 24, COLOR_FILL);
         }
-        api.clear_corners(0, y0, 128, 24);
-    } else if fx == 1 {
-        api.draw_rect(0, y0, 128, 24, COLOR_FILL);
         api.clear_corners(0, y0, 128, 24);
     } else {
         let ph = ((st.tick_div >> 2) & 1) as i16;
@@ -219,14 +236,10 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             priority: 0,
             aux: [0; 4],
         };
-        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, ctx) == Some(1) {
-            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, ctx);
-        }
+        try_slot(api, ctx);
         ctx.region_id = VFO_SLOT_ATTR_LINE;
         ctx.x = 24; ctx.y = if st.active_slot == 0 { 24 } else { 56 }; ctx.w = 76; ctx.h = 7;
-        if SVC_SLOT.call_with(api, VFO_SLOT_OP_QUERY, ctx) == Some(1) {
-            let _ = SVC_SLOT.call_with(api, VFO_SLOT_OP_RENDER, ctx);
-        }
+        try_slot(api, ctx);
     }
     let on_top = if st.radio.ptt_active != 0 {
         st.radio.active_vfo == 0
