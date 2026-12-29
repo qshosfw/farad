@@ -1,0 +1,20 @@
+[package]
+name = "py32-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared PY32F071 SoC platform glue (buses, peripherals, UID, entropy) across peer board crates"
+
+[features]
+target_k10pro = ["py32-hal/target_k10pro", "dep:bsp-uv-k10pro"]
+swd_debug = ["bsp-uv-k1/swd_debug", "bsp-uv-k10pro?/swd_debug"]
+
+[dependencies]
+bsp-uv-k1 = { path = "../../board/uv-k1" }
+bsp-uv-k10pro = { path = "../../board/uv-k10pro", optional = true }
+cortex-m = { workspace = true }
+py32-hal = { path = "../../mcu/py32f071/hal" }
+py32-pac = { path = "../../mcu/py32f071/pac", package = "py32f071-pac" }
+utils = { path = "../../util" }
+calib = { path = "../../calib" }
+kern-platform-traits = { path = "../../hal-traits" }

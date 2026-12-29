@@ -67,10 +67,17 @@ class BoardProfile:
     buildable: bool
     evidence_build: str
     tier: str = "experimental"
+    form_factor: str = "handheld"
+    board_crate: str = ""
+    platform_crate: str = ""
     display_controller: str = "st7565"
     display_width: int = 128
     display_height: int = 64
     display_format: str = "mono1"
+    display_backlight: str = "mono"
+    power_source: str = "battery"
+    rf_caps: tuple[str, ...] = field(default_factory=tuple)
+    io_caps: tuple[str, ...] = field(default_factory=tuple)
     rf_chips: tuple[str, ...] = field(default_factory=tuple)
     toml_path: Path | None = None
 
@@ -98,11 +105,20 @@ class BoardProfile:
             "buildable": self.buildable,
             "evidence_build": self.evidence_build,
             "tier": self.tier,
+            "form_factor": self.form_factor,
+            "board_crate": self.board_crate,
+            "platform_crate": self.platform_crate,
             "display_panel": {
                 "controller": self.display_controller,
                 "width": self.display_width,
                 "height": self.display_height,
                 "format": self.display_format,
+                "backlight": self.display_backlight,
+            },
+            "power_source": self.power_source,
+            "caps": {
+                "rf": list(self.rf_caps),
+                "io": list(self.io_caps),
             },
             "rf_chips": list(self.rf_chips),
             "toml_path": str(self.toml_path.relative_to(REPO_ROOT)) if self.toml_path else None,
@@ -138,8 +154,15 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
             sr = data.get("sram", {})
             ev = data.get("evidence", {})
             disp = data.get("display", {})
+            pwr = data.get("power", {})
+            caps = data.get("caps", {})
             build_ev = str(ev.get("build", "experimental"))
             tier = str(bld.get("tier", "experimental")).strip().lower()
+            form_factor = str(data.get("form_factor", "handheld")).strip().lower()
+            board_crate = str(bld.get("board_crate", "")).strip()
+            platform_crate = str(plat.get("platform_crate", "")).strip()
+            rf_caps = tuple(str(c).strip() for c in caps.get("rf", []) if str(c).strip())
+            io_caps = tuple(str(c).strip() for c in caps.get("io", []) if str(c).strip())
 
             app_origin = int(fl.get("app_origin", 0x0800_2800))
             app_limit = int(fl.get("app_limit", 120_832))
@@ -183,10 +206,17 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
                     buildable=buildable,
                     evidence_build=build_ev,
                     tier=tier,
+                    form_factor=form_factor,
+                    board_crate=board_crate,
+                    platform_crate=platform_crate,
                     display_controller=str(disp.get("controller", "unknown")),
                     display_width=int(disp.get("width", 0)),
                     display_height=int(disp.get("height", 0)),
                     display_format=str(disp.get("format", "mono1")),
+                    display_backlight=str(disp.get("backlight", "mono")),
+                    power_source=str(pwr.get("source", "battery")),
+                    rf_caps=rf_caps,
+                    io_caps=io_caps,
                     rf_chips=rf_chips,
                     toml_path=toml_path,
                 )

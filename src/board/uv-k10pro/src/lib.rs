@@ -14,7 +14,9 @@
 
 pub mod audio_dma;
 pub mod ble;
+pub mod pins;
 
+use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
 use kern_platform_traits::coproc::{
     CoprocBusKind, CoprocClass, CoprocDescriptor, CoprocIsa, CoprocProtocol,
 };
@@ -25,6 +27,25 @@ use py32_pac::gpio;
 pub const BOARD_NAME: &str = "Quansheng UV-K10 Pro";
 pub const BOOTLOADER_SIZE_BYTES: u32 = 8192;
 pub const APP_VTOR_BASE: u32 = 0x0800_2000;
+
+/// Orthogonal RF + I/O capabilities of the UV-K10 Pro hardware.
+pub const HW_CAPS: HwCaps = HwCaps::new(
+    RfCaps::VHF_UHF
+        .union(RfCaps::HF_RX)
+        .union(RfCaps::WFM_RX)
+        .union(RfCaps::AM_RX)
+        .union(RfCaps::SSB_RX)
+        .union(RfCaps::CLOSED_LOOP_PA)
+        .union(RfCaps::AF_DISC_TAP)
+        .union(RfCaps::FSK_MODEM),
+    IoCaps::USB_DEVICE
+        .union(IoCaps::UART_HOST)
+        .union(IoCaps::WIRELESS_LINK)
+        .union(IoCaps::GNSS)
+        .union(IoCaps::RGB_BACKLIGHT)
+        .union(IoCaps::VBAT_RTC)
+        .union(IoCaps::SOFT_POWER_OFF),
+);
 
 pub const LCD_A0: Pin = Pin::new(gpio::GPIOF_BASE, 2);
 pub const PTT: Pin = Pin::new(gpio::GPIOC_BASE, 13);

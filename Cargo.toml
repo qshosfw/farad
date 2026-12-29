@@ -13,8 +13,12 @@ members = [
     "src/util",
     "src/mcu/py32f071/pac",
     "src/mcu/py32f071/hal",
+    "src/mcu/ap8048/pac",
+    "src/mcu/ap8048/hal",
+    "src/platform/py32f071",
     "src/board/uv-k1",
     "src/board/uv-k10pro",
+    "src/board/tk11",
     "src/firmware",
     "sdk/rust",
 ]
@@ -40,6 +44,7 @@ overflow-checks = false
 debug = "line-tables-only"
 strip = false
 incremental = false
+trim-paths = "all"
 
 # Fast iterative firmware profile: thin LTO + parallel codegen + incremental caching.
 # Fits lean/emu/high-flash targets (full UV-K1 @ 117.5 KB requires release fat LTO until <112 KB).

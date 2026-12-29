@@ -10,6 +10,7 @@
 #![no_std]
 
 pub mod audio;
+pub mod caps;
 pub mod coproc;
 pub mod crc;
 pub mod display;

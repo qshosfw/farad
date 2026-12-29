@@ -4,6 +4,7 @@
 schema = 1
 id = "quansheng.uv-k10pro"
 name = "Quansheng UV-K10 Pro"
+form_factor = "handheld"
 mcu = "puya.py32f071xB"
 isa = "armv6m"
 clock_hz = 48_000_000
@@ -38,8 +39,28 @@ width = 128
 height = 64
 format = "mono1"
 bus = "spi1"
+backlight = "rgb_pwm"
+safe_top = 8
 tile_width = 32
 tile_height = 8
+
+[power]
+source = "battery"
+cells = 2
+nominal_mv = 7_400
+min_tx_mv = 6_400
+soft_off = true
+vbat_rtc = true
+
+[input]
+keypad = "5x4"
+encoder = false
+volume_pot = true
+ptt_count = 1
+
+[caps]
+rf = ["vhf_uhf", "hf_rx", "wfm_rx", "am_rx", "ssb_rx", "closed_loop_pa", "af_disc_tap", "fsk_modem"]
+io = ["usb_device", "uart_host", "wireless_link", "gnss", "rgb_backlight", "vbat_rtc", "soft_power_off"]
 
 [dma1]
 ch1 = "ADC1"
@@ -164,6 +185,7 @@ shared_uart1_mux = ["gnss:9600:bk_gpio6", "kport:38400"]
 [build]
 display = "UV-K10Pro"
 tier = "bringup"
+board_crate = "bsp-uv-k10pro"
 aliases = ["uv-k10pro", "k10pro", "uv-k10-pro", "quansheng.uv-k10pro"]
 cargo_features = ["target_k10pro"]
 xfw_slug = "uv-k10pro"

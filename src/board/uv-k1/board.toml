@@ -4,6 +4,7 @@
 schema = 1
 id = "quansheng.uv-k1"
 name = "Quansheng UV-K1 / UV-K5 v3"
+form_factor = "handheld"
 mcu = "puya.py32f071xB"
 isa = "armv6m"
 clock_hz = 48_000_000
@@ -36,8 +37,28 @@ width = 128
 height = 64
 format = "mono1"
 bus = "spi1"
+backlight = "mono"
+safe_top = 8
 tile_width = 32
 tile_height = 8
+
+[power]
+source = "battery"
+cells = 2
+nominal_mv = 7_400
+min_tx_mv = 6_400
+soft_off = false
+vbat_rtc = false
+
+[input]
+keypad = "4x4"
+encoder = false
+volume_pot = true
+ptt_count = 1
+
+[caps]
+rf = ["vhf_uhf", "wfm_rx", "am_rx", "fsk_modem"]
+io = ["usb_device", "uart_host", "torch", "volume_pot"]
 
 [dma1]
 ch1 = "ADC1"
@@ -106,6 +127,7 @@ cal_protect_ranges = [[0x010000, 0x010200], [0x1E0000, 0x1E0200]]
 [build]
 display = "UV-K1"
 tier = "release"
+board_crate = "bsp-uv-k1"
 aliases = ["uv-k1", "k1", "uv-k5v3", "k5v3", "quansheng.uv-k1"]
 cargo_features = []
 xfw_slug = "uv-k1"

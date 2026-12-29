@@ -5,7 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "Board Support Package for Quansheng UV-K10 Pro (PY32F071xB + Si4732 + GNSS)"
 
+[features]
+swd_debug = []
+
 [dependencies]
+cortex-m = { workspace = true }
 py32-pac = { path = "../../mcu/py32f071/pac", package = "py32f071-pac" }
 py32-hal = { path = "../../mcu/py32f071/hal" }
+calib = { path = "../../calib" }
 kern-platform-traits = { path = "../../hal-traits" }

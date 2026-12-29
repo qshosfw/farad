@@ -62,6 +62,7 @@ CRATE_ROOTS = {
     "drivers": "src/drivers/src",
     "py32_hal": "src/mcu/py32f071/hal/src",
     "py32_pac": "src/mcu/py32f071/pac/src",
+    "py32_platform": "src/platform/py32f071/src",
     "bsp": "src/board",
     "kern_platform_traits": "src/hal-traits/src",
     "gfx": "src/gfx/src",

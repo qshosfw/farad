@@ -138,23 +138,26 @@ def _run_boards(args: list[str]) -> int:
         print(json.dumps([b.to_dict() for b in all_boards], indent=2))
         return cli_ui.EXIT_OK
 
-    cli_ui.header(f"Farad Hardware Platforms ({len(all_boards)})", "Discovered declaratively from src/board/*/board.toml")
+    cli_ui.header(
+        f"Farad Hardware Platforms ({len(all_boards)})",
+        "Declarative 3-tier registry: src/mcu/*/platform.toml + src/board/*/board.toml",
+    )
     cli_ui.table(
-        ("Target", "ID", "MCU", "ISA", "Flash", "SRAM", "RF Chain", "Status"),
+        ("Target", "Tier", "Form", "MCU", "Display", "Flash / RAM", "RF Chain", "Status"),
         (
             (
                 cli_ui.cyan(b.display),
-                b.id,
-                b.mcu.split(".")[-1],
-                b.isa,
-                f"{b.flash_budget // 1024} KB",
-                f"{b.ram_budget // 1024} KB",
+                b.tier,
+                b.form_factor,
+                f"{b.mcu.split('.')[-1]} ({b.isa})",
+                f"{b.display_width}x{b.display_height} {b.display_format}",
+                f"{b.flash_budget // 1024}K / {b.ram_budget // 1024}K",
                 ", ".join(c.split(".")[-1] for c in b.rf_chips) or "—",
                 cli_ui.green(b.evidence_build) if b.buildable else cli_ui.yellow(b.evidence_build),
             )
             for b in all_boards
         ),
-        right_align=(4, 5),
+        right_align=(5,),
     )
     return cli_ui.EXIT_OK
 

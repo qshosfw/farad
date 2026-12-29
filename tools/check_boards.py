@@ -19,9 +19,47 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+VALID_FORM_FACTORS = {"handheld", "mobile", "base", "module"}
+VALID_TIERS = {"release", "bringup", "experimental"}
+VALID_DISPLAY_FORMATS = {"mono1", "gray2", "rgb565", "rgb888", "none"}
+VALID_BACKLIGHTS = {"none", "mono", "rgb_pwm"}
+VALID_POWER_SOURCES = {"battery", "external"}
+# Canonical orthogonal capability vocabularies matching `src/hal-traits/src/caps.rs`.
+VALID_RF_CAPS = {
+    "vhf_uhf", "hf_rx", "wfm_rx", "closed_loop_pa", "af_disc_tap",
+    "am_rx", "ssb_rx", "dual_rx", "fsk_modem",
+}
+VALID_IO_CAPS = {
+    "usb_device", "uart_host", "wireless_link", "gnss", "torch",
+    "rgb_backlight", "rgb_status_led", "vbat_rtc", "rotary_encoder",
+    "volume_pot", "external_power", "soft_power_off",
+}
+
 
 def is_pow2(n: int) -> bool:
     return n > 0 and (n & (n - 1)) == 0
+
+
+def validate_platform_toml(path: Path) -> list[str]:
+    errs: list[str] = []
+    rel = path.relative_to(ROOT)
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [f"{rel}: failed to parse TOML: {exc}"]
+
+    if data.get("schema") != 1:
+        errs.append(f"{rel}: unsupported schema version {data.get('schema')!r} (expected 1)")
+    for req in ("id", "family", "core", "isa", "rust_target", "nominal_clock_hz", "max_clock_hz"):
+        if not data.get(req):
+            errs.append(f"{rel}: missing required top-level field '{req}'")
+    fl = data.get("flash", {})
+    sr = data.get("sram", {})
+    if int(fl.get("bytes", 0)) <= 0 or not is_pow2(int(fl.get("erase_bytes", 0))) or not is_pow2(int(fl.get("page_bytes", 0))):
+        errs.append(f"{rel}: [flash] must declare positive bytes and power-of-two erase_bytes/page_bytes")
+    if int(sr.get("bytes", 0)) <= 0:
+        errs.append(f"{rel}: [sram] must declare positive bytes")
+    return errs
 
 
 def load_platforms() -> dict[str, dict]:
@@ -49,6 +87,9 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
     for req in ("id", "mcu", "isa", "clock_hz"):
         if not data.get(req):
             errs.append(f"{rel}: missing required top-level field '{req}'")
+    ff = str(data.get("form_factor", "")).strip().lower()
+    if ff not in VALID_FORM_FACTORS:
+        errs.append(f"{rel}: form_factor must be one of {sorted(VALID_FORM_FACTORS)} (got {ff!r})")
 
     # 0. Cross-validate against src/mcu/*/platform.toml
     if platforms is not None:
@@ -81,18 +122,42 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
         errs.append(f"{rel}: missing required [build] table with 'display' and 'buildable'")
     else:
         tier = str(bld.get("tier", "")).strip().lower()
-        if tier not in ("release", "bringup", "experimental"):
-            errs.append(f"{rel}: [build].tier must be one of 'release', 'bringup', 'experimental' (got {tier!r})")
+        if tier not in VALID_TIERS:
+            errs.append(f"{rel}: [build].tier must be one of {sorted(VALID_TIERS)} (got {tier!r})")
+        if not str(bld.get("board_crate", "")).strip():
+            errs.append(f"{rel}: [build] must declare 'board_crate'")
 
     # 0c. Required [display] geometry (enables offset-free, display-agnostic UI & renderer selection)
     disp = data.get("display")
     if not isinstance(disp, dict):
         errs.append(f"{rel}: missing required [display] table")
     else:
-        if not disp.get("controller") or not disp.get("format"):
-            errs.append(f"{rel}: [display] must declare 'controller' and 'format'")
-        if int(disp.get("width", 0)) <= 0 or int(disp.get("height", 0)) <= 0:
+        fmt = str(disp.get("format", "")).strip().lower()
+        bl = str(disp.get("backlight", "")).strip().lower()
+        if not disp.get("controller") or fmt not in VALID_DISPLAY_FORMATS:
+            errs.append(f"{rel}: [display] must declare 'controller' and valid 'format' ({sorted(VALID_DISPLAY_FORMATS)})")
+        if bl not in VALID_BACKLIGHTS:
+            errs.append(f"{rel}: [display].backlight must be one of {sorted(VALID_BACKLIGHTS)} (got {bl!r})")
+        if fmt != "none" and (int(disp.get("width", 0)) <= 0 or int(disp.get("height", 0)) <= 0):
             errs.append(f"{rel}: [display] width and height must be positive integers")
+
+    # 0d. Orthogonal [power], [input], and [caps] sections
+    pwr = data.get("power")
+    if not isinstance(pwr, dict) or str(pwr.get("source", "")).strip().lower() not in VALID_POWER_SOURCES:
+        errs.append(f"{rel}: [power].source must be one of {sorted(VALID_POWER_SOURCES)}")
+    inp = data.get("input")
+    if not isinstance(inp, dict) or "keypad" not in inp or "ptt_count" not in inp:
+        errs.append(f"{rel}: [input] must declare 'keypad' and 'ptt_count'")
+    caps = data.get("caps")
+    if not isinstance(caps, dict):
+        errs.append(f"{rel}: missing required orthogonal [caps] table ('rf' and 'io')")
+    else:
+        bad_rf = [c for c in caps.get("rf", []) if c not in VALID_RF_CAPS]
+        bad_io = [c for c in caps.get("io", []) if c not in VALID_IO_CAPS]
+        if bad_rf:
+            errs.append(f"{rel}: unknown [caps].rf entries {bad_rf} (valid: {sorted(VALID_RF_CAPS)})")
+        if bad_io:
+            errs.append(f"{rel}: unknown [caps].io entries {bad_io} (valid: {sorted(VALID_IO_CAPS)})")
 
     # 1. Flash & linker geometry checks
     fl = data.get("flash", {})
@@ -132,15 +197,16 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
     if ptt_pin and pins.get("ptt", "").strip().upper() != ptt_pin:
         errs.append(f"{rel}: tx_safety.ptt_pin ({ptt_pin}) does not match pins.ptt ({pins.get('ptt')!r})")
 
-    # 4. DMA1 channel collision check
-    dma1 = data.get("dma1", {})
-    seen_dma: dict[str, str] = {}
-    for ch, periph in dma1.items():
-        p = str(periph).strip().upper()
-        if p in seen_dma:
-            errs.append(f"{rel}: duplicate DMA1 peripheral '{p}' on {seen_dma[p]} and {ch}")
-        else:
-            seen_dma[p] = ch
+    # 4. DMA channel collision check (supports generic [dma] or legacy [dma1])
+    for dma_key in ("dma", "dma1"):
+        dma_tbl = data.get(dma_key, {})
+        seen_dma: dict[str, str] = {}
+        for ch, periph in dma_tbl.items():
+            p = str(periph).strip().upper()
+            if p in seen_dma:
+                errs.append(f"{rel}: duplicate {dma_key} peripheral '{p}' on {seen_dma[p]} and {ch}")
+            else:
+                seen_dma[p] = ch
 
     # 5. RF chain bounds
     chains = data.get("rf", {}).get("chain", [])
@@ -160,10 +226,14 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
 
 def check_all_boards() -> list[str]:
     board_dir = ROOT / "src" / "board"
-    if not board_dir.is_dir():
-        return []
-    platforms = load_platforms()
+    mcu_dir = ROOT / "src" / "mcu"
     errors: list[str] = []
+    if mcu_dir.is_dir():
+        for plat_path in sorted(mcu_dir.glob("*/platform.toml")):
+            errors.extend(validate_platform_toml(plat_path))
+    if not board_dir.is_dir():
+        return errors
+    platforms = load_platforms()
     for toml_path in sorted(board_dir.glob("*/board.toml")):
         errors.extend(validate_board_toml(toml_path, platforms=platforms))
     return errors

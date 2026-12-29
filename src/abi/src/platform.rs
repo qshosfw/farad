@@ -117,16 +117,19 @@ const _: () = {
 
 impl TargetGeometry {
     pub const ARCH_THUMB_V6M: u8 = 1;
-    pub const ARCH_THUMB_V7EM: u8 = 2;
-    pub const ARCH_RV32IMC: u8 = 3;
+    pub const ARCH_THUMB_V7M: u8 = 2;
+    pub const ARCH_THUMB_V7EM: u8 = 3;
+    pub const ARCH_RV32IMC: u8 = 4;
 
     pub const MCU_PY32F071XB: u8 = 1;
     pub const MCU_PY32F071C1: u8 = 2;
     pub const MCU_DP32G030: u8 = 3;
+    pub const MCU_AP8048: u8 = 4;
 
     pub const BOARD_UV_K1: u16 = 0x0101;
     pub const BOARD_UV_K5V3: u16 = 0x0102;
     pub const BOARD_UV_K10PRO: u16 = 0x0110;
+    pub const BOARD_TK11: u16 = 0x0120;
     pub const BOARD_UV_K5_DP32: u16 = 0x0201;
 
     pub const DISP_MONO_1BPP: u8 = 0;
@@ -134,18 +137,30 @@ impl TargetGeometry {
     pub const DISP_MONO_RGB_BL: u8 = 2;
     pub const DISP_RGB565: u8 = 3;
 
+    // Orthogonal RF capability bits (mirror `kern_platform_traits::caps::RfCaps`).
     pub const RF_VHF_UHF: u32 = 1 << 0;
-    pub const RF_SI4732_HF: u32 = 1 << 1;
+    pub const RF_HF_RX: u32 = 1 << 1;
     pub const RF_WFM_RX: u32 = 1 << 2;
     pub const RF_CLOSED_LOOP_PA: u32 = 1 << 3;
     pub const RF_DISC_AF_TAP: u32 = 1 << 4;
+    pub const RF_AM_RX: u32 = 1 << 5;
+    pub const RF_SSB_RX: u32 = 1 << 6;
+    pub const RF_DUAL_RX: u32 = 1 << 7;
+    pub const RF_FSK_MODEM: u32 = 1 << 8;
 
+    // Orthogonal I/O & power capability bits (mirror `kern_platform_traits::caps::IoCaps`).
     pub const IO_USB_CDC: u32 = 1 << 0;
     pub const IO_UART_KPLUG: u32 = 1 << 1;
     pub const IO_BLE_WIRELESS: u32 = 1 << 2;
-    pub const IO_GNSS_MUX: u32 = 1 << 3;
+    pub const IO_GNSS: u32 = 1 << 3;
     pub const IO_TORCH_LED: u32 = 1 << 4;
     pub const IO_RGB_BACKLIGHT: u32 = 1 << 5;
+    pub const IO_RGB_STATUS_LED: u32 = 1 << 6;
+    pub const IO_VBAT_RTC: u32 = 1 << 7;
+    pub const IO_ROTARY_ENCODER: u32 = 1 << 8;
+    pub const IO_VOLUME_POT: u32 = 1 << 9;
+    pub const IO_EXTERNAL_POWER: u32 = 1 << 10;
+    pub const IO_SOFT_POWER_OFF: u32 = 1 << 11;
 
     pub const fn uv_k1() -> Self {
         Self {
@@ -191,16 +206,51 @@ impl TargetGeometry {
             key_layout: 0x54,
             reserved: 0,
             rf_caps: Self::RF_VHF_UHF
-                | Self::RF_SI4732_HF
+                | Self::RF_HF_RX
                 | Self::RF_WFM_RX
+                | Self::RF_AM_RX
+                | Self::RF_SSB_RX
                 | Self::RF_CLOSED_LOOP_PA
                 | Self::RF_DISC_AF_TAP,
             io_caps: Self::IO_USB_CDC
                 | Self::IO_UART_KPLUG
                 | Self::IO_BLE_WIRELESS
-                | Self::IO_GNSS_MUX
-                | Self::IO_RGB_BACKLIGHT,
+                | Self::IO_GNSS
+                | Self::IO_RGB_BACKLIGHT
+                | Self::IO_VBAT_RTC
+                | Self::IO_SOFT_POWER_OFF,
             board_tag: *b"UVK10PRO",
+            pad: [0; 12],
+        }
+    }
+
+    pub const fn tk11() -> Self {
+        Self {
+            size: 64,
+            arch_id: Self::ARCH_THUMB_V7M,
+            mcu_id: Self::MCU_AP8048,
+            board_id: Self::BOARD_TK11,
+            hw_rev: 1,
+            app_flash_base: 0x0000_8000,
+            app_flash_limit: 0x0008_0000,
+            kboot_base: 0,
+            flash_page_bytes: 256,
+            sram_size_kb: 64,
+            ext_storage_kb: 2048,
+            display_w: 128,
+            display_h: 64,
+            display_mode: Self::DISP_MONO_1BPP,
+            key_layout: 0x54,
+            reserved: 0,
+            rf_caps: Self::RF_VHF_UHF
+                | Self::RF_HF_RX
+                | Self::RF_WFM_RX
+                | Self::RF_AM_RX
+                | Self::RF_SSB_RX
+                | Self::RF_DUAL_RX
+                | Self::RF_FSK_MODEM,
+            io_caps: Self::IO_UART_KPLUG | Self::IO_TORCH_LED | Self::IO_VOLUME_POT,
+            board_tag: *b"TK11\0\0\0\0",
             pad: [0; 12],
         }
     }
@@ -601,7 +651,9 @@ mod tests {
         assert_ne!(k1.io_caps & TargetGeometry::IO_TORCH_LED, 0);
         assert_eq!(k10.io_caps & TargetGeometry::IO_TORCH_LED, 0);
         assert_ne!(k10.io_caps & TargetGeometry::IO_RGB_BACKLIGHT, 0);
-        assert_ne!(k10.rf_caps & TargetGeometry::RF_SI4732_HF, 0);
+        assert_ne!(k10.rf_caps & TargetGeometry::RF_HF_RX, 0);
+        let tk = TargetGeometry::tk11();
+        assert_ne!(tk.rf_caps & TargetGeometry::RF_DUAL_RX, 0);
     }
 
     #[test]
