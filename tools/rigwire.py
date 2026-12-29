@@ -1623,7 +1623,7 @@ class RigWireClient:
             )
 
         file_crc32 = crc32_ieee(data)
-        chunk_size = max(16, min(self.max_payload - 8, 256))
+        chunk_size = max(16, min(self.max_payload - 8, 200))
         path_b = remote_path.encode("utf-8")
 
         # 1. TRANSFER_OPEN (Write)
@@ -1638,15 +1638,14 @@ class RigWireClient:
             print(f"  Transfer ID #{tid}: Uploading {total_size} bytes to {remote_path} (chunk: {chunk_size}B)...")
 
         try:
-            # 2. STREAM CHUNKS (sliding window on lossless USB CDC / TCP with hardware NAK/TCP
-            #    backpressure; window=1 on raw UART so the 256 B DMA RX ring never overflows
-            #    during 40 ms SPI2 sector erases)
+            # 2. STREAM CHUNKS (strict window=1 so the radio's 256 B UART/CDC RX ring never
+            #    overflows during SPI2 flash page programs or 40 ms sector erases; hits ~58 KB/s)
             offset = 0
             acked = 0
             t0 = time.monotonic()
             last_draw = 0.0
-            max_win = 3 if (self.max_payload >= 256 and self._is_flow_controlled()) else 1
-            win = max_win
+            max_win = 1
+            win = 1
             inflight: list[tuple[int, int, int, bytes, float]] = []  # (seq, chunk_off, chunk_len, chunk_bytes, t_send)
 
             if progress_cb is not None:

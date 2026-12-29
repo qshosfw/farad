@@ -163,16 +163,16 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
     // Left gutter: Dual-VFO [A]/[B]/[C] rounded badge + optional 8x8 .icn icon + M001/VFO micro-tag
     rect(api, 0, ry, if has_ico { 25 } else { 16 }, 10, COLOR_CLEAR);
     if has_ico {
-        api.draw_bitmap_color(16, ry + 1, 8, 8, &st.ch_icons[su], COLOR_FILL);
+        api.draw_bitmap_color(16, ry + 2, 8, 8, &st.ch_icons[su], COLOR_FILL);
     }
     let tag = [b'A' + slot.min(2)];
-    rect(api, 2, ry + 1, 11, 9, COLOR_FILL);
-    api.clear_corners(2, ry + 1, 11, 9);
+    rect(api, 3, ry + 2, 11, 7, COLOR_FILL);
+    api.clear_corners(3, ry + 2, 11, 7);
     if is_act {
-        dtxt(api, 5, ry + 8, &tag, FONT_MUMATRIX | (COLOR_CLEAR << 3));
+        dtxt(api, 6, ry + 7, &tag, FONT_TOMTHUMB | (COLOR_CLEAR << 3));
     } else {
-        rect(api, 3, ry + 2, 9, 7, COLOR_CLEAR);
-        tt(api, 6, ry + 7, &tag, ALIGN_LEFT);
+        rect(api, 4, ry + 3, 9, 5, COLOR_CLEAR);
+        tt(api, 7, ry + 7, &tag, ALIGN_LEFT);
     }
     let mp = unsafe { st.io_buf.as_mut_ptr().add(48) };
     let left_lbl: &[u8] = if is_mr {
@@ -182,34 +182,34 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
     } else {
         b"VFO"
     };
-    tt(api, 2, ry + 16, left_lbl, ALIGN_LEFT);
+    tt(api, 3, ry + 15, left_lbl, ALIGN_LEFT);
 
     // Right gutter: Modulation + Step (active) / SQ (inactive) or live S/MIC bar
-    tt(api, 126, ry + 7, nth_packed_slice(MOD_NAMES, st.channels[su].modulation), ALIGN_RIGHT);
+    tt(api, 125, ry + 7, nth_packed_slice(MOD_NAMES, st.channels[su].modulation), ALIGN_RIGHT);
     let rx_live = st.radio.squelch_open != 0 || (st.radio._reserved & 1) != 0;
     let is_tx = st.radio.ptt_active != 0;
     if is_act && (rx_live || is_tx) {
         let seg = if is_tx { (st.mic_q4 >> 4) as u8 } else { (st.s_bar_q4 >> 4) as u8 };
-        capsule_bar(api, 74, ry + 11, 52, 5, seg.min(12) * 4);
+        capsule_bar(api, 74, ry + 11, 51, 5, seg.min(12) * 4);
         rbox(api, 0, ry, 128, 18);
         return;
     }
     let sq = [b'S', b'Q', b'0' + st.channels[su].squelch_level.min(9)];
     let rlbl = if is_act { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
-    tt(api, 126, ry + 16, rlbl, ALIGN_RIGHT);
+    tt(api, 125, ry + 15, rlbl, ALIGN_RIGHT);
 
-    // Sub-line (y = ry + 16): Aligned Frequency, Name (Frq+Name), or Attributes
+    // Sub-line (y = ry + 15): Aligned Frequency, Name (Frq+Name), or Attributes
     if show_nm && (dm == 2 || dm == 4) {
         let (sx, s_al) = if al == CH_ALIGN_CENTER {
-            (61, ALIGN_CENTER)
+            (64, ALIGN_CENTER)
         } else if al == CH_ALIGN_RIGHT {
             (102, ALIGN_RIGHT)
         } else {
             (22, ALIGN_LEFT)
         };
-        tt(api, sx, ry + 16, unsafe { core::slice::from_raw_parts(fp.add(foff), 9 - foff) }, s_al);
+        tt(api, sx, ry + 15, unsafe { core::slice::from_raw_parts(fp.add(foff), 9 - foff) }, s_al);
     } else if is_mr && dm == 3 && st.channels[su].name[0] != 0 {
-        draw_aligned_name(api, st, 22, ry + 16, 78, su, FONT_TOMTHUMB);
+        draw_aligned_name(api, st, 22, ry + 15, 78, su, FONT_TOMTHUMB);
     } else {
         let ch = &st.channels[su];
         let p = if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 {
@@ -230,7 +230,7 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
             if ch.tx_subaudible != 0 || ch.rx_subaudible != 0 { b'C' } else { b' ' },
             if ch.scram_mode != 0 { b'S' } else { b' ' },
         ];
-        tt(api, 24, ry + 16, &ab, ALIGN_LEFT);
+        tt(api, 24, ry + 15, &ab, ALIGN_LEFT);
     }
 }
 

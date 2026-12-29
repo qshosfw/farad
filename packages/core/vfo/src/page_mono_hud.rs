@@ -123,11 +123,11 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     split3(m, unsafe { sb.add(5) });
     split3(k, unsafe { sb.add(9) });
 
-    // 1. Top Header Strip (y = 9..17): Dual-VFO badge + M001/VFO + Mod + Step
+    // 1. Top Header Strip (y = 10..18): Dual-VFO badge + M001/VFO + Mod + Step (1 px air below RX border)
     let vtag = [b'A' + slot];
-    rect(api, 3, 9, 11, 9, COLOR_FILL);
-    api.clear_corners(3, 9, 11, 9);
-    dtxt(api, 6, 16, &vtag, FONT_MUMATRIX | (COLOR_CLEAR << 3));
+    rect(api, 3, 10, 11, 9, COLOR_FILL);
+    api.clear_corners(3, 10, 11, 9);
+    dtxt(api, 6, 17, &vtag, FONT_MUMATRIX | (COLOR_CLEAR << 3));
     let left_lbl: &[u8] = if ent {
         b"ENT"
     } else if is_mr {
@@ -138,19 +138,18 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     } else {
         b"VFO"
     };
-    tt(api, 17, 16, left_lbl, ALIGN_LEFT);
+    tt(api, 17, 17, left_lbl, ALIGN_LEFT);
     if is_mr && !ent && st.ch_icon_ok[su] != 0 {
-        api.draw_bitmap_color(38, 9, 8, 8, &st.ch_icons[su], COLOR_FILL);
+        api.draw_bitmap_color(38, 10, 8, 8, &st.ch_icons[su], COLOR_FILL);
     }
-    tt(api, 125, 16, nth_packed_slice(STEP_NAMES, st.step_idx[su]), ALIGN_RIGHT);
-    tt(api, 98, 16, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
+    tt(api, 125, 17, nth_packed_slice(STEP_NAMES, st.step_idx[su]), ALIGN_RIGHT);
+    tt(api, 98, 17, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
 
-    // 2. Hero Band (y = 18..43): Mono VFO delegates styled Name to PAGE_MEM_HUD (cmd=2)
+    // 2. Hero Band (y = 19..43): Mono VFO delegates styled Name to PAGE_MEM_HUD (cmd=2)
     let dm = ch_disp(st.cfg.ch_display_mode);
     let slide = if st.cfg.anim_style != ANIM_NONE { (st.vfo_slide_q4 >> 4).min(4).max(-4) } else { 0 };
     let has_name = is_mr && !ent && st.channels[su].name[0] != 0;
     if has_name && dm == 1 {
-        tt(api, 64, 41, unsafe { core::slice::from_raw_parts(sb, 4) }, ALIGN_CENTER);
         return chain_page(PAGE_MEM_HUD, 2, 0);
     }
     let show_top_nm = has_name && (dm == 2 || dm == 4);
@@ -158,7 +157,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let sw = st.hero_w.max(10) as i16;
     let hh = st.hero_h.max(11) as i16;
     let y = if show_top_nm {
-        28
+        29
     } else if has_name && dm == 3 {
         20
     } else {

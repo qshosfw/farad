@@ -154,7 +154,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     txt(api, 126, ay, right_lbl, ALIGN_RIGHT);
 
     if use_mem {
-        txt(api, 126, y0 + 6, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
+        txt(api, 126, if dm == 1 { y0 + 10 } else { y0 + 6 }, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
         unsafe {
             *p = b'#';
             *p.add(4) = b' ';

@@ -169,7 +169,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let (ny, fl) = if dm == 3 {
             (42i16, FONT_TOMTHUMB)
         } else {
-            (if dm == 1 { 31i16 } else { 25i16 }, FONT_MUMATRIX | (ns << 2) | (if dm == 1 { 16 } else { 0 }))
+            (if dm == 1 { 34i16 } else { 26i16 }, FONT_MUMATRIX | (ns << 2) | (if dm == 1 { 16 } else { 0 }))
         };
         draw_styled(api, st, pack_xy(6 + slide, ny), rp, pack_wls(116, nlen, fl, su));
         return chain_page(PAGE_MONO_BAR, 0, 0);
@@ -183,7 +183,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         | (if name_only { 16 } else { 0 })
         | (if st.ch_icon_ok[su] != 0 { 32 } else { 0 });
     let x0 = 16 + if is_sel { slide } else { 0 };
-    let ny = if name_only { y0 + 11 } else { y0 + 8 };
+    let ny = if name_only { y0 + 11 } else { y0 + 9 };
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
 
     if dm == 5 {
@@ -195,7 +195,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
 
     if !name_only {
         let start = if dm == 4 { 0 } else { 5 + usize::from(unsafe { *p.add(5) } == b'0') };
-        draw_styled(api, st, pack_xy(x0, y0 + 15), unsafe { p.add(start) }, pack_wls(96, (14 - start) as u16, FONT_TOMTHUMB, su));
+        let fy = if is_sel && ns == NAME_STYLE_PILL { y0 + 16 } else { y0 + 15 };
+        draw_styled(api, st, pack_xy(x0, fy), unsafe { p.add(start) }, pack_wls(96, (14 - start) as u16, FONT_TOMTHUMB, su));
     }
 
     // Clear left gutter so marquee/slide never bleeds under [A]/[B] badge
