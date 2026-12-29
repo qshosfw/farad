@@ -59,7 +59,7 @@ RELEASE_MODULES: list[tuple[str, str, str]] = [
     ("packages/sys/sysinfo/sysinfo.mod", "/apps/sysinfo.mod", "always"),
     ("packages/sys/rtc/rtc.mod", "/apps/rtc.mod", "always"),
     ("assets/media/sys_icons.icn", "/sys/icons.icn", "always"),
-    ("assets/media/farad_kit.icn", "/sys/icons/farad_kit.icn", "always"),
+    ("assets/media/symbols.icn", "/sys/icons/symbols.icn", "always"),
 ]
 
 

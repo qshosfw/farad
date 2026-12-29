@@ -955,10 +955,10 @@ def _default_media_dir() -> Path:
 
 
 SYS_ICON_THEMES: dict[str, tuple[str, str, str]] = {
-    "sys_icons.icn": ("classic", "Classic (Farad Standard)", "Balanced 8×8 UI glyphs from system.rs"),
-    "sys_icons_bold.icn": ("bold", "Bold (High Contrast)", "Reinforced strokes for bright sunlight & small screens"),
-    "sys_icons_minimal.icn": ("minimal", "Minimal (Outline)", "Clean hollow perimeter glyphs with lightweight look"),
-    "sys_icons_retro.icn": ("retro", "Retro (Dithered)", "Crisp stippled interiors with classic handheld aesthetic"),
+    "sys_icons.icn": ("classic", "Classic", "Standard 8×8 UI icons"),
+    "sys_icons_bold.icn": ("bold", "Bold", "Reinforced strokes for bright sunlight & small screens"),
+    "sys_icons_minimal.icn": ("minimal", "Minimal", "Clean hollow perimeter glyphs with lightweight look"),
+    "sys_icons_retro.icn": ("retro", "Retro", "Crisp stippled interiors with classic handheld aesthetic"),
 }
 
 
@@ -968,8 +968,8 @@ def discover_local_icon_packs(media_dir: Path | None = None) -> list[dict[str, A
     if not base.is_dir():
         return []
     kit_labels = {
-        "farad_kit.icn": ("Symbol Picker Kit", "192 memory & UI symbols", f"{SYS_ICONS_DIR}/farad_kit.icn"),
-        "farad_apps_16.icn": ("App 16×16 Icons", "16×16 launcher & app artwork", f"{SYS_ICONS_DIR}/farad_apps_16.icn"),
+        "symbols.icn": ("Symbols", "192 memory & UI symbols", f"{SYS_ICONS_DIR}/symbols.icn"),
+        "apps_16.icn": ("App Icons", "16×16 launcher & app artwork", f"{SYS_ICONS_DIR}/apps_16.icn"),
     }
     out: list[dict[str, Any]] = []
     for p in sorted(base.glob("*.icn")):

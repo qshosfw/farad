@@ -31,7 +31,7 @@ pub enum FallbackStyle {
     QuestionMark = 1,
 }
 
-/// Declarative reference to a dynamically loaded filesystem icon (e.g. from `/user/icons/farad_kit.icn`).
+/// Declarative reference to a dynamically loaded filesystem icon (e.g. from `/user/icons/symbols.icn`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExternalIconRef<'a> {
     pub pack_path: &'a str,
@@ -2016,8 +2016,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_farad_kit_and_tiny5_packs_decode_cleanly() {
-        let kit = include_bytes!("../../../../assets/media/farad_kit.icn");
+    fn bundled_symbols_and_tiny5_packs_decode_cleanly() {
+        let kit = include_bytes!("../../../../assets/media/symbols.icn");
         let hdr = IconPackHeader::from_bytes(kit[..16].try_into().unwrap());
         assert!(hdr.is_valid());
         assert_eq!(hdr.count, 192);
@@ -2060,7 +2060,7 @@ mod tests {
             Color::Fill
         ));
 
-        let apps16 = include_bytes!("../../../../assets/media/farad_apps_16.icn");
+        let apps16 = include_bytes!("../../../../assets/media/apps_16.icn");
         let ahdr = IconPackHeader::from_bytes(apps16[..16].try_into().unwrap());
         assert!(ahdr.is_valid());
         assert_eq!(ahdr.count, 16);

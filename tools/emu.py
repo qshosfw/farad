@@ -535,7 +535,7 @@ def _provision_core_packages_if_present(emu: Emulator) -> list[str]:
     # Also deploy canonical .icn icon packs to KernFS so all 106 system + 192 kit symbols stream live
     for src_rel, dst_path in (
         (Path("assets/media/sys_icons.icn"), "/sys/icons.icn"),
-        (Path("assets/media/farad_kit.icn"), "/sys/icons/farad_kit.icn"),
+        (Path("assets/media/symbols.icn"), "/sys/icons/symbols.icn"),
     ):
         full = REPO_ROOT / src_rel
         if full.is_file():

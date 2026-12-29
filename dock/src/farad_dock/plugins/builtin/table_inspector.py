@@ -79,7 +79,7 @@ from ...device.memory_icons import (
     encode_channel_icon,
     encode_zone_icon,
     load_icn_pack_cached,
-    load_farad_kit_icons,
+    load_symbol_icons,
     make_mono_icon_widget,
     resolve_bitmap_for_ref,
 )
@@ -1248,7 +1248,7 @@ class TableInspectorPlugin:
         *,
         sample_ch: ChannelEntry | None = None,
     ) -> None:
-        """GNOME HIG Visual Icon Picker supporting 16 built-in symbols, 192 farad_kit.icn glyphs & custom .icn packs."""
+        """GNOME HIG Visual Icon Picker supporting 16 built-in symbols, 192 symbols.icn glyphs & custom .icn packs."""
         if self._root_widget is None:
             return
         import gi
@@ -1306,7 +1306,7 @@ class TableInspectorPlugin:
         p1 = stack.add_titled(bi_scroll, "builtin", "Built-in (16)")
         p1.set_icon_name("starred-symbolic")
 
-        # Tab 2: Farad Symbol Kit (192 farad_kit.icn glyphs or loaded custom .icn pack)
+        # Tab 2: Symbols (192 symbols.icn glyphs or loaded custom .icn pack)
         kit_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         kit_info = Gtk.Label(xalign=0, margin_top=8, margin_start=14, margin_end=14)
         kit_info.add_css_class("caption")
@@ -1345,9 +1345,9 @@ class TableInspectorPlugin:
                     kit_info.set_text(f"Failed to load .icn pack: {exc}")
                     return
             else:
-                w, h, glyphs = load_farad_kit_icons()
+                w, h, glyphs = load_symbol_icons()
                 kind = "kit"
-                kit_info.set_text(f"Farad Symbol Kit (farad_kit.icn) · {len(glyphs)} icons ({w}×{h}) · synced on radio")
+                kit_info.set_text(f"Symbols · {len(glyphs)} icons ({w}×{h}) · synced on radio")
             for idx, bits in enumerate(glyphs):
                 ref = MemoryIconRef(kind=kind, index=idx, pack_path=pack_path)
                 btn = Gtk.Button(child=make_mono_icon_widget((w, h, bits), size=20), tooltip_text=f"#{idx + 1}")

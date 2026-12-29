@@ -93,7 +93,7 @@ pub const FILTER_ZONE_BASE: u8 = 8;
 
 pub const USER_TAG_IDENT: [u8; 4] = [b'I', b'C', b'O', 1];
 pub const USER_TAG_KIT: [u8; 4] = [b'K', b'I', b'T', 1];
-pub const KIT_PACK_PATH: &[u8] = b"/sys/icons/farad_kit.icn";
+pub const KIT_PACK_PATH: &[u8] = b"/sys/icons/symbols.icn";
 pub const FAV_FLAG_STAR: u8 = 1 << 0;
 pub const ICON_AUTO: u8 = 0;
 pub const ICON_COUNT: u8 = 16;
@@ -392,7 +392,7 @@ pub fn draw_ch_icon_raw(api: &kern_sdk::KrxApiTable, x: i16, y: i16, rec: &Chann
     api.draw_bitmap_color(x, y, 8, 8, &CUSTOM_ICONS[rec_icon_raw(rec) as usize & 15], fg);
 }
 
-/// Draw a channel's 8x8 icon: streams from `/sys/icons/farad_kit.icn` when `KIT\x01` is set,
+/// Draw a channel's 8x8 icon: streams from `/sys/icons/symbols.icn` when `KIT\x01` is set,
 /// otherwise uses the built-in 16-icon dynamic bitmap table.
 #[inline(never)]
 pub fn draw_ch_icon(api: &kern_sdk::KrxApiTable, x: i16, y: i16, rec: &ChannelRec, fg: u8) {

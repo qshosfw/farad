@@ -12,7 +12,7 @@ pub const CH_PATH: &[u8] = b"/user/channels.ch";
 pub const ZONE_PATH: &[u8] = b"/user/zones.zn";
 pub const CONTACT_PATH: &[u8] = b"/user/contacts.ct";
 pub const BAND_PATH: &[u8] = b"/user/bandplans.bnd";
-pub const KIT_PACK_PATH: &[u8] = b"/sys/icons/farad_kit.icn";
+pub const KIT_PACK_PATH: &[u8] = b"/sys/icons/symbols.icn";
 pub const VFO_PATH_TPL: &[u8; 15] = b"/user/vfo_a.vfo";
 
 pub const MIN_FREQ_HZ: u32 = 18_000_000;

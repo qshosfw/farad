@@ -932,7 +932,7 @@ class ZoneEntry:
     flags: int = 0x0003  # OCCUPIED | SCAN_INCLUDED
     home_uid: int = 0
     dwell_100ms: int = 20
-    icon_id: int = 0     # Byte 0x0C: 0=default, 1..16=built-in, 17..208=farad_kit.icn
+    icon_id: int = 0     # Byte 0x0C: 0=default, 1..16=built-in, 17..208=symbols.icn
 
     def to_bytes(self) -> bytes:
         nm = self.name.encode("ascii", errors="ignore")[:16].ljust(16, b"\x00")

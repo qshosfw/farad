@@ -14,7 +14,7 @@ pub const HOOK_POINT: &[u8] = b"os.iconpicker";
 pub const HANDOFF_REQ: u8 = 0x49; // 'I'
 pub const HANDOFF_RES: u8 = 0x4A; // 'J'
 
-pub const DEFAULT_PACK_PATH: &[u8] = b"/sys/icons/farad_kit.icn";
+pub const DEFAULT_PACK_PATH: &[u8] = b"/sys/icons/symbols.icn";
 pub const SYS_PACK_PATH: &[u8] = b"/sys/icons.icn";
 
 /// Stage a binary IconPicker request in volatile SRAM and launch a known `os.iconpicker` provider.

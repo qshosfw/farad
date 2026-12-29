@@ -10,7 +10,7 @@ use abi::Status;
 pub const CALIB_PATH: &str = "/sys/calib.dat";
 
 /// Non-calibration system media paths writable over RigWire (e.g. Dock provisioning of
-/// `/sys/icons.icn`, `/sys/icons/farad_kit.icn`, or `/sys/fonts/*.fnt`). Calibration and
+/// `/sys/icons.icn`, `/sys/icons/symbols.icn`, or `/sys/fonts/*.fnt`). Calibration and
 /// hardware manifest files (`/sys/calib.*`, `/sys/hw.cfg`) remain strictly protected.
 #[inline]
 fn is_sys_media_path(path: &str) -> bool {

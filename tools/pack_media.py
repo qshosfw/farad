@@ -5,7 +5,7 @@ Zero external dependencies (Python stdlib only). Produces fixed-stride power-of-
 binary packs ready to deploy onto KernFS (`/user/icons/*.icn`, `/user/fonts/*.fnt`, `/user/lang/*.lng`).
 
 Usage:
-    python3 tools/pack_media.py pack-icons assets/icons/farad_kit.txt assets/media/farad_kit.icn
+    python3 tools/pack_media.py pack-icons assets/icons/symbols.txt assets/media/symbols.icn
     python3 tools/pack_media.py pack-bdf assets/fonts/Tiny5.bdf assets/media/tiny5.fnt
     python3 tools/pack_media.py pack-lang assets/lang/ja.toml assets/media/lang/ja.lng
     python3 tools/pack_media.py inspect assets/media/lang/ja.lng

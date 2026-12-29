@@ -6,11 +6,11 @@ Channels, Zones, Groups/Contacts, Band Plans, Scanner Hits, and FM Presets.
 Binary parity with on-radio firmware (`packages/core/channels/src/shared.rs`):
   • `ChannelRecord.user_tag` (8 B):
       - `b"ICO\\x01" + [builtin_id (0..15), fav_flags, 0, 0]`
-      - `b"KIT\\x01" + [farad_kit_id (0..191), fav_flags, 0, 0]`
+      - `b"KIT\\x01" + [symbols_id (0..191), fav_flags, 0, 0]`
   • `ZoneRecord` byte `0x0C` (`icon_id: u8`):
       - `0` = default folder icon
       - `1..=16` = built-in channel/zone symbol (`icon_id - 1`)
-      - `17..=208` = `/sys/icons/farad_kit.icn` symbol (`icon_id - 17`)
+      - `17..=208` = `/sys/icons/symbols.icn` symbol (`icon_id - 17`)
   • `ICN1` binary icon pack (`.icn`, 16 B header + `count * stride` bytes)
 """
 
@@ -139,13 +139,13 @@ def load_icn_pack_cached(path_str: str) -> tuple[int, int, tuple[bytes, ...]]:
     return w, h, tuple(glyphs)
 
 
-def default_farad_kit_path() -> Path:
-    return REPO_ROOT / "assets" / "media" / "farad_kit.icn"
+def default_symbols_path() -> Path:
+    return REPO_ROOT / "assets" / "media" / "symbols.icn"
 
 
-def load_farad_kit_icons() -> tuple[int, int, tuple[bytes, ...]]:
-    """Load the 192-symbol Farad `farad_kit.icn` icon pack (graceful fallback if missing)."""
-    p = default_farad_kit_path()
+def load_symbol_icons() -> tuple[int, int, tuple[bytes, ...]]:
+    """Load the 192-symbol Farad `symbols.icn` icon pack (graceful fallback if missing)."""
+    p = default_symbols_path()
     if p.is_file():
         try:
             return load_icn_pack_cached(str(p))
@@ -199,7 +199,7 @@ def encode_channel_icon(ref: MemoryIconRef, *, favorite: bool = False) -> bytes:
     if ref.kind == "builtin":
         return USER_TAG_ICO + bytes([ref.index & 0x0F, fav, 0, 0])
     if ref.kind == "icn":
-        # Store as KIT index on-radio (user pushes custom pack to /sys/icons/farad_kit.icn)
+        # Store as KIT index on-radio (user pushes custom pack to /sys/icons/symbols.icn)
         return USER_TAG_KIT + bytes([ref.index & 0xFF, fav, 0, 0])
     if favorite:
         return USER_TAG_ICO + bytes([0, fav, 0, 0])
@@ -237,7 +237,7 @@ def resolve_bitmap_for_ref(
         except Exception:
             pass
     if ref.kind == "kit":
-        w, h, glyphs = load_farad_kit_icons()
+        w, h, glyphs = load_symbol_icons()
         if glyphs:
             return w, h, glyphs[ref.index % len(glyphs)]
     if ref.kind == "builtin":

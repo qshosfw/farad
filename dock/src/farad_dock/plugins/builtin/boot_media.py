@@ -671,7 +671,7 @@ class _BootMediaPage:
         local_fnts = discover_local_font_packs()
         self.sw_prov_icons = Adw.SwitchRow(
             title=f"System &amp; Symbol Icon Packs ({len(local_icns)} files)",
-            subtitle="sys_icons.icn → /sys/icons.icn &amp; farad_kit.icn (192 symbols) → /sys/icons/",
+            subtitle="sys_icons.icn → /sys/icons.icn &amp; symbols.icn (192 symbols) → /sys/icons/",
             active=True,
         )
         self.sw_prov_fonts = Adw.SwitchRow(

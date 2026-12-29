@@ -1239,7 +1239,7 @@ class TestRuntimePluginsAndIpc(unittest.TestCase):
         self.assertIn("Language Pack", detect_binary_format(b"\x00" * 64, "en.lang"))
 
         # Load real workspace .icn pack if present
-        icn_path = Path(__file__).resolve().parents[2] / "assets" / "media" / "farad_apps_16.icn"
+        icn_path = Path(__file__).resolve().parents[2] / "assets" / "media" / "apps_16.icn"
         if icn_path.is_file():
             w, h, items = load_icn_pack(icn_path)
             self.assertEqual((w, h, len(items)), (16, 16, 16))
