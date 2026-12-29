@@ -183,6 +183,11 @@ def normalize_path(raw_url_path: str) -> str:
     return norm if norm.startswith("/") else "/" + norm
 
 
+def _is_sys_media_path(path: str) -> bool:
+    """Non-calibration `/sys/` media paths writable over RigWire (matches firmware `data_service.rs`)."""
+    return path == "/sys/icons.icn" or path.startswith("/sys/icons/") or path.startswith("/sys/fonts/")
+
+
 class SafetyPolicy:
     def __init__(
         self,
@@ -212,7 +217,7 @@ class SafetyPolicy:
         self.check_path_valid(path)
         if path == "/":
             raise PermissionError("Cannot overwrite root directory")
-        if (path == "/sys" or path.startswith("/sys/")) and not self.allow_sys_write:
+        if (path == "/sys" or path.startswith("/sys/")) and not _is_sys_media_path(path) and not self.allow_sys_write:
             raise PermissionError(f"Protected path '{path}' is read-only (pass --unsafe-allow-sys-write)")
         if path == "/sys/calib.dat" and len(data) != 512:
             raise ValueError(f"/sys/calib.dat must be exactly 512 bytes (got {len(data)} B)")
@@ -247,7 +252,7 @@ class SafetyPolicy:
         self.check_path_valid(path)
         if path in ("/", "/apps", "/user", "/pref", "/sys"):
             raise PermissionError(f"Cannot delete core directory '{path}'")
-        if path.startswith("/sys/") and not self.allow_sys_write:
+        if path.startswith("/sys/") and not _is_sys_media_path(path) and not self.allow_sys_write:
             raise PermissionError(f"Protected system file '{path}' cannot be deleted")
         if path in PROTECTED_RECOVERY_MODS and not self.allow_system_mod_delete:
             raise PermissionError(f"Protected recovery module '{path}' cannot be deleted")

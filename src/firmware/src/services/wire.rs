@@ -83,16 +83,16 @@ struct FirmwareDataHost<'a, 'b> {
 
 #[cfg(all(feature = "krx_native", not(test)))]
 #[inline(never)]
-fn reap_running_pkg(hw: &SystemHardware, path: &str) {
-    if hw.orchestrator.active_app_id() < crate::AppRegistry::count()
-        || !crate::runtime::native_runner::active_pkg_matches(path)
-    {
+fn reap_running_pkg(hw: &SystemHardware, path: &str, reload_home: bool) {
+    if hw.orchestrator.active_app_id() < crate::AppRegistry::count() {
         return;
     }
-    let bit = if path == "/apps/home.pkg" {
+    let bit = if reload_home && crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg") {
         ACT_RELOAD_HOME
+    } else if crate::runtime::native_runner::active_pkg_matches(path) {
+        if path == "/apps/home.pkg" { ACT_RELOAD_HOME } else { ACT_CLOSE_APP }
     } else {
-        ACT_CLOSE_APP
+        return;
     };
     unsafe {
         *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= bit;
@@ -140,7 +140,7 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
     fn on_write_open(&mut self, path: &str, _total_size: u32, _existed: bool) {
         #[cfg(all(feature = "krx_native", not(test)))]
         if path.starts_with("/apps/") {
-            reap_running_pkg(self.hw, path);
+            reap_running_pkg(self.hw, path, false);
         }
         #[cfg(not(all(feature = "krx_native", not(test))))]
         let _ = path;
@@ -165,15 +165,7 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
                         *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= ACT_AUTOSTART_DMN;
                     }
                 }
-                if self.hw.orchestrator.active_app_id() >= crate::AppRegistry::count()
-                    && crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg")
-                {
-                    unsafe {
-                        *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= ACT_RELOAD_HOME;
-                    }
-                } else {
-                    reap_running_pkg(self.hw, path);
-                }
+                reap_running_pkg(self.hw, path, true);
             }
             #[cfg(all(not(test), not(feature = "krx_native")))]
             if self.hw.orchestrator.active_app_id() == crate::apps::APP_ID_LAUNCHER {

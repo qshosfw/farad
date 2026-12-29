@@ -409,7 +409,6 @@ pub fn draw_status_bar_layout(
     {
         let b = raw.as_bytes();
         let (style, label) = if b[0] <= 3 && b.len() > 1 {
-            // Safety: `b[0] <= 3` is 1-byte ASCII and `b.len() > 1`.
             (b[0], unsafe {
                 core::str::from_utf8_unchecked(core::slice::from_raw_parts(
                     b.as_ptr().add(1),
@@ -439,7 +438,6 @@ pub fn draw_status_bar_layout(
                     unsafe { *canvas.buffer[0].as_mut_ptr().add(ux) |= m; }
                     ux += 1;
                 }
-                canvas.mark_span(0, ux0 as u8, (ux1 - 1) as u8);
                 if style == 0 {
                     fg = Color::Clear;
                 }

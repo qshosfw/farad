@@ -148,8 +148,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     if st.wiz_step < st.wiz_sub {
         st.wiz_sub = st.wiz_step;
-    } else if st.wiz_step >= st.wiz_sub + 4 {
-        st.wiz_sub = st.wiz_step - 3;
+    } else if st.wiz_step >= st.wiz_sub + 3 {
+        st.wiz_sub = st.wiz_step - 2;
     }
     1
 }

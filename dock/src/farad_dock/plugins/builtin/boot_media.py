@@ -1384,6 +1384,10 @@ class _BootMediaPage:
             if remote_path.startswith(f"{USER_FONTS_DIR}/"):
                 self._ctx.mkdir_kernfs("/user")
                 self._ctx.mkdir_kernfs(USER_FONTS_DIR)
+            elif remote_path.startswith(f"{SYS_ICONS_DIR}/"):
+                self._ctx.mkdir_kernfs(SYS_ICONS_DIR)
+            elif remote_path.startswith("/sys/fonts/"):
+                self._ctx.mkdir_kernfs("/sys/fonts")
             self._ctx.write_kernfs(remote_path, data)
             self._ctx.toast(f"Installed {label} → {remote_path} ({len(data)} B)")
             self.refresh_from_radio()
@@ -1531,11 +1535,16 @@ class _BootMediaPage:
             nm = str(e.get("name", ""))
             if nm.endswith(".icn"):
                 radio_icons[f"{SYS_ICONS_DIR}/{nm}"] = int(e.get("size", 0))
+        sys_fnt_files = _safe_ls("/sys/fonts")
         radio_fonts: dict[str, int] = {
             f"{USER_FONTS_DIR}/{e.get('name', '')}": int(e.get("size", 0))
             for e in fnt_files
             if str(e.get("name", "")).endswith(".fnt")
         }
+        for e in sys_fnt_files:
+            nm = str(e.get("name", ""))
+            if nm.endswith(".fnt"):
+                radio_fonts[f"/sys/fonts/{nm}"] = int(e.get("size", 0))
         self._refresh_asset_lists(radio_icons, radio_fonts)
         self.prov_status_row.set_subtitle(
             f"{len(radio_icons)} icons · {len(radio_fonts)} fonts · {len(sp_files)} splashes · "
@@ -1620,6 +1629,7 @@ class _BootMediaPage:
         return None
 
     def _refresh_asset_lists(self, radio_icons: dict[str, int], radio_fonts: dict[str, int]) -> None:
+        import html as _html
         Adw, Gtk = self._Adw, self._Gtk
         online = self._ctx.link.fs_backend is not None and self._ctx.link.connected
         active_theme = detect_active_sys_icon_theme(self._ctx.link.fs_backend) if online else {"installed": False, "theme_id": ""}
@@ -1645,8 +1655,8 @@ class _BootMediaPage:
                     btn_lbl = "Update" if inst_sz is not None else "Install"
                     btn_sens = online
                 row = Adw.ActionRow(
-                    title=str(pk["title"]),
-                    subtitle=f"{remote} · {pk['count']}× {pk['width']}×{pk['height']} · {status}",
+                    title=_html.escape(str(pk["title"])),
+                    subtitle=_html.escape(f"{remote} · {pk['count']}× {pk['width']}×{pk['height']} · {status}"),
                 )
                 prev = self._make_icn_preview_widget(Path(pk["path"]))
                 if prev is not None:
@@ -1668,17 +1678,19 @@ class _BootMediaPage:
         while (c := self.font_packs_list.get_first_child()) is not None:
             self.font_packs_list.remove(c)
         local_fnts = discover_local_font_packs()
-        if not local_fnts:
+        seen_remotes: set[str] = set()
+        if not local_fnts and not radio_fonts:
             self._populate_empty_list(self.font_packs_list, "No Local Font Packs", "Add .fnt packs to assets/media/ or import .fnt")
         else:
             for pk in local_fnts:
                 remote = str(pk["remote_path"])
+                seen_remotes.add(remote)
                 inst_sz = radio_fonts.get(remote)
                 kb = pk["size"] / 1024.0
                 status = f"Installed ({inst_sz} B)" if inst_sz is not None else ("Not installed" if online else f"Local ({kb:.1f} KB)")
                 row = Adw.ActionRow(
-                    title=str(pk["title"]),
-                    subtitle=f"{remote} · {pk['count']} glyphs · {pk['line_h']}px · {status}",
+                    title=_html.escape(str(pk["title"])),
+                    subtitle=_html.escape(f"{remote} · {pk['count']} glyphs · {pk['line_h']}px · {status}"),
                 )
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
                 b_inst = Gtk.Button(label="Update" if inst_sz is not None else "Install", sensitive=online)
@@ -1692,6 +1704,20 @@ class _BootMediaPage:
                     b_del.connect("clicked", lambda _b, r=remote: self._delete_radio_file(r))
                     box.append(b_del)
                 row.add_suffix(box)
+                self.font_packs_list.append(row)
+            for remote, inst_sz in sorted(radio_fonts.items()):
+                if remote in seen_remotes:
+                    continue
+                fname = remote.rsplit("/", 1)[-1]
+                row = Adw.ActionRow(
+                    title=_html.escape(fname[:-4].replace("_", " ").title()),
+                    subtitle=_html.escape(f"{remote} · Installed on Radio ({inst_sz} B)"),
+                )
+                if online:
+                    b_del = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete from radio", valign=Gtk.Align.CENTER)
+                    b_del.add_css_class("flat")
+                    b_del.connect("clicked", lambda _b, r=remote: self._delete_radio_file(r))
+                    row.add_suffix(b_del)
                 self.font_packs_list.append(row)
 
     def _load_radio_splash(self, path: str, fname: str) -> None:

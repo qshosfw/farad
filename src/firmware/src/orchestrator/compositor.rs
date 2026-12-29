@@ -123,7 +123,7 @@ impl LeanSheet {
             (selected.min(count as usize - 1)) as u8
         };
         self.checked = self.selected;
-        self.scroll = self.selected.saturating_sub(3);
+        self.scroll = self.selected.saturating_sub(2);
         self.radio = radio;
     }
 
@@ -133,30 +133,41 @@ impl LeanSheet {
         unsafe { core::str::from_utf8_unchecked(&self.buf[..n]) }
     }
 
-    #[inline(always)]
+    #[inline(never)]
     fn opt_at(&self, idx: u8) -> &str {
-        let off = self.title_len as usize;
-        let end = off + (self.opts_len as usize);
-        utils::format::nth_cstr(&self.buf[off..end], idx)
+        let slice = unsafe {
+            core::slice::from_raw_parts(
+                self.buf.as_ptr().add(self.title_len as usize),
+                self.opts_len as usize,
+            )
+        };
+        utils::format::nth_cstr(slice, idx)
     }
 
     pub fn step(&mut self, delta: i32) {
-        let total = self.count as i32;
+        let total = self.count;
         if total <= 1 {
             return;
         }
-        let mut next = self.selected as i32 + delta;
-        while next < 0 {
-            next += total;
+        let fwd = delta >= 0;
+        let mut next = self.selected;
+        loop {
+            next = if fwd {
+                if next + 1 >= total { 0 } else { next + 1 }
+            } else if next == 0 {
+                total - 1
+            } else {
+                next - 1
+            };
+            if next == self.selected || self.opt_at(next).as_bytes().first() != Some(&b'-') {
+                break;
+            }
         }
-        while next >= total {
-            next -= total;
-        }
-        self.selected = next as u8;
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
-        } else if self.selected >= self.scroll + 4 {
-            self.scroll = self.selected - 3;
+        self.selected = next;
+        if next < self.scroll {
+            self.scroll = next;
+        } else if next >= self.scroll + 3 {
+            self.scroll = next - 2;
         }
     }
 
@@ -192,11 +203,11 @@ impl LeanSheet {
     pub fn render(&self, canvas: &mut Canvas) {
         use gfx::Color;
         let font = &gfx::fonts::tomthumb::FONT;
-        draw_modal_frame(canvas, 6, 54, self.title_str(), "");
-        let vis = (self.count.saturating_sub(self.scroll)).min(4);
+        draw_modal_frame(canvas, 14, 46, self.title_str(), "");
+        let vis = (self.count.saturating_sub(self.scroll)).min(3);
         for row in 0..vis {
             let idx = self.scroll + row;
-            let y = 18 + (row as i16) * 10;
+            let y = 26 + (row as i16) * 10;
             let fg = if idx == self.selected {
                 canvas.fill_rect(9, y as u8, 110, 9, Color::Fill);
                 Color::Clear
@@ -1269,7 +1280,7 @@ mod tests {
         sheet.init("Mode", "One\0Two\0Three\0Four\0Five\0Six\0", 4, true);
         assert_eq!(sheet.count, 6);
         assert_eq!(sheet.selected, 4);
-        assert_eq!(sheet.scroll, 1);
+        assert_eq!(sheet.scroll, 2);
         assert_eq!(sheet.opt_at(4), "Five");
 
         // Wrap down from 5 -> 0
@@ -1298,6 +1309,33 @@ mod tests {
         );
         assert_eq!(sheet.selected, 0);
         assert_eq!(sheet.scroll, 0);
+
+        // Separator "--" rows are skipped automatically in both directions
+        sheet.init("Actions", "Tune\0--\0Delete\0", 0, false);
+        assert!(
+            sheet
+                .handle_event(
+                    7,
+                    &Event::Key {
+                        code: KeyCode::Down,
+                        state: KeyState::Pressed
+                    }
+                )
+                .is_none()
+        );
+        assert_eq!(sheet.selected, 2);
+        assert!(
+            sheet
+                .handle_event(
+                    7,
+                    &Event::Key {
+                        code: KeyCode::Up,
+                        state: KeyState::Pressed
+                    }
+                )
+                .is_none()
+        );
+        assert_eq!(sheet.selected, 0);
 
         // Confirm returns SheetSelected with current index
         assert_eq!(

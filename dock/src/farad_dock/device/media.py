@@ -1128,6 +1128,7 @@ def provision_icon_packs(
     if chosen_theme is not None:
         fs_backend.write_bytes(SYS_ICONS_PATH, Path(chosen_theme["path"]).read_bytes())
         count += 1
+    _ensure_dir(fs_backend, SYS_ICONS_DIR)
     for pk in packs:
         if pk["role"] == "kit":
             fs_backend.write_bytes(str(pk["remote_path"]), Path(pk["path"]).read_bytes())

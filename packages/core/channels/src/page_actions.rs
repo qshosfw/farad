@@ -56,7 +56,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     let act = st.op_arg;
-    if matches!(act, 0 | 1 | 4 | 5 | 6 | 12 | 13 | 14) {
+    if matches!(act, 0 | 1 | 5 | 6 | 7 | 10 | 11 | 12) {
         queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
     }
     match act {
@@ -71,30 +71,17 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             api.set_status_title(b"New Channel");
         }
         3 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
-        4 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
-        5 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
-        6 => {
+        5 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
+        6 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
+        7 => {
             st.icon_ret_view = VIEW_LIST;
             queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
         }
-        7 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
-        8 => {
-            st.view = VIEW_ZONES; st.zone_sel = 0; st.zone_top = 0; st.cur_y = 0; st.target_y = 0;
-            api.set_status_title(b"Zones");
-        }
-        9 => {
-            st.view = VIEW_BANDS; st.band_sel = 0; st.band_top = 0; st.cur_y = 0; st.target_y = 0;
-            api.set_status_title(b"Band Presets");
-        }
-        10 => {
-            st.view = VIEW_HITS; st.hit_sel = 0; st.hit_top = 0; st.cur_y = 0; st.target_y = 0;
-            api.set_status_title(b"Scan Hits");
-        }
-        11 => api.show_sheet(MODAL_BATCH, b"Batch Edit", BATCH_SHEET, 0, false),
-        12 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
-        13 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
-        14 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
-        15 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Ch?", b"Remove channel?", b"Delete", b"Cancel", 500),
+        8 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
+        10 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
+        11 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
+        12 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
+        13 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Channel?", b"Remove from memories?", b"Delete", b"Cancel", 500),
         _ => {}
     }
     1

@@ -474,7 +474,7 @@ fn render_dialog(api: &KrxApiTable, d: &KernelDialog, s: &mut State) {
 
 #[inline(never)]
 fn render_sheet(api: &KrxApiTable, sh_in: &KernelSheet, s: &mut State) -> bool {
-    let sheet_h: u8 = 12 + sh_in.count.min(4) * 12;
+    let sheet_h: u8 = 12 + sh_in.count.min(3) * 12;
     let sheet_y = slide_y(sheet_h, s.open);
     if sheet_y >= 64 {
         return false;
@@ -498,7 +498,7 @@ fn render_sheet(api: &KrxApiTable, sh_in: &KernelSheet, s: &mut State) -> bool {
         }
     }
 
-    let show_rows = sh_in.count.saturating_sub(sh_in.scroll).min(4);
+    let show_rows = sh_in.count.saturating_sub(sh_in.scroll).min(3);
     let mut need_marquee = false;
     let mut row = 0u8;
     while row < show_rows {
@@ -555,9 +555,9 @@ fn render_sheet(api: &KrxApiTable, sh_in: &KernelSheet, s: &mut State) -> bool {
         row += 1;
     }
 
-    if sh_in.count > 4 && list_top < 56 {
-        rect(api, 125, list_top, whc(1, 42, COLOR_DARK_GRAY));
-        let off = udiv_u8(api, (sh_in.scroll as u32) * 32, (sh_in.count - 4) as u32, 32);
+    if sh_in.count > 3 && list_top < 56 {
+        rect(api, 125, list_top, whc(1, 32, COLOR_DARK_GRAY));
+        let off = udiv_u8(api, (sh_in.scroll as u32) * 22, (sh_in.count - 3) as u32, 22);
         rect(api, 124, list_top + off as i16, whc(3, 10, COLOR_FILL));
     }
     need_marquee

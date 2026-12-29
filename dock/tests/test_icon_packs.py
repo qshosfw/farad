@@ -90,6 +90,22 @@ class TestIconPacksAndProvisioning(unittest.TestCase):
         self.assertEqual(remotes["/sys/icons.icn"]["item"], "icons:retro")
         self.assertIn("/sys/icons/symbols.icn", remotes)
 
+    def test_safety_policy_allows_sys_media_and_blocks_calibration(self) -> None:
+        policy = kernfs_mount.SafetyPolicy(allow_sys_write=False)
+        for allowed in (
+            "/sys/icons.icn",
+            "/sys/icons/symbols.icn",
+            "/sys/fonts/tiny5.fnt",
+        ):
+            policy.check_write(allowed, b"ICN1" + b"\x00" * 16)
+            policy.check_delete(allowed)
+
+        for blocked in ("/sys/calib.dat", "/sys/calib.sig", "/sys/hw.cfg"):
+            with self.assertRaises(PermissionError):
+                policy.check_write(blocked, b"\x00" * 16)
+            with self.assertRaises(PermissionError):
+                policy.check_delete(blocked)
+
 
 if __name__ == "__main__":
     unittest.main()

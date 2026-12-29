@@ -35,10 +35,8 @@ static mut ICON_PACK: IconPack = IconPack {
 #[cfg(not(test))]
 fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
     let pack = unsafe { &mut *core::ptr::addr_of_mut!(ICON_PACK) };
-    if pack.ino == ICON_PACK_MISSING {
-        return false;
-    }
     if pack.ino == ICON_PACK_UNPROBED {
+        pack.ino = ICON_PACK_MISSING;
         let mut hdr_buf = [0u8; 16];
         if let Ok(ino) = crate::kern_fs().lookup_ino("/sys/icons.icn")
             && crate::kern_fs()
@@ -55,10 +53,9 @@ fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
                 };
             }
         }
-        if pack.ino < 2 {
-            pack.ino = ICON_PACK_MISSING;
-            return false;
-        }
+    }
+    if pack.ino < 2 {
+        return false;
     }
     let slot = id.wrapping_sub(pack.base);
     if slot >= pack.count {

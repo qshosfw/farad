@@ -74,11 +74,18 @@ impl AppRegistry {
     }
 
     pub fn descriptor(app_id: usize) -> Option<AppMetadata> {
+        #[cfg(any(test, not(feature = "krx_native")))]
         match app_id {
             APP_ID_LAUNCHER => Some(AppMetadata { name: "Home" }),
             APP_ID_VFO => Some(AppMetadata { name: "Radio" }),
             APP_ID_SETTINGS => Some(AppMetadata { name: "Settings" }),
             _ => proc_book_ref().dynamic_app.map(|d| d.metadata),
+        }
+        #[cfg(all(feature = "krx_native", not(test)))]
+        if app_id == APP_ID_LAUNCHER {
+            Some(AppMetadata { name: "Home" })
+        } else {
+            proc_book_ref().dynamic_app.map(|d| d.metadata)
         }
     }
 

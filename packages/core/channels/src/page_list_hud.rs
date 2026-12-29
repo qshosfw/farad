@@ -6,8 +6,8 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    icon, krx_entry, nth_packed_slice,
+    ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, FONT_MUMATRIX,
+    FONT_TOMTHUMB, KrxApiTable, icon, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -17,14 +17,7 @@ const FILTER_TITLES: &[u8] =
 #[inline(never)]
 fn sync_title(api: &KrxApiTable, st: &ChState) {
     if st.search_len > 0 {
-        let mut t = core::mem::MaybeUninit::<[u8; 16]>::uninit();
-        let p = t.as_mut_ptr() as *mut u8;
-        unsafe { *p = b'/'; *p.add(1) = b' '; }
-        let n = (st.search_len as usize).min(12);
-        let mut k = 0usize;
-        while k < n { unsafe { *p.add(2 + k) = st.search_buf[k]; } k += 1; }
-        unsafe { *p.add(2 + n) = b'_'; }
-        api.set_status_title(unsafe { core::slice::from_raw_parts(p, 3 + n) });
+        api.set_status_title(b"Search");
     } else if st.filter >= FILTER_ZONE_BASE {
         let zi = ((st.filter - FILTER_ZONE_BASE) as usize) & 15;
         let nl = name_len(&st.zone_names[zi]);
@@ -102,6 +95,20 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 api.draw_scrollbar(126, 9, 53, st.top, st.view_total, 4);
             }
         }
+    }
+    // Floating Scripts-style live keypad search pill bar at the bottom with block cursor
+    if st.search_len > 0 {
+        api.fill_rect(1, 51, 126, 13, COLOR_CLEAR);
+        api.fill_rect(2, 52, 124, 11, COLOR_FILL);
+        api.clear_corners(2, 52, 124, 11);
+        let n = (st.search_len as usize).min(12);
+        api.draw_text(6, 60, b"/", FONT_MUMATRIX, COLOR_CLEAR, ALIGN_LEFT);
+        api.draw_text(14, 60, &st.search_buf[..n], FONT_MUMATRIX, COLOR_CLEAR, ALIGN_LEFT);
+        let cx = 14 + (n as i16) * 6;
+        if cx < 94 {
+            api.fill_rect(cx, 54, 4, 7, COLOR_CLEAR);
+        }
+        api.draw_text(122, 60, b"EXIT:Del", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT);
     }
     1
 }
