@@ -72,7 +72,7 @@ fn tick_rep(api: &KrxApiTable, st: &mut VfoState) -> u8 {
 
 #[inline(never)]
 fn mic_to_seg(af_db: u8) -> u8 {
-    // Authentic DeltaFW/Matoz non-linear logarithmic mic curve over (afDB - 26)
+    // Non-linear logarithmic mic meter curve over (afDB - 26)
     const TH: [u8; 12] = [1, 2, 4, 7, 11, 16, 23, 32, 43, 57, 75, 95];
     let v = af_db.saturating_sub(26);
     let mut s = 0u8;

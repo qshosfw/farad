@@ -5,7 +5,6 @@
 
 mod shared;
 
-use kern_sdk::textinput::{FLAG_DIGITS_ONLY, FLAG_SINGLE_LINE, FLAG_UPPER, HANDOFF_REQ};
 use kern_sdk::util::subslice_mut;
 use kern_sdk::{KrxApiTable, krx_entry, nth_packed_slice};
 use shared::*;
@@ -34,7 +33,7 @@ fn scan_dict_file(
 
     while off < DICT_SCAN_CAP {
         let got = api.read_file_at(path, off, subslice_mut(&mut st.io_scratch, 0, 96));
-        if got == 0 {
+        if got == 0 || got > 96 {
             break;
         }
         let mut i = 0usize;
@@ -119,7 +118,7 @@ fn load_file_presets(api: &KrxApiTable, st: &mut TextState) -> (usize, u8) {
         0,
         subslice_mut(&mut st.io_scratch, 16, 126),
     );
-    if got == 0 {
+    if got == 0 || got > 110 {
         return (0, 0);
     }
     let mut r = 0usize;
@@ -182,45 +181,6 @@ fn insert_preset(api: &KrxApiTable, st: &mut TextState) {
 }
 
 #[inline(never)]
-fn load_request(api: &KrxApiTable, st: &mut TextState) {
-    set_title(api, b"Text Input");
-    let nr = api.ipc_handoff_take(HANDOFF_REQ, &mut st.io_scratch);
-    if nr < 6 {
-        return;
-    }
-    st.req_tag = byte_at(&st.io_scratch, 0);
-    st.max_len = byte_at(&st.io_scratch, 1).clamp(1, MAX_TEXT as u8);
-    st.req_flags = byte_at(&st.io_scratch, 2);
-    if (st.req_flags & FLAG_DIGITS_ONLY) != 0 {
-        st.mode = MODE_DIGITS;
-    } else if (st.req_flags & FLAG_UPPER) != 0 {
-        st.mode = MODE_UPPER;
-    }
-    if (st.req_flags & FLAG_SINGLE_LINE) != 0 {
-        st.multiline = 0;
-    }
-    let t_len = (byte_at(&st.io_scratch, 3) as usize).min(16);
-    let r_len = (byte_at(&st.io_scratch, 4) as usize).min(32);
-    let i_len = (byte_at(&st.io_scratch, 5) as usize).min(st.max_len as usize);
-    let mut pos = 6usize;
-    if pos + t_len <= nr && t_len > 0 {
-        let _ = copy_bytes(&mut st.title, 0, subslice(&st.io_scratch, pos, pos + t_len));
-        set_title(api, subslice(&st.title, 0, t_len));
-    }
-    pos += t_len;
-    if pos + r_len <= nr && r_len > 0 {
-        let _ = copy_bytes(&mut st.ret_path, 0, subslice(&st.io_scratch, pos, pos + r_len));
-        st.ret_len = r_len as u8;
-    }
-    pos += r_len;
-    if pos + i_len <= nr && i_len > 0 {
-        let _ = copy_bytes(&mut st.buf, 0, subslice(&st.io_scratch, pos, pos + i_len));
-        st.len = i_len as u8;
-        st.cursor = i_len as u8;
-    }
-}
-
-#[inline(never)]
 fn open_sheet(api: &KrxApiTable, st: &mut TextState, is_presets: bool) {
     let (tag, title, olen): (u8, &[u8], usize) = if is_presets {
         let (plen, pcnt) = load_file_presets(api, st);
@@ -256,7 +216,6 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     match cmd {
         4 => open_sheet(api, st, true),
         3 => open_sheet(api, st, false),
-        2 => load_request(api, st),
         1 => insert_preset(api, st),
         _ => update_suggestion(api, st),
     }

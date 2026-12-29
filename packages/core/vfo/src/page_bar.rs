@@ -1,4 +1,4 @@
-//! P1 v2 Block 8 (`PAGE_BAR`): Enhanced DeltaFW/Matoz Center Strip (`y = 32..39`)
+//! P1 v2 Block 8 (`PAGE_BAR`): Farad Center Strip (`y = 32..39`)
 //! + `SLOT_CENTER_BAR`, `SLOT_HEADER_BADGE`, and `SLOT_POPOVER` plugin compositor.
 #![no_std]
 #![no_main]
@@ -106,7 +106,7 @@ fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
         let w = ((level as u8) * 5).min(58);
         if w > 0 { rect(api, bar_x0 + 1, 34, w, 3, COLOR_FILL); }
     } else {
-        // Enhanced DeltaFW/Matoz 4x5 solid blocks (S1..S9) + hollow over-S9 blocks (zero dots)
+        // 4x5 solid blocks (S1..S9) + hollow over-S9 blocks (zero dots)
         let mut i = 0u8;
         while i < level && i < 12 {
             let bx = bar_x0 + (i as i16) * 5;
@@ -192,8 +192,14 @@ fn apply_outline(fb: *mut u8, x0: usize, p0: usize) {
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
-    if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && st.vfo_slide_q4 == 0 {
-        let p0 = if st.active_slot == 0 { 1usize } else { 5usize };
+    let s = (st.active_slot & 1) as usize;
+    let dm = ch_disp(st.cfg.ch_display_mode);
+    let show_nm = st.op_modes[s] != 0
+        && st.entry_len == 0
+        && (dm == 1 || dm == 2 || dm == 4)
+        && st.channels[s].name[0] != 0;
+    if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && st.vfo_slide_q4 == 0 && !show_nm {
+        let p0 = if s == 0 { 1usize } else { 5usize };
         apply_outline(api.framebuffer_ptr(), 104 - (st.hero_w.min(13) as usize) * 6, p0);
     }
     let ch = *active_ch(st);

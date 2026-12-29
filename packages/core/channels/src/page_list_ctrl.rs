@@ -14,8 +14,9 @@ mod shared;
 use kern_sdk::{KrxApiTable, key, krx_entry};
 use shared::*;
 
+// 135 B + 7 B title ("Actions") = 142 B <= 161 B `KernelSheet.buf` (all 16 actions fit!)
 const ACTIONS_SHEET: &[u8] =
-    b"Tune to VFO\0Edit Channel\0New Channel\0Quick +VFO\0Toggle Fav\0Toggle Skip\0Pick Symbol\0Search Text\0Zones\0Band Presets\0Scan Hits\0Batch Edit\0Duplicate\0Move Up\0Move Down\0Delete Ch\0";
+    b"Tune VFO\0Edit Ch\0New Ch\0Quick +VFO\0Favorite\0Scan Skip\0Symbol\0Search\0Zones\0Band Plan\0Scan Hits\0Batch\0Duplicate\0Move Up\0Move Down\0Delete\0";
 
 const FILTER_SHEET: &[u8] =
     b"All Channels\0Favorites Only\0Repeaters (+/-)\0Simplex Only\0Active (No Skip)\0VHF Band\0UHF Band\0Airband (AM)\0";
@@ -100,7 +101,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if state == key::STATE_HELD {
         if k == key::MENU {
             st.menu_latch = 0;
-            api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
+            api.show_sheet(MODAL_ACTIONS, b"Actions", ACTIONS_SHEET, 0, false);
         }
         return 1;
     }
@@ -131,8 +132,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         key::STAR => {
             api.show_sheet(MODAL_FILTER, b"Filter Memories", FILTER_SHEET, filter_sheet_sel(st.filter), true);
         }
-        key::HASH => {
-            api.show_sheet(MODAL_ACTIONS, b"Channel Actions", ACTIONS_SHEET, 0, false);
+        key::HASH | key::F => {
+            api.show_sheet(MODAL_ACTIONS, b"Actions", ACTIONS_SHEET, 0, false);
         }
         key::EXIT => {
             st.menu_latch = 0;

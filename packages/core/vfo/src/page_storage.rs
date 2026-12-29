@@ -93,7 +93,7 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
         st.cfg.ident = VFOC_IDENT;
         st.cfg.version = 0x0100;
         st.cfg.meter_style = METER_SEGMENTS;
-        st.cfg.ch_display_mode = 2; // Name + Freq default in Memory mode (Matoz/Fagci/DeltaFW style)
+        st.cfg.ch_display_mode = 2; // Name + Freq default in Memory mode
         st.cfg.watch_hang_100ms = 25;
         st.cfg.flags = CFG_FLAG_AFC_PIP;
         st.step_idx = [12, 12, 12];

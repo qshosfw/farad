@@ -184,7 +184,10 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         match k {
             key::KEY4 => { st.cursor_pos = st.cursor_pos.saturating_sub(1).max(1); return 1; }
             key::KEY6 => { st.cursor_pos = (st.cursor_pos + 1).min(10); return 1; }
-            key::UP | key::DOWN => { q(st, PAGE_TUNING, CMD_TUN_VERNIER, u8::from(k == key::UP)); return 1; }
+            key::UP | key::DOWN => {
+                q(st, PAGE_TUNING, CMD_TUN_VERNIER, u8::from((k == key::UP) ^ (st.nav_layout == 0)));
+                return 1;
+            }
             key::EXIT | key::MENU => {
                 st.cursor_pos = 0;
                 if k == key::EXIT { st.exit_swallow = 1; }
@@ -207,10 +210,11 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     }
     match k {
         key::UP | key::DOWN => {
+            let up = u8::from((k == key::UP) ^ (st.nav_layout == 0));
             if st.op_modes[st.active_slot as usize] != 0 {
-                q(st, PAGE_MEMORY, CMD_STO_STEP_CH, u8::from(k == key::UP));
+                q(st, PAGE_MEMORY, CMD_STO_STEP_CH, up);
             } else {
-                q(st, PAGE_TUNING, CMD_TUN_STEP, u8::from(k == key::UP));
+                q(st, PAGE_TUNING, CMD_TUN_STEP, up);
             }
         }
         key::MENU => {

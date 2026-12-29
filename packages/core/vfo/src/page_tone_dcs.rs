@@ -7,7 +7,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    div_rem_10_u16, key, krx_entry, nth_packed_slice,
+    div_rem_10_u16, key, krx_entry, nav::nav_dir, nth_packed_slice,
 };
 use shared::*;
 
@@ -53,6 +53,13 @@ fn badge(api: &KrxApiTable, x: i16, y: i16, k: u8, lbl: &[u8]) {
 }
 
 #[inline(never)]
+fn find_u16(tbl: &[u16], val: u16, fallback: u8) -> u8 {
+    let mut i = 0usize;
+    while i < tbl.len() && tbl[i] != val { i += 1; }
+    if i < tbl.len() { i as u8 } else { fallback }
+}
+
+#[inline(never)]
 fn load_from_ch(st: &mut VfoState) {
     let ch = active_ch(st);
     let raw = match st.tone_target {
@@ -65,25 +72,21 @@ fn load_from_ch(st: &mut VfoState) {
         st.tone_idx = 0;
     } else if (raw & SUBAUDIBLE_DCS_FLAG) != 0 {
         st.tone_kind = if (raw & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 3 } else { 2 };
-        let code = raw & 0x03FF;
-        let mut i = 0usize;
-        while i < 104 && DCS_104[i] != code { i += 1; }
-        st.tone_idx = if i < 104 { i as u8 } else { 0 };
+        st.tone_idx = find_u16(&DCS_104, raw & 0x03FF, 0);
     } else {
         st.tone_kind = 1;
-        let hz = raw & 0x3FFF;
-        let mut i = 0usize;
-        while i < 50 && CTCSS_50[i] != hz { i += 1; }
-        st.tone_idx = if i < 50 { i as u8 } else { 8 };
+        st.tone_idx = find_u16(&CTCSS_50, raw & 0x3FFF, 8);
     }
 }
 
 fn encode_current(st: &VfoState) -> u16 {
-    match st.tone_kind {
-        1 => CTCSS_50[(st.tone_idx as usize).min(49)],
-        2 => SUBAUDIBLE_DCS_FLAG | DCS_104[(st.tone_idx as usize).min(103)],
-        3 => SUBAUDIBLE_DCS_FLAG | SUBAUDIBLE_DCS_INV_FLAG | DCS_104[(st.tone_idx as usize).min(103)],
-        _ => 0,
+    if st.tone_kind == 0 {
+        0
+    } else if st.tone_kind == 1 {
+        CTCSS_50[(st.tone_idx as usize).min(49)]
+    } else {
+        let inv = if st.tone_kind == 3 { SUBAUDIBLE_DCS_INV_FLAG } else { 0 };
+        SUBAUDIBLE_DCS_FLAG | inv | DCS_104[(st.tone_idx as usize).min(103)]
     }
 }
 
@@ -106,39 +109,37 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     let n = ((st.tick_div >> 4) & 1) as i16;
     let mut i = 0i16;
     while i < 5 {
-        let d = (i - 2).abs();
+        let d = if i <= 2 { 2 - i } else { i - 2 };
         rect(api, 9 - n + d, y0 + 12 + i, 2, 1, COLOR_FILL);
         rect(api, 117 + n - d, y0 + 12 + i, 2, 1, COLOR_FILL);
         i += 1;
     }
 
-    if st.tone_kind == 0 {
-        txt(api, 64, y0 + 17, b"OFF (Carrier)", COLOR_FILL, ALIGN_CENTER);
+    let mut tb = [0u8; 10];
+    let s: &[u8] = if st.tone_kind == 0 {
+        b"OFF (Carrier)"
     } else if st.tone_kind == 1 {
         let hz = CTCSS_50[(st.tone_idx as usize).min(49)];
         let (q, r) = div_rem_10_u16(hz);
         let (q2, d1) = div_rem_10_u16(q);
         let (d3, d2) = div_rem_10_u16(q2);
-        let tb = [
+        tb = [
             b'C', b'T', b' ',
             if d3 > 0 { b'0' + d3 as u8 } else { b' ' },
             b'0' + d2, b'0' + d1, b'.', b'0' + r, b'H', b'z',
         ];
-        txt(api, 64, y0 + 17, &tb, COLOR_FILL, ALIGN_CENTER);
+        &tb
     } else {
         let code = DCS_104[(st.tone_idx as usize).min(103)];
         let o2 = ((code >> 6) & 7) as u8;
         let o1 = ((code >> 3) & 7) as u8;
         let o0 = (code & 7) as u8;
         let pol = if st.tone_kind == 3 { b'I' } else { b'N' };
-        let tb = [b'D', b'C', b'S', b' ', b'0' + o2, b'0' + o1, b'0' + o0, pol];
-        txt(api, 64, y0 + 17, &tb, COLOR_FILL, ALIGN_CENTER);
-    }
-    let mut dx = 0i16;
-    while dx < 128 {
-        rect(api, dx, y0 + 20, 1, 1, COLOR_FILL);
-        dx += 2;
-    }
+        tb[..8].copy_from_slice(&[b'D', b'C', b'S', b' ', b'0' + o2, b'0' + o1, b'0' + o0, pol]);
+        &tb[..8]
+    };
+    txt(api, 64, y0 + 17, s, COLOR_FILL, ALIGN_CENTER);
+    dots(api, 0, 127, y0 + 20, 2, COLOR_FILL);
     badge(api, 3, y0 + 22, b'*', b"Type");
     badge(api, 40, y0 + 22, b'#', b"RX/TX");
     badge(api, 102, y0 + 22, b'M', b"Set");
@@ -151,21 +152,24 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     if state != key::STATE_PRESSED {
         return u32::from(state != key::STATE_HELD || k != key::EXIT);
     }
+    let d = nav_dir(k, st.nav_layout, true);
+    if d != 0 {
+        if st.tone_kind == 0 {
+            st.tone_kind = 1;
+            st.tone_idx = if d > 0 { 0 } else { 49 };
+        } else {
+            let lim = if st.tone_kind == 1 { 50u8 } else { 104u8 };
+            st.tone_idx = if d > 0 {
+                if st.tone_idx + 1 >= lim { 0 } else { st.tone_idx + 1 }
+            } else if st.tone_idx == 0 {
+                lim - 1
+            } else {
+                st.tone_idx - 1
+            };
+        }
+        return 1;
+    }
     match k {
-        key::UP | key::KEY6 => {
-            if st.tone_kind == 0 { st.tone_kind = 1; st.tone_idx = 0; }
-            else {
-                let lim = if st.tone_kind == 1 { 50u8 } else { 104u8 };
-                st.tone_idx = if st.tone_idx + 1 >= lim { 0 } else { st.tone_idx + 1 };
-            }
-        }
-        key::DOWN | key::KEY4 => {
-            if st.tone_kind == 0 { st.tone_kind = 1; st.tone_idx = 49; }
-            else {
-                let lim = if st.tone_kind == 1 { 50u8 } else { 104u8 };
-                st.tone_idx = if st.tone_idx == 0 { lim - 1 } else { st.tone_idx - 1 };
-            }
-        }
         key::STAR => {
             st.tone_kind = (st.tone_kind + 1) & 3;
             st.tone_idx = 0;

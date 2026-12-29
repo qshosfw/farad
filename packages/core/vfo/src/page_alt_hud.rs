@@ -136,7 +136,8 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
 
     // Dual-VFO style center hero (aligned name or frequency)
     if show_nm {
-        draw_aligned_name(api, st, 18, ry + 8, 86, su, tfont);
+        draw_aligned_name(api, st, 16, ry + 8, 94, su, tfont);
+        rect(api, 111, ry, 17, 10, COLOR_CLEAR);
     } else {
         dtxt(
             api,

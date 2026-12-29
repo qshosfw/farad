@@ -106,7 +106,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         key::DOWN => st.hub_sel = if st.hub_sel + 1 >= ROOT_COUNT { 0 } else { st.hub_sel + 1 },
         key::MENU => open_root_item(api, st),
         key::STAR => queue_blk(st, PAGE_LIST_CTRL, CMD_KEY, key::STAR | ((key::STATE_PRESSED as u8) << 6)),
-        key::HASH => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
+        key::HASH | key::F => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
         key::EXIT => return 0,
         _ => {}
     }

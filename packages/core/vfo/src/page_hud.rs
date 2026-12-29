@@ -1,6 +1,5 @@
 //! P1 v2 Block 0 (`PAGE_HUD`): Unified Dual-VFO Half Renderer (`cmd == 0`: Top VFO A `y=8..31`,
-//! `cmd == 1`: Bottom VFO B `y=40..63`). Matoz/Fagci/DeltaFW-inspired crisp Channel Name + Font
-//! layout with customizable digit/text fonts and clean left/right gutters.
+//! `cmd == 1`: Bottom VFO B `y=40..63`) with crisp Channel Name + Font layout & clean gutters.
 #![no_std]
 #![no_main]
 
@@ -44,7 +43,7 @@ fn draw_aligned(
     req.flags = KRX_TEXT_MEASURE;
     req._pad = 0;
     let tw = call_text(api, req);
-    let free = 88 - tw;
+    let free = 96 - tw;
     let mut draw_x = x0;
     if free < 0 {
         if st.anim_speed != 0 {
@@ -57,7 +56,7 @@ fn draw_aligned(
             draw_x = x0 - pos.saturating_sub(8).min(span) as i16;
         }
     } else {
-        let al = ch_align(st.cfg.ch_display_mode);
+        let al = (st.cfg.ch_display_mode >> 4) & 3;
         if al == CH_ALIGN_CENTER {
             draw_x = x0 + (free >> 1);
         } else if al == CH_ALIGN_RIGHT {
@@ -65,7 +64,7 @@ fn draw_aligned(
         }
     }
     req.x = draw_x;
-    req.arg = (x0 + 88) - draw_x;
+    req.arg = (x0 + 96) - draw_x;
     req.flags = KRX_TEXT_CLIP;
     let _ = call_text(api, req);
 }
@@ -104,7 +103,7 @@ fn blit_big(fb: *mut u8, x: i16, y: i16, dy: u8, g: u8, st: &VfoState) {
     let w = st.hero_w.min(13) as usize;
     let p0 = (y as usize) >> 3;
     let base_sh = (y as u32) & 7;
-    let hh = st.hero_h.min(15).max(11) as u32;
+    let hh = st.hero_h.min(15) as u32;
     let gmask = (1u32 << hh) - 1;
     let dy_u = (dy as u32).min(hh);
     let neg = st.digit_roll_dir < 0;
@@ -170,7 +169,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let hz = if is_tx && ch_tx >= MIN_FREQ_HZ { ch_tx } else { ch_rx };
 
     let is_mr = st.op_modes[su] != 0;
-    let ent = is_sel && st.entry_len > 0 && !is_mr;
+    let ent = is_sel && st.entry_len > 0;
     let mut digs = [0u8; 8];
     let disp_hz = hz.saturating_sub((st.cfg.lo_offset_khz as u32) * 1_000);
     split_freq(api, disp_hz, &mut digs);
@@ -184,23 +183,23 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     };
 
     // Memory Display Modes: 0=Freq, 1=Name, 2=Name+Frq (default), 3=Frq+Name, 4=Name+Ch
-    let dm = ch_disp(st.cfg.ch_display_mode);
+    let dm = st.cfg.ch_display_mode & 7;
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
     if is_mr {
         split3(st.mem_idx[su] + 1, unsafe { p.add(1) });
     }
     let show_name_hero = is_mr && !ent && (dm == 1 || dm == 2 || dm == 4) && st.channels[su].name[0] != 0;
     if show_name_hero {
-        let tfont = if st.cfg.text_font_id != 0 { FONT_TOMTHUMB } else { FONT_MUMATRIX };
-        let ny = if dm == 1 { y0 + 13 } else { y0 + 9 };
-        let x0 = 20 + slide;
+        let tfont = u8::from(st.cfg.text_font_id == 0);
+        let ny = if dm == 1 { y0 + 13 } else { y0 + 8 };
+        let x0 = 16 + slide;
         let rp = st.channels[su].name.as_ptr();
         let mut n = 0usize;
         while n < 16 && unsafe { *rp.add(n) } != 0 {
             n += 1;
         }
         draw_aligned(api, st, x0, ny, rp, n as u16, tfont);
-        if dm == 2 || dm == 4 {
+        if dm != 1 {
             unsafe {
                 *p = b'#';
                 *p.add(4) = b' ';
@@ -212,9 +211,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 *p.add(8) = b'.';
             }
             let start = if dm == 4 { 0 } else { 5 + usize::from(digs[0] == b'0') };
-            draw_aligned(api, st, x0, y0 + 16, unsafe { p.add(start) }, (14 - start) as u16, FONT_TOMTHUMB);
+            draw_aligned(api, st, x0, y0 + 15, unsafe { p.add(start) }, (14 - start) as u16, FONT_TOMTHUMB);
         }
-        rect(api, 0, y0, 18, 17, COLOR_CLEAR);
+        rect(api, 0, y0, 15, 17, COLOR_CLEAR);
     } else {
         let mut x = 112 - (sw * 6 + 4) + slide;
         let mut i = 0usize;

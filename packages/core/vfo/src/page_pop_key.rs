@@ -39,24 +39,20 @@ const SL_TBL: [[u8; 3]; 3] = [
     [POP_RF_AFC, prop::RF_AFC, 8],
 ];
 
-#[inline(never)]
-fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
-    while x <= end { rect(api, x, y, 1, 1, col); x += step; }
-}
-
-// Packed 4-bit (ox, oy, w, h) micro-icon table: Person (0..3), Group (3..8), UpDn (8..12), L (12..17), R (17..22)
-const ICONS: [u16; 22] = [
-    0x2132, 0x1451, 0x0571,                         // 0..3:  Person (Icom/Kenwood bust)
-    0x5022, 0x1122, 0x4341, 0x5431, 0x0442,         // 3..8:  Group of Persons
-    0x3111, 0x2231, 0x2431, 0x3511,                 // 8..12: Up/Down keycap arrows
-    0x2021, 0x1121, 0x0221, 0x1321, 0x2421,         // 12..17: Left chevron
-    0x0021, 0x1121, 0x2221, 0x1321, 0x0421,         // 17..22: Right chevron
+// Packed 4-bit (ox, oy, w, h) micro-icon table: Person (0..3), Group (3..8), UpDn (8..12), LR (12..16), L (16..21), R (21..26)
+const ICONS: [u16; 26] = [
+    0x2132, 0x1451, 0x0571,                         // 0..3:   Person (bust)
+    0x5022, 0x1122, 0x4341, 0x5431, 0x0442,         // 3..8:   Group of Persons
+    0x3111, 0x2231, 0x2431, 0x3511,                 // 8..12:  Up/Down keycap arrows
+    0x1311, 0x2213, 0x4213, 0x5311,                 // 12..16: Left/Right keycap arrows
+    0x2021, 0x1121, 0x0221, 0x1321, 0x2421,         // 16..21: Left chevron
+    0x0021, 0x1121, 0x2221, 0x1321, 0x0421,         // 21..26: Right chevron
 ];
 
 #[inline(never)]
 fn draw_ico(api: &KrxApiTable, x: i16, y: i16, spec: u8) {
     let mut i = (spec >> 3) as usize;
-    let col = if i == 8 { COLOR_CLEAR } else { COLOR_FILL };
+    let col = if i < 8 || i >= 16 { COLOR_FILL } else { COLOR_CLEAR };
     let end = i + ((spec & 7) as usize);
     while i < end {
         let g = unsafe { *ICONS.get_unchecked(i) };
@@ -72,14 +68,12 @@ fn render_zone_contact(api: &KrxApiTable, st: &VfoState) {
 
     let is_ct = st.pop_kind == POP_CONTACT;
     let (title, tw): (&[u8], i16) = if is_ct { (b"CONTACTS", 39) } else { (b"ZONE", 23) };
-    rect(api, 4, y0 + 1, (tw + 2) as u8, 1, COLOR_FILL);
-    rect(api, 5, y0 + 2, tw as u8, 7, COLOR_FILL);
-    dots(api, 5, 4 + tw, y0 + 8, tw - 1, COLOR_CLEAR);
+    rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
     txt(api, 8, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
 
     let n = ((st.tick_div >> 4) & 1) as i16;
-    draw_ico(api, 9 - n, y0 + 12, (12 << 3) | 5);
-    draw_ico(api, 115 + n, y0 + 12, (17 << 3) | 5);
+    draw_ico(api, 9 - n, y0 + 12, (16 << 3) | 5);
+    draw_ico(api, 115 + n, y0 + 12, (21 << 3) | 5);
 
     let mut rec_u = core::mem::MaybeUninit::<[u8; 32]>::uninit();
     let rec: &mut [u8; 32] = unsafe { &mut *rec_u.as_mut_ptr() };
@@ -102,7 +96,7 @@ fn render_zone_contact(api: &KrxApiTable, st: &VfoState) {
     } else {
         (&zb[5..7], if ok && rec[14] != 0 { cstr(&rec[14..30]) } else { &zb })
     };
-    if !hdr.is_empty() { txt(api, 124, y0 + 7, hdr, COLOR_FILL, ALIGN_RIGHT); }
+    txt(api, 124, y0 + 7, hdr, COLOR_FILL, ALIGN_RIGHT);
     let ico_spec = if !is_ct { (3 << 3) | 5 } else if !ok { 0 } else if rec[12] == 0 { 3 } else { (3 << 3) | 5 };
     let (tx, al) = if ico_spec != 0 {
         let x0 = (59 - ((val.len() as i16) << 1)).max(16);
@@ -113,10 +107,11 @@ fn render_zone_contact(api: &KrxApiTable, st: &VfoState) {
     };
     txt(api, tx, y0 + 17, val, COLOR_FILL, al);
 
-    dots(api, 0, 127, y0 + 20, 2, COLOR_FILL);
+    let mut dx = 0i16;
+    while dx < 128 { rect(api, dx, y0 + 20, 1, 1, COLOR_FILL); dx += 2; }
     let by = y0 + 22;
     rect(api, 3, by, 7, 7, COLOR_FILL);
-    draw_ico(api, 3, by, (8 << 3) | 4);
+    draw_ico(api, 3, by, (if st.nav_layout == 0 { 12 } else { 8 } << 3) | 4);
     txt(api, 12, by + 5, b"Pick", COLOR_FILL, ALIGN_LEFT);
     rect(api, 98, by, 9, 7, COLOR_FILL);
     txt(api, 100, by + 5, b"M", COLOR_CLEAR, ALIGN_LEFT);
@@ -133,15 +128,15 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let packed = st.op_arg;
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
-    let d: i32 = match k {
-        key::UP | key::KEY6 => 1,
-        key::DOWN | key::KEY4 => -1,
-        _ => 0,
-    };
-    if state == key::STATE_HELD {
-        return u32::from(k != key::EXIT);
+    if state != key::STATE_PRESSED {
+        return u32::from(state != key::STATE_HELD || k != key::EXIT);
     }
-    if state != key::STATE_PRESSED { return 1; }
+    const DEC_M: u32 = (1 << key::UP) | (1 << key::KEY4) | (1 << key::KEY8);
+    const INC_M: u32 = (1 << key::DOWN) | (1 << key::KEY6) | (1 << key::KEY2);
+    let mut d: i32 = if ((DEC_M >> (k & 31)) & 1) != 0 { -1 }
+        else if ((INC_M >> (k & 31)) & 1) != 0 { 1 }
+        else { 0 };
+    if st.nav_layout != 0 && (k == key::UP || k == key::DOWN) { d = -d; }
     let s = (st.active_slot as usize) & 3;
     let pk = st.pop_kind;
     let mut si = 0usize;

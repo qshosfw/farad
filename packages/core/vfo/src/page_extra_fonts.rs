@@ -1,4 +1,4 @@
-//! P1 v2 Block 15 (`PAGE_OLAFI_FONTS`): Extended `13x16` Digit Font Bank
+//! P1 v2 Block 15 (`PAGE_EXTRA_FONTS`): Extended `13x16` Digit Font Bank
 //! (`Slashed`, `Heavy`, `Terminus`, `Rounded`, `7-Seg`) — 0 B resident RAM, paged on switch.
 #![no_std]
 #![no_main]
@@ -10,12 +10,12 @@ use shared::*;
 
 const SLASHED_12X14: &[u8; 240] = include_bytes!("../assets/slashed_13x16.bin");
 const HEAVY_12X14: &[u8; 240] = include_bytes!("../assets/heavy_13x16.bin");
-const TERM_A: &[u8; 120] = include_bytes!("../assets/olafi_term_13x16_a.bin");
-const TERM_B: &[u8; 120] = include_bytes!("../assets/olafi_term_13x16_b.bin");
-const ROUND_A: &[u8; 120] = include_bytes!("../assets/olafi_alt_13x16_a.bin");
-const ROUND_B: &[u8; 120] = include_bytes!("../assets/olafi_alt_13x16_b.bin");
-const SEG7_A: &[u8; 120] = include_bytes!("../assets/olafi_7seg_13x16_a.bin");
-const SEG7_B: &[u8; 120] = include_bytes!("../assets/olafi_7seg_13x16_b.bin");
+const TERM_A: &[u8; 120] = include_bytes!("../assets/term_13x16_a.bin");
+const TERM_B: &[u8; 120] = include_bytes!("../assets/term_13x16_b.bin");
+const ROUND_A: &[u8; 120] = include_bytes!("../assets/rounded_13x16_a.bin");
+const ROUND_B: &[u8; 120] = include_bytes!("../assets/rounded_13x16_b.bin");
+const SEG7_A: &[u8; 120] = include_bytes!("../assets/seg7_13x16_a.bin");
+const SEG7_B: &[u8; 120] = include_bytes!("../assets/seg7_13x16_b.bin");
 
 #[inline(never)]
 fn load_pair(dst: &mut [u8; 286], a: &[u8], b: &[u8]) {

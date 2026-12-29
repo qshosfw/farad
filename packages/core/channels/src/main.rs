@@ -87,7 +87,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     match op {
         KRX_OP_START => {
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
-            let restored = run_root(api, st, PAGE_ICON_IPC, 3, 0) | run_root(api, st, PAGE_EDIT_CTRL, CMD_SUB_ACTION, 0);
+            let restored = run_root(api, st, PAGE_ICON_IPC, 3, 0) | run_root(api, st, PAGE_TEXT_IPC, 3, 0);
             if restored == 0 && arg as usize == 2 {
                 st.view = VIEW_WIZARD; st.slide_q4 = 12;
                 let _ = run_root(api, st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
@@ -147,7 +147,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let d = ev.payload as i32;
                     if d == 0 { return 0; }
                     let k = if d > 0 { key::DOWN } else { key::UP };
-                    let mut n = d.unsigned_abs().min(4);
+                    let mut n = d.unsigned_abs().min(2);
                     while n > 0 {
                         let _ = run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F);
                         n -= 1;

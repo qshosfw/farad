@@ -33,7 +33,7 @@ pub const PAGE_FONTS: u8 = 11;
 pub const PAGE_MEMORY: u8 = 12;
 pub const PAGE_TICK: u8 = 13;
 pub const PAGE_STANDBY: u8 = 14;
-pub const PAGE_OLAFI_FONTS: u8 = 15;
+pub const PAGE_EXTRA_FONTS: u8 = 15;
 pub const PAGE_TONE_DCS: u8 = 16;
 pub const PAGE_DSP: u8 = 17;
 pub const PAGE_BOOT: u8 = 18;
@@ -171,6 +171,7 @@ pub const CMD_STO_SAVE_CH: u8 = 5;
 pub const CMD_STO_TOGGLE_VM: u8 = 6;
 pub const CMD_STO_CALL_CT: u8 = 7;
 pub const CMD_STO_SEED_CH: u8 = 8;
+pub const CMD_STO_JUMP_CH: u8 = 9;
 
 pub const CMD_OPS_SCAN_TICK: u8 = 0;
 pub const CMD_OPS_SNIFF_TONE: u8 = 1;
@@ -252,6 +253,7 @@ pub const CH_FLAG_SKIP: u16 = 1 << 1;
 pub const CH_FLAG_REVERSE: u16 = 1 << 2;
 pub const CH_FLAG_TX_INHIBIT: u16 = 1 << 5;
 pub const CH_FLAG_TALKAROUND: u16 = 1 << 9;
+pub const CH_FLAG_FAVORITE: u16 = 1 << 10;
 pub const CH_FLAG_WIDE: u16 = 1 << 13;
 
 /// 64-byte Persistent VFO Preferences (`/pref/app/vfo.cfg`, FourCC `"VFOC"`).

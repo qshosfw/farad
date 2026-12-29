@@ -75,7 +75,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     match k {
         key::UP | key::KEY2 => st.zone_sel = if st.zone_sel == 0 { total - 1 } else { st.zone_sel - 1 },
         key::DOWN | key::KEY8 => st.zone_sel = if st.zone_sel + 1 >= total { 0 } else { st.zone_sel + 1 },
-        key::KEY5 | key::HASH => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_ADD_ZONE),
+        key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_ADD_ZONE),
         key::KEY7 if st.zone_sel >= 2 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_ZONE),
         key::MENU => {
             st.filter = if st.zone_sel < 2 { st.zone_sel } else { FILTER_ZONE_BASE + (st.zone_sel - 2) };

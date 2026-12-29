@@ -35,7 +35,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 st.slide_q4 = -(24 << 4);
             }
         }
-        key::KEY6 | key::HASH => {
+        key::KEY6 | key::HASH | key::F => {
             if st.wiz_step < 4 {
                 st.wiz_step += 1;
                 st.wiz_sub = 0;

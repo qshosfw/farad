@@ -4,84 +4,8 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, key, krx_entry, textinput};
+use kern_sdk::{KrxApiTable, key, krx_entry};
 use shared::*;
-
-#[inline(never)]
-fn parse_u32(s: &[u8]) -> u32 {
-    let mut v = 0u32;
-    let mut i = 0usize;
-    while i < s.len() {
-        let c = s[i];
-        if c >= b'0' && c <= b'9' { v = v.saturating_mul(10).saturating_add((c - b'0') as u32); }
-        i += 1;
-    }
-    v
-}
-
-#[inline(never)]
-fn restore_text(api: &KrxApiTable, st: &mut ChState) -> u32 {
-    let mut scratch = [0u8; 80];
-    let mut out = [0u8; 20];
-    let Some((tag, confirmed, n)) = textinput::take_result_with_scratch(api, &mut scratch, &mut out) else {
-        return 0;
-    };
-    if api.ipc_handoff_take(HANDOFF_DRAFT, &mut scratch) >= 72 {
-        st.view = scratch[0];
-        st.filter = scratch[1];
-        st.wiz_step = scratch[2];
-        st.edit_sel = scratch[3];
-        st.sel = u16::from_le_bytes([scratch[4], scratch[5]]);
-        st.cur_phys = u16::from_le_bytes([scratch[6], scratch[7]]);
-        let dst = unsafe { core::slice::from_raw_parts_mut(&mut st.cur as *mut ChannelRec as *mut u8, 64) };
-        let mut i = 0usize;
-        while i < 64 { dst[i] = scratch[8 + i]; i += 1; }
-    }
-    if !confirmed { return 1; }
-    match tag {
-        MODAL_RENAME_CH => {
-            let len = n.min(16);
-            let mut i = 0usize;
-            while i < 16 { st.cur.name[i] = if i < len { out[i] } else { 0 }; i += 1; }
-            st.edit_dirty = 1;
-        }
-        MODAL_SEARCH => {
-            let len = n.min(12);
-            let mut i = 0usize;
-            while i < len { st.search_buf[i] = out[i]; i += 1; }
-            st.search_len = len as u8;
-            st.sel = 0; st.top = 0; st.view = VIEW_LIST;
-            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
-        }
-        MODAL_FREQ_RX => {
-            let khz = parse_u32(&out[..n]);
-            if khz >= 18_000 && khz <= 1_300_000 {
-                let new_rx = khz * 1_000;
-                if st.cur.tx_frequency_hz == st.cur.rx_frequency_hz || st.cur.tx_frequency_hz == 0 {
-                    st.cur.tx_frequency_hz = new_rx;
-                }
-                st.cur.rx_frequency_hz = new_rx;
-                st.edit_dirty = 1;
-            }
-        }
-        MODAL_JUMP_CH => {
-            st.modal_val = parse_u32(&out[..n]);
-            queue_blk(st, PAGE_IO, CMD_IO_JUMP, 0);
-        }
-        MODAL_ADD_ZONE | MODAL_RENAME_ZONE => {
-            let len = n.min(12);
-            let mut i = 0usize;
-            while i < len { st.modal_buf[i] = out[i]; i += 1; }
-            st.modal_len = len as u8;
-            if len > 0 {
-                let c = if tag == MODAL_ADD_ZONE { CMD_STO_ADD_ZONE } else { CMD_STO_RENAME_ZONE };
-                queue_blk(st, PAGE_STORE, c, 0);
-            }
-        }
-        _ => {}
-    }
-    1
-}
 
 const ITEM_COUNT: u8 = 15;
 
@@ -127,12 +51,9 @@ fn adjust(_api: &KrxApiTable, st: &mut ChState, dir: i8) {
     st.edit_dirty = 1;
 }
 
-fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut ChState) };
-    if cmd as u8 == CMD_SUB_ACTION {
-        return restore_text(api, st);
-    }
     let k = st.op_arg & 0x3F;
     if ((st.op_arg >> 6) as u32) != key::STATE_PRESSED { return 1; }
     match k {

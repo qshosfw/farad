@@ -10,20 +10,12 @@ use shared::*;
 
 #[inline(never)]
 fn try_launch(api: &KrxApiTable, st: &mut ChState) {
-    let mut buf = [0u8; 80];
-    buf[0] = st.icon_ret_view;
-    buf[1] = st.filter;
-    buf[2] = st.wiz_step;
-    buf[3] = st.edit_sel;
     let sb = st.sel.to_le_bytes();
     let pb = st.cur_phys.to_le_bytes();
-    buf[4] = sb[0]; buf[5] = sb[1];
-    buf[6] = pb[0]; buf[7] = pb[1];
-    let src = unsafe { core::slice::from_raw_parts(&st.cur as *const ChannelRec as *const u8, 64) };
-    let mut i = 0usize;
-    while i < 64 { buf[8 + i] = src[i]; i += 1; }
-    let _ = api.ipc_handoff_put(HANDOFF_DRAFT, &buf[..72]);
+    let nav = [st.icon_ret_view, st.filter, st.wiz_step, st.edit_sel, sb[0], sb[1], pb[0], pb[1]];
+    let _ = api.ipc_handoff_put(HANDOFF_DRAFT, &nav);
 
+    let mut buf = [0u8; 80];
     let init_id = if has_kit_tag(&st.cur) { st.cur.user_tag[4] } else { 0 };
     if iconpicker::launch_with_scratch(
         api,
@@ -48,7 +40,7 @@ fn restore(api: &KrxApiTable, st: &mut ChState) -> u32 {
     let Some((_tag, confirmed, kit_id)) = iconpicker::take_result_with_scratch(api, &mut tmp) else {
         return 0;
     };
-    if api.ipc_handoff_take(HANDOFF_DRAFT, &mut tmp) >= 72 {
+    if api.ipc_handoff_take(HANDOFF_DRAFT, &mut tmp[..8]) >= 8 {
         st.view = tmp[0];
         st.filter = tmp[1];
         st.wiz_step = tmp[2];
@@ -56,8 +48,7 @@ fn restore(api: &KrxApiTable, st: &mut ChState) -> u32 {
         st.sel = u16::from_le_bytes([tmp[4], tmp[5]]);
         st.cur_phys = u16::from_le_bytes([tmp[6], tmp[7]]);
         let dst = unsafe { core::slice::from_raw_parts_mut(&mut st.cur as *mut ChannelRec as *mut u8, 64) };
-        let mut i = 0usize;
-        while i < 64 { dst[i] = tmp[8 + i]; i += 1; }
+        let _ = api.read_file_at(CH_PATH, 16u32 + ((st.cur_phys as u32) << 6), dst);
         if confirmed {
             rec_set_kit_icon(&mut st.cur, kit_id);
             if st.view == VIEW_EDIT { st.edit_dirty = 1; }

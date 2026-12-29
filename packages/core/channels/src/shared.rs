@@ -150,12 +150,13 @@ pub fn ch_zone_idx(ch: &ChannelRec) -> u8 {
     }
 }
 
-pub const HANDOFF_DRAFT: u8 = 0x4B; // Volatile SRAM draft across os.textinput / os.iconpicker
+pub const HANDOFF_DRAFT: u8 = 0x4E; // Dedicated 16 B kernel NavFrame slot (isolated from HANDOFF_REQ/RES!)
 
 pub const CH_FLAG_BCLO: u16 = 1 << 0;
 pub const CH_FLAG_SKIP: u16 = 1 << 1;
 pub const CH_FLAG_REVERSE: u16 = 1 << 2;
 pub const CH_FLAG_TX_INHIBIT: u16 = 1 << 5;
+pub const CH_FLAG_FAVORITE: u16 = 1 << 10;
 pub const CH_FLAG_WIDE: u16 = 1 << 13;
 
 pub const MOD_NAMES: &[u8] = b"FM\0AM\0AMB\0USB\0DSB\0CW\0WFM\0PKT\0DIG\0RAW\0BYP\0";
@@ -321,11 +322,12 @@ pub fn rec_icon_raw(rec: &ChannelRec) -> u8 {
     if has_user_tag(rec) { rec.user_tag[4] & 0x0F } else { ICON_AUTO }
 }
 
-#[inline(always)]
+#[inline(never)]
 pub fn rec_is_fav(rec: &ChannelRec) -> bool {
-    rec.user_tag[3] == 1
-        && (rec.user_tag[0] == b'I' || rec.user_tag[0] == b'K')
-        && (rec.user_tag[5] & FAV_FLAG_STAR) != 0
+    (rec.flags & CH_FLAG_FAVORITE) != 0
+        || (rec.user_tag[3] == 1
+            && (rec.user_tag[0] == b'I' || rec.user_tag[0] == b'K')
+            && (rec.user_tag[5] & FAV_FLAG_STAR) != 0)
 }
 
 #[inline(always)]
@@ -378,10 +380,12 @@ pub fn draw_ch_icon(api: &kern_sdk::KrxApiTable, x: i16, y: i16, rec: &ChannelRe
     api.draw_bitmap_color(x, y, 8, 8, &CUSTOM_ICONS[ico], fg);
 }
 
-#[inline(always)]
+#[inline(never)]
 pub fn rec_toggle_fav(rec: &mut ChannelRec) {
+    let next = !rec_is_fav(rec);
     ensure_user_tag(rec);
-    rec.user_tag[5] ^= FAV_FLAG_STAR;
+    rec.flags = (rec.flags & !CH_FLAG_FAVORITE) | if next { CH_FLAG_FAVORITE } else { 0 };
+    rec.user_tag[5] = (rec.user_tag[5] & !FAV_FLAG_STAR) | u8::from(next);
 }
 
 #[inline(always)]

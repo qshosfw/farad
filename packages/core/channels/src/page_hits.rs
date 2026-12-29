@@ -90,7 +90,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         }
         key::KEY5 if st.hit_count > 0 => queue_blk(st, PAGE_STORE, CMD_STO_PROMOTE_HIT, st.hit_sel),
         key::KEY7 if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 0),
-        key::HASH if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
+        key::HASH | key::F if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
         key::EXIT => {
             st.view = VIEW_HUB;
             st.cur_y = (st.hub_top as i16) * 13;

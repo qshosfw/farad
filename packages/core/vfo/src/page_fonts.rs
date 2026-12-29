@@ -79,7 +79,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         FONT_NARROW => set_font(st, NARROW_12X14, 12, 14, fid),
         FONT_COMPACT => set_font(st, COMPACT_11X11, 11, 11, fid),
         FONT_SLASHED | FONT_HEAVY | FONT_TERMINUS | FONT_ROUNDED | FONT_7SEG => {
-            queue_blk(st, PAGE_OLAFI_FONTS, fid, 0);
+            queue_blk(st, PAGE_EXTRA_FONTS, fid, 0);
         }
         _ => set_font(st, MODERN_13X14, 13, 12, FONT_MODERN),
     }

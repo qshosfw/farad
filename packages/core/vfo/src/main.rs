@@ -78,14 +78,13 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if d == 0 {
                         0
                     } else {
-                        let list_mode = st.menu_editing == 0
-                            && st.ui_mode != UI_VFO
-                            && st.ui_mode != UI_POPOVER
-                            && st.ui_mode != UI_TONE_DCS;
-                        st.dirty_mask |= if st.ui_mode == UI_VFO { DIRTY_HUD } else { DIRTY_ALL };
-                        let k = if st.menu_editing != 0 {
+                        let inc_mode = st.menu_editing != 0
+                            || st.ui_mode == UI_POPOVER
+                            || st.ui_mode == UI_TONE_DCS;
+                        let list_mode = !inc_mode && st.ui_mode != UI_VFO;
+                        let k = if inc_mode {
                             if d > 0 { key::KEY6 } else { key::KEY4 }
-                        } else if (d > 0) ^ list_mode {
+                        } else if (d > 0) ^ (list_mode || st.nav_layout == 0) {
                             key::UP
                         } else {
                             key::DOWN
@@ -102,12 +101,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if ev.key == key::PTT {
                         0
                     } else {
-                        let k = ev.key;
-                        let fast_hud = st.ui_mode == UI_VFO
-                            && st.f_mod == 0
-                            && (k == key::UP || k == key::DOWN || (k >= key::KEY0 && k <= key::KEY9));
-                        st.dirty_mask |= if fast_hud { DIRTY_HUD } else { DIRTY_ALL };
-                        let packed = (k & 0x3F) | ((ev.payload as u8) << 6);
+                        let packed = (ev.key & 0x3F) | ((ev.payload as u8) << 6);
                         run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, packed)
                     }
                 }

@@ -38,7 +38,7 @@ blocks = [
     "page_memory.rs",
     "page_tick.rs",
     "page_standby.rs",
-    "page_olafi_fonts.rs",
+    "page_extra_fonts.rs",
     "page_tone_dcs.rs",
     "page_dsp.rs",
     "page_boot.rs",

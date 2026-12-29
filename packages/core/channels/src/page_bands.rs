@@ -90,7 +90,7 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
             st.band_sel = if st.band_sel + 1 >= cnt { 0 } else { st.band_sel + 1 };
         }
         key::MENU if cnt > 0 => recall_selected(api, st),
-        key::KEY5 | key::HASH => queue_blk(st, PAGE_STORE, CMD_STO_ADD_BAND_VFO, 0),
+        key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_STORE, CMD_STO_ADD_BAND_VFO, 0),
         key::EXIT => {
             st.view = VIEW_HUB;
             st.cur_y = (st.hub_top as i16) * 13;

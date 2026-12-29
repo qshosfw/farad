@@ -13,6 +13,7 @@ caps = [
     "DISPLAY_DIRECT",
     "KEYPAD",
     "PREFERENCES",
+    "STORAGE_READ",
     "TASK_CONTROL",
 ]
 root = "main.rs"
@@ -20,6 +21,8 @@ blocks = [
     "page_render.rs",
     "page_dict.rs",
     "page_guide.rs",
+    "page_chrome.rs",
+    "page_ipc.rs",
 ]
 
 icon_8 = """
