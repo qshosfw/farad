@@ -164,6 +164,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             key::MENU | key::KEY5 => {
                 if st.menu_editing != 0 {
                     st.menu_editing = 0;
+                    let s = (st.active_slot & 3).min(2) as usize;
+                    if st.menu_sel == 4 && st.channels[s].modulation == 5 {
+                        st.ui_mode = UI_VFO;
+                        q(st, PAGE_BOOT, 3, 0);
+                    }
                 } else if st.menu_sel < BASE_ITEMS && ((EDITABLE_MASK >> st.menu_sel) & 1) != 0 {
                     st.menu_editing = 1;
                 } else {

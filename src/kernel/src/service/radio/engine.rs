@@ -309,6 +309,16 @@ impl<R> Radio<R> {
     }
 
     #[inline(always)]
+    pub fn tx_slot(&self) -> VfoSlot {
+        self.tx_slot
+    }
+
+    #[inline(always)]
+    pub fn is_ptt_latched(&self) -> bool {
+        self.ptt_latched
+    }
+
+    #[inline(always)]
     pub fn is_slot_rx(&self, slot: VfoSlot) -> bool {
         (self.listening_vfo == slot && self.carrier_open)
             || self

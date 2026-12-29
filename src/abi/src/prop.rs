@@ -116,7 +116,7 @@ props! {
         FAST_SCROLL          = (2, 4)  0..=1   / 1,
         HOLD_DELAY           = (2, 5)  0..=3   / 1,
         REPEAT_RATE          = (2, 6)  0..=3   / 1,
-        PTT_MODE             = (2, 7)  0..=2   / 1,
+        PTT_MODE             = (2, 7)  0..=4   / 1,
         F_DRAWER             = (2, 8)  0..=1   / 1,
         // System (domain 3)
         MODEL                = (3, 1)  0..=2   / 1,
@@ -256,7 +256,7 @@ pub mod options {
     pub const AUDIO_FILTER: &str = "Standard\0Flat Data\0Bright\0Deep Bass\0Raw Disc\0";
     pub const SQUELCH_TAIL: &str = "Off\055Hz STE\0120 Deg\0180 Deg\0240 Deg\0";
 
-    pub const PTT_MODE: &str = "Momentary\0Toggle / Latch\02x Press Latch\0";
+    pub const PTT_MODE: &str = "Momentary\0Toggle / Latch\02x Press Latch\0Dual PTT (A/B)\0Tri PTT (A/B/C)\0";
     pub const HOLD_DELAY: &str = "250ms\0350ms\0500ms\0750ms\0";
     pub const REPEAT_RATE: &str = "30ms (Turbo)\050ms (Fast)\080ms (Norm)\0120ms (Slow)\0";
     pub const F_KEY_TIMEOUT: &str = "Toggle\01s\02s\03s\05s\0";

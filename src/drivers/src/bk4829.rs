@@ -511,6 +511,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     /// (`0x0000 -> rx_pwr | 0x8000`) cleanly and re-enabling the PA if RX squelch is open
     /// or an external audio source (`prop::AUD_PATH = 1`, e.g. BK1080 FM) owns the PA.
     pub fn finish_tone_teardown(&mut self, rx_pwr: u16) {
+        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, self.active_demod_af == AfType::Am);
         self.write_reg(REG_SYS_POWER, 0x0000);
         self.write_reg(REG_SYS_POWER, rx_pwr | 0x8000);
         self.restore_af_level();
@@ -523,6 +524,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
 
     pub fn begin_tone_sequence(&mut self) -> bool {
         self.write_reg(REG_TX_MUTE, 0xBB18);
+        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, false);
         self.apply_tone_af_level();
         self.clamp_tone_mod_dev();
         self.set_af(AfType::Beep);

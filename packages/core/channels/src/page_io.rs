@@ -113,7 +113,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             if load_cur(api, st) {
                 let a1 = ((st.cur_phys as usize) + 1) << 8;
                 let _ = api.call_op(Op::RfVfo, sub::rf_vfo::SET_CHANNEL as usize, a1, &st.cur as *const ChannelRec as usize);
-                let _ = api.launch_pkg(VFO_PKG);
+                if st.cur.modulation != 5 || !api.launch_pkg(b"/apps/cw_suite.mod") {
+                    let _ = api.launch_pkg(VFO_PKG);
+                }
             }
         }
         CMD_IO_JUMP => {

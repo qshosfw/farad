@@ -89,6 +89,12 @@ fn handle_f_chord(st: &mut VfoState, k: u8) -> u32 {
 fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
+    if (k == key::SIDE1 || k == key::SIDE2) && (state == key::STATE_PRESSED || state == key::STATE_RELEASED) {
+        let pm = api.prop_get(prop::PTT_MODE);
+        if (k == key::SIDE1 && pm >= 3) || (k == key::SIDE2 && pm == 4) {
+            return 0;
+        }
+    }
     if state == key::STATE_PRESSED {
         st.exit_swallow = 0;
     } else if k == key::EXIT && st.exit_swallow != 0 {
@@ -97,10 +103,6 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     }
     if state == key::STATE_RELEASED {
         st.rep.clear();
-        if k == key::SIDE1 && st.cfg.ptt_mode == 2 {
-            let _ = api.prop_set(prop::RF_TX, 0);
-            return 1;
-        }
         if st.ui_mode == UI_VFO && st.pending_num != 0 {
             let d = st.pending_num - 1;
             st.pending_num = 0;
@@ -249,13 +251,9 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         }
         key::BAND => q(st, PAGE_TUNING, CMD_TUN_BAND, 0),
         key::SIDE1 => {
-            if st.cfg.ptt_mode == 2 {
-                let _ = api.prop_set(prop::RF_TX, 1);
-            } else {
-                let _ = api.prop_set32(prop::RF_MONITOR, 2);
-                st.dirty_mask = DIRTY_ALL;
-                q(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
-            }
+            let _ = api.prop_set32(prop::RF_MONITOR, 2);
+            st.dirty_mask = DIRTY_ALL;
+            q(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
         }
         key::PTT => return chain_page(PAGE_BOOT, 2, 0),
         key::SIDE2 => open_sq(st),

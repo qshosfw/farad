@@ -36,6 +36,10 @@ blocks = [
     "page_actions.rs",
     "page_text_ipc.rs",
     "page_picker.rs",
+    "page_freq.rs",
+    "page_freq_ctrl.rs",
+    "page_tone.rs",
+    "page_edit_ext.rs",
 ]
 
 icon_8 = """

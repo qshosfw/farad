@@ -380,35 +380,7 @@ class RigWireFsBackend(FsBackend):
             if ckey in self._data_cache:
                 return self._data_cache[ckey]
 
-            path_b = path.encode("utf-8")
-            req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, 96, len(path_b)) + path_b
-            resp_open = self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_OPEN, req_open)
-            if len(resp_open) < 8:
-                raise RuntimeError("Short TRANSFER_OPEN response")
-            tid, negotiated_chunk, total_size = struct.unpack("<HHI", resp_open[:8])
-            chunk_size = max(16, min(negotiated_chunk, 120))
-            buf = bytearray()
-            offset = 0
-            try:
-                while offset < total_size:
-                    req_len = min(chunk_size, total_size - offset)
-                    resp_chunk = self._client.send_record(
-                        rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_CHUNK, struct.pack("<HIH", tid, offset, req_len)
-                    )
-                    if len(resp_chunk) < 8:
-                        raise RuntimeError("Short TRANSFER_CHUNK response")
-                    _, _, rx_len = struct.unpack("<HIH", resp_chunk[:8])
-                    chunk = resp_chunk[8 : 8 + rx_len]
-                    if not chunk:
-                        raise RuntimeError(f"Unexpected EOF at {offset}/{total_size}")
-                    buf.extend(chunk)
-                    offset += len(chunk)
-                self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_CLOSE, struct.pack("<HI", tid, 0))
-            except Exception:
-                self._client._abort_transfer(tid)
-                raise
-
-            data = bytes(buf)
+            data = self._client.pull_bytes(path, quiet=True)
             if st["crc32"] and rigwire.crc32_ieee(data) != st["crc32"]:
                 raise RuntimeError(f"Read CRC-32 mismatch for {path}")
             if len(self._data_cache) > 64:
@@ -425,7 +397,8 @@ class RigWireFsBackend(FsBackend):
                     return full_data[:cap]
 
             path_b = path.encode("utf-8")
-            req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, 120, len(path_b)) + path_b
+            req_chunk = max(16, min(self._client.max_payload - 8, 256))
+            req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, req_chunk, len(path_b)) + path_b
             resp_open = self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_OPEN, req_open)
             if len(resp_open) < 8:
                 raise RuntimeError("Short TRANSFER_OPEN response")
@@ -439,7 +412,7 @@ class RigWireFsBackend(FsBackend):
                     self._client._abort_transfer(tid)
                 return cached[:cap]
 
-            chunk_size = max(16, min(negotiated_chunk, 120))
+            chunk_size = max(16, min(negotiated_chunk, 256))
             target = min(total_size, cap)
             buf = bytearray()
             offset = 0
@@ -483,13 +456,14 @@ class RigWireFsBackend(FsBackend):
                     return full_data[off : off + req_total], sz
 
             path_b = path.encode("utf-8")
-            req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, 120, len(path_b)) + path_b
+            req_chunk = max(16, min(self._client.max_payload - 8, 256))
+            req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, req_chunk, len(path_b)) + path_b
             resp_open = self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_OPEN, req_open)
             if len(resp_open) < 8:
                 raise RuntimeError("Short TRANSFER_OPEN response")
             tid, negotiated_chunk, total_size = struct.unpack("<HHI", resp_open[:8])
 
-            chunk_size = max(16, min(negotiated_chunk, 120))
+            chunk_size = max(16, min(negotiated_chunk, 256))
             end = min(total_size, off + req_total)
             buf = bytearray()
             cur = off
@@ -533,35 +507,7 @@ class RigWireFsBackend(FsBackend):
                 self._stat_cache[path] = (time.monotonic(), cur)
                 return {"written": False, "skipped_identical": True, "size": len(data), "crc32": file_crc}
 
-            path_b = path.encode("utf-8")
-            req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_WRITE, len(data), 96, len(path_b)) + path_b
-            resp_open = self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_OPEN, req_open)
-            if len(resp_open) < 8:
-                raise RuntimeError("Short TRANSFER_OPEN response")
-            tid, negotiated_chunk, _ = struct.unpack("<HHI", resp_open[:8])
-            chunk_size = max(16, min(negotiated_chunk, 120))
-            try:
-                offset = 0
-                while offset < len(data):
-                    chunk = data[offset : offset + chunk_size]
-                    self._client.send_record(
-                        rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_CHUNK,
-                        struct.pack("<HIH", tid, offset, len(chunk)) + chunk,
-                    )
-                    offset += len(chunk)
-                resp_close = self._client.send_record(
-                    rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_CLOSE, struct.pack("<HI", tid, file_crc)
-                )
-            except Exception:
-                self._client._abort_transfer(tid)
-                raise
-
-            if len(resp_close) < 6:
-                raise RuntimeError("Short TRANSFER_CLOSE response")
-            _, written_crc = struct.unpack("<HI", resp_close[:6])
-            if written_crc != file_crc:
-                raise RuntimeError(f"Write CRC mismatch: sent {file_crc:#010x}, device {written_crc:#010x}")
-
+            self._client.push_bytes(data, path, quiet=True)
             self._invalidate(path)
             st = self._client.stat(path)
             if not st["exists"] or st["is_dir"] or st["size"] != len(data) or st["crc32"] != file_crc:

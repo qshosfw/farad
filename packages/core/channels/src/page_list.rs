@@ -34,21 +34,14 @@ fn fmt_right_meta(api: &KrxApiTable, rec: &ChannelRec, has_name: bool, out: *mut
         let mut s = 0usize;
         while s < 3 && fb[s] == b' ' { s += 1; }
         push_b(out, &mut p, 12, &fb[s..7]);
-        if is_split {
-            push_b(out, &mut p, 12, if rec.tx_frequency_hz > rec.rx_frequency_hz { b"+" } else { b"-" });
-        }
     } else {
         push_b(out, &mut p, 12, nth_packed_slice(MOD_NAMES, rec.modulation));
-        if is_split {
-            push_b(out, &mut p, 12, if rec.tx_frequency_hz > rec.rx_frequency_hz { b"+" } else { b"-" });
-        }
-        let pwr: &[u8] = if rec.power_mw >= 4000 {
-            b" 5W"
-        } else if rec.power_mw >= 1500 {
-            b" 2W"
-        } else {
-            b" .5W"
-        };
+    }
+    if is_split {
+        push_b(out, &mut p, 12, if rec.tx_frequency_hz > rec.rx_frequency_hz { b"+" } else { b"-" });
+    }
+    if !has_name {
+        let pwr: &[u8] = if rec.power_mw >= 4000 { b" 5W" } else if rec.power_mw >= 1500 { b" 2W" } else { b" .5W" };
         push_b(out, &mut p, 12, pwr);
     }
     p
@@ -69,6 +62,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let mut matched = if direct { first_row } else { 0u16 };
     let mut phys = if direct { first_row } else { 0u16 };
     let mut drawn = 0u16;
+    st.modal_len = 0;
 
     while phys < st.ch_total && drawn < 5 {
         let raw = unsafe { core::slice::from_raw_parts_mut(rec_u.as_mut_ptr() as *mut u8, 64) };
@@ -110,21 +104,23 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         );
 
                         if y >= 7 && y + 10 <= 64 {
-                            let mut bits = [0u8; 8];
-                            let ovr: Option<&[u8; 8]> = if has_kit_tag(rec)
-                                && api.read_file_at(KIT_PACK_PATH, 16u32 + ((rec.user_tag[4] as u32) << 3), &mut bits) == 8
-                            {
-                                Some(&bits)
+                            let code: u8 = if has_kit_tag(rec) {
+                                0x80 | (rec.user_tag[4] & 0x7F)
+                            } else if has_user_tag(rec) && rec_icon_raw(rec) != 0 {
+                                rec_icon_raw(rec) & 15
                             } else if rec_is_fav(rec) {
-                                Some(&[0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x6C, 0x44])
+                                5
                             } else if rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != rec.rx_frequency_hz {
-                                Some(&[0x18, 0x3C, 0x18, 0x24, 0x42, 0x7E, 0x24, 0x42])
+                                1
                             } else {
-                                None
+                                0
                             };
-                            if let Some(bmp) = ovr {
-                                api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
-                                api.draw_bitmap_color(5, y + 2, 8, 8, bmp, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                            if code != 0 && st.modal_len < 5 {
+                                let base = (st.modal_len as usize) * 3;
+                                st.modal_buf[base] = y as u8;
+                                st.modal_buf[base + 1] = u8::from(is_sel);
+                                st.modal_buf[base + 2] = code;
+                                st.modal_len += 1;
                             }
                         }
                     }

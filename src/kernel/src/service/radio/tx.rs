@@ -66,6 +66,8 @@ pub enum PttMode {
     Momentary = 0,
     Toggle = 1,
     DoublePressLatch = 2,
+    DualPtt = 3,
+    TriPtt = 4,
 }
 
 impl PttMode {
@@ -74,6 +76,8 @@ impl PttMode {
         match val {
             1 => Self::Toggle,
             2 => Self::DoublePressLatch,
+            3 => Self::DualPtt,
+            4 => Self::TriPtt,
             _ => Self::Momentary,
         }
     }
@@ -190,10 +194,7 @@ impl TxGate {
         if ch.tx_inhibit() || ch.rx_frequency_hz == 0 || ch.effective_tx_freq().raw() == 0 {
             return TxRefusal::TxInhibited;
         }
-        if matches!(
-            ch.modulation_mode(),
-            ModulationMode::Am | ModulationMode::AmB | ModulationMode::Wfm
-        ) {
+        if matches!(ch.modulation_mode(), ModulationMode::Wfm) {
             return TxRefusal::ModeRxOnly;
         }
         if ch.busy_lock() && carrier_on_slot {

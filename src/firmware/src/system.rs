@@ -230,10 +230,12 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
             break;
         };
         note_wire_activity(now);
-        let is_passive_read = header.channel == kernel::wire::CH_CORE
-            || (header.channel == kernel::wire::CH_CONTROL
-                && (header.op == kernel::wire::OP_HANDLE_GET
-                    || header.op == kernel::wire::OP_HANDLE_STREAM));
+        let is_passive_read = matches!(
+            header.channel,
+            kernel::wire::CH_CORE | kernel::wire::CH_DATA
+        ) || (header.channel == kernel::wire::CH_CONTROL
+            && (header.op == kernel::wire::OP_HANDLE_GET
+                || header.op == kernel::wire::OP_HANDLE_STREAM));
         if !is_passive_read {
             wake_and_notify_activity(hw);
             *dirty_render = true;

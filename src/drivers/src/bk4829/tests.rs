@@ -487,3 +487,50 @@ fn ptt_release_and_tone_active_vfo_entry_never_blast_unsquelched_high_gain_noise
     assert_eq!(bk.bus.regs[REG_TX_MUTE as usize], 0xBB18);
     assert_eq!(bk.bus.claims(), 0);
 }
+
+#[test]
+fn am_usb_dsb_tx_and_tone_beeps_keep_clean_modulator_and_restore_am_demod() {
+    let mut bk = Bk4829::new(MockBkBus::new());
+    bk.init().unwrap();
+
+    // AM, USB, DSB, CW must keep REG_40[12] enabled so TX and tone modulation work cleanly.
+    for mode in [
+        ModulationMode::Am,
+        ModulationMode::AmB,
+        ModulationMode::Usb,
+        ModulationMode::Dsb,
+        ModulationMode::Cw,
+    ] {
+        <Bk4829<'_, MockBkBus> as RfModulation>::set_modulation(&mut bk, mode);
+        assert_ne!(
+            bk.bus.regs[REG_MODULATION as usize] & 0x1000,
+            0,
+            "mode={mode:?} must keep REG_40[12] enabled"
+        );
+    }
+
+    // In AM mode, REG_31[0] is 1; playing a beep must temporarily clear REG_31[0] and
+    // restore it to 1 after tone teardown so AM demod never corrupts BK4829 beeps.
+    <Bk4829<'_, MockBkBus> as RfModulation>::set_modulation(&mut bk, ModulationMode::Am);
+    assert_ne!(bk.bus.regs[REG_MOD_CTRL as usize] & 1, 0);
+    let pwr = bk.capture_rx_pwr();
+    let _ = bk.begin_tone_sequence();
+    assert_eq!(bk.bus.regs[REG_MOD_CTRL as usize] & 1, 0);
+    assert_ne!(bk.bus.regs[REG_MODULATION as usize] & 0x1000, 0);
+    bk.prepare_tone_teardown();
+    bk.finish_tone_teardown(pwr);
+    assert_ne!(bk.bus.regs[REG_MOD_CTRL as usize] & 1, 0);
+
+    // TX prepare in AM mode clears REG_31[0]; TX conclude restores AM demod cleanly.
+    bk.tx_prepare();
+    assert_eq!(bk.bus.regs[REG_MOD_CTRL as usize] & 1, 0);
+    bk.tx_conclude();
+    assert_ne!(bk.bus.regs[REG_MOD_CTRL as usize] & 1, 0);
+
+    // AmB keeps REG_31[0]=0 (baseband AM fix) with AM AGC; CW applies +700 Hz NCO pitch (0x00E1).
+    <Bk4829<'_, MockBkBus> as RfModulation>::set_modulation(&mut bk, ModulationMode::AmB);
+    assert_eq!(bk.bus.regs[REG_MOD_CTRL as usize] & 1, 0);
+    assert_eq!(bk.bus.regs[0x42], 0x6F5C);
+    <Bk4829<'_, MockBkBus> as RfModulation>::set_modulation(&mut bk, ModulationMode::Cw);
+    assert_eq!(bk.bus.regs[REG_IF_COEFF as usize], 0x00E1);
+}

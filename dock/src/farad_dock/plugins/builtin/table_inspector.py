@@ -68,6 +68,21 @@ from ...device.memories import (
     parse_tone_string,
     sort_channels,
 )
+from ...device.memory_icons import (
+    BANK_SYMBOLIC_ICONS,
+    BUILTIN_CHANNEL_ICON_NAMES,
+    BUILTIN_CHANNEL_ICONS,
+    CONTACT_KIND_ICONS,
+    MemoryIconRef,
+    decode_channel_icon,
+    decode_zone_icon,
+    encode_channel_icon,
+    encode_zone_icon,
+    load_icn_pack_cached,
+    load_kern_kit_icons,
+    make_mono_icon_widget,
+    resolve_bitmap_for_ref,
+)
 from ..api import PluginContext, PluginManifest
 
 RADIO_TABLES: tuple[tuple[str, bytes, int, str], ...] = (
@@ -479,6 +494,9 @@ class TableInspectorPlugin:
         self._filter_mode: str = "all"
         self._zone_filter: int = 0
         self._visible_indices: list[int] = []
+        self._bank_btns: list[Any] = []
+        self._custom_icn_path: str = ""
+        self._group_icons: dict[int, MemoryIconRef] = {}
 
     def activate(self, ctx: PluginContext) -> None:
         self._ctx = ctx
@@ -1173,6 +1191,204 @@ class TableInspectorPlugin:
         dlg.connect("response", lambda _d, r: self._move_to_slot(idx, int(spin.get_value()) - 1) if r == "move" else None)
         dlg.present(self._root_widget.get_root())
 
+    def _set_channel_icon(self, idx: int, ref: MemoryIconRef) -> None:
+        if not (0 <= idx < len(self._channels)):
+            return
+        self._push_undo()
+        ch = self._channels[idx]
+        ch.user_tag = encode_channel_icon(ref, favorite=bool(ch.flags & FLAG_FAVORITE))
+        self._mark_dirty(True)
+        self._refresh_channel_store(select_phys=idx)
+
+    def _batch_set_icon(self, ref: MemoryIconRef) -> None:
+        indices = list(self._visible_indices) if self._visible_indices else list(range(len(self._channels)))
+        if not indices:
+            return
+        self._push_undo()
+        for i in indices:
+            if 0 <= i < len(self._channels):
+                ch = self._channels[i]
+                ch.user_tag = encode_channel_icon(ref, favorite=bool(ch.flags & FLAG_FAVORITE))
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+        if self._ctx:
+            self._ctx.toast(f"Applied icon ({ref.label()}) to {len(indices)} channel(s)")
+
+    def _set_zone_icon(self, idx: int, ref: MemoryIconRef) -> None:
+        if not (0 <= idx < len(self._zones)):
+            return
+        self._zones[idx].icon_id = encode_zone_icon(ref)
+        self._zones_dirty = True
+        self._raw_bytes = encode_zones_table(self._zones)
+        self._parsed = parse_binary_table(self._raw_bytes, b"ZONE", 32)
+        self._render_records()
+        self._sync_toolbar_state()
+
+    def _switch_bank(self, idx: int) -> None:
+        if idx == self._cur_table_idx:
+            return
+        self._cur_table_idx = idx
+        for i, btn in enumerate(self._bank_btns):
+            if btn.get_active() != (i == idx):
+                btn.set_active(i == idx)
+        self._load_selected()
+
+    def _open_zone_in_channels(self, zone_1based: int) -> None:
+        self._zone_filter = max(0, min(16, zone_1based))
+        if self._zone_dd is not None:
+            self._zone_dd.set_selected(self._zone_filter)
+        self._switch_bank(0)
+        self._refresh_channel_store()
+
+    def _open_icon_picker(
+        self,
+        title: str,
+        current: MemoryIconRef,
+        on_pick: Any,
+        *,
+        sample_ch: ChannelEntry | None = None,
+    ) -> None:
+        """GNOME HIG Visual Icon Picker supporting 16 built-in symbols, 192 kern_kit.icn glyphs & custom .icn packs."""
+        if self._root_widget is None:
+            return
+        import gi
+
+        gi.require_version("Adw", "1")
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Adw, Gio, GLib, Gtk
+
+        dlg = Adw.Dialog(title=title, content_width=520, content_height=520)
+        tb = Adw.ToolbarView()
+        hdr = Adw.HeaderBar()
+
+        stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=120)
+        switcher = Adw.ViewSwitcher(stack=stack, policy=Adw.ViewSwitcherPolicy.WIDE)
+        hdr.set_title_widget(switcher)
+
+        load_icn_btn = Gtk.Button(icon_name="document-open-symbolic", tooltip_text="Load Custom .icn Pack…")
+        hdr.pack_end(load_icn_btn)
+        tb.add_top_bar(hdr)
+
+        def _choose(ref: MemoryIconRef) -> None:
+            on_pick(ref)
+            dlg.close()
+
+        # Tab 1: Built-in 16 Radio Symbols
+        bi_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        bi_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        bi_flow = Gtk.FlowBox(
+            valign=Gtk.Align.START,
+            max_children_per_line=4,
+            min_children_per_line=4,
+            column_spacing=8,
+            row_spacing=8,
+            selection_mode=Gtk.SelectionMode.NONE,
+            margin_top=12,
+            margin_bottom=12,
+            margin_start=12,
+            margin_end=12,
+        )
+        for i, nm in enumerate(BUILTIN_CHANNEL_ICON_NAMES):
+            ref = MemoryIconRef(kind="auto" if i == 0 else "builtin", index=i)
+            bmp = resolve_bitmap_for_ref(ref, sample_ch)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            box.append(make_mono_icon_widget(bmp, size=24))
+            lbl = Gtk.Label(label=nm)
+            lbl.add_css_class("caption")
+            box.append(lbl)
+            btn = Gtk.Button(child=box)
+            btn.add_css_class("icon-tile-btn")
+            if (current.kind == "auto" and i == 0) or (current.kind == "builtin" and current.index == i):
+                btn.add_css_class("selected-tile")
+            btn.connect("clicked", lambda _b, r=ref: _choose(r))
+            bi_flow.append(btn)
+        bi_scroll.set_child(bi_flow)
+        p1 = stack.add_titled(bi_scroll, "builtin", "Built-in (16)")
+        p1.set_icon_name("starred-symbolic")
+
+        # Tab 2: Farad Symbol Kit (192 kern_kit.icn glyphs or loaded custom .icn pack)
+        kit_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        kit_info = Gtk.Label(xalign=0, margin_top=8, margin_start=14, margin_end=14)
+        kit_info.add_css_class("caption")
+        kit_info.add_css_class("dim-label")
+        kit_wrap.append(kit_info)
+
+        kit_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        kit_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        kit_flow = Gtk.FlowBox(
+            valign=Gtk.Align.START,
+            max_children_per_line=8,
+            min_children_per_line=6,
+            column_spacing=6,
+            row_spacing=6,
+            selection_mode=Gtk.SelectionMode.NONE,
+            margin_top=6,
+            margin_bottom=12,
+            margin_start=12,
+            margin_end=12,
+        )
+        kit_scroll.set_child(kit_flow)
+        kit_wrap.append(kit_scroll)
+
+        def _populate_kit(pack_path: str = "") -> None:
+            child = kit_flow.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                kit_flow.remove(child)
+                child = nxt
+            if pack_path:
+                try:
+                    w, h, glyphs = load_icn_pack_cached(pack_path)
+                    kind = "icn"
+                    kit_info.set_text(f"Custom pack: {Path(pack_path).name} · {len(glyphs)} icons ({w}×{h})")
+                except Exception as exc:
+                    kit_info.set_text(f"Failed to load .icn pack: {exc}")
+                    return
+            else:
+                w, h, glyphs = load_kern_kit_icons()
+                kind = "kit"
+                kit_info.set_text(f"Farad Symbol Kit (kern_kit.icn) · {len(glyphs)} icons ({w}×{h}) · synced on radio")
+            for idx, bits in enumerate(glyphs):
+                ref = MemoryIconRef(kind=kind, index=idx, pack_path=pack_path)
+                btn = Gtk.Button(child=make_mono_icon_widget((w, h, bits), size=20), tooltip_text=f"#{idx + 1}")
+                btn.add_css_class("icon-tile-btn")
+                if current.kind == kind and current.index == idx:
+                    btn.add_css_class("selected-tile")
+                btn.connect("clicked", lambda _b, r=ref: _choose(r))
+                kit_flow.append(btn)
+
+        _populate_kit(self._custom_icn_path)
+        p2 = stack.add_titled(kit_wrap, "kit", "Symbol Kit (.icn)")
+        p2.set_icon_name("view-grid-symbolic")
+        if current.kind in ("kit", "icn"):
+            stack.set_visible_child_name("kit")
+
+        def _load_custom_icn(_b: Any) -> None:
+            fdlg = Gtk.FileDialog(title="Open Farad .icn Icon Pack")
+            flt = Gtk.FileFilter()
+            flt.set_name("Farad Icon Pack (*.icn)")
+            flt.add_pattern("*.icn")
+            store = Gio.ListStore.new(Gtk.FileFilter)
+            store.append(flt)
+            fdlg.set_filters(store)
+
+            def _done(d: Any, res: Any) -> None:
+                try:
+                    p = d.open_finish(res).get_path()
+                except GLib.Error:
+                    return
+                if p:
+                    self._custom_icn_path = p
+                    _populate_kit(p)
+                    stack.set_visible_child_name("kit")
+
+            fdlg.open(self._root_widget.get_root(), None, _done)
+
+        load_icn_btn.connect("clicked", _load_custom_icn)
+        tb.set_content(stack)
+        dlg.set_child(tb)
+        dlg.present(self._root_widget.get_root())
+
     def _open_channel_editor(self, idx: int) -> None:
         """Full Adwaita sheet dialog editing all 64-byte ChannelRecord fields cleanly."""
         if self._root_widget is None or not (0 <= idx < len(self._channels)):
@@ -1198,6 +1414,25 @@ class TableInspectorPlugin:
         g_rf = Adw.PreferencesGroup(title="Frequency &amp; Modulation")
         name_row = Adw.EntryRow(title="Channel Name (max 16 chars)", text=ch.name)
         g_rf.add(name_row)
+
+        cur_ico_ref = [decode_channel_icon(ch.user_tag)]
+        ico_row = Adw.ActionRow(title="Channel Icon", subtitle=cur_ico_ref[0].label())
+        ico_preview_box = Gtk.Box(valign=Gtk.Align.CENTER)
+        ico_preview_box.append(make_mono_icon_widget(resolve_bitmap_for_ref(cur_ico_ref[0], ch), size=20))
+        ico_row.add_prefix(ico_preview_box)
+        pick_ico_btn = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+
+        def _picked_in_ed(r: MemoryIconRef) -> None:
+            cur_ico_ref[0] = r
+            ico_row.set_subtitle(r.label())
+            c0 = ico_preview_box.get_first_child()
+            if c0 is not None:
+                ico_preview_box.remove(c0)
+            ico_preview_box.append(make_mono_icon_widget(resolve_bitmap_for_ref(r, ch), size=20))
+
+        pick_ico_btn.connect("clicked", lambda _b: self._open_icon_picker(f"Icon for {ch.name or f'CH-{idx + 1}'}", cur_ico_ref[0], _picked_in_ed, sample_ch=ch))
+        ico_row.add_suffix(pick_ico_btn)
+        g_rf.add(ico_row)
 
         rx_row = Adw.EntryRow(title="RX Frequency (MHz)", text=f"{ch.rx_hz / 1e6:.5f}")
         g_rf.add(rx_row)
@@ -1303,6 +1538,7 @@ class TableInspectorPlugin:
                     ch.flags |= bit
                 else:
                     ch.flags &= ~bit
+            ch.user_tag = encode_channel_icon(cur_ico_ref[0], favorite=bool(ch.flags & FLAG_FAVORITE))
             self._mark_dirty(True)
             self._refresh_channel_store(select_phys=idx)
             dlg.close()
@@ -1572,17 +1808,56 @@ class TableInspectorPlugin:
 
         self._stack.set_visible_child_name("list")
         for rec in recs:
-            num_lbl = Gtk.Label(label=f"{rec['index'] + 1:03d}", valign=Gtk.Align.CENTER)
-            num_lbl.add_css_class("caption")
-            num_lbl.add_css_class("dim-label")
-            num_lbl.add_css_class("numeric")
-
+            idx_r = int(rec["index"])
             row = Adw.ActionRow(
                 title=GLib.markup_escape_text(rec["name"]),
                 subtitle=GLib.markup_escape_text(rec.get("detail", "")),
                 activatable=True,
             )
-            row.add_prefix(num_lbl)
+
+            # Live GNOME HIG / .icn icon prefix per bank
+            if self._is_zones_bank() and idx_r < len(self._zones):
+                z = self._zones[idx_r]
+                zref = decode_zone_icon(z.icon_id)
+                if zref.kind == "auto":
+                    ico_child: Any = Gtk.Image(icon_name="folder-symbolic", pixel_size=18)
+                else:
+                    ico_child = make_mono_icon_widget(resolve_bitmap_for_ref(zref), size=18)
+                ico_btn = Gtk.Button(child=ico_child, valign=Gtk.Align.CENTER, tooltip_text=f"Change zone icon ({zref.label()})")
+                ico_btn.add_css_class("flat")
+                ico_btn.add_css_class("icon-cell-btn")
+                ico_btn.connect("clicked", lambda _b, i=idx_r, zn=z.name, cr=zref: self._open_icon_picker(f"Icon for {zn}", cr, lambda r, zi=i: self._set_zone_icon(zi, r)))
+                row.add_prefix(ico_btn)
+                ch_in_zone = sum(1 for c in self._channels if c.zone_mask & (1 << idx_r))
+                pill = Gtk.Label(label=f"{ch_in_zone} ch", valign=Gtk.Align.CENTER)
+                pill.add_css_class("device-badge")
+                row.add_suffix(pill)
+                open_b = Gtk.Button(icon_name="go-next-symbolic", valign=Gtk.Align.CENTER, tooltip_text=f"Filter Channels to {z.name}")
+                open_b.add_css_class("flat")
+                open_b.connect("clicked", lambda _b, z1=idx_r + 1: self._open_zone_in_channels(z1))
+                row.add_suffix(open_b)
+                row.connect("activated", lambda _r, z1=idx_r + 1: self._open_zone_in_channels(z1))
+            elif self._cur_table_idx == 2:  # Contacts / Groups
+                gref = self._group_icons.get(idx_r)
+                if gref is not None and gref.kind != "auto":
+                    g_child: Any = make_mono_icon_widget(resolve_bitmap_for_ref(gref), size=18)
+                else:
+                    kind_i = rec["raw"][12] if len(rec["raw"]) > 12 else 0
+                    g_child = Gtk.Image(icon_name=CONTACT_KIND_ICONS[kind_i % len(CONTACT_KIND_ICONS)], pixel_size=18)
+                g_btn = Gtk.Button(child=g_child, valign=Gtk.Align.CENTER, tooltip_text="Change group/contact icon")
+                g_btn.add_css_class("flat")
+                g_btn.add_css_class("icon-cell-btn")
+                g_btn.connect("clicked", lambda _b, i=idx_r, nm=rec["name"], cr=(gref or MemoryIconRef()): self._open_icon_picker(f"Icon for {nm}", cr, lambda r, gi=i: (self._group_icons.__setitem__(gi, r), self._render_records())))
+                row.add_prefix(g_btn)
+                row.connect("activated", lambda _r, d=rec["raw"], t=rec["name"]: self._show_hex(d, t))
+            else:
+                bank_ico = BANK_SYMBOLIC_ICONS[self._cur_table_idx][1] if self._cur_table_idx < len(BANK_SYMBOLIC_ICONS) else "view-list-symbolic"
+                row.add_prefix(Gtk.Image(icon_name=bank_ico, pixel_size=18, valign=Gtk.Align.CENTER))
+                num_lbl = Gtk.Label(label=f"{idx_r + 1:03d}", valign=Gtk.Align.CENTER)
+                num_lbl.add_css_class("caption")
+                num_lbl.add_css_class("dim-label")
+                num_lbl.add_css_class("numeric")
+                row.add_prefix(num_lbl)
 
             if rec.get("rx_hz"):
                 if self._is_hits_bank():
@@ -1595,7 +1870,7 @@ class TableInspectorPlugin:
                 tune_b.connect("clicked", lambda _b, r=rec: self._tune_memory_dict(r))
                 row.add_suffix(tune_b)
                 row.connect("activated", lambda _r, r=rec: self._tune_memory_dict(r))
-            else:
+            elif not self._is_zones_bank() and self._cur_table_idx != 2:
                 row.connect("activated", lambda _r, d=rec["raw"], t=rec["name"]: self._show_hex(d, t))
 
             hex_b = Gtk.Button(icon_name="farad-hex-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Inspect raw bytes")
@@ -1603,7 +1878,7 @@ class TableInspectorPlugin:
             hex_b.connect("clicked", lambda _b, d=rec["raw"], t=rec["name"]: self._show_hex(d, t))
             row.add_suffix(hex_b)
 
-            # Right-click context menu on every list row (Zones, Contacts, Hits, FM Presets)
+            # Right-click context menu on every list row (Zones, Contacts/Groups, Hits, FM Presets)
             click_r = Gtk.GestureClick(button=3)
 
             def _on_row_rclick(_g: Any, _n: int, rx: float, ry: float, r_w: Any = row, r_d: dict[str, Any] = rec) -> None:
@@ -1612,7 +1887,7 @@ class TableInspectorPlugin:
                 ag = Gio.SimpleActionGroup()
                 menu = Gio.Menu()
                 sec1 = Gio.Menu()
-                idx_r = int(r_d["index"])
+                idx_rc = int(r_d["index"])
 
                 def _add(aid: str, lbl: str, fn: Any, target_sec: Any) -> None:
                     a = Gio.SimpleAction.new(aid, None)
@@ -1624,12 +1899,16 @@ class TableInspectorPlugin:
                     _add("tune", "Tune Radio Here", lambda: self._tune_memory_dict(r_d), sec1)
                 if self._is_hits_bank() and r_d.get("rx_hz"):
                     _add("save_ch", "Save Hit to Channels", lambda: self._save_hit_to_channels(r_d), sec1)
-                if self._is_zones_bank():
-                    _add("rename", "Rename Zone…", lambda: self._open_rename_list_item(1, idx_r), sec1)
-                    _add("del", "Delete Zone", lambda: self._delete_zone(idx_r), sec1)
+                if self._is_zones_bank() and idx_rc < len(self._zones):
+                    _add("filter_z", "Filter Channels by Zone", lambda: self._open_zone_in_channels(idx_rc + 1), sec1)
+                    _add("ico_z", "Change Zone Icon…", lambda: self._open_icon_picker(f"Icon for {self._zones[idx_rc].name}", decode_zone_icon(self._zones[idx_rc].icon_id), lambda r: self._set_zone_icon(idx_rc, r)), sec1)
+                    _add("rename", "Rename Zone…", lambda: self._open_rename_list_item(1, idx_rc), sec1)
+                    _add("del", "Delete Zone", lambda: self._delete_zone(idx_rc), sec1)
+                elif self._cur_table_idx == 2:
+                    _add("ico_g", "Change Group / Contact Icon…", lambda: self._open_icon_picker(f"Icon for {r_d['name']}", self._group_icons.get(idx_rc, MemoryIconRef()), lambda r: (self._group_icons.__setitem__(idx_rc, r), self._render_records())), sec1)
                 elif self._is_fm_bank():
-                    _add("rename", "Rename Preset…", lambda: self._open_rename_list_item(5, idx_r), sec1)
-                    _add("del", "Delete FM Preset", lambda: self._delete_fm(idx_r), sec1)
+                    _add("rename", "Rename Preset…", lambda: self._open_rename_list_item(5, idx_rc), sec1)
+                    _add("del", "Delete FM Preset", lambda: self._delete_fm(idx_rc), sec1)
                 _add("hex", "Inspect Raw Hex", lambda: self._show_hex(r_d["raw"], r_d["name"]), sec1)
                 menu.append_section(None, sec1)
                 self._popup_context_menu(r_w, rx, ry, menu, "rowctx", ag)
@@ -1719,8 +1998,38 @@ class TableInspectorPlugin:
             "idx", "#",
             lambda _f, li: li.set_child(Gtk.Label(xalign=1.0, margin_end=6)),
             lambda _f, li: li.get_child().set_text(str(li.get_item().index + 1)),
-            width=50,
+            width=46,
         )
+
+        # 1b. Live .icn / Built-in Channel Icon (clickable -> Visual Icon Picker!)
+        def _setup_ico(_f: Any, li: Any) -> None:
+            btn = Gtk.Button(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+            btn.add_css_class("flat")
+            btn.add_css_class("icon-cell-btn")
+            li.set_child(btn)
+
+        def _bind_ico(_f: Any, li: Any) -> None:
+            btn = li.get_child()
+            item = li.get_item()
+            ch = item.entry
+            phys = int(item.index)
+            if getattr(btn, "_sig", 0):
+                btn.disconnect(btn._sig)
+            ref = decode_channel_icon(ch.user_tag)
+            bmp = resolve_bitmap_for_ref(ref, ch)
+            btn.set_child(make_mono_icon_widget(bmp, size=18))
+            btn.set_tooltip_text(f"Icon: {ref.label()} (click to change)")
+            btn._sig = btn.connect(
+                "clicked",
+                lambda _b, i=phys, c=ch, r=ref: self._open_icon_picker(
+                    f"Icon for {c.name or f'CH-{i + 1}'}",
+                    r,
+                    lambda picked, idx_p=i: self._set_channel_icon(idx_p, picked),
+                    sample_ch=c,
+                ),
+            )
+
+        _add_col("icon", "Icon", _setup_ico, _bind_ico, width=48)
 
         # 2. Name
         def _bind_name(_f: Any, li: Any) -> None:
@@ -2160,6 +2469,7 @@ class TableInspectorPlugin:
             s_main = Gio.Menu()
             _add(s_main, "tune", "Tune Radio to Channel", lambda: self._tune_selected_channel(), online)
             _add(s_main, "edit", "Edit Channel Details…", lambda: self._open_channel_editor(idx))
+            _add(s_main, "icon", "Change Icon (.icn / Kit)…", lambda: self._open_icon_picker(f"Icon for {ch.name or f'CH-{idx + 1}'}", decode_channel_icon(ch.user_tag), lambda r: self._set_channel_icon(idx, r), sample_ch=ch))
             menu.append_section(None, s_main)
 
             s_move = Gio.Menu()
@@ -2373,10 +2683,25 @@ class TableInspectorPlugin:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("toolbar")
 
-        dd = Gtk.DropDown.new_from_strings([t[3] for t in RADIO_TABLES])
-        dd.set_tooltip_text("Select memory bank")
-        dd.connect("notify::selected", lambda d, _p: (setattr(self, "_cur_table_idx", int(d.get_selected())), self._load_selected()))
-        bar.append(dd)
+        # Native GNOME HIG Segmented Bank Switcher with symbolic icons
+        bank_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        bank_box.add_css_class("linked")
+        bank_box.add_css_class("bank-switcher")
+        self._bank_btns = []
+        first_bank: Any = None
+        for b_idx, (b_lbl, b_ico) in enumerate(BANK_SYMBOLIC_ICONS):
+            inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+            inner.append(Gtk.Image(icon_name=b_ico, pixel_size=15))
+            inner.append(Gtk.Label(label=b_lbl))
+            btn = Gtk.ToggleButton(child=inner, active=(b_idx == 0), tooltip_text=RADIO_TABLES[b_idx][3])
+            if first_bank is None:
+                first_bank = btn
+            else:
+                btn.set_group(first_bank)
+            btn.connect("toggled", lambda b, i=b_idx: self._switch_bank(i) if b.get_active() else None)
+            bank_box.append(btn)
+            self._bank_btns.append(btn)
+        bar.append(bank_box)
 
         rw_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         rw_box.add_css_class("linked")
@@ -2553,6 +2878,10 @@ class TableInspectorPlugin:
         batch_menu.append_section("Visible Channels — RF & Flags", b_rf)
 
         b_clean = Gio.Menu()
+        a_bico = Gio.SimpleAction.new("batch_icon", None)
+        a_bico.connect("activate", lambda _a, _p: self._open_icon_picker("Set Icon for Visible Channels", MemoryIconRef(), self._batch_set_icon))
+        batch_actions.add_action(a_bico)
+        b_clean.append("Set Icon for Visible Channels…", "membatch.batch_icon")
         a_dedup = Gio.SimpleAction.new("dedup", None)
         a_dedup.connect("activate", lambda _a, _p: self._deduplicate_channels())
         batch_actions.add_action(a_dedup)

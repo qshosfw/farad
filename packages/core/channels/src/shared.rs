@@ -33,6 +33,10 @@ pub const PAGE_HITS: u8 = 15;
 pub const PAGE_ACTIONS: u8 = 16;
 pub const PAGE_TEXT_IPC: u8 = 17;
 pub const PAGE_PICKER: u8 = 18;
+pub const PAGE_FREQ: u8 = 19;
+pub const PAGE_FREQ_CTRL: u8 = 20;
+pub const PAGE_TONE: u8 = 21;
+pub const PAGE_EDIT_EXT: u8 = 22;
 
 pub const VIEW_HUB: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -42,6 +46,8 @@ pub const VIEW_HITS: u8 = 4;
 pub const VIEW_EDIT: u8 = 5;
 pub const VIEW_ICONS: u8 = 6;
 pub const VIEW_WIZARD: u8 = 7;
+pub const VIEW_FREQ: u8 = 8;
+pub const VIEW_TONE: u8 = 9;
 
 /// Channel browsing layout modes (`st.layout`):
 pub const LAYOUT_LIST: u8 = 0;
@@ -108,6 +114,27 @@ pub const MODAL_PICK_MODE: u8 = 13;
 pub const MODAL_PICK_POWER: u8 = 14;
 pub const MODAL_PICK_BW: u8 = 15;
 pub const MODAL_PICK_ZONE: u8 = 16;
+pub const MODAL_PICK_STEP: u8 = 17;
+pub const MODAL_PICK_COMP: u8 = 18;
+pub const MODAL_PICK_ROGER: u8 = 19;
+pub const MODAL_PICK_STE: u8 = 20;
+
+pub const STEP_VALS_X10: [u16; 8] = [250, 500, 625, 833, 1000, 1250, 2500, 5000];
+pub const STEP_NAMES: &[u8] = b"2.5k\05.0k\06.25k\08.33k\010k\012.5k\025k\050k\0";
+pub const ROGER_NAMES: &[u8] = b"Off\0Classic\0Tiny\0MDC\0";
+pub const STE_NAMES: &[u8] = b"Off\055Hz\0120d\0180d\0240d\0";
+
+#[inline(always)]
+pub fn ch_step_idx(step_x10: u16) -> u8 {
+    let mut i = 0usize;
+    while i < 8 {
+        if STEP_VALS_X10[i] == step_x10 {
+            return i as u8;
+        }
+        i += 1;
+    }
+    5 // default 12.5 kHz
+}
 
 #[inline(always)]
 pub fn hdr_count(hdr: &[u8; 16]) -> u16 {

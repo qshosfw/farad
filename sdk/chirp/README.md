@@ -1,4 +1,4 @@
-# Farad Native CHIRP-next Driver (`farad_chirp.py`)
+# Farad Native CHIRP-next Driver & Full RigWire v2 Layer (`farad_chirp.py`)
 
 Single-file, zero-external-dependency CHIRP-next live driver for all Farad radios
 (**Quansheng UV-K1**, **UV-K5 v3**, **UV-K10 Pro**, **TK11**) over **RigWire v2**
@@ -14,9 +14,10 @@ on **Linux**, **macOS**, and **Windows**.
      - `UV-K1 / K5v3 / K10 Pro / TK11 (RigWire)` — for standard K-plug UART cables (38400 baud)
      - `UV-K1 / K5v3 / K10 Pro / TK11 (RigWire USB)` — for native USB-CDC links (115200 baud)
 
-## Supported Features
+## Full RigWire v2 Features in CHIRP
 
-- Live **Download from Radio** and **Upload to Radio** of `/user/channels.ch` with IEEE CRC-32 header + CRC-16 per-record integrity verification.
-- Full 18–1300 MHz range, 16-character channel names, Duplex (`+`, `-`, `split`, `off`), CTCSS / TSQL / DTCS / CrossMode (with `NN`/`NR`/`RN`/`RR` polarities), `FM`/`NFM`/`AM`/`NAM`/`USB`/`CW`, all 16 tuning steps including `8.33 kHz` airband, `0.5W`/`2.0W`/`5.0W` power, and Scan Skip.
-- Per-channel **Extra** tab: Favorite, Busy Lockout (BCLO), Reverse, Talkaround, 13-step granular IF Bandwidth (`6.25 kHz` .. `40 kHz Open`), Compander, Roger Beep, and Scrambler.
-- Standard CHIRP `.csv` & RepeaterBook `.csv` import/export is also built into **Farad Dock** and `./farad wire channels import/export`.
+- **Channels (`/user/channels.ch`)**: Live Download & Upload with IEEE CRC-32 header + CRC-16 per-record verification, 18–1300 MHz, 16-char names, Duplex (`+`, `-`, `split`, `off`), CTCSS / TSQL / DTCS / CrossMode (`NN`/`NR`/`RN`/`RR`), `FM`/`NFM`/`AM`/`NAM`/`USB`/`CW`, all 16 tuning steps including `8.33 kHz`, `0.5W`/`2.0W`/`5.0W`, and Scan Skip.
+- **16-Zone CHIRP Bank Model (`/user/zones.zn`)**: All 16 Farad Zones appear natively as CHIRP Banks with editable Zone names and per-channel membership (`zone_mask`).
+- **Full Radio Settings Tab (`/pref/*.cfg`)**: Read & write Display, Audio, Keypad, System (Callsign, Tag, TX Lock, CPU Clock, Baud), and Battery/Power settings directly in CHIRP with CRC-32 sealing, plus read-only RigWire hardware/firmware telemetry (`HELLO` + `CORE::CAPS`).
+- **Per-Channel Custom Icons (`ICO\x01` / `KIT\x01`)**: Pick any of the 16 built-in radio icons or 192 `/sys/icons/kern_kit.icn` symbols directly in CHIRP's per-channel **Extra** tab — rendered live on the radio's VFO and Channels screens.
+- **Standalone Python RigWire API**: `RigWireLink` exposes `hello()`, `caps()`, `stat()`, `handle_get()`, `handle_set()`, `tune()`, `set_ptt()`, `pull_bytes()`, and `push_bytes()` with zero external dependencies.

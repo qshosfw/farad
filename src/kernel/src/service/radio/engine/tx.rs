@@ -87,14 +87,14 @@ impl<R: RadioService> Radio<R> {
         self.commit_rx();
     }
 
-    pub fn request_tx_start(
+    pub fn request_tx_start_on_slot(
         &mut self,
+        slot: VfoSlot,
         actor: Actor,
         req_tier: u8,
         payload: TxPayload,
         env: &RadioEnv,
     ) -> TxRefusal {
-        let slot = self.effective_tx_slot();
         let ref_code = self.check_tx(slot, actor, req_tier, env);
         if !ref_code.is_granted() {
             return ref_code;
@@ -117,6 +117,17 @@ impl<R: RadioService> Radio<R> {
         );
         self.begin_tx_hw(slot, payload);
         TxRefusal::Granted
+    }
+
+    pub fn request_tx_start(
+        &mut self,
+        actor: Actor,
+        req_tier: u8,
+        payload: TxPayload,
+        env: &RadioEnv,
+    ) -> TxRefusal {
+        let slot = self.effective_tx_slot();
+        self.request_tx_start_on_slot(slot, actor, req_tier, payload, env)
     }
 
     pub fn request_tx_stop(&mut self) {
@@ -142,8 +153,9 @@ impl<R: RadioService> Radio<R> {
         }
     }
 
-    pub fn handle_ptt(
+    pub fn handle_ptt_on_slot(
         &mut self,
+        target_slot: Option<VfoSlot>,
         mode: PttMode,
         pressed: bool,
         now_ms: u32,
@@ -157,7 +169,7 @@ impl<R: RadioService> Radio<R> {
             self.ptt_latched = false;
         }
         let action = match mode {
-            PttMode::Momentary => Some(pressed),
+            PttMode::Momentary | PttMode::DualPtt | PttMode::TriPtt => Some(pressed),
             PttMode::Toggle => {
                 if pressed {
                     if self.is_tx() {
@@ -192,7 +204,9 @@ impl<R: RadioService> Radio<R> {
         };
         match action {
             Some(true) => {
-                let res = self.request_tx_start(actor, tier::EXCL, TxPayload::Voice, env);
+                let slot = target_slot.unwrap_or_else(|| self.effective_tx_slot());
+                let res =
+                    self.request_tx_start_on_slot(slot, actor, tier::EXCL, TxPayload::Voice, env);
                 if !res.is_granted() {
                     self.ptt_latched = false;
                 }
@@ -204,6 +218,17 @@ impl<R: RadioService> Radio<R> {
             }
             None => PttOutcome::None,
         }
+    }
+
+    pub fn handle_ptt(
+        &mut self,
+        mode: PttMode,
+        pressed: bool,
+        now_ms: u32,
+        actor: Actor,
+        env: &RadioEnv,
+    ) -> PttOutcome {
+        self.handle_ptt_on_slot(None, mode, pressed, now_ms, actor, env)
     }
 
     pub fn trigger_1750hz(&mut self, actor: Actor, duration_ms: u16, env: &RadioEnv) -> bool {

@@ -469,6 +469,83 @@ class TestChirpAndStockCalib(unittest.TestCase):
         assert dup_list[0].zone_mask == (1 << 4)
         assert dup_list[1].power_mw == 500
 
+    def test_memory_icons_icn_pack_and_zone_icon_roundtrip(self):
+        from farad_dock.device.chirp import ChannelEntry
+        from farad_dock.device.memories import (
+            ZoneEntry,
+            decode_zones_table,
+            encode_zones_table,
+            export_full_codeplug_json,
+            import_full_codeplug_json,
+        )
+        from farad_dock.device.memory_icons import (
+            BUILTIN_CHANNEL_ICONS,
+            MemoryIconRef,
+            decode_channel_icon,
+            decode_zone_icon,
+            encode_channel_icon,
+            encode_icn_pack_bytes,
+            encode_zone_icon,
+            load_kern_kit_icons,
+            parse_icn_pack_bytes,
+            resolve_auto_channel_icon,
+            resolve_bitmap_for_ref,
+        )
+
+        # 1. Real assets/media/kern_kit.icn loads 192 8x8 glyphs
+        kw, kh, kglyphs = load_kern_kit_icons()
+        assert (kw, kh) == (8, 8) and len(kglyphs) == 192
+
+        # 2. Custom ICN1 binary pack encode/decode roundtrip
+        pack = encode_icn_pack_bytes(8, 8, list(BUILTIN_CHANNEL_ICONS[:4]))
+        pw, ph, pglyphs = parse_icn_pack_bytes(pack)
+        assert (pw, ph) == (8, 8) and pglyphs == list(BUILTIN_CHANNEL_ICONS[:4])
+
+        # 3. Channel user_tag ICO\x01 / KIT\x01 exact radio parity
+        ref_ico = MemoryIconRef(kind="builtin", index=3)
+        tag_ico = encode_channel_icon(ref_ico, favorite=True)
+        assert tag_ico == b"ICO\x01\x03\x01\x00\x00"
+        assert decode_channel_icon(tag_ico) == ref_ico
+
+        ref_kit = MemoryIconRef(kind="kit", index=42)
+        tag_kit = encode_channel_icon(ref_kit, favorite=False)
+        assert tag_kit == b"KIT\x01\x2a\x00\x00\x00"
+        assert decode_channel_icon(tag_kit) == ref_kit
+        assert resolve_bitmap_for_ref(ref_kit) == (8, 8, kglyphs[42])
+
+        # 4. Auto icon resolution (LPD433 -> Handy=6, Repeater -> Tower=1)
+        ch_lpd = ChannelEntry(location=0, name="LPD 01", rx_hz=433_075_000, tx_hz=433_075_000)
+        assert resolve_auto_channel_icon(ch_lpd) == 6
+        ch_rpt = ChannelEntry(location=1, name="RPT", rx_hz=145_700_000, tx_hz=145_100_000)
+        assert resolve_auto_channel_icon(ch_rpt) == 1
+
+        # 5. ZoneEntry.icon_id 32 B binary roundtrip + codeplug JSON v2 persistence
+        z_ref = MemoryIconRef(kind="kit", index=19)
+        z = ZoneEntry(zone_id=2, name="LPD433", icon_id=encode_zone_icon(z_ref))
+        assert decode_zone_icon(z.icon_id) == z_ref
+        z_dec = decode_zones_table(encode_zones_table([z]))
+        assert len(z_dec) == 1 and z_dec[0].icon_id == z.icon_id
+        cp = export_full_codeplug_json([ch_lpd], zones=[z])
+        cp_back = import_full_codeplug_json(cp)
+        assert cp_back["zones"][0].icon_id == z.icon_id
+
+        # 6. farad_chirp.py zones table & /pref/*.cfg CRC-32 sealing parity
+        chirp_sdk = str(Path(__file__).resolve().parents[2] / "sdk" / "chirp")
+        if chirp_sdk not in sys.path:
+            sys.path.insert(0, chirp_sdk)
+        import farad_chirp as fc
+
+        ztbl = fc.pack_zones_table([(1, "PMR446", 7), (2, "LPD433", 36)])
+        z_parsed = fc.unpack_zones_table(ztbl)
+        assert z_parsed == [(1, "PMR446", 7), (2, "LPD433", 36)]
+        assert len(decode_zones_table(ztbl)) == 2
+
+        pref_raw = bytearray(24)
+        pref_raw[0] = 1
+        pref_raw[1] = 3
+        sealed = fc.seal_pref_cfg(pref_raw)
+        assert struct.unpack_from("<I", sealed, 20)[0] == fc.crc32_ieee(sealed[:20])
+
 
 if __name__ == "__main__":
     unittest.main()

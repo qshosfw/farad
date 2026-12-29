@@ -118,10 +118,10 @@ const MP_FLT_S0: u16 = 1 << 12;
 static MOD_PROFILES: [u16; 6] = [
     // 0: FM / WFM (AfType::Fm = 0, bit 12 = 1 enables TX FM deviation!)
     MP_MOD_S12 | MP_FLT_C8,
-    // 1: AM / AmB (AfType::Am = 1, RX-only)
-    1 | MP_AM_AGC | MP_AFC_EN | MP_FLT_S8,
-    // 2: USB / DSB / CW (AfType::Baseband2 = 2, RX-only)
-    2 | MP_IF_ZERO | MP_AFC_EN | MP_FLT_S8,
+    // 1: AM / AmB (AfType::Am = 1; keep bit 12 = 1 so TX/tone modulator stays armed)
+    1 | MP_MOD_S12 | MP_AM_AGC | MP_AFC_EN | MP_FLT_S8,
+    // 2: USB / DSB / CW (AfType::Baseband2 = 2; keep bit 12 = 1 for TX/tone modulator)
+    2 | MP_MOD_S12 | MP_IF_ZERO | MP_AFC_EN | MP_FLT_S8,
     // 3: PktFm / Dig (AfType::Fm = 0, bit 12 = 1 enables TX FM deviation!)
     MP_MOD_S12 | MP_MOD_CBW | MP_FLT_S8 | MP_FLT_S0,
     // 4: Raw (AfType::Baseband1 = 3)
@@ -164,10 +164,15 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
         let mod_set = if (p & MP_MOD_S12) != 0 { 0x1000 } else { 0 };
         self.update_reg_bits(REG_MODULATION, 0x1000, mod_set);
         if (p & MP_SKIP_IF) == 0 {
-            self.set_if_mode((p & MP_IF_ZERO) != 0);
+            if mode == kernel::service::radio::ModulationMode::Cw {
+                // +700 Hz NCO/BFO pitch in Zero-IF (`700 * 21146 >> 16 = 0x00E1`) for direct CW tone RX.
+                self.write_reg(REG_IF_COEFF, 0x00E1);
+            } else {
+                self.set_if_mode((p & MP_IF_ZERO) != 0);
+            }
         }
-        // Configure BK4829 hardware AM envelope demodulator vs FM discriminator
-        // (`REG_31[0]`, `REG_42`, `REG_2A`, `REG_2B` verified against stock K1 firmware).
+        // Configure BK4829 hardware AM envelope demodulator vs FM/AmB baseband path:
+        // `AM` enables REG_31[0]=1 envelope demod; `AmB` keeps REG_31[0]=0 with AM AGC/linearity fix.
         const AM_REGS: [[u8; 3]; 4] = [
             r3(0x42, 0x6F5C),
             r3(0x2A, 0x7434),
@@ -176,7 +181,8 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
         ];
         const FM_REGS: [[u8; 3]; 3] = [r3(0x42, 0x6B5A), r3(0x2A, 0x6600), r3(0x2B, 0x0000)];
         let is_am = idx == 1;
-        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, is_am);
+        let hw_am_env = mode == kernel::service::radio::ModulationMode::Am;
+        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, hw_am_env);
         self.apply_reg_vals_packed(if is_am { &AM_REGS } else { &FM_REGS });
         let af = MOD_AF_MAP[(p & 7) as usize];
         self.active_demod_af = af;
@@ -761,17 +767,17 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         if self.saved_mod_dev == 0 {
             let cur = self.read_reg(REG_MODULATION);
             if cur != 0xFFFF {
-                self.saved_mod_dev = 0x8000 | (cur & 0x0FFF);
-                self.write_reg(REG_MODULATION, (cur & 0xF000) | 0x043C);
+                self.saved_mod_dev = 0x8000 | (cur & 0x1FFF);
+                self.write_reg(REG_MODULATION, (cur & 0xE000) | 0x143C);
             }
         }
     }
 
     pub(super) fn restore_tone_mod_dev(&mut self) {
         if self.saved_mod_dev != 0 {
-            let dev = self.saved_mod_dev & 0x0FFF;
+            let dev = self.saved_mod_dev & 0x1FFF;
             self.saved_mod_dev = 0;
-            self.update_reg_bits(REG_MODULATION, 0x0FFF, dev);
+            self.update_reg_bits(REG_MODULATION, 0x1FFF, dev);
         }
     }
 
@@ -883,6 +889,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfPowerSequencer for Bk4829<'a, B
     fn tx_prepare(&mut self) {
         self.save_af_level();
         self.set_volume_level(0);
+        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, false);
         self.set_gpio_pin(0, false); // RX path off
         self.write_reg(REG_POWER_CTRL, POWER_CTRL_TX);
         // Apply TX subaudible tone configuration into REG_07/08/51/52 (with TX enable bit 15)
@@ -930,6 +937,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfPowerSequencer for Bk4829<'a, B
         self.apply_demod_af(false);
         self.sync_rx_pa();
         self.set_gpio_pin(0, true); // RX enable
+        self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, self.active_demod_af == AfType::Am);
         self.apply_reg_vals_packed(&[
             r3(REG_POWER_CTRL, POWER_CTRL_RX), // Restore 2.7V RX RF LDO for full sensitivity!
             r3(REG_SYS_POWER, 0x0000),

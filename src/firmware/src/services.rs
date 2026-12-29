@@ -234,15 +234,21 @@ pub fn play_tones_blocking(
     seq.drain_blocking(radio);
 }
 
+/// Play a pooled note range on the active radio tone sequencer.
+#[inline(never)]
+fn play_pool_range(range: (u8, u8)) {
+    enqueue_tones_on(radio_mut(), melody::pool_slice(range));
+}
+
 /// Play single keypress or system feedback beep (non-blocking via `ToneSequencer`).
 pub fn play_beep(beep: BeepType) {
-    enqueue_tones_on(radio_mut(), melody::MelodyEngine::beep_notes(beep));
+    play_pool_range(melody::BEEP_RANGES[beep as usize]);
 }
 
 /// Play a system dialog / notification sound (non-blocking via `ToneSequencer`).
 pub fn play_dialog_sound(sound: melody::DialogSoundType) {
     if config().audio.volume > 0 {
-        enqueue_tones_on(radio_mut(), melody::MelodyEngine::dialog_notes(sound));
+        play_pool_range(melody::DIALOG_RANGES[sound as usize]);
     }
 }
 
@@ -252,6 +258,19 @@ pub fn play_roger_path(path: &str) {
     crate::radio_state()
         .tone_seq
         .enqueue_roger_file(radio_mut(), storage_mut(), path);
+}
+
+/// Play a built-in roger beep preset by mode ID (non-blocking via `ToneSequencer`).
+#[inline(never)]
+fn play_roger_preset(mode: u8) {
+    let _g = AudioIrqGuard::lock();
+    let notes = melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(mode));
+    crate::radio_state().tone_seq.enqueue_at(
+        radio_mut(),
+        kernel::service::AudioPriority::TxRoger,
+        notes,
+        py32_hal::delay::millis(),
+    );
 }
 
 /// Play currently configured active roger beep (non-blocking).
@@ -267,11 +286,7 @@ pub fn play_active_roger() {
     if !path.is_empty() && storage_mut().file_size(path).is_ok() {
         play_roger_path(path);
     } else {
-        let _g = AudioIrqGuard::lock();
-        let notes = melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(mode));
-        crate::radio_state()
-            .tone_seq
-            .enqueue_at(radio_mut(), kernel::service::AudioPriority::TxRoger, notes, py32_hal::delay::millis());
+        play_roger_preset(mode);
     }
 }
 
@@ -362,11 +377,18 @@ pub fn abort_dac_tone() {
     crate::radio_state().dac_seq.abort(&mut BspDacVoice);
 }
 
-/// System-wide PTT key event handler (`Momentary`, `Toggle`, `DoublePressLatch`),
-/// including acoustic BCLO/TOT/battery refusal warnings and post-TX roger beep playback.
+/// System-wide PTT key event handler (`Momentary`, `Toggle`, `DoublePressLatch`, `DualPtt`,
+/// `TriPtt`), including acoustic BCLO/TOT/battery refusal warnings and post-TX roger beep playback.
 pub fn handle_system_ptt(state: kernel::event::KeyState) {
+    handle_system_ptt_slot(None, state);
+}
+
+pub fn handle_system_ptt_slot(
+    target_slot: Option<kernel::service::radio::VfoSlot>,
+    state: kernel::event::KeyState,
+) {
     use kernel::event::KeyState;
-    use kernel::service::radio::{Actor, PttMode, PttOutcome, TxRefusal};
+    use kernel::service::radio::{Actor, PttMode, PttOutcome, TxRefusal, VfoSlot};
 
     let pressed = match state {
         KeyState::Pressed => true,
@@ -375,6 +397,11 @@ pub fn handle_system_ptt(state: kernel::event::KeyState) {
     };
     let cfg = config();
     let mode = PttMode::from_u8(cfg.keys.ptt_mode);
+    let eff_slot = match target_slot {
+        Some(s) => Some(s),
+        None if matches!(mode, PttMode::DualPtt | PttMode::TriPtt) => Some(VfoSlot::VfoA),
+        None => None,
+    };
     let key_beep = cfg.audio.key_beep;
     let roger_beep = cfg.audio.roger_beep;
     let now_ms = py32_hal::delay::millis();
@@ -386,7 +413,7 @@ pub fn handle_system_ptt(state: kernel::event::KeyState) {
             abort_tones_on(r);
             abort_dac_tone();
         }
-        let out = r.handle_ptt(mode, pressed, now_ms, Actor::INPUT, &env);
+        let out = r.handle_ptt_on_slot(eff_slot, mode, pressed, now_ms, Actor::INPUT, &env);
         crate::TX_ACTIVE_IRQ.store(r.is_tx(), core::sync::atomic::Ordering::Release);
         out
     };
@@ -415,19 +442,10 @@ pub fn handle_system_ptt(state: kernel::event::KeyState) {
                 core::sync::atomic::Ordering::Relaxed,
             );
             let ch_roger = radio_mut().active().roger;
-            if ch_roger != 0 || roger_beep != 0 {
-                if roger_beep != 0 {
-                    play_active_roger();
-                } else {
-                    let _g = AudioIrqGuard::lock();
-                    let notes = melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(ch_roger));
-                    crate::radio_state().tone_seq.enqueue_at(
-                        radio_mut(),
-                        kernel::service::AudioPriority::TxRoger,
-                        notes,
-                        py32_hal::delay::millis(),
-                    );
-                }
+            if roger_beep != 0 {
+                play_active_roger();
+            } else if ch_roger != 0 {
+                play_roger_preset(ch_roger);
             }
         }
         _ => {}

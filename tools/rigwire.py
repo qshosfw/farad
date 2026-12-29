@@ -658,11 +658,13 @@ class RigWireClient:
                 self.ser.reset_output_buffer()
             except Exception:
                 pass
+        self.port = port_name
         self.timeout = timeout
         self.session_id = 0x4B45524E  # "KERN"
         self.sequence = 1
-        self.max_payload = 208  # Safe UART baseline until hello() negotiates USB 264B MTU
+        self.max_payload = 264  # Full 256 B flash-page + 8 B subheader MTU
         self._ser_rx = bytearray()
+        self._deferred_frames: list[bytes] = []
         self.last_rtt_ms = 0.0
         self._fb_cache: bytearray | None = None
         self._strip_crcs: list[int] = [0] * 16
@@ -749,9 +751,19 @@ class RigWireClient:
         self.last_rtt_ms = (time.monotonic() - t0) * 1000.0
         return resp
 
+    def _is_flow_controlled(self) -> bool:
+        """True on transports with lossless backpressure (USB CDC hardware NAK or TCP)."""
+        if isinstance(self.ser, _SocketTransport):
+            return True
+        port_s = str(getattr(self, "port", "")).lower()
+        if any(tok in port_s for tok in ("ttyusb", "ttys", "cu.usbserial", "ttyama")):
+            return False
+        return any(tok in port_s for tok in ("ttyacm", "usbmodem", "com"))
+
     def resync(self) -> dict:
         """Flush stale RX bytes and re-establish session sequence=1 via CORE HELLO."""
         self._ser_rx.clear()
+        self._deferred_frames.clear()
         self._fb_cache = None
         self._strip_crcs = [0] * 16
         try:
@@ -772,8 +784,21 @@ class RigWireClient:
         wall_deadline = time.time() + wait_s
         mono_deadline = time.monotonic() + wait_s
         decoded = None
+        deferred = getattr(self, "_deferred_frames", None)
+        if deferred is None:
+            deferred = []
+            self._deferred_frames = deferred
 
-        while time.monotonic() < mono_deadline:
+        # Check any valid responses stashed while an interleaved request (e.g. post_notify) ran.
+        for idx, cand in enumerate(deferred):
+            if cand[2] != expected_service or cand[3] != expected_opcode:
+                continue
+            if expected_seq is not None and struct.unpack_from("<H", cand, 4)[0] != expected_seq:
+                continue
+            decoded = deferred.pop(idx)
+            break
+
+        while decoded is None and time.monotonic() < mono_deadline:
             if hasattr(self.ser, "read_until_zero"):
                 raw_frame = self.ser.read_until_zero(wall_deadline)
             else:
@@ -792,10 +817,14 @@ class RigWireClient:
             if (cand[1] & FLAG_RESP) == 0:
                 continue
             if cand[2] != expected_service or cand[3] != expected_opcode:
+                if len(deferred) < 16:
+                    deferred.append(cand)
                 continue
             if expected_seq is not None:
                 rx_seq = struct.unpack_from("<H", cand, 4)[0]
                 if rx_seq != expected_seq:
+                    if len(deferred) < 16:
+                        deferred.append(cand)
                     continue
             decoded = cand
             break
@@ -848,14 +877,13 @@ class RigWireClient:
 
     def hello(self) -> dict:
         """Perform RigWire HELLO handshake."""
-        port_s = str(getattr(self, "port", "")).lower()
-        is_usb_cdc = ("ttyacm" in port_s) or ("usbmodem" in port_s)
-        req_mtu = 264 if is_usb_cdc else 208
+        req_mtu = 264
         self.authenticated = False
         self.session_salt = b""
         self.session_key = b""
         req = struct.pack("<BBIH", 1, 1, self.session_id, req_mtu)
         self._ser_rx.clear()
+        self._deferred_frames.clear()
         try:
             if hasattr(self.ser, "reset_input_buffer"):
                 self.ser.reset_input_buffer()
@@ -1610,13 +1638,14 @@ class RigWireClient:
             print(f"  Transfer ID #{tid}: Uploading {total_size} bytes to {remote_path} (chunk: {chunk_size}B)...")
 
         try:
-            # 2. STREAM CHUNKS (safe sliding window + automatic per-chunk retry on transient link glitches:
-            #    capped at window=2 so the radio's 256 B UART RX ring is never overflowed during SPI2 GC)
+            # 2. STREAM CHUNKS (sliding window on lossless USB CDC / TCP with hardware NAK/TCP
+            #    backpressure; window=1 on raw UART so the 256 B DMA RX ring never overflows
+            #    during 40 ms SPI2 sector erases)
             offset = 0
             acked = 0
             t0 = time.monotonic()
             last_draw = 0.0
-            max_win = 2 if self.max_payload >= 256 else 1
+            max_win = 3 if (self.max_payload >= 256 and self._is_flow_controlled()) else 1
             win = max_win
             inflight: list[tuple[int, int, int, bytes, float]] = []  # (seq, chunk_off, chunk_len, chunk_bytes, t_send)
 
@@ -1632,8 +1661,7 @@ class RigWireClient:
                     inflight.append((seq, offset, len(chunk), chunk, time.monotonic()))
                     offset += len(chunk)
                 if inflight:
-                    self.ser.flush()
-                    seq, coff, clen, cdata, t_send = inflight.pop(0)
+                    seq, coff, clen, cdata, _t_send = inflight.pop(0)
                     try:
                         self.read_response(SERVICE_DATA, OP_TRANSFER_CHUNK, expected_seq=seq)
                     except (TimeoutError, ValueError):
@@ -1644,6 +1672,7 @@ class RigWireClient:
                         if inflight:
                             offset = inflight[0][1]
                             inflight.clear()
+                        self._deferred_frames.clear()
                         for attempt in range(3):
                             try:
                                 if hasattr(self.ser, "reset_input_buffer"):
@@ -1661,11 +1690,6 @@ class RigWireClient:
                             except (TimeoutError, ValueError):
                                 if attempt == 2:
                                     raise
-                    rtt_ms = (time.monotonic() - t_send) * 1000.0
-                    if rtt_ms > 25.0:
-                        win = 1
-                    elif max_win >= 2 and rtt_ms < 14.0:
-                        win = 2
                     acked += clen
 
                     elapsed = max(time.monotonic() - t0, 0.001)
@@ -1699,7 +1723,8 @@ class RigWireClient:
                 f"CRC-32 verification mismatch! Sent: {file_crc32:#010x}, Device wrote: {written_crc32:#010x}"
             )
 
-        print(f"  Verified CRC-32: {written_crc32:#010x} OK")
+        if not quiet:
+            print(f"  Verified CRC-32: {written_crc32:#010x} OK")
 
     def sideload(
         self,
@@ -1791,7 +1816,7 @@ class RigWireClient:
             if notify_progress:
                 now = time.monotonic()
                 pct = int(round((sent / float(max(1, total))) * 100.0))
-                if sent == 0 or (now - last_nt[0]) >= 0.18:
+                if sent == 0 or (now - last_nt[0]) >= 0.35:
                     last_nt[0] = now
                     body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                     _try_nt(body, pct, sticky=True)
@@ -1840,28 +1865,50 @@ class RigWireClient:
         offset = 0
         t0 = time.monotonic()
         last_draw = 0.0
+        win = 3 if (self.max_payload >= 256 and self._is_flow_controlled()) else 1
+        inflight: list[tuple[int, int, int]] = []  # (seq, req_off, req_len)
 
         try:
-            while offset < total_size:
-                req_len = min(chunk_size, total_size - offset)
-                req_chunk = struct.pack("<HIH", tid, offset, req_len)
-                resp_chunk = self.send_record(SERVICE_DATA, OP_TRANSFER_CHUNK, req_chunk)
-                if len(resp_chunk) < 8:
-                    raise RuntimeError("Short TRANSFER_CHUNK response")
-                _rx_tid, _rx_off, rx_len = struct.unpack("<HIH", resp_chunk[:8])
-                data = resp_chunk[8:8 + rx_len]
-                if not data:
-                    raise RuntimeError(f"Unexpected EOF at offset {offset}/{total_size}")
-                received.extend(data)
-                offset += len(data)
+            while offset < total_size or inflight:
+                while offset < total_size and len(inflight) < win:
+                    req_len = min(chunk_size, total_size - offset)
+                    req_chunk = struct.pack("<HIH", tid, offset, req_len)
+                    frame, seq = self._encode_record_with_seq(SERVICE_DATA, OP_TRANSFER_CHUNK, req_chunk)
+                    self.ser.write(frame)
+                    inflight.append((seq, offset, req_len))
+                    offset += req_len
+                if inflight:
+                    seq, roff, rlen = inflight.pop(0)
+                    try:
+                        resp_chunk = self.read_response(SERVICE_DATA, OP_TRANSFER_CHUNK, expected_seq=seq)
+                    except (TimeoutError, ValueError):
+                        win = 1
+                        if inflight:
+                            offset = inflight[0][1]
+                            inflight.clear()
+                        self._deferred_frames.clear()
+                        req_retry = struct.pack("<HIH", tid, roff, rlen)
+                        resp_chunk = self.send_record(SERVICE_DATA, OP_TRANSFER_CHUNK, req_retry)
+                    if len(resp_chunk) < 8:
+                        raise RuntimeError("Short TRANSFER_CHUNK response")
+                    _rx_tid, _rx_off, rx_len = struct.unpack("<HIH", resp_chunk[:8])
+                    data = resp_chunk[8:8 + rx_len]
+                    if not data:
+                        raise RuntimeError(f"Unexpected EOF at offset {roff}/{total_size}")
+                    received.extend(data)
+                    if len(data) < rlen:
+                        # Short read / EOF: roll back any pipelined requests past actual end.
+                        inflight.clear()
+                        offset = len(received)
+                        break
 
-                elapsed = max(time.monotonic() - t0, 0.001)
-                if not quiet and total_size > 0 and (offset == total_size or (elapsed - last_draw) >= 0.05):
-                    last_draw = elapsed
-                    speed_kbs = (offset / elapsed) / 1024.0
-                    bar = cli_ui.progress_bar(offset, total_size, width=26, stats=f"{speed_kbs:.1f} KB/s")
-                    sys.stdout.write(f"\r\033[K  {bar}")
-                    sys.stdout.flush()
+                    elapsed = max(time.monotonic() - t0, 0.001)
+                    if not quiet and total_size > 0 and (len(received) >= total_size or (elapsed - last_draw) >= 0.05):
+                        last_draw = elapsed
+                        speed_kbs = (len(received) / elapsed) / 1024.0
+                        bar = cli_ui.progress_bar(len(received), total_size, width=26, stats=f"{speed_kbs:.1f} KB/s")
+                        sys.stdout.write(f"\r\033[K  {bar}")
+                        sys.stdout.flush()
 
             # 3. TRANSFER_CLOSE
             req_close = struct.pack("<HI", tid, 0)
@@ -2124,6 +2171,92 @@ def run_protocol_tests():
         raise AssertionError("32-byte path must be rejected")
     except ValueError:
         pass
+    print("PASSED")
+
+    print("Test 10: Pipelined 256B Push/Pull & Interleaved Notify Preservation...", end=" ")
+    class _PipeSer(_SocketTransport):
+        def __init__(self):
+            self.rx = bytearray()
+            self.is_open = True
+            self.store: dict[str, bytes] = {}
+            self.active: dict[int, list] = {}
+        def write(self, data: bytes) -> int:
+            for raw in data.split(b"\x00"):
+                if not raw:
+                    continue
+                dec = cobs_decode(raw)
+                _id, _fl, svc, op, seq, plen = struct.unpack("<BBBBHH", dec[:8])
+                body = dec[8:8 + plen]
+                out = b""
+                if svc == SERVICE_CORE and op == OP_CORE_HELLO:
+                    mtu = struct.unpack("<H", body[6:8])[0]
+                    out = struct.pack("<BHIHII", 0, mtu, 1, 0x0101, 1, 2)
+                elif svc == SERVICE_DATA and op == OP_TRANSFER_OPEN:
+                    mode, _tot, rch, pl = struct.unpack("<BIHB", body[:8])
+                    p = body[8:8 + pl].decode()
+                    self.active[1] = [mode, p, bytearray(self.store.get(p, b"")) if mode == 0 else bytearray()]
+                    out = struct.pack("<HHI", 1, min(rch, 256), len(self.store.get(p, b"")))
+                elif svc == SERVICE_DATA and op == OP_TRANSFER_CHUNK:
+                    tid, off, ln = struct.unpack("<HIH", body[:8])
+                    mode, _p, buf = self.active[tid]
+                    if mode == 1:
+                        ch = body[8:8 + ln]
+                        if off + len(ch) > len(buf):
+                            buf.extend(b"\x00" * (off + len(ch) - len(buf)))
+                        buf[off:off + len(ch)] = ch
+                        out = struct.pack("<HHI", tid, len(ch), off + len(ch))
+                    else:
+                        ch = bytes(buf[off:off + ln])
+                        out = struct.pack("<HIH", tid, off, len(ch)) + ch
+                elif svc == SERVICE_DATA and op == OP_TRANSFER_CLOSE:
+                    tid, _crc = struct.unpack("<HI", body[:6])
+                    mode, p, buf = self.active.pop(tid)
+                    if mode == 1:
+                        self.store[p] = bytes(buf)
+                    out = struct.pack("<HI", tid, crc32_ieee(bytes(buf)))
+                elif svc == SERVICE_CONTROL and op == OP_HANDLE_SET:
+                    out = body[:4]
+                self.rx.extend(_mk_resp(svc, op, seq, out))
+            return len(data)
+        def read_until_zero(self, _deadline: float):
+            idx = self.rx.find(0)
+            if idx == -1:
+                return None
+            f = bytes(self.rx[:idx])
+            del self.rx[:idx + 1]
+            return f
+        def close(self):
+            self.is_open = False
+
+    pc = RigWireClient.__new__(RigWireClient)
+    pc.port = "/dev/ttyACM0"
+    pc.ser = _PipeSer()
+    pc.timeout = 1.0
+    pc.session_id = 0x4B45524E
+    pc.sequence = 1
+    pc.max_payload = 264
+    pc._ser_rx = bytearray()
+    pc._deferred_frames = []
+    pc.authenticated = False
+    pc.session_salt = b""
+    pc.session_key = b""
+    pc.last_rtt_ms = 0.0
+    assert pc.hello()["accepted_max_payload"] == 264
+    assert pc._is_flow_controlled() is True
+    pc.ser = object()
+    pc.port = "/dev/ttyUSB0"
+    assert pc._is_flow_controlled() is False
+    pc.port = "/dev/ttyACM0"
+    pc.ser = _PipeSer()
+    blob = bytes((i * 73 + 19) & 0xFF for i in range(4096))
+    notifies = [0]
+    def _on_prog(sent: int, total: int, _spd: float) -> None:
+        if sent in (512, 2048):
+            pc.post_notify("Install", f"{sent}/{total}", progress=int(sent * 100 / total))
+            notifies[0] += 1
+    pc.push_bytes(blob, "/apps/pipe.pkg", progress_cb=_on_prog, quiet=True)
+    assert notifies[0] == 2 and pc._deferred_frames == []
+    assert pc.pull_bytes("/apps/pipe.pkg", quiet=True) == blob
     print("PASSED")
 
     print("\n✨ All RigWire protocol self-tests passed with 100% conformance!")

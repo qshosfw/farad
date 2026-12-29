@@ -36,14 +36,16 @@ fn sync_status_bar(api: &KrxApiTable, st: &mut VfoState) {
         | if bars > 0 { KRX_STATUS_HAS_SIGNAL } else { 0 };
     sb.signal_level = bars;
     let _ = copy_bytes(&mut sb.title, 0, nth_packed_slice(SB_TITLES, st.cfg.watch_mode.min(4)));
+    let pm = api.prop_get(prop::PTT_MODE);
     let bi = if st.f_mod != 0 { 9 }
         else if (st.radio._reserved & 4) != 0 { 4 }
         else if (st.radio._reserved & 2) != 0 { 3 }
         else if api.prop_get(prop::TX_LOCK) != 0 { 5 }
         else if mon { 1 }
         else if st.scanning != 0 { 2 }
-        else if st.cfg.ptt_mode == 1 { 6 }
-        else if st.cfg.ptt_mode == 2 { if st.cfg.watch_mode == 4 { 8 } else { 7 } }
+        else if pm == 1 || pm == 2 { 6 }
+        else if pm == 3 { 7 }
+        else if pm == 4 { 8 }
         else { 0 };
     let _ = copy_bytes(&mut sb.badge, 0, nth_packed_slice(SB_BADGES, bi));
     api.set_status_bar(sb);

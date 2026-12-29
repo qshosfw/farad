@@ -6,8 +6,8 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable, icon,
-    krx_entry, nth_packed_slice,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
+    icon, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -41,8 +41,15 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     if cmd as u8 == CMD_SUB_ACTION {
-        let (x, y) = if st.op_arg == 0 { (2i16, 10i16) } else { (22i16, 30i16) };
-        draw_ch_icon_raw(api, x, y, &st.cur, COLOR_FILL);
+        if st.op_arg >= 2 {
+            let y = (st.op_arg & 0x7F) as i16;
+            let is_sel = (st.op_arg & 0x80) != 0;
+            api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+            draw_ch_icon_raw(api, 5, y + 2, &st.cur, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+        } else {
+            let (x, y) = if st.op_arg == 0 { (2i16, 10i16) } else { (22i16, 30i16) };
+            draw_ch_icon_raw(api, x, y, &st.cur, COLOR_FILL);
+        }
         return 1;
     }
     api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
@@ -62,12 +69,37 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             b"Press M to add"
         };
         api.draw_text(64, 49, sub, FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
-    } else if st.view_total > 4 {
-        let total_px = (st.view_total as u32) * 13;
-        if total_px <= 65535 {
-            api.draw_scrollbar(126, 9, 53, st.cur_y.max(0) as u16, total_px as u16, 52);
-        } else {
-            api.draw_scrollbar(126, 9, 53, st.top, st.view_total, 4);
+    } else {
+        let n = (st.modal_len as usize).min(5);
+        let mut i = 0usize;
+        while i < n {
+            let y = st.modal_buf[i * 3] as i16;
+            let is_sel = st.modal_buf[i * 3 + 1] != 0;
+            let code = st.modal_buf[i * 3 + 2];
+            let mut bits_u = core::mem::MaybeUninit::<[u8; 8]>::uninit();
+            let bits = unsafe { &mut *bits_u.as_mut_ptr() };
+            let bmp: Option<&[u8; 8]> = if (code & 0x80) != 0 {
+                if api.read_file_at(KIT_PACK_PATH, 16u32 + (((code & 0x7F) as u32) << 3), bits) == 8 {
+                    Some(bits)
+                } else {
+                    None
+                }
+            } else {
+                Some(&CUSTOM_ICONS[(code as usize) & 15])
+            };
+            if let Some(b) = bmp {
+                api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                api.draw_bitmap_color(5, y + 2, 8, 8, b, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+            }
+            i += 1;
+        }
+        if st.view_total > 4 {
+            let total_px = (st.view_total as u32) * 13;
+            if total_px <= 65535 {
+                api.draw_scrollbar(126, 9, 53, st.cur_y.max(0) as u16, total_px as u16, 52);
+            } else {
+                api.draw_scrollbar(126, 9, 53, st.top, st.view_total, 4);
+            }
         }
     }
     1

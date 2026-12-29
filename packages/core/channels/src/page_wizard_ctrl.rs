@@ -66,7 +66,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
         }
         key::MENU => match st.wiz_step {
-            0 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_FREQ_RX),
+            0 => queue_blk(st, PAGE_FREQ_CTRL, CMD_SUB_ACTION, VIEW_WIZARD),
             1 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH),
             2 => {
                 st.icon_ret_view = VIEW_WIZARD;

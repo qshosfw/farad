@@ -310,6 +310,48 @@ columnview.memories-table dropdown > button:hover {
     color: @accent_color;
 }
 
+.bank-switcher button {
+    min-height: 30px;
+    padding: 2px 9px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.bank-switcher button:checked {
+    background: alpha(@accent_bg_color, 0.20);
+    color: @accent_color;
+}
+
+button.icon-cell-btn {
+    min-width: 28px;
+    min-height: 28px;
+    padding: 3px;
+    border-radius: 6px;
+}
+
+button.icon-cell-btn:hover {
+    background: alpha(@accent_bg_color, 0.14);
+}
+
+button.icon-tile-btn {
+    min-width: 56px;
+    min-height: 54px;
+    padding: 6px 4px;
+    border-radius: 10px;
+    border: 1px solid alpha(currentColor, 0.08);
+    background: alpha(currentColor, 0.025);
+}
+
+button.icon-tile-btn:hover {
+    background: alpha(@accent_bg_color, 0.12);
+    border-color: alpha(@accent_color, 0.40);
+}
+
+button.icon-tile-btn.selected-tile {
+    background: alpha(@accent_bg_color, 0.22);
+    border-color: @accent_color;
+}
+
 .file-size {
     font-family: monospace;
     font-size: 11.5px;

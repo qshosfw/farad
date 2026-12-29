@@ -38,48 +38,47 @@ fn run_root(api: &KrxApiTable, st: &mut ChState, blk: u8, cmd: u8, arg: u8) -> u
 
 #[inline(always)]
 fn view_page(st: &ChState, cmd: u8) -> u8 {
-    match st.view {
-        VIEW_HUB => PAGE_ROOT,
-        VIEW_ZONES => PAGE_ZONES,
-        VIEW_BANDS => PAGE_BANDS,
-        VIEW_HITS => PAGE_HITS,
-        VIEW_WIZARD if cmd == CMD_KEY => PAGE_WIZARD_CTRL,
-        VIEW_WIZARD => PAGE_WIZARD,
-        VIEW_EDIT if cmd == CMD_KEY => PAGE_EDIT_CTRL,
-        VIEW_EDIT => PAGE_EDIT,
-        VIEW_ICONS => PAGE_ICONS,
-        _ if cmd == CMD_KEY => PAGE_LIST_CTRL,
-        _ => PAGE_LIST,
-    }
+    const MAP: [u8; 20] = [
+        PAGE_ROOT, PAGE_LIST, PAGE_ZONES, PAGE_BANDS, PAGE_HITS,
+        PAGE_EDIT, PAGE_ICONS, PAGE_WIZARD, PAGE_FREQ, PAGE_TONE,
+        PAGE_ROOT, PAGE_LIST_CTRL, PAGE_ZONES, PAGE_BANDS, PAGE_HITS,
+        PAGE_EDIT_CTRL, PAGE_ICONS, PAGE_WIZARD_CTRL, PAGE_FREQ_CTRL, PAGE_TONE,
+    ];
+    let i = (st.view as usize).min(9) + if cmd == CMD_KEY { 10 } else { 0 };
+    unsafe { *MAP.get_unchecked(i) }
+}
+
+#[inline(never)]
+fn dispatch_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
+    run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, packed)
 }
 
 #[inline(never)]
 fn handle_modal(api: &KrxApiTable, st: &mut ChState, ev: &KrxEvent) -> u32 {
     let tag = ev.key;
     let res = ev.flags;
-    match tag {
-        MODAL_ACTIONS if res == MODAL_RESULT_SHEET_SELECTED => {
-            run_root(api, st, PAGE_ACTIONS, CMD_SUB_ACTION, ev.payload as u8)
-        }
-        MODAL_FILTER if res == MODAL_RESULT_SHEET_SELECTED => {
-            run_root(api, st, PAGE_LIST_CTRL, CMD_SUB_ACTION, ev.payload as u8)
-        }
-        MODAL_BATCH if res == MODAL_RESULT_SHEET_SELECTED => {
-            run_root(api, st, PAGE_OPS, CMD_OPS_BATCH, ev.payload as u8)
-        }
-        MODAL_DEL_CONFIRM if res == MODAL_RESULT_CONFIRMED => {
+    let pay = ev.payload as u8;
+    if res == MODAL_RESULT_SHEET_SELECTED {
+        let (blk, cmd, arg) = match tag {
+            MODAL_ACTIONS => (PAGE_ACTIONS, CMD_SUB_ACTION, pay),
+            MODAL_FILTER => (PAGE_LIST_CTRL, CMD_SUB_ACTION, pay),
+            MODAL_BATCH => (PAGE_OPS, CMD_OPS_BATCH, pay),
+            t if t >= MODAL_PICK_OFFSET => (PAGE_PICKER, 1, ((t - MODAL_PICK_OFFSET) << 4) | (pay & 15)),
+            _ => return 1,
+        };
+        return run_root(api, st, blk, cmd, arg);
+    }
+    if res == MODAL_RESULT_CONFIRMED {
+        if tag == MODAL_DEL_CONFIRM {
             st.view = VIEW_LIST; api.set_status_title(b"Channels");
             let _ = run_root(api, st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
-            run_root(api, st, PAGE_OPS, CMD_OPS_DELETE, 0)
+            return run_root(api, st, PAGE_OPS, CMD_OPS_DELETE, 0);
         }
-        MODAL_HITS_CLEAR if res == MODAL_RESULT_CONFIRMED => {
-            run_root(api, st, PAGE_HITS, CMD_SUB_ACTION, 0)
+        if tag == MODAL_HITS_CLEAR {
+            return run_root(api, st, PAGE_HITS, CMD_SUB_ACTION, 0);
         }
-        t if t >= MODAL_PICK_OFFSET && res == MODAL_RESULT_SHEET_SELECTED => {
-            run_root(api, st, PAGE_PICKER, 1, ((t - MODAL_PICK_OFFSET) << 4) | ((ev.payload as u8) & 15))
-        }
-        _ => 1,
     }
+    1
 }
 
 fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -137,7 +136,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             }
                             st.tick_div = ms;
                             if st.hold_dir < 8 { st.hold_dir += 1; }
-                            let _ = run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, st.hold_key & 0x3F);
+                            let _ = dispatch_key(api, st, st.hold_key & 0x3F);
                             dirty = 1;
                         }
                     }
@@ -150,7 +149,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let k = if (d > 0) ^ flip { key::DOWN } else { key::UP };
                     let prev_hold = st.hold_dir;
                     st.hold_dir = 1;
-                    let _ = run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F);
+                    let _ = dispatch_key(api, st, k & 0x3F);
                     st.hold_dir = prev_hold;
                     1
                 }
@@ -174,15 +173,15 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if state == key::STATE_HELD
                         && (k == key::UP
                             || k == key::DOWN
-                            || (st.view != VIEW_LIST && st.view != VIEW_HUB && (k == key::KEY2 || k == key::KEY8)))
+                            || (st.view >= VIEW_ZONES && (k == key::KEY2 || k == key::KEY8)))
                     {
                         st.hold_key = k;
                         st.hold_dir = 1;
                         st.tick_div = 90;
-                        return run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F);
+                        return dispatch_key(api, st, k & 0x3F);
                     }
                     let packed = (k & 0x3F) | ((state as u8) << 6);
-                    run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, packed)
+                    dispatch_key(api, st, packed)
                 }
                 _ => 0,
             }

@@ -12,7 +12,6 @@ use shared::*;
 
 const ROW_SELECTED: u8 = 1 << 0;
 const ROW_CHEVRON: u8 = 1 << 1;
-const Z_STAR: [u8; 8] = [0x10, 0x10, 0x38, 0xFE, 0x7C, 0x38, 0x6C, 0x44];
 
 #[inline(never)]
 fn render_zones(api: &KrxApiTable, st: &mut ChState) {
@@ -54,9 +53,29 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
                 }
             };
             api.draw_menu_item(y, lbl, &cbuf[s..s + vlen], ico, flags);
-            if idx == 1 && y >= 7 && y + 10 <= 64 {
-                api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
-                api.draw_bitmap_color(5, y + 2, 8, 8, &Z_STAR, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+            if y >= 7 && y + 10 <= 64 {
+                if idx == 1 {
+                    api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                    api.draw_bitmap_color(5, y + 2, 8, 8, &CUSTOM_ICONS[5], if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                } else if idx >= 2 {
+                    let mut zb = [0u8; 1];
+                    if api.read_file_at(ZONE_PATH, 16u32 + (((idx - 2) as u32) << 5) + 12, &mut zb) == 1 && zb[0] != 0 {
+                        let mut bits = [0u8; 8];
+                        let bmp: Option<&[u8; 8]> = if (zb[0] & 0x80) != 0 {
+                            if api.read_file_at(KIT_PACK_PATH, 16u32 + (((zb[0] & 0x7F) as u32) << 3), &mut bits) == 8 {
+                                Some(&bits)
+                            } else {
+                                None
+                            }
+                        } else {
+                            Some(&CUSTOM_ICONS[(zb[0] as usize) & 15])
+                        };
+                        if let Some(b) = bmp {
+                            api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
+                            api.draw_bitmap_color(5, y + 2, 8, 8, b, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                        }
+                    }
+                }
             }
         }
         idx += 1;

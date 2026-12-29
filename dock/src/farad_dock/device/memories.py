@@ -932,6 +932,7 @@ class ZoneEntry:
     flags: int = 0x0003  # OCCUPIED | SCAN_INCLUDED
     home_uid: int = 0
     dwell_100ms: int = 20
+    icon_id: int = 0     # Byte 0x0C: 0=default, 1..16=built-in, 17..208=kern_kit.icn
 
     def to_bytes(self) -> bytes:
         nm = self.name.encode("ascii", errors="ignore")[:16].ljust(16, b"\x00")
@@ -942,7 +943,7 @@ class ZoneEntry:
             0xFFFF,
             0xFFFF,
             0xFFFF,
-            0,
+            self.icon_id & 0xFF,
             max(1, min(255, int(self.dwell_100ms))),
             nm,
             0,
@@ -951,13 +952,14 @@ class ZoneEntry:
 
     @classmethod
     def from_bytes(cls, data: bytes) -> "ZoneEntry":
-        zid, zfl, home, _p1, _p2, _lh, _res, dwell, nm_b, _crc = _ZONE_STRUCT.unpack_from(data, 0)
+        zid, zfl, home, _p1, _p2, _lh, ico, dwell, nm_b, _crc = _ZONE_STRUCT.unpack_from(data, 0)
         return cls(
             zone_id=zid,
             name=nm_b.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip(),
             flags=zfl,
             home_uid=home,
             dwell_100ms=dwell,
+            icon_id=ico,
         )
 
 
@@ -1131,6 +1133,7 @@ def export_full_codeplug_json(
                 "flags": z.flags,
                 "home_uid": z.home_uid,
                 "dwell_100ms": z.dwell_100ms,
+                "icon_id": z.icon_id,
             }
             for z in zones
         ]
@@ -1170,6 +1173,7 @@ def import_full_codeplug_json(data: bytes) -> dict[str, Any]:
                     flags=int(row.get("flags") if row.get("flags") is not None else 1),
                     home_uid=int(row.get("home_uid") or 0),
                     dwell_100ms=int(row.get("dwell_100ms") or 0),
+                    icon_id=int(row.get("icon_id") or 0),
                 )
             )
     vfos: list[VfoSnapshot] = []

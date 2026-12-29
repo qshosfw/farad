@@ -429,13 +429,19 @@ impl Orchestrator {
     }
 
     pub fn execute_shortcut_target(&mut self, target_id: u16, warn_if_empty: bool) -> bool {
-        let cat = crate::apps::launcher::catalog::get_catalog();
-        #[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
-        if (target_id & 0x8000) != 0 && !cat.scanned {
-            cat.scan(crate::services::storage_mut());
-        }
+        #[cfg(any(test, not(feature = "krx_native")))]
+        let base_resolved = {
+            let cat = crate::apps::launcher::catalog::get_catalog();
+            #[cfg(feature = "filesystem")]
+            if (target_id & 0x8000) != 0 && !cat.scanned {
+                cat.scan(crate::services::storage_mut());
+            }
+            crate::apps::shortcut::resolve(target_id, cat)
+        };
+        #[cfg(all(feature = "krx_native", not(test)))]
+        let base_resolved = crate::apps::shortcut::resolve_builtin(target_id);
         let mut flash_path = [0u8; 32];
-        let resolved = match crate::apps::shortcut::resolve(target_id, cat) {
+        let resolved = match base_resolved {
             crate::apps::shortcut::ResolvedShortcut::None if (target_id & 0x8000) != 0 => {
                 #[cfg(feature = "filesystem")]
                 {
@@ -916,6 +922,11 @@ impl Orchestrator {
                 code: KeyCode::Exit,
                 state: KeyState::Released,
             } => {
+                if crate::TX_ACTIVE_IRQ.load(core::sync::atomic::Ordering::Relaxed) {
+                    crate::services::radio_mut().request_tx_stop();
+                    crate::TX_ACTIVE_IRQ.store(false, core::sync::atomic::Ordering::Release);
+                    return;
+                }
                 if self.active_app_id != APP_ID_LAUNCHER {
                     self.pop_active_app();
                 }
@@ -925,6 +936,21 @@ impl Orchestrator {
                 code: code @ (KeyCode::Side1 | KeyCode::Side2),
                 state,
             } => {
+                let ptt_mode = crate::services::config().keys.ptt_mode;
+                if code == KeyCode::Side1 && ptt_mode >= 3 {
+                    crate::services::handle_system_ptt_slot(
+                        Some(kernel::service::radio::VfoSlot::VfoB),
+                        state,
+                    );
+                    return;
+                }
+                if code == KeyCode::Side2 && ptt_mode == 4 {
+                    crate::services::handle_system_ptt_slot(
+                        Some(kernel::service::radio::VfoSlot::VfoC),
+                        state,
+                    );
+                    return;
+                }
                 let (held, base_slot) = if code == KeyCode::Side1 {
                     (&mut self.side1_held, 0usize)
                 } else {

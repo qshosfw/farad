@@ -276,13 +276,13 @@ fn sil_every_tx_refusal_emits_zero_rf_hardware_writes() {
     );
     assert_eq!(hw.tx_ops_count(), 0);
 
-    // 8. RX-only modulation (AM)
-    let mut am = ch;
-    am.set_modulation_mode(ModulationMode::Am);
+    // 8. RX-only modulation (WFM)
+    let mut wfm = ch;
+    wfm.set_modulation_mode(ModulationMode::Wfm);
     assert_eq!(
         attempt_gated_tx(
             &mut hw,
-            &am,
+            &wfm,
             &env,
             &claims,
             Actor::INPUT,
@@ -402,7 +402,7 @@ fn stress_tx_safety_gate_adversarial_matrix() {
         let mut ch = nominal_fm_channel();
         let rx_only = (r & 1) != 0;
         if rx_only {
-            ch.set_modulation_mode(ModulationMode::Am);
+            ch.set_modulation_mode(ModulationMode::Wfm);
         }
         let bclo = if (r & 128) != 0 {
             ch.set_busy_lock(true);
@@ -464,7 +464,11 @@ fn stress_tx_safety_gate_adversarial_matrix() {
             );
             refused_count += 1;
         } else {
-            assert_eq!(res, TxRefusal::Granted, "Clean TX unexpectedly refused ({res:?}) at step {step}");
+            assert_eq!(
+                res,
+                TxRefusal::Granted,
+                "Clean TX unexpectedly refused ({res:?}) at step {step}"
+            );
             assert_eq!(hw.tx_state(), TransceiverTxState::ActiveTransmit);
             granted_count += 1;
         }

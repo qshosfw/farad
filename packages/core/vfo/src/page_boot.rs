@@ -73,10 +73,11 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
             queue_blk(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0);
         }
         key::PTT | key::SIDE1 => {
-            st.cfg.ptt_mode = inc_wrap(st.cfg.ptt_mode, 3);
+            let next = inc_wrap(api.prop_get(prop::PTT_MODE), 5);
+            st.cfg.ptt_mode = next;
+            let _ = api.prop_set(prop::PTT_MODE, next);
             st.ptt_latched = 0;
             queue_blk(st, PAGE_OPS, CMD_OPS_SYNC_SB, 0);
-            queue_blk(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
         key::SIDE2 => {
             st.cfg.lo_offset_khz = match st.cfg.lo_offset_khz {
@@ -112,7 +113,7 @@ fn handle_ptt(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         0
     } else if st.cfg.lo_offset_khz != 0 {
         1
-    } else if ((1u16 << ch.modulation.min(15)) & 0x0456) != 0 {
+    } else if ((1u16 << ch.modulation.min(15)) & 0x0440) != 0 {
         2
     } else if (ch.flags & CH_FLAG_BCLO) != 0 && st.radio.squelch_open != 0 {
         3
@@ -123,9 +124,7 @@ fn handle_ptt(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         api.show_toast(nth_packed_slice(TX_ERRS, err), 800);
         return 1;
     }
-    if st.cfg.ptt_mode == 1 {
-        st.ptt_latched ^= 1;
-        let _ = api.prop_set(prop::RF_TX, st.ptt_latched);
+    if ch.modulation == 5 && api.launch_pkg(b"/apps/cw_suite.mod") {
         return 1;
     }
     0
@@ -136,6 +135,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd == 1 { return handle_f_chord(api, st, st.op_arg); }
     if cmd == 2 { return handle_ptt(api, st); }
+    if cmd == 3 {
+        let _ = api.launch_pkg(b"/apps/cw_suite.mod");
+        return 1;
+    }
     let sa = st.start_arg;
     let hflag = (sa >> 16) as u8;
     let hval = (sa & 0xFFFF) as u16;
