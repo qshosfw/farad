@@ -141,29 +141,16 @@ impl BatteryDriver {
         };
     }
 
-    /// Apply voltage warning/cutoff thresholds clamped to the board's declared [`PowerSpec`].
-    #[inline]
+    /// Apply voltage warning/cutoff thresholds clamped to the board's compile-time [`PowerSpec`].
+    #[inline(always)]
     pub fn set_thresholds_for(
         &mut self,
         warn_mv: u16,
         shut_mv: u16,
-        spec: &kern_platform_traits::power::PowerSpec,
+        spec: kern_platform_traits::power::PowerSpec,
     ) {
         self.warn_threshold_mv = spec.clamp_warn_mv(warn_mv);
         self.shut_threshold_mv = spec.clamp_shut_mv(shut_mv);
-    }
-
-    /// Seed default ADC curve, pack type, internal resistance, and thresholds from a board [`PowerSpec`].
-    #[inline]
-    pub fn apply_power_spec(&mut self, spec: &kern_platform_traits::power::PowerSpec) {
-        self.set_calib_const(spec.default_calib_const);
-        self.calib_curve = spec.default_calib_curve;
-        self.has_calib_curve = true;
-        self.warn_threshold_mv = spec.warn_mv;
-        self.shut_threshold_mv = spec.shut_mv;
-        if let Some(pack) = spec.pack_by_id(spec.default_pack_id) {
-            self.internal_res_m_ohm = pack.internal_res_mohm;
-        }
     }
 
     pub fn set_battery_type(&self, bat_type: BatteryType) {

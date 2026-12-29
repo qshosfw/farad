@@ -15,9 +15,6 @@ impl PowerServiceConfigExt for drivers::battery::SystemPower {
             _ => drivers::battery::PowerProfile::Balanced,
         };
         self.auto_power_off_min = cfg.auto_power_off_min;
-        if let Some(pack) = bsp::BOARD_SPEC.power.pack_by_id(cfg.battery_type) {
-            self.battery_driver.internal_res_m_ohm = pack.internal_res_mohm;
-        }
         self.battery_driver.set_thresholds_for(
             cfg.low_bat_warn_mv,
             cfg.low_bat_shut_mv,

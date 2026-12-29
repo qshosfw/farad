@@ -85,15 +85,17 @@ impl<B: CommandDisplayBus> St7565<B> {
 
     pub fn init(&mut self) {
         // Packed init steps: [cmd_len, cmd_bytes..., delay_ms].
-        // Panel-specific reset & booster settling delays come from `B::RESET_DELAY_MS`
-        // and `B::BOOSTER_DELAY_MS` (zero-cost associated constants — no board cfgs in driver).
-        let init_seq: [u8; 27] = [
-            1, 0xE2, B::RESET_DELAY_MS, // Software Reset
-            9, 0xA2, 0xC0, 0xA1, 0xA6, 0xA4, 0x24, 0x81, 31, 0x2B, 1, // Bias..power step 1
-            1, 0x2E, 1, // VB=1, VR=1, VF=0
-            4, 0x2F, 0x2F, 0x2F, 0x2F, B::BOOSTER_DELAY_MS, // VB=1, VR=1, VF=1 x4
-            2, 0x40, 0xAF, 0, // Start line 0 & ON
-        ];
+        // `const` block guarantees zero stack frame/copy; `B::RESET_DELAY_MS` / `B::BOOSTER_DELAY_MS`
+        // fold at compile time into a 27-byte `.rodata` table identical to a static array.
+        let init_seq: &[u8; 27] = const {
+            &[
+                1, 0xE2, B::RESET_DELAY_MS, // Software Reset
+                9, 0xA2, 0xC0, 0xA1, 0xA6, 0xA4, 0x24, 0x81, 31, 0x2B, 1, // Bias..power step 1
+                1, 0x2E, 1, // VB=1, VR=1, VF=0
+                4, 0x2F, 0x2F, 0x2F, 0x2F, B::BOOSTER_DELAY_MS, // VB=1, VR=1, VF=1 x4
+                2, 0x40, 0xAF, 0, // Start line 0 & ON
+            ]
+        };
         let mut i = 0usize;
         while i < init_seq.len() {
             let n = init_seq[i] as usize;

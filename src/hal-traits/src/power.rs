@@ -1,8 +1,8 @@
-//! Board-provided power supply & battery pack specifications.
+//! Pure compile-time board power & battery specifications (`0 B` `.rodata`, `0` runtime loops).
 //!
-//! Portable drivers (`drivers::battery`) and firmware services consume [`PowerSpec`]
-//! from the active board/platform layer rather than hardcoding cell counts, voltage
-//! cutoffs, ADC divider constants, or radio-specific mAh pack lists.
+//! All fields are plain `Copy` scalars with no pointers, slices, or strings, and every
+//! helper is `#[inline(always)] const fn`. When accessed from a `const BOARD_SPEC`, LLVM
+//! constant-folds every bound, mask, and default straight into Thumb-1 immediates.
 
 /// Primary power supply topology of the radio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,28 +25,17 @@ pub enum BatteryChemistry {
     External = 4,
 }
 
-/// Declarative battery pack option supported by a board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BatteryPackSpec {
-    /// Stable storage/config ID matching `BatteryConfig::battery_type`.
-    pub id: u8,
-    /// Nominal capacity in mAh (`0` for external DC eliminator).
-    pub capacity_mah: u16,
-    /// Nominal pack voltage in mV (e.g. `7400` for 2S Li-ion, `3700` for 1S).
-    pub nominal_mv: u16,
-    /// Typical pack internal resistance in mΩ for TX sag estimation.
-    pub internal_res_mohm: u16,
-    /// Cell chemistry.
-    pub chemistry: BatteryChemistry,
-    /// Short user-facing label (e.g. `"1600 mAh"`, `"External"`).
-    pub label: &'static str,
-}
-
-/// Complete compile-time power & battery hardware specification provided by a board crate.
+/// Pure compile-time power & battery hardware specification provided by a board crate.
+///
+/// Zero pointers, zero strings, zero slices — constant-folds completely at compile time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PowerSpec {
     pub source: PowerSource,
+    pub chemistry: BatteryChemistry,
     pub cells: u8,
+    /// Bitmask of supported `BatteryConfig::battery_type` IDs (`bit i` = pack ID `i`).
+    pub pack_mask: u8,
+    pub default_pack_id: u8,
     pub nominal_mv: u16,
     pub warn_mv: u16,
     pub shut_mv: u16,
@@ -56,22 +45,23 @@ pub struct PowerSpec {
     pub shut_max_mv: u16,
     /// Default ADC calibration constant (counts @ nominal reference voltage) before factory calib.
     pub default_calib_const: u16,
-    /// Default 6-point battery ADC calibration curve before factory calib is loaded.
-    pub default_calib_curve: [u16; 6],
-    /// Default battery pack ID (`BatteryConfig::battery_type`) for this board.
-    pub default_pack_id: u8,
-    /// Ordered list of battery packs physically supported by this board.
-    pub packs: &'static [BatteryPackSpec],
+    /// Typical pack internal resistance in mΩ for TX sag estimation.
+    pub default_internal_res_mohm: u16,
 }
 
 impl PowerSpec {
     #[inline(always)]
-    pub const fn is_external_only(&self) -> bool {
+    pub const fn is_external_only(self) -> bool {
         matches!(self.source, PowerSource::ExternalDc)
     }
 
     #[inline(always)]
-    pub const fn clamp_warn_mv(&self, mv: u16) -> u16 {
+    pub const fn supports_pack(self, id: u8) -> bool {
+        id < 8 && ((self.pack_mask >> id) & 1) != 0
+    }
+
+    #[inline(always)]
+    pub const fn clamp_warn_mv(self, mv: u16) -> u16 {
         if mv >= self.warn_min_mv && mv <= self.warn_max_mv {
             mv
         } else {
@@ -80,23 +70,11 @@ impl PowerSpec {
     }
 
     #[inline(always)]
-    pub const fn clamp_shut_mv(&self, mv: u16) -> u16 {
+    pub const fn clamp_shut_mv(self, mv: u16) -> u16 {
         if mv >= self.shut_min_mv && mv <= self.shut_max_mv {
             mv
         } else {
             self.shut_mv
         }
-    }
-
-    #[inline]
-    pub fn pack_by_id(&self, id: u8) -> Option<&'static BatteryPackSpec> {
-        let mut i = 0;
-        while i < self.packs.len() {
-            if self.packs[i].id == id {
-                return Some(&self.packs[i]);
-            }
-            i += 1;
-        }
-        None
     }
 }
