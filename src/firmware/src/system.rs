@@ -555,8 +555,12 @@ fn poll_periodic_services(
 
     #[cfg(all(feature = "krx_native", not(test)))]
     crate::runtime::loader::service_deferred_resume();
+    #[cfg(feature = "wire")]
+    let wire_write_active = crate::services::wire::is_write_transfer_active();
+    #[cfg(not(feature = "wire"))]
+    let wire_write_active = false;
     #[cfg(feature = "krx_native")]
-    if crate::runtime::background::BgManager::dispatch_pending_wakes(now) {
+    if !wire_write_active && crate::runtime::background::BgManager::dispatch_pending_wakes(now) {
         ls.dirty_render = true;
     }
 
@@ -602,9 +606,9 @@ fn poll_periodic_services(
         }
     }
 
-    let ui_tick_interval = if crate::services::wire::is_write_transfer_active() {
-        // Yield CPU & SPI2 flash bus to active RigWire file uploads so VFO page faults never
-        // starve UART/USB RX or slow down package updates.
+    let ui_tick_interval = if wire_write_active {
+        // Yield CPU & SPI2 flash bus to active RigWire file uploads so VFO/notifyd page faults
+        // never starve UART/USB RX or slow down package updates.
         200u32
     } else if is_anim {
         #[cfg(feature = "animations")]
@@ -631,6 +635,10 @@ fn poll_periodic_services(
 
     if let Some(delta) = timer_due(&mut ls.last_ui_tick, now, ui_tick_interval) {
         gfx::views::repeater::set_tick_dt_ms(clamped_ui_tick_dt(delta));
+        #[cfg(feature = "krx_native")]
+        if wire_write_active && crate::runtime::background::BgManager::dispatch_pending_wakes(now) {
+            ls.dirty_render = true;
+        }
         enqueue_event(Event::Tick);
     }
 
