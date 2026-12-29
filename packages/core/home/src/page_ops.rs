@@ -104,14 +104,7 @@ fn launch_selected(api: &KrxApiTable, st: &State, idx: u16) {
     }
 }
 
-fn is_nav_key(k: u8) -> bool {
-    matches!(
-        k,
-        key::UP | key::DOWN | key::KEY2 | key::KEY8 | key::KEY4 | key::KEY6 | key::KEY7 | key::KEY9
-    )
-}
-
-fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool) -> u32 {
+fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, _is_repeat: bool) -> u32 {
     if state == key::STATE_RELEASED {
         if st.held_key == k + 1 {
             st.held_key = 0;
@@ -128,14 +121,6 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, is_repeat: bool)
             return 1;
         }
         return u32::from(k == key::EXIT);
-    }
-    if state == key::STATE_PRESSED && !is_repeat {
-        if is_nav_key(k) {
-            st.held_key = k + 1;
-            st.repeat_ms = 260;
-        } else {
-            st.held_key = 0;
-        }
     }
 
     if st.active_view == VIEW_SETTINGS {

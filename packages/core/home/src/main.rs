@@ -6,10 +6,18 @@ mod shared;
 
 use kern_sdk::{
     KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
-    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_SHEET_SELECTED, Op,
+    KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_SHEET_SELECTED, Op, key,
     krx_entry, prop, sub,
 };
 use shared::*;
+
+#[inline(always)]
+fn is_nav_key(k: u8) -> bool {
+    matches!(
+        k,
+        key::UP | key::DOWN | key::KEY2 | key::KEY8 | key::KEY4 | key::KEY6 | key::KEY7 | key::KEY9
+    )
+}
 
 static mut STATE: core::mem::MaybeUninit<State> = core::mem::MaybeUninit::uninit();
 
@@ -105,20 +113,20 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
     let anim = effective_anim(st);
 
     if st.held_key != 0 {
-        let dt = dt_ms.max(16);
+        let dt = dt_ms.clamp(16, 50);
         if st.repeat_ms > dt {
             st.repeat_ms -= dt;
         } else {
             let k = st.held_key - 1;
             let cmd = CMD_OPS_KEY
                 | ((k as u32) << 8)
-                | ((kern_sdk::key::STATE_PRESSED as u32) << 16)
+                | ((key::STATE_PRESSED as u32) << 16)
                 | (1 << 24);
             let _ = call_block(api, BLK_OPS, cmd, st as *const State);
             sync_window(api, st);
             update_status_bar(api, st);
             let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
-            st.repeat_ms = (unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16).max(80);
+            st.repeat_ms = (unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16).max(90);
         }
         animating = true;
     }
@@ -304,7 +312,30 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let ev = unsafe { &*(param as *const KrxEvent) };
             match ev.kind {
                 KRX_EV_KEY => {
-                    let cmd = CMD_OPS_KEY | ((ev.key as u32) << 8) | ((ev.payload & 0xFF) << 16);
+                    let k = ev.key;
+                    let kst = (ev.payload & 0xFF) as u32;
+                    // Fast zero-fault path: clear repeat on RELEASE and avoid faulting BLK_OPS
+                    // unless launching a pressed MENU/KEY5 or handling EXIT.
+                    if kst == key::STATE_RELEASED {
+                        if st.held_key == k + 1 {
+                            st.held_key = 0;
+                        }
+                        if st.pressed == 0 && k != key::EXIT {
+                            return 0;
+                        }
+                    } else if kst == key::STATE_HELD {
+                        if is_nav_key(k) {
+                            // Only arm auto-repeat after genuine hardware hold_delay_ms (STATE_HELD),
+                            // so light taps NEVER trigger runaway scrolling!
+                            st.held_key = k + 1;
+                            st.repeat_ms = 0;
+                            return 1;
+                        }
+                    } else if kst == key::STATE_PRESSED {
+                        st.held_key = 0;
+                    }
+
+                    let cmd = CMD_OPS_KEY | ((k as u32) << 8) | (kst << 16);
                     let rc = call_block(api, BLK_OPS, cmd, st as *const State);
                     if (rc & 2) != 0 {
                         let sr = call_block(api, BLK_SETTINGS, CMD_SET_ACT, st as *const State);
@@ -356,6 +387,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     }
                 }
                 KRX_EV_MODAL => {
+                    st.held_key = 0;
                     if (ev.payload & 0xFF) as u8 == MODAL_RESULT_SHEET_SELECTED {
                         let packed = ((ev.key as u32) << 8) | (((ev.payload >> 8) & 0xFF) << 16);
                         if call_block(
@@ -407,6 +439,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             0
         }
         KRX_OP_EXIT => {
+            st.held_key = 0;
             let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
             0
         }

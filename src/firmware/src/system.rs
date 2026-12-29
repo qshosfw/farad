@@ -6,7 +6,40 @@
 //! * [`power`]    — Deep Sleep / STOP, critical battery cutoff, APO
 
 mod events;
+#[cfg(any(test, feature = "headless"))]
 mod headless;
+#[cfg(not(any(test, feature = "headless")))]
+mod headless {
+    use crate::hardware::SystemHardware;
+    #[inline(always)]
+    pub fn is_headless() -> bool { false }
+    #[inline(always)]
+    pub fn is_exit_confirm_pending() -> bool { false }
+    #[inline(always)]
+    pub fn admits_physical_input() -> bool { true }
+    #[inline(always)]
+    pub fn wire_state_code() -> u8 { 0 }
+    #[inline(always)]
+    pub fn push_headless_notes(_notes: &[drivers::audio::ToneNote]) {}
+    #[inline(always)]
+    pub fn drain_headless_notes(_out: &mut [u8]) -> usize { 0 }
+    #[inline(always)]
+    pub fn cancel_exit_confirm(_hw: &mut SystemHardware) -> bool { false }
+    #[inline(always)]
+    pub fn render_exit_confirm_overlay(_canvas: &mut gfx::Canvas) {}
+    #[inline(always)]
+    pub fn restore_from_backup(_hw: &mut SystemHardware) {}
+    #[inline(always)]
+    pub fn restore_from_config(_hw: &mut SystemHardware) {}
+    #[inline(always)]
+    pub fn set_headless(_hw: &mut SystemHardware, _enable: bool) {}
+    #[inline(always)]
+    pub(super) fn waiting_escape_release(_any_down: bool) -> bool { false }
+    #[inline(always)]
+    pub(super) fn poll_headless_keypad(_hw: &mut SystemHardware, _dt: u16, _mask: u32, _rg: bool) {}
+    #[inline(always)]
+    pub(super) fn service_deferred(_hw: &mut SystemHardware, _dirty: &mut bool) {}
+}
 mod power;
 mod remote;
 
@@ -408,6 +441,13 @@ fn drain_events_and_render(
     false
 }
 
+/// Clamp `Event::Tick` delta so idle-to-active transitions or flash operations never inject
+/// a 100-250 ms phantom jump into app key-repeat or animation timers.
+#[inline(always)]
+const fn clamped_ui_tick_dt(delta_ms: u32) -> u16 {
+    if delta_ms > 50 { 50 } else { delta_ms as u16 }
+}
+
 /// Returns `(is_ui_live, is_anim)` for the UI tick scheduler.
 ///
 /// The UI is observed either on the panel or remotely over RigWire (headless), so tick
@@ -508,6 +548,8 @@ fn poll_periodic_services(
         }
     }
 
+    #[cfg(all(feature = "krx_native", not(test)))]
+    crate::runtime::loader::service_deferred_resume();
     #[cfg(feature = "krx_native")]
     if crate::runtime::background::BgManager::dispatch_pending_wakes(now) {
         ls.dirty_render = true;
@@ -555,29 +597,18 @@ fn poll_periodic_services(
         }
     }
 
-    #[cfg(feature = "animations")]
     let ui_tick_interval = if crate::services::wire::is_write_transfer_active() {
         // Yield CPU & SPI2 flash bus to active RigWire file uploads so VFO page faults never
         // starve UART/USB RX or slow down package updates.
         200u32
     } else if is_anim {
+        #[cfg(feature = "animations")]
         let base =
-            crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate);
-        if is_wire_streaming() {
-            base.max(33)
-        } else {
-            base
-        }
-    } else if is_ui_live {
-        100u32
-    } else {
-        250u32
-    };
-    #[cfg(not(feature = "animations"))]
-    let ui_tick_interval = if crate::services::wire::is_write_transfer_active() {
-        200u32
-    } else if is_anim {
-        25u32
+            crate::config::display::anim_step_ms(crate::master_config_ref().display.refresh_rate)
+                .max(if is_wire_streaming() { 33 } else { 0 });
+        #[cfg(not(feature = "animations"))]
+        let base = 25u32;
+        base
     } else if is_ui_live {
         100u32
     } else {
@@ -594,7 +625,7 @@ fn poll_periodic_services(
     }
 
     if let Some(delta) = timer_due(&mut ls.last_ui_tick, now, ui_tick_interval) {
-        gfx::views::repeater::set_tick_dt_ms(delta as u16);
+        gfx::views::repeater::set_tick_dt_ms(clamped_ui_tick_dt(delta));
         enqueue_event(Event::Tick);
     }
 
@@ -791,5 +822,15 @@ mod tests {
         // Locked keypad and headless mode never wake the panel on physical keys.
         assert!(!should_keep_awake_on_keypad(true, true, true, true));
         assert!(!should_keep_awake_on_keypad(false, false, true, true));
+    }
+
+    #[test]
+    fn ui_tick_dt_is_clamped_against_idle_jumps() {
+        assert_eq!(clamped_ui_tick_dt(0), 0);
+        assert_eq!(clamped_ui_tick_dt(16), 16);
+        assert_eq!(clamped_ui_tick_dt(50), 50);
+        assert_eq!(clamped_ui_tick_dt(100), 50);
+        assert_eq!(clamped_ui_tick_dt(250), 50);
+        assert_eq!(clamped_ui_tick_dt(10_000), 50);
     }
 }
