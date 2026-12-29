@@ -121,11 +121,36 @@ fn active_write_path(t: &ActiveTransfer) -> &str {
 }
 
 #[inline(never)]
+fn flush_stream_pages<D: kernfs::BlockDevice, H: WireDataHost>(
+    fs: &mut kernfs::KernFS<'_, D>,
+    t: &mut ActiveTransfer,
+    host: &mut H,
+) -> Result<(), Status> {
+    let cnt = t.stream_cnt as usize;
+    if cnt == 0 {
+        return Ok(());
+    }
+    t.stream_cnt = 0;
+    let mut pages = [0u16; 8];
+    let st = host.staging_buf();
+    for (k, slot) in pages.iter_mut().take(cnt).enumerate() {
+        *slot = u16::from_le_bytes([st[k * 2], st[k * 2 + 1]]);
+    }
+    let start_lpage = t.stream_start_lpage as usize;
+    let end_bytes = ((start_lpage + cnt) << 8) as u32;
+    fs.commit_stream_pages(active_write_path(t), start_lpage, &pages[..cnt], end_bytes)
+        .map_err(map_fs_err)
+}
+
+#[inline(never)]
 fn flush_write_stage<D: kernfs::BlockDevice, H: WireDataHost>(
     fs: &mut kernfs::KernFS<'_, D>,
     t: &mut ActiveTransfer,
     host: &mut H,
 ) -> Result<(), Status> {
+    if t.stream_cnt > 0 {
+        flush_stream_pages(fs, t, host)?;
+    }
     let len = t.stage_len as usize;
     if len == 0 || t.is_calib {
         return Ok(());
@@ -164,6 +189,7 @@ fn require_no_write_transfer(t: &mut ActiveTransfer, now: u32) -> Result<(), Sta
     if t.active && now.wrapping_sub(t.last_activity_ms) >= 5_000 {
         t.active = false;
         t.stage_len = 0;
+        t.stream_cnt = 0;
     }
     if t.active && t.mode == TRANSFER_MODE_WRITE {
         return Err(Status::Busy);
@@ -243,8 +269,10 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
             }
             fs.write_file(if is_staged { STAGE_PATH } else { path }, &[])
                 .map_err(map_fs_err)?;
+            fs.cur_ino()
+        } else {
+            0
         }
-        0
     } else {
         fs.open(path, false).map_err(map_fs_err)?.ino
     };
@@ -301,39 +329,78 @@ fn op_transfer_chunk<D: kernfs::BlockDevice, H: WireDataHost>(
         if end > limit {
             return Err(Status::BadLength);
         }
-        let mut ptr = data.as_ptr();
-        let mut left = data.len();
-        let mut cur_off = off;
-        while left > 0 {
-            let st_len = if t.is_calib {
-                cur_off
-            } else {
-                let expected_off = (t.stage_off as usize) + (t.stage_len as usize);
-                if t.stage_len > 0 && cur_off != expected_off {
-                    flush_write_stage(fs, t, host)?;
-                }
-                if t.stage_len == 0 {
-                    t.stage_off = cur_off as u32;
-                }
-                t.stage_len as usize
-            };
-            let take = left.min(512 - st_len);
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    ptr,
-                    host.staging_buf().as_mut_ptr().add(st_len),
-                    take,
-                );
-                ptr = ptr.add(take);
-            }
-            if !t.is_calib {
-                t.stage_len = (st_len + take) as u16;
-                if t.stage_len as usize == 512 {
-                    flush_write_stage(fs, t, host)?;
+        if !t.is_calib && t.ino >= 2 && (off & 0xFF) == 0 && data.len() == 256 && t.stage_len == 0
+        {
+            let lpage = (off >> 8) as u16;
+            if t.stream_cnt > 0 {
+                let start = t.stream_start_lpage;
+                let expected = start.wrapping_add(t.stream_cnt as u16);
+                let same_l1 = (lpage >> 7) == (start >> 7);
+                let crosses_direct =
+                    (start as usize) < kernfs::format::MAX_L1_ROOTS
+                        && (lpage as usize) >= kernfs::format::MAX_L1_ROOTS;
+                if lpage != expected || !same_l1 || crosses_direct || t.stream_cnt >= 8 {
+                    flush_stream_pages(fs, t, host)?;
                 }
             }
-            left -= take;
-            cur_off += take;
+            let first = t.stream_cnt == 0;
+            if first {
+                t.stream_start_lpage = lpage;
+            }
+            let new_p = fs
+                .write_stream_page(t.ino, lpage, first, data)
+                .map_err(map_fs_err)?;
+            let idx = t.stream_cnt as usize;
+            let b = new_p.to_le_bytes();
+            let st = host.staging_buf();
+            st[idx * 2] = b[0];
+            st[idx * 2 + 1] = b[1];
+            t.stream_cnt = (idx + 1) as u8;
+            let flush_direct_boundary =
+                (t.stream_start_lpage as usize) < kernfs::format::MAX_L1_ROOTS
+                    && (t.stream_start_lpage as usize) + (t.stream_cnt as usize)
+                        == kernfs::format::MAX_L1_ROOTS;
+            if t.stream_cnt >= 8 || flush_direct_boundary {
+                flush_stream_pages(fs, t, host)?;
+            }
+        } else {
+            if t.stream_cnt > 0 {
+                flush_stream_pages(fs, t, host)?;
+            }
+            let mut ptr = data.as_ptr();
+            let mut left = data.len();
+            let mut cur_off = off;
+            while left > 0 {
+                let st_len = if t.is_calib {
+                    cur_off
+                } else {
+                    let expected_off = (t.stage_off as usize) + (t.stage_len as usize);
+                    if t.stage_len > 0 && cur_off != expected_off {
+                        flush_write_stage(fs, t, host)?;
+                    }
+                    if t.stage_len == 0 {
+                        t.stage_off = cur_off as u32;
+                    }
+                    t.stage_len as usize
+                };
+                let take = left.min(512 - st_len);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        ptr,
+                        host.staging_buf().as_mut_ptr().add(st_len),
+                        take,
+                    );
+                    ptr = ptr.add(take);
+                }
+                if !t.is_calib {
+                    t.stage_len = (st_len + take) as u16;
+                    if t.stage_len as usize == 512 {
+                        flush_write_stage(fs, t, host)?;
+                    }
+                }
+                left -= take;
+                cur_off += take;
+            }
         }
         t.current_len = t.current_len.max(end as u32);
         if !t.is_calib && t.total_size > 0 {
@@ -493,6 +560,7 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             if t.active && t.transfer_id == tid {
                 t.active = false;
                 t.stage_len = 0;
+                t.stream_cnt = 0;
                 let path = t.path_str();
                 if t.mode == TRANSFER_MODE_WRITE && !t.is_calib {
                     if t.is_staged {

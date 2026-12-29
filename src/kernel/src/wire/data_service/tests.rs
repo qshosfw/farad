@@ -664,3 +664,106 @@ fn stress_staging_buf_contention_and_recovery_across_ops() {
         Status::Ok
     );
 }
+
+#[test]
+fn streaming_256b_fast_path_crosses_direct_l1_trailing_retry_and_abort() {
+    let mut dev = MemFlash::new();
+    let mut fs = kernfs::KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+    let mut t = ActiveTransfer::empty();
+    let mut next_tid = 1u16;
+    let mut host = TestHost::new();
+
+    // 1) 36,999 B crosses direct->indirect (3,072 B), L1 boundary (32,768 B), and has a 135 B tail.
+    let payload: Vec<u8> = (0..36_999usize)
+        .map(|i| ((i.wrapping_mul(41) ^ (i >> 5) ^ 0xA5) & 0xFF) as u8)
+        .collect();
+    push_and_pull_roundtrip(
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        &mut host,
+        "/apps/big.pkg",
+        &payload,
+        256,
+    );
+    fs.remove("/apps/big.pkg").unwrap();
+
+    // 2) Duplicate / retried chunk mid-2 KiB batch flushes cleanly and produces exact CRC-32.
+    let retry_data: Vec<u8> = (0..5_000usize).map(|i| ((i * 29 + 3) & 0xFF) as u8).collect();
+    let (st, open_r) = call(
+        OP_TRANSFER_OPEN,
+        &req_open(TRANSFER_MODE_WRITE, retry_data.len() as u32, 256, "/user/retry.bin"),
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        300,
+        &mut host,
+    );
+    assert_eq!(st, Status::Ok);
+    let tid = u16::from_le_bytes([open_r[0], open_r[1]]);
+    let mut off = 0usize;
+    while off < retry_data.len() {
+        let take = (retry_data.len() - off).min(256);
+        let mut req = Vec::with_capacity(8 + take);
+        req.extend_from_slice(&tid.to_le_bytes());
+        req.extend_from_slice(&(off as u32).to_le_bytes());
+        req.extend_from_slice(&(take as u16).to_le_bytes());
+        req.extend_from_slice(&retry_data[off..off + take]);
+        assert_eq!(
+            call(OP_TRANSFER_CHUNK, &req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0,
+            Status::Ok
+        );
+        // Re-send chunk at offset 768 (mid-batch) to verify idempotent flush + overwrite.
+        if off == 768 {
+            assert_eq!(
+                call(OP_TRANSFER_CHUNK, &req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0,
+                Status::Ok
+            );
+        }
+        off += take;
+    }
+    let crc = crypto::crc::CrcEngine::crc32(&retry_data);
+    let mut close_req = Vec::new();
+    close_req.extend_from_slice(&tid.to_le_bytes());
+    close_req.extend_from_slice(&crc.to_le_bytes());
+    assert_eq!(
+        call(OP_TRANSFER_CLOSE, &close_req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0,
+        Status::Ok
+    );
+    let mut got = std::vec![0u8; retry_data.len()];
+    let fd = fs.open("/user/retry.bin", false).unwrap();
+    assert_eq!(fs.read_fd(fd, 0, &mut got).unwrap(), retry_data.len());
+    assert_eq!(got, retry_data);
+
+    // 3) Abort mid-batch resets `stream_cnt = 0` so next upload has zero stale pages.
+    let (st, open_a) = call(
+        OP_TRANSFER_OPEN,
+        &req_open(TRANSFER_MODE_WRITE, 2048, 256, "/user/aborted.bin"),
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        400,
+        &mut host,
+    );
+    assert_eq!(st, Status::Ok);
+    let atid = u16::from_le_bytes([open_a[0], open_a[1]]);
+    let mut chunk0 = Vec::with_capacity(8 + 256);
+    chunk0.extend_from_slice(&atid.to_le_bytes());
+    chunk0.extend_from_slice(&0u32.to_le_bytes());
+    chunk0.extend_from_slice(&256u16.to_le_bytes());
+    chunk0.extend_from_slice(&[0xEEu8; 256]);
+    assert_eq!(
+        call(OP_TRANSFER_CHUNK, &chunk0, &mut fs, &mut t, &mut next_tid, 400, &mut host).0,
+        Status::Ok
+    );
+    assert_eq!(t.stream_cnt, 1);
+    let mut abort_req = Vec::new();
+    abort_req.extend_from_slice(&atid.to_le_bytes());
+    abort_req.push(1);
+    assert_eq!(
+        call(OP_TRANSFER_ABORT, &abort_req, &mut fs, &mut t, &mut next_tid, 400, &mut host).0,
+        Status::Ok
+    );
+    assert_eq!(t.stream_cnt, 0);
+}

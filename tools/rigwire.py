@@ -1849,7 +1849,7 @@ class RigWireClient:
             if notify_progress:
                 now = time.monotonic()
                 pct = int(round((sent / float(max(1, total))) * 100.0))
-                if sent == 0 or (now - last_nt[0]) >= 0.35:
+                if sent == 0 or (now - last_nt[0]) >= 1.0:
                     last_nt[0] = now
                     body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                     _try_nt(body, pct, sticky=True)

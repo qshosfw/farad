@@ -34,6 +34,11 @@ pub struct ActiveTransfer {
     pub stage_len: u16,
     pub is_calib: bool,
     pub is_staged: bool,
+    /// Number of uncommitted 256 B streaming `DATA` pages whose physical IDs are stored in
+    /// `staging_buf()[0..stream_cnt * 2]` (mutually exclusive with `stage_len > 0`).
+    pub stream_cnt: u8,
+    pub _pad_stream: u8,
+    pub stream_start_lpage: u16,
     pub path: utils::format::InlineStr<31>,
 }
 
@@ -52,6 +57,9 @@ impl ActiveTransfer {
             stage_len: 0,
             is_calib: false,
             is_staged: false,
+            stream_cnt: 0,
+            _pad_stream: 0,
+            stream_start_lpage: 0,
             path: utils::format::InlineStr::new(),
         }
     }

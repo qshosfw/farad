@@ -585,11 +585,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         Ok(phys)
     }
 
-    /// Writes `data` at `offset` using batched CoW L1 index updates (up to 8 contiguous pages
-    /// per L1/inode commit) to minimize flash write amplification and GC erases.
-    pub(crate) fn write_pages_at(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
-        self.ensure_erased_reserve()?;
-        let ino = self.cur_inode.ino;
+    #[inline(never)]
+    fn promote_inline_to_direct(&mut self) -> Result<(), FsError> {
         if self.cur_inode.is_inline() {
             if self.cur_inode.size > 0 {
                 let ilen = (self.cur_inode.size as usize).min(MAX_INLINE_LEN);
@@ -600,6 +597,15 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             self.cur_inode.flags &= !INODE_FLAG_INLINE;
             self.cur_inode.depth = DEPTH_DIRECT;
         }
+        Ok(())
+    }
+
+    /// Writes `data` at `offset` using batched CoW L1 index updates (up to 8 contiguous pages
+    /// per L1/inode commit) to minimize flash write amplification and GC erases.
+    pub(crate) fn write_pages_at(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
+        self.ensure_erased_reserve()?;
+        let ino = self.cur_inode.ino;
+        self.promote_inline_to_direct()?;
 
         let mut pos = 0usize;
         while pos < data.len() {
@@ -613,13 +619,116 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         Ok(())
     }
 
+    /// Commits a batch of already-programmed `DATA` pages (`start_lpage..start_lpage + new_pages.len()`)
+    /// into `self.cur_inode` with a single CoW L1 index page and single `META` inode commit.
+    #[inline(never)]
+    fn commit_batch_pages(
+        &mut self,
+        ino: u16,
+        start_lpage: usize,
+        new_pages: &[u16],
+    ) -> Result<(), FsError> {
+        let run_cnt = new_pages.len();
+        let l2_idx = start_lpage >> 7;
+        let base_l1 = start_lpage & 0x7F;
+        let mut obs_batch = [0u16; 10];
+        let mut obs_cnt = 0usize;
+        if self.cur_inode.depth == DEPTH_DIRECT && start_lpage + run_cnt <= MAX_L1_ROOTS {
+            for k in 0..run_cnt {
+                let old_p = self.cur_inode.l1_page(start_lpage + k);
+                if old_p != 0 && old_p != new_pages[k] {
+                    obs_batch[obs_cnt] = old_p;
+                    obs_cnt += 1;
+                }
+                self.cur_inode.set_l1_page(start_lpage + k, new_pages[k]);
+            }
+        } else {
+            if self.cur_inode.depth == DEPTH_DIRECT {
+                self.spill_inline_to_page(MAX_INLINE_LEN, TAG_KIND_INDEX1)?;
+                self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
+            }
+            let new_l1 = self.alloc_page_no_gc()?;
+            let old_l1 = self.cur_inode.l1_page(l2_idx);
+            self.load_page_or_zero(old_l1)?;
+            self.invalidate_cache();
+            for k in 0..run_cnt {
+                let prev = read_idx_u16(&self.page_buf, base_l1 + k);
+                if prev != 0 && prev != new_pages[k] {
+                    obs_batch[obs_cnt] = prev;
+                    obs_cnt += 1;
+                }
+                write_idx_u16(&mut self.page_buf, base_l1 + k, new_pages[k]);
+            }
+            self.program_page_buf(new_l1, ino, l2_idx as u16, TAG_KIND_INDEX1)?;
+            self.cur_inode.set_l1_page(l2_idx, new_l1);
+            self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
+            if old_l1 != 0 {
+                obs_batch[obs_cnt] = old_l1;
+                obs_cnt += 1;
+            }
+        }
+
+        let new_mp = self.alloc_page_no_gc()?;
+        self.commit_inode_inner(ino, None, &obs_batch[..obs_cnt], new_mp)
+    }
+
+    /// Program one 256 B streaming `DATA` page directly to flash without committing `L1`/`META` yet.
+    /// Call `commit_stream_pages()` after up to 8 contiguous pages (2 KiB) within the same L1 page.
+    #[inline(never)]
+    pub fn write_stream_page(
+        &mut self,
+        ino: u16,
+        lpage: u16,
+        first_in_batch: bool,
+        data: &[u8],
+    ) -> Result<u16, FsError> {
+        if self.low_power {
+            return Err(FsError::LowPower);
+        }
+        if first_in_batch {
+            self.ensure_erased_reserve()?;
+        }
+        let new_p = self.alloc_page_no_gc()?;
+        self.invalidate_cache();
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                self.page_buf.as_mut_ptr(),
+                PAGE_SIZE.min(data.len()),
+            );
+        }
+        self.program_page_buf(new_p, ino, lpage, TAG_KIND_DATA)?;
+        Ok(new_p)
+    }
+
+    /// Atomically commits up to 8 previously programmed streaming `DATA` pages into `path`
+    /// with a single CoW L1 index page and a single `META` inode commit.
+    #[inline(never)]
+    pub fn commit_stream_pages(
+        &mut self,
+        path: &str,
+        start_lpage: usize,
+        new_pages: &[u16],
+        new_end: u32,
+    ) -> Result<(), FsError> {
+        if new_pages.is_empty() {
+            return Ok(());
+        }
+        self.lookup_inode(path)?;
+        let ino = self.cur_inode.ino;
+        self.promote_inline_to_direct()?;
+        if new_end > self.cur_inode.size {
+            self.cur_inode.size = new_end;
+        }
+        self.commit_batch_pages(ino, start_lpage, new_pages)
+    }
+
     #[inline(never)]
     fn write_batch_at(&mut self, ino: u16, offset: usize, data: &[u8]) -> Result<usize, FsError> {
         let start_lpage = offset >> 8;
         if start_lpage >= MAX_L1_ROOTS * INDEX_PTRS_PER_PAGE {
             return Err(FsError::CapacityFull);
         }
-        let l2_idx = start_lpage >> 7;
         let base_l1 = start_lpage & 0x7F;
         let mut max_run = (INDEX_PTRS_PER_PAGE - base_l1).min(8);
         if self.cur_inode.depth == DEPTH_DIRECT && start_lpage < MAX_L1_ROOTS {
@@ -659,45 +768,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             }
         }
 
-        let mut obs_batch = [0u16; 10];
-        let mut obs_cnt = 0usize;
-        if self.cur_inode.depth == DEPTH_DIRECT && start_lpage + run_cnt <= MAX_L1_ROOTS {
-            for k in 0..run_cnt {
-                let old_p = self.cur_inode.l1_page(start_lpage + k);
-                if old_p != 0 && old_p != new_pages[k] {
-                    obs_batch[obs_cnt] = old_p;
-                    obs_cnt += 1;
-                }
-                self.cur_inode.set_l1_page(start_lpage + k, new_pages[k]);
-            }
-        } else {
-            if self.cur_inode.depth == DEPTH_DIRECT {
-                self.spill_inline_to_page(MAX_INLINE_LEN, TAG_KIND_INDEX1)?;
-                self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
-            }
-            let new_l1 = self.alloc_page_no_gc()?;
-            let old_l1 = self.cur_inode.l1_page(l2_idx);
-            self.load_page_or_zero(old_l1)?;
-            self.invalidate_cache();
-            for k in 0..run_cnt {
-                let prev = read_idx_u16(&self.page_buf, base_l1 + k);
-                if prev != 0 && prev != new_pages[k] {
-                    obs_batch[obs_cnt] = prev;
-                    obs_cnt += 1;
-                }
-                write_idx_u16(&mut self.page_buf, base_l1 + k, new_pages[k]);
-            }
-            self.program_page_buf(new_l1, ino, l2_idx as u16, TAG_KIND_INDEX1)?;
-            self.cur_inode.set_l1_page(l2_idx, new_l1);
-            self.cur_inode.depth = DEPTH_SINGLE_INDIRECT;
-            if old_l1 != 0 {
-                obs_batch[obs_cnt] = old_l1;
-                obs_cnt += 1;
-            }
-        }
-
-        let new_mp = self.alloc_page_no_gc()?;
-        self.commit_inode_inner(ino, None, &obs_batch[..obs_cnt], new_mp)?;
+        self.commit_batch_pages(ino, start_lpage, &new_pages[..run_cnt])?;
         Ok(pos)
     }
 

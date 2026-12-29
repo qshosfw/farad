@@ -1078,7 +1078,7 @@ class DockLink:
                 speed_txt = f" · {speed_kbs:.1f} KB/s" if speed_kbs > 0.05 else ""
                 on_progress(sent / float(max(1, total)), f"{title}: {short_name} ({pct}%{speed_txt})")
             now = time.monotonic()
-            if sent == 0 or (now - last_notify[0]) >= 0.35:
+            if sent == 0 or (now - last_notify[0]) >= 1.0:
                 last_notify[0] = now
                 body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                 _try_notify(body[:25], pct, sticky=True)
