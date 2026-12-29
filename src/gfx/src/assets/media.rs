@@ -155,15 +155,15 @@ pub fn draw_fallback_glyph(
         };
         draw::draw_bitmap(canvas, x, y, 8, 8, bmp, color);
     } else {
-        // 16x16 (or arbitrary >8px) crisp hollow box, with centered '?' when requested.
+        // 16x16 (or arbitrary >8px) clean rounded squircle with centered 4x4 rounded emblem.
         let bw = w.max(8);
         let bh = h.max(8);
         canvas.draw_rect_i(x, y, bw as i16, bh as i16, color);
-        if style == FallbackStyle::QuestionMark {
-            let qx = x + ((bw as i16 - 5) >> 1);
-            let qy = y + ((bh as i16 - 5) >> 1);
-            draw::draw_bitmap(canvas, qx, qy, 5, 5, &FALLBACK_QMARK_5, color);
-        }
+        canvas.clear_corners_i(x, y, bw as i16, bh as i16);
+        let cx = x + ((bw as i16 - 4) >> 1);
+        let cy = y + ((bh as i16 - 4) >> 1);
+        canvas.fill_rect_i(cx, cy, 4, 4, color);
+        canvas.clear_corners_i(cx, cy, 4, 4);
     }
 }
 
@@ -1905,7 +1905,7 @@ mod tests {
         assert!(px(&canvas, 7, 7));
         assert!(!px(&canvas, 3, 0));
 
-        // Missing ID renders built-in EmptyBox tofu instead of leaving blank space
+        // Missing ID renders clean rounded unknown emblem (no harsh corners or empty blank space)
         canvas.clear();
         assert!(!draw_pack_icon(
             &mut canvas,
@@ -1918,11 +1918,11 @@ mod tests {
             FallbackStyle::EmptyBox,
             Color::Fill
         ));
-        assert!(px(&canvas, 10, 0));
-        assert!(px(&canvas, 17, 6));
-        assert!(!px(&canvas, 13, 3));
+        assert!(!px(&canvas, 10, 0)); // rounded corner is clear
+        assert!(px(&canvas, 12, 0)); // top arc is lit
+        assert!(px(&canvas, 13, 2)); // centered 2x2 pip is lit
 
-        // Missing pack (empty slice) renders built-in QuestionMark fallback
+        // Missing pack (empty slice) renders clean rounded unknown emblem
         canvas.clear();
         assert!(!draw_pack_icon(
             &mut canvas,
@@ -1935,8 +1935,9 @@ mod tests {
             FallbackStyle::QuestionMark,
             Color::Fill
         ));
-        assert!(px(&canvas, 20, 0));
-        assert!(px(&canvas, 24, 5)); // '?' dot inside box
+        assert!(!px(&canvas, 20, 0)); // rounded corner is clear
+        assert!(px(&canvas, 22, 0)); // top arc is lit
+        assert!(px(&canvas, 23, 2)); // centered 2x2 pip is lit
     }
 
     #[test]

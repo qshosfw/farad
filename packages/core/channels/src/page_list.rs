@@ -95,16 +95,8 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         let mut vbuf_u = core::mem::MaybeUninit::<[u8; 12]>::uninit();
                         let vp = vbuf_u.as_mut_ptr() as *mut u8;
                         let vlen = fmt_right_meta(api, rec, nl > 0, vp);
-                        api.draw_menu_item(
-                            y,
-                            title,
-                            unsafe { core::slice::from_raw_parts(vp, vlen) },
-                            kern_sdk::icon::CH,
-                            u8::from(is_sel),
-                        );
-
-                        if y >= 7 && y + 10 <= 64 {
-                            let code: u8 = if has_kit_tag(rec) {
+                        let code: u8 = if y >= 7 && y + 10 <= 64 {
+                            if has_kit_tag(rec) {
                                 0x80 | (rec.user_tag[4] & 0x7F)
                             } else if has_user_tag(rec) && rec_icon_raw(rec) != 0 {
                                 rec_icon_raw(rec) & 15
@@ -114,14 +106,24 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                                 1
                             } else {
                                 0
-                            };
-                            if code != 0 && st.modal_len < 5 {
-                                let base = (st.modal_len as usize) * 3;
-                                st.modal_buf[base] = y as u8;
-                                st.modal_buf[base + 1] = u8::from(is_sel);
-                                st.modal_buf[base + 2] = code;
-                                st.modal_len += 1;
                             }
+                        } else {
+                            0
+                        };
+                        api.draw_menu_item(
+                            y,
+                            title,
+                            unsafe { core::slice::from_raw_parts(vp, vlen) },
+                            if code != 0 { 0xFE } else { kern_sdk::icon::CH },
+                            u8::from(is_sel),
+                        );
+
+                        if code != 0 && st.modal_len < 5 {
+                            let base = (st.modal_len as usize) * 3;
+                            st.modal_buf[base] = y as u8;
+                            st.modal_buf[base + 1] = u8::from(is_sel);
+                            st.modal_buf[base + 2] = code;
+                            st.modal_len += 1;
                         }
                     }
                     drawn += 1;

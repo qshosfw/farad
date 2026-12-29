@@ -103,7 +103,7 @@ unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     } else if d.b == 0xFE {
         Some(&gfx::icons::ICON_NONE)
     } else {
-        Some(gfx::icons::resolve_icon_8(d.b, &mut ext).unwrap_or(&gfx::icons::ICON_NONE))
+        Some(gfx::icons::resolve_icon_8_or_unknown(d.b, &mut ext))
     };
     spec.chevron_dx = chevron_dx;
     draw_list_row(canvas, &spec);
@@ -151,38 +151,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_item_reserves_icon_column_for_placeholder_and_unresolved_icon() {
-        for icon_id in [0xFEu8, 0xFDu8] {
-            let mut canvas = gfx::Canvas::new();
-            let title = b"Radio";
-            let w = KrxWidget {
-                x: 2,
-                y: 10,
-                w: 120,
-                h: 13,
-                a: 0,
-                b: icon_id,
-                extra: 0,
-                _pad: [0; 2],
-                p0: title.as_ptr(),
-                len0: title.len() as u16,
-                p1: core::ptr::null(),
-                len1: 0,
-            };
-            unsafe { draw_menu_item_widget(&mut canvas, &w) };
-            // Icon column (x = 5..15) must remain blank so custom 8x8 overlays never collide with text.
-            for x in 5..15usize {
-                assert_eq!(
-                    canvas.buffer[1][x] | canvas.buffer[2][x],
-                    0,
-                    "title text collided into icon column at x={x} for icon_id={icon_id:#04x}"
-                );
-            }
-            // Title text must start at x = 16.
-            assert!(
-                (16..40usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
-                "title text did not render at x>=16 for icon_id={icon_id:#04x}"
+    fn menu_item_reserves_icon_column_and_draws_clean_unknown_emblem() {
+        // 0xFE placeholder reserves a blank 11px icon column (x=5..15) with text at x>=16.
+        let mut canvas = gfx::Canvas::new();
+        let title = b"Radio";
+        let mk = |icon_id| KrxWidget {
+            x: 2,
+            y: 10,
+            w: 120,
+            h: 13,
+            a: 0,
+            b: icon_id,
+            extra: 0,
+            _pad: [0; 2],
+            p0: title.as_ptr(),
+            len0: title.len() as u16,
+            p1: core::ptr::null(),
+            len1: 0,
+        };
+        unsafe { draw_menu_item_widget(&mut canvas, &mk(0xFE)) };
+        for x in 5..16usize {
+            assert_eq!(
+                canvas.buffer[1][x] | canvas.buffer[2][x],
+                0,
+                "placeholder row drew into icon/gutter column at x={x}"
             );
         }
+        assert!(
+            (16..40usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
+            "title text did not render at x>=16 for placeholder"
+        );
+
+        // Unknown icon ID (0xFD) draws clean rounded ICON_UNKNOWN_8 at x=5..13,
+        // keeps a clean 3px gutter at x=13..15, and renders title text at x>=16.
+        canvas.clear();
+        unsafe { draw_menu_item_widget(&mut canvas, &mk(0xFD)) };
+        assert!(
+            (5..13usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
+            "unknown icon ID must render ICON_UNKNOWN_8 at x=5..13"
+        );
+        for x in 13..16usize {
+            assert_eq!(
+                canvas.buffer[1][x] | canvas.buffer[2][x],
+                0,
+                "unknown icon collided into 3px gutter at x={x}"
+            );
+        }
+        assert!(
+            (16..40usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
+            "title text did not render at x>=16 for unknown icon"
+        );
     }
 }

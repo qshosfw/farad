@@ -66,6 +66,13 @@ pub fn resolve_icon_8<'a>(id: u8, scratch: &'a mut [u8; 8]) -> Option<&'a [u8; 8
     None
 }
 
+/// Resolve an 8x8 glyph, falling back to the clean rounded [`ICON_UNKNOWN_8`] emblem
+/// (never an ugly `[?]` or hollow `[ ]` box) when `/sys/icons.icn` is absent or `id` is unknown.
+#[inline(always)]
+pub fn resolve_icon_8_or_unknown<'a>(id: u8, scratch: &'a mut [u8; 8]) -> &'a [u8; 8] {
+    resolve_icon_8(id, scratch).unwrap_or(ICON_UNKNOWN_8)
+}
+
 #[cfg(target_arch = "arm")]
 static ROM_ARROWS: [[u8; 8]; 2] = [
     SYSTEM_ICONS_8[icon::ARROW_RIGHT.wrapping_sub(icon::SYSTEM_BASE) as usize],
@@ -140,21 +147,25 @@ pub fn draw_status_glyph(canvas: &mut Canvas, x: i16, y: i16, glyph: &StatusGlyp
     }
 }
 
-/// Built-in 5x5 empty tofu box `□` fallback for missing external status glyphs.
+/// Built-in 5x5 empty tofu box `□` fallback for missing external font glyphs.
 pub const FALLBACK_BOX_5: [u8; 5] = [0xF8, 0x88, 0x88, 0x88, 0xF8];
-/// Built-in 5x5 `?` fallback for missing external status glyphs.
-pub const FALLBACK_QMARK_5: [u8; 5] = [0x70, 0x90, 0x20, 0x00, 0x20];
-/// Built-in 8x8 empty tofu box `□` fallback for missing external 8x8 glyphs.
-pub const FALLBACK_BOX_8: [u8; 8] = [0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, 0x00];
-/// Built-in 8x8 boxed `[?]` fallback for missing external or unknown icons.
-pub const FALLBACK_QMARK_8: &[u8; 8] = sys(icon::MISSING);
+/// Clean 5x5 rounded circle-dot emblem for missing/unknown status icons.
+pub const FALLBACK_QMARK_5: [u8; 5] = [0x70, 0x88, 0xA8, 0x88, 0x70];
+/// Clean 8x8 aspect-compensated rounded squircle-dot emblem for unknown or unprovisioned icons.
+/// Designed for ST7565 1.3x tall pixels — crisp on both light and inverted-selected rows
+/// without harsh rectangular `[ ]` tofu corners or cramped `[?]` glyphs.
+pub const ICON_UNKNOWN_8: &[u8; 8] = &[0x3C, 0x42, 0x99, 0x99, 0x42, 0x3C, 0x00, 0x00];
+/// Built-in 8x8 fallback glyph for missing external 8x8 icons.
+pub const FALLBACK_BOX_8: [u8; 8] = *ICON_UNKNOWN_8;
+/// Built-in 8x8 fallback glyph for unknown icons.
+pub const FALLBACK_QMARK_8: &[u8; 8] = ICON_UNKNOWN_8;
 
-/// 8x8 system glyph for an `abi::icon` identifier, falling back to `[?]` when absent.
+/// 8x8 system glyph for an `abi::icon` identifier, falling back to [`ICON_UNKNOWN_8`] when absent.
 #[inline(always)]
 pub const fn system_icon_or_missing(id: u8) -> &'static [u8; 8] {
     match system_icon(id) {
         Some(bits) => bits,
-        None => FALLBACK_QMARK_8,
+        None => ICON_UNKNOWN_8,
     }
 }
 
