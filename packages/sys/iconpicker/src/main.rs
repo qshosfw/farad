@@ -1,6 +1,6 @@
 //! Farad System Module: App-Agnostic `.icn` (`ICN1`) Icon & Symbol Picker (`iconpicker.mod`).
 //! Hooks `"os.iconpicker"` via zero-wear volatile SRAM handoff (`HANDOFF_REQ` / `HANDOFF_RES`).
-//! Streams 8x8 glyphs directly from any `.icn` pack on KernFS (`/sys/icons/kern_kit.icn`,
+//! Streams 8x8 glyphs directly from any `.icn` pack on KernFS (`/sys/icons/farad_kit.icn`,
 //! `/sys/icons.icn`, or custom user packs) in $O(1)$ with `0 B` heap.
 #![no_std]
 #![no_main]

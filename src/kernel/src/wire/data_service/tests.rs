@@ -475,7 +475,7 @@ fn sys_media_icons_and_fonts_are_writable_while_calib_stays_protected() {
         &mut t,
         &mut next_tid,
         &mut host,
-        "/sys/icons/kern_kit.icn",
+        "/sys/icons/farad_kit.icn",
         b"ICN1\x01\x00\x01\x00\x08\x08\x00\x00\x00\x00\x00\x00\x10\x10\x38\xFE\x7C\x38\x6C\x44",
         64,
     );

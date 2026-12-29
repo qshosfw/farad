@@ -486,14 +486,14 @@ class TestChirpAndStockCalib(unittest.TestCase):
             encode_channel_icon,
             encode_icn_pack_bytes,
             encode_zone_icon,
-            load_kern_kit_icons,
+            load_farad_kit_icons,
             parse_icn_pack_bytes,
             resolve_auto_channel_icon,
             resolve_bitmap_for_ref,
         )
 
-        # 1. Real assets/media/kern_kit.icn loads 192 8x8 glyphs
-        kw, kh, kglyphs = load_kern_kit_icons()
+        # 1. Real assets/media/farad_kit.icn loads 192 8x8 glyphs
+        kw, kh, kglyphs = load_farad_kit_icons()
         assert (kw, kh) == (8, 8) and len(kglyphs) == 192
 
         # 2. Custom ICN1 binary pack encode/decode roundtrip

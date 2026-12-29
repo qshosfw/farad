@@ -88,7 +88,7 @@ class TestIconPacksAndProvisioning(unittest.TestCase):
         remotes = {it["remote"]: it for it in items}
         self.assertIn("/sys/icons.icn", remotes)
         self.assertEqual(remotes["/sys/icons.icn"]["item"], "icons:retro")
-        self.assertIn("/sys/icons/kern_kit.icn", remotes)
+        self.assertIn("/sys/icons/farad_kit.icn", remotes)
 
 
 if __name__ == "__main__":

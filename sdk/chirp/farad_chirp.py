@@ -9,7 +9,7 @@ Full RigWire v2 Capabilities in CHIRP:
   • Live Download / Upload of `/user/channels.ch` (64 B ChannelRecord, CRC-32 + CRC-16)
   • Full 16-Zone CHIRP Bank Model (`/user/zones.zn`, 32 B ZoneRecord, editable names)
   • Full Radio Settings Tab (`/pref/{display,audio,keys,system,battery}.cfg` with CRC-32)
-  • Per-channel Custom Icons (`ICO\\x01` built-in 16 + `KIT\\x01` 192 `/sys/icons/kern_kit.icn`)
+  • Per-channel Custom Icons (`ICO\\x01` built-in 16 + `KIT\\x01` 192 `/sys/icons/farad_kit.icn`)
   • Live RigWire RPC primitives (`hello`, `caps`, `tables`, `stat`, `list_dir`, `tune`, `set_ptt`, `reload_config`)
 
 Install in CHIRP-next:

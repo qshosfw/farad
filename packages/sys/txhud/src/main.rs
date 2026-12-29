@@ -17,7 +17,7 @@ use kern_sdk::{
 static MODERN_13X12: &[u8; 260] = include_bytes!("../../../core/vfo/assets/modern_13x16.bin");
 const MOD_NAMES: &[u8] = b"FM\0AM\0AMB\0USB\0DSB\0CW\0WFM\0PKT\0DIG\0RAW\0BYP\0";
 const VFO_CFG_PATH: &[u8] = b"/pref/app/vfo.cfg";
-const KIT_PACK_PATH: &[u8] = b"/sys/icons/kern_kit.icn";
+const KIT_PACK_PATH: &[u8] = b"/sys/icons/farad_kit.icn";
 
 const WAKE_IDLE: usize = sub::wake::RF_RX as usize;
 const WAKE_ACTIVE: usize = (sub::wake::RF_RX | sub::wake::TICK | sub::wake::OVERLAY) as usize;

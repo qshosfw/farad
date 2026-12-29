@@ -1,6 +1,6 @@
 // Kern Dynamic 16x16 Filled App Icon Pack (`ICN1`, 32 B stride, 0 B MCU Flash)
-// Deployed to KernFS `/sys/icons/kern_apps_16.icn` (528 B on SPI Flash).
-// Compiled via: `python3 tools/pack_media.py pack-icons assets/icons/kern_apps_16.txt assets/media/kern_apps_16.icn`
+// Deployed to KernFS `/sys/icons/farad_apps_16.icn` (528 B on SPI Flash).
+// Compiled via: `python3 tools/pack_media.py pack-icons assets/icons/farad_apps_16.txt assets/media/farad_apps_16.icn`
 
 @cell_w = 16
 @cell_h = 16

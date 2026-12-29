@@ -174,8 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         sys_fname = "sys_icons.icn" if icon_theme == "classic" else f"sys_icons_{icon_theme}.icn"
         icon_specs = [
             (f"icons:{icon_theme}", "/sys/icons.icn", media_dir / sys_fname),
-            ("icons:kern_kit", "/sys/icons/kern_kit.icn", media_dir / "kern_kit.icn"),
-            ("icons:kern_apps_16", "/sys/icons/kern_apps_16.icn", media_dir / "kern_apps_16.icn"),
+            ("icons:farad_kit", "/sys/icons/farad_kit.icn", media_dir / "farad_kit.icn"),
+            ("icons:farad_apps_16", "/sys/icons/farad_apps_16.icn", media_dir / "farad_apps_16.icn"),
         ]
         for label, remote, ipath in icon_specs:
             if ipath.is_file():

@@ -1,6 +1,6 @@
 // Kern Extended Filesystem Icon & Symbol Kit (128 crisp 8x8 glyphs for ST7565 1.30:1 LCD)
-// Deployed to KernFS `/sys/icons/kern_kit.icn` (1,040 B on SPI Flash, 0 B MCU Flash).
-// Compiled via: `python3 tools/pack_media.py pack-icons assets/icons/kern_kit.txt assets/media/kern_kit.icn`
+// Deployed to KernFS `/sys/icons/farad_kit.icn` (1,040 B on SPI Flash, 0 B MCU Flash).
+// Compiled via: `python3 tools/pack_media.py pack-icons assets/icons/farad_kit.txt assets/media/farad_kit.icn`
 
 @cell_w = 8
 @cell_h = 8

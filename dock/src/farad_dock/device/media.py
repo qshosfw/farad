@@ -968,8 +968,8 @@ def discover_local_icon_packs(media_dir: Path | None = None) -> list[dict[str, A
     if not base.is_dir():
         return []
     kit_labels = {
-        "kern_kit.icn": ("Symbol Picker Kit", "192 memory & UI symbols", f"{SYS_ICONS_DIR}/kern_kit.icn"),
-        "kern_apps_16.icn": ("App 16×16 Icons", "16×16 launcher & app artwork", f"{SYS_ICONS_DIR}/kern_apps_16.icn"),
+        "farad_kit.icn": ("Symbol Picker Kit", "192 memory & UI symbols", f"{SYS_ICONS_DIR}/farad_kit.icn"),
+        "farad_apps_16.icn": ("App 16×16 Icons", "16×16 launcher & app artwork", f"{SYS_ICONS_DIR}/farad_apps_16.icn"),
     }
     out: list[dict[str, Any]] = []
     for p in sorted(base.glob("*.icn")):
