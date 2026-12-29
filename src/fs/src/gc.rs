@@ -131,13 +131,22 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
 
     #[inline(never)]
     fn read_block_ec(&mut self, block: usize) -> u32 {
-        let mut h = [0u32; 4];
-        let b = unsafe { core::slice::from_raw_parts_mut(h.as_mut_ptr() as *mut u8, 16) };
-        if self.dev.read(block * D::BLOCK_SIZE, b).is_ok()
-            && h[0] == FOURCC_BLOCK_V2
-            && ((h[3] >> 16) as u8) != BLOCK_KIND_BAD
+        self.invalidate_cache();
+        if self.dev.read(block * D::BLOCK_SIZE, &mut self.page_buf[..16]).is_ok()
+            && u32::from_le_bytes([
+                self.page_buf[0],
+                self.page_buf[1],
+                self.page_buf[2],
+                self.page_buf[3],
+            ]) == FOURCC_BLOCK_V2
+            && self.page_buf[14] != BLOCK_KIND_BAD
         {
-            return h[2];
+            return u32::from_le_bytes([
+                self.page_buf[8],
+                self.page_buf[9],
+                self.page_buf[10],
+                self.page_buf[11],
+            ]);
         }
         0
     }
@@ -296,6 +305,20 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         }
     }
 
+    #[inline(never)]
+    fn copy_page_to_new(
+        &mut self,
+        phys: u16,
+        ino: u16,
+        page_idx: u16,
+        kind: u8,
+    ) -> Result<u16, FsError> {
+        let new_p = self.alloc_page_no_gc()?;
+        self.load_page(phys)?;
+        self.program_page_buf(new_p, ino, page_idx, kind)?;
+        Ok(new_p)
+    }
+
     /// Reclaim one block via GC (or static wear leveling every 256 erases). Returns `true` if a block was erased.
     #[inline(never)]
     pub(crate) fn gc_reclaim_one(&mut self) -> Result<bool, FsError> {
@@ -338,15 +361,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                     res = Err(e);
                     break;
                 }
-                match self.alloc_page_no_gc() {
+                match self.copy_page_to_new(phys, ino, page_idx, TAG_KIND_DATA) {
                     Ok(new_p) => {
-                        if let Err(e) = self
-                            .load_page(phys)
-                            .and_then(|_| self.program_page_buf(new_p, ino, page_idx, TAG_KIND_DATA))
-                        {
-                            res = Err(e);
-                            break;
-                        }
                         let k = batch.cnt as usize;
                         batch.ino = ino;
                         batch.l2_idx = l2_idx;
@@ -544,9 +560,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         kind: u8,
     ) -> Result<(), FsError> {
         let idx = page_idx as usize;
-        let new_p = self.alloc_page_no_gc()?;
-        self.load_page(phys)?;
-        self.program_page_buf(new_p, ino, page_idx, kind)?;
+        let new_p = self.copy_page_to_new(phys, ino, page_idx, kind)?;
 
         if kind == TAG_KIND_META {
             self.meta_pages[idx] = new_p;
@@ -672,6 +686,31 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.commit_inode_inner(ino, None, &obs_batch[..obs_cnt], new_mp)
     }
 
+    #[inline(never)]
+    fn program_data_chunk(
+        &mut self,
+        ino: u16,
+        lpage: u16,
+        in_page: usize,
+        data: &[u8],
+    ) -> Result<u16, FsError> {
+        let new_p = self.alloc_page_no_gc()?;
+        if in_page != 0 || data.len() < PAGE_SIZE {
+            let old_p = self.resolve_data_page(lpage)?;
+            self.load_page_or_zero(old_p)?;
+        }
+        self.invalidate_cache();
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                self.page_buf.as_mut_ptr().add(in_page),
+                data.len(),
+            );
+        }
+        self.program_page_buf(new_p, ino, lpage, TAG_KIND_DATA)?;
+        Ok(new_p)
+    }
+
     /// Program one 256 B streaming `DATA` page directly to flash without committing `L1`/`META` yet.
     /// Call `commit_stream_pages()` after up to 8 contiguous pages (2 KiB) within the same L1 page.
     #[inline(never)]
@@ -688,17 +727,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if first_in_batch {
             self.ensure_erased_reserve()?;
         }
-        let new_p = self.alloc_page_no_gc()?;
-        self.invalidate_cache();
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                data.as_ptr(),
-                self.page_buf.as_mut_ptr(),
-                PAGE_SIZE.min(data.len()),
-            );
-        }
-        self.program_page_buf(new_p, ino, lpage, TAG_KIND_DATA)?;
-        Ok(new_p)
+        self.program_data_chunk(ino, lpage, 0, &data[..PAGE_SIZE.min(data.len())])
     }
 
     /// Atomically commits up to 8 previously programmed streaming `DATA` pages into `path`
@@ -744,21 +773,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             let lpage = (start_lpage + run_cnt) as u16;
             let in_page = abs_pos & 0xFF;
             let chunk = (data.len() - pos).min(PAGE_SIZE - in_page);
-
-            let new_p = self.alloc_page_no_gc()?;
-            if in_page != 0 || chunk < PAGE_SIZE {
-                let old_p = self.resolve_data_page(lpage)?;
-                self.load_page_or_zero(old_p)?;
-            }
-            self.invalidate_cache();
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data.as_ptr().add(pos),
-                    self.page_buf.as_mut_ptr().add(in_page),
-                    chunk,
-                );
-            }
-            self.program_page_buf(new_p, ino, lpage, TAG_KIND_DATA)?;
+            let new_p = self.program_data_chunk(ino, lpage, in_page, &data[pos..pos + chunk])?;
             new_pages[run_cnt] = new_p;
             run_cnt += 1;
             pos += chunk;
