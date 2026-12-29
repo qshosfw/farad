@@ -163,6 +163,7 @@ shared_uart1_mux = ["gnss:9600:bk_gpio6", "kport:38400"]
 
 [build]
 display = "UV-K10Pro"
+tier = "bringup"
 aliases = ["uv-k10pro", "k10pro", "uv-k10-pro", "quansheng.uv-k10pro"]
 cargo_features = ["target_k10pro"]
 xfw_slug = "uv-k10pro"

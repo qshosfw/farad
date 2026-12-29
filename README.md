@@ -87,15 +87,16 @@ More in [`media/`](media/README.md).
 
 ## Supported Hardware
 
-| Device | MCU | Flash / SRAM | External flash | Status |
-|---|---|---|---|---|
-| Quansheng UV-K1 / UV-K1(8) | PY32F071xB (Cortex-M0+) | 128 KB / 16 KB | 2 MB | Primary |
-| Quansheng UV-K5 v3 / UV-K6 | PY32F071xB (Cortex-M0+) | 128 KB / 16 KB | 2 MB | Supported |
-| Quansheng UV-K10 Pro | PY32F071xB (Cortex-M0+) | 128 KB / 16 KB | 4 MB | Experimental |
-| Quansheng TK11 | AP8048 (Cortex-M3) | 2 MB XIP | — | Board descriptor only |
-| `farad-emu` | Emulated ARMv6-M | 128 KB / 16 KB | Virtual | Supported |
+Farad is a hardware-agnostic platform: the microkernel, drivers, filesystem, and UI never privilege any single radio model. Targets are declared as equal peers in `src/board/*/board.toml` and validated by `tools/check_boards.py`:
 
-Boards are described declaratively in `src/board/*/board.toml` and validated by `tools/check_boards.py`. Adding a board means adding data and a BSP crate, not editing the kernel.
+| Device | MCU | Flash / SRAM | External flash | Tier |
+|---|---|---|---|---|
+| Quansheng UV-K1 / UV-K5 v3 / UV-K6 | PY32F071xB (Cortex-M0+) | 128 KB / 16 KB | 2 MB | Release priority |
+| Quansheng UV-K10 Pro | PY32F071xB (Cortex-M0+) | 128 KB / 16 KB | 4 MB | Active bring-up |
+| Quansheng TK11 | AP8048 (Cortex-M3) | 2 MB XIP / 64 KB | 2 MB (XIP) | Experimental |
+| `farad-emu` | Emulated ARMv6-M | 128 KB / 16 KB | Virtual | Silicon twin |
+
+**Candidate radios:** Any handheld transceiver with a supported MCU, a filesystem-capable non-volatile store (external SPI NOR or XIP flash for KernFS), a command/framebuffer display (currently monochrome LCDs, with offset-free layout and modular renderers designed for larger and color panels), and a documented RF/audio bus can be brought up by adding a `src/board/<slug>/board.toml` descriptor and BSP crate without touching the kernel. See [`docs/active/platform-adaptability-and-modular-ui.md`](docs/active/platform-adaptability-and-modular-ui.md).
 
 ---
 

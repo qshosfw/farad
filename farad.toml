@@ -9,14 +9,18 @@ name = "farad"
 version = "0.1.0"
 authors = ["Farad contributors"]
 edition_string = "Farad"
-chip = "PY32F071xB"
-flash_budget = 120320   # 117.5 KB (top 512 B reserved for on-die MCU Monotonic Security Vault)
+# MCU, flash_budget, and ram_budget are resolved per-board from `src/board/*/board.toml`.
+# `flash_ceiling` is the active ratchet for the selected [target].device.
 flash_ceiling = 113864  # Ratchet: release flash may only go down; lower after each saving
-ram_budget = 16384      # 16 KB SRAM
 
 [target]
-device = "UV-K1"        # Options: "UV-K1", "UV-K5v3" (shared profile), "UV-K10Pro", "Custom"
-cpu_clock = 48          # Options: 48, 72 (MHz)
+# Select any board declared in `src/board/*/board.toml` (run `./farad boards` to list all):
+#   - "UV-K1" / "UV-K5v3" (tier: release — current release priority)
+#   - "UV-K10Pro"         (tier: bringup)
+#   - "TK11"              (tier: experimental)
+# Override per build with `./farad build --target <board|all>`.
+device = "UV-K1"
+cpu_clock = 48          # Options: 48, 72 (MHz, subject to board/platform limits)
 nav_layout = "k1"       # Options: "k1", "k5"
 
 # =============================================================================

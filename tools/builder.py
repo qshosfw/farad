@@ -270,7 +270,7 @@ def build_single_target(
 
     display_name = board.display if board else device_raw
     rust_target = board.rust_target if board else "thumbv6m-none-eabi"
-    xfw_slug = board.xfw_slug if board else ("uv-k10pro" if device_raw.lower() == "uv-k10pro" else "uv-k1")
+    xfw_slug = board.xfw_slug if board else device_raw.lower().replace(" ", "-")
     target_slug = device_raw.lower().replace(" ", "-")
 
     # Memory budgets: declarative board.toml is canonical; farad.toml overrides only default target if set.
@@ -772,7 +772,11 @@ def main(argv: list[str] | None = None) -> int:
         description="Farad firmware builder, memory analyzer & multi-target orchestrator",
     )
     parser.add_argument("--config", "-c", default="farad.toml", help="Path to config TOML (default: farad.toml)")
-    parser.add_argument("--target", "-t", help="Override [target].device (UV-K1, UV-K5v3, UV-K10Pro, or 'all')")
+    parser.add_argument(
+        "--target",
+        "-t",
+        help="Override [target].device with any board from src/board/*/board.toml (or 'all')",
+    )
     parser.add_argument("--profile", choices=["release", "fast", "dev"], default="release", help="Cargo profile (default: release)")
     parser.add_argument("--fast", action="store_true", help="Shorthand for --profile fast (thin LTO + incremental)")
     parser.add_argument("--dev", action="store_true", help="Shorthand for --profile dev")
@@ -814,7 +818,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         config_label = "defaults (no farad.toml)"
 
-    default_device = (cfg.get("target", {}).get("device", "UV-K1") if cfg else "UV-K1").strip()
+    fallback_board = boards.default_board(root_dir)
+    fallback_name = fallback_board.display if fallback_board else ""
+    default_device = (cfg.get("target", {}).get("device", fallback_name) if cfg else fallback_name).strip()
+    default_board_obj = boards.resolve_board(default_device, root_dir) or fallback_board
 
     # Multi-target matrix build (`--target all`)
     if args.target and args.target.strip().lower() == "all":
@@ -833,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
                 args,
                 cfg,
                 b.display,
-                is_default_target=(b.slug == "uv-k1"),
+                is_default_target=(default_board_obj is not None and b.slug == default_board_obj.slug),
                 config_label=config_label,
             )
             results.append(res)

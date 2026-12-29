@@ -65,10 +65,13 @@ i18n = ["gfx/i18n"]
 animations = []
 grayscale = ["drivers/grayscale", "gfx/grayscale"]
 
-# 📻 Hardware Target Board Profiles (base default supports UV-K1 and UV-K5v3 identically)
+# 📻 Hardware Capability & Target Board Profiles
+# Capabilities are board-agnostic features; board profiles compose only the capabilities they carry.
+vbat_rtc = []
 target_k10pro = [
     "bsp/target_k10pro",
-    "drivers/target_k10pro",
+    "drivers/rgb_backlight",
+    "vbat_rtc",
     "py32-hal/target_k10pro",
 ]
 swd_debug = ["bsp/swd_debug", "drivers/swd_debug"]

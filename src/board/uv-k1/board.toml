@@ -105,6 +105,7 @@ cal_protect_ranges = [[0x010000, 0x010200], [0x1E0000, 0x1E0200]]
 
 [build]
 display = "UV-K1"
+tier = "release"
 aliases = ["uv-k1", "k1", "uv-k5v3", "k5v3", "quansheng.uv-k1"]
 cargo_features = []
 xfw_slug = "uv-k1"

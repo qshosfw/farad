@@ -66,6 +66,11 @@ class BoardProfile:
     aliases: tuple[str, ...]
     buildable: bool
     evidence_build: str
+    tier: str = "experimental"
+    display_controller: str = "st7565"
+    display_width: int = 128
+    display_height: int = 64
+    display_format: str = "mono1"
     rf_chips: tuple[str, ...] = field(default_factory=tuple)
     toml_path: Path | None = None
 
@@ -92,6 +97,13 @@ class BoardProfile:
             "aliases": list(self.aliases),
             "buildable": self.buildable,
             "evidence_build": self.evidence_build,
+            "tier": self.tier,
+            "display_panel": {
+                "controller": self.display_controller,
+                "width": self.display_width,
+                "height": self.display_height,
+                "format": self.display_format,
+            },
             "rf_chips": list(self.rf_chips),
             "toml_path": str(self.toml_path.relative_to(REPO_ROOT)) if self.toml_path else None,
         }
@@ -125,7 +137,9 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
             fl = data.get("flash", {})
             sr = data.get("sram", {})
             ev = data.get("evidence", {})
+            disp = data.get("display", {})
             build_ev = str(ev.get("build", "experimental"))
+            tier = str(bld.get("tier", "experimental")).strip().lower()
 
             app_origin = int(fl.get("app_origin", 0x0800_2800))
             app_limit = int(fl.get("app_limit", 120_832))
@@ -168,6 +182,11 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
                     aliases=aliases,
                     buildable=buildable,
                     evidence_build=build_ev,
+                    tier=tier,
+                    display_controller=str(disp.get("controller", "unknown")),
+                    display_width=int(disp.get("width", 0)),
+                    display_height=int(disp.get("height", 0)),
+                    display_format=str(disp.get("format", "mono1")),
                     rf_chips=rf_chips,
                     toml_path=toml_path,
                 )
@@ -190,3 +209,27 @@ def resolve_board(name: str, root: Path = REPO_ROOT) -> BoardProfile | None:
 def buildable_boards(root: Path = REPO_ROOT) -> list[BoardProfile]:
     """Return all boards currently ready for firmware compilation."""
     return [b for b in discover_boards(root) if b.buildable]
+
+
+def default_board(root: Path = REPO_ROOT) -> BoardProfile | None:
+    """Resolve the active default board from `farad.toml` or the highest-tier buildable board.
+
+    Never hardcodes a specific board slug (such as `uv-k1`).
+    """
+    cfg_path = root / "farad.toml"
+    if cfg_path.is_file():
+        try:
+            cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+            dev = str(cfg.get("target", {}).get("device", "")).strip()
+            if dev:
+                resolved = resolve_board(dev, root)
+                if resolved is not None:
+                    return resolved
+        except Exception:
+            pass
+    ready = buildable_boards(root)
+    for tier in ("release", "bringup", "experimental"):
+        for b in ready:
+            if b.tier == tier:
+                return b
+    return ready[0] if ready else None

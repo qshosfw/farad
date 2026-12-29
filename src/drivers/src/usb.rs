@@ -183,13 +183,9 @@ impl<B: UsbBus> UsbDriver<B> {
             ep0_rem: 0,
             battery_voltage_mv: 0,
             last_frame: 0,
-            product_len: 15,
+            product_len: 11,
             battery_pct: 0,
-            product_name: if cfg!(feature = "target_k10pro") {
-                *b"Quansheng UV-K10 Pro            "
-            } else {
-                *b"Quansheng UV-K1                 "
-            },
+            product_name: *b"Farad Radio                     ",
             serial_id: [0; 14],
             mac_addr: [0; 6],
             ext: core::ptr::null(),

@@ -18,7 +18,6 @@ embedded-hal = { workspace = true }
 
 [features]
 default = ["radio", "uart", "display", "usb", "usb_cdc"]
-target_k10pro = ["rgb_backlight"]
 swd_debug = []
 rgb_backlight = []
 radio = ["kernel/radio"]

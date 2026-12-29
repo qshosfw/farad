@@ -87,7 +87,7 @@ SPI_FLASH_TOTAL_BYTES = 2 * 1024 * 1024  # 2 MiB PY25Q16 default
 def _sanitize_volume_name(name: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9 _.-]+", "", name).strip()
     cleaned = re.sub(r"\s+", " ", cleaned)
-    return cleaned[:32] or "Quansheng UV-K1"
+    return cleaned[:32] or "Farad Radio"
 
 
 def resolve_volume_name(
@@ -112,8 +112,8 @@ def resolve_volume_name(
         except Exception:
             pass
 
-    # 2. Construct identically to src/drivers/src/usb.rs::update_device_identity("UV-K1", tag)
-    model = "UV-K1"
+    # 2. Construct volume identity from RigWire hello/telemetry (no hardcoded K1 default)
+    model = "Radio"
     if hello:
         raw_model = str(hello.get("device") or hello.get("model") or hello.get("target") or "").strip()
         if "k10" in raw_model.lower():
@@ -121,7 +121,7 @@ def resolve_volume_name(
         elif "k5" in raw_model.lower():
             model = "UV-K5 v3"
         elif raw_model:
-            model = raw_model.removeprefix("Quansheng ").strip()[:12] or "UV-K1"
+            model = raw_model.removeprefix("Quansheng ").strip()[:12] or "Radio"
 
     tag = ""
     if telemetry:

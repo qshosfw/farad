@@ -4,12 +4,15 @@ pub mod assets;
 pub mod canvas;
 pub mod draw;
 pub mod elements;
+pub mod layout;
 pub mod text;
 pub mod views;
 
 pub use assets::{fonts, icons, media};
 pub use canvas::{Canvas, Color, LCD_HEIGHT, LCD_WIDTH};
+pub use kern_platform_traits::display::{DisplayCaps, PixelFormat, RenderSurface, SemanticColor};
 pub use kernel::ui::{Icon, StatusGlyph};
+pub use layout::{Rect, UiMetrics};
 
 /// Lossless 24-bit (`3 B`) packed glyph descriptor:
 /// - `off_lo`: `bitmap_offset[7:0]`

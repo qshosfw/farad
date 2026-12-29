@@ -1,14 +1,14 @@
 //! Firmware Real-Time Clock service backed by `kernel::service::rtc::KernelClock`
-//! and `py32_hal::rtc::RealTimeClock` (`32.768 kHz` LSE on UV-K10 Pro VBAT domain,
-//! LSI fallback on power-cut boards).
+//! and a VBAT-backed `32.768 kHz` LSE hardware RTC when `feature = "vbat_rtc"` is enabled
+//! (LSI/SysTick fallback on power-cut boards).
 
-use kernel::service::rtc::{KernelClock, TimeSource};
 #[cfg(any(test, not(feature = "krx_native")))]
 use kernel::service::rtc::{CivilDateTime, civil_to_unix, unix_to_civil};
+use kernel::service::rtc::{KernelClock, TimeSource};
 
-static mut CLOCK: KernelClock = KernelClock::new(cfg!(feature = "target_k10pro"));
+static mut CLOCK: KernelClock = KernelClock::new(cfg!(feature = "vbat_rtc"));
 
-#[cfg(all(not(test), feature = "target_k10pro"))]
+#[cfg(all(not(test), feature = "vbat_rtc"))]
 static RTC_IS_LSE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[inline(always)]
@@ -21,10 +21,10 @@ fn clock_mut() -> &'static mut KernelClock {
     unsafe { &mut *core::ptr::addr_of_mut!(CLOCK) }
 }
 
-/// Initializes hardware RTC (`32.768 kHz` LSE on UV-K10 Pro VBAT domain)
+/// Initializes hardware RTC (`32.768 kHz` LSE on VBAT-retained targets)
 /// and seeds [`KernelClock`] when VBAT retained a valid Unix timestamp.
-/// Zero Flash cost on power-cut targets (`UV-K1` / `UV-K5v3`) without VBAT retention.
-#[cfg(all(not(test), feature = "target_k10pro"))]
+/// Zero Flash cost on power-cut targets without `vbat_rtc`.
+#[cfg(all(not(test), feature = "vbat_rtc"))]
 pub fn init_clock(uptime_ms: u32) {
     let src = py32_hal::rtc::RealTimeClock::init_with_source(true);
     RTC_IS_LSE.store(
@@ -35,20 +35,20 @@ pub fn init_clock(uptime_ms: u32) {
     clock_mut().seed_from_vbat_rtc(hw_secs, uptime_ms);
 }
 
-#[cfg(any(test, not(feature = "target_k10pro")))]
+#[cfg(any(test, not(feature = "vbat_rtc")))]
 #[inline(always)]
 pub fn init_clock(_uptime_ms: u32) {}
 
 /// Re-anchors [`KernelClock`] against the continuously running VBAT/LSE hardware RTC after
 /// waking from `PWR Stop` (where `SysTick` `uptime_ms` was halted).
-#[cfg(all(not(test), feature = "target_k10pro"))]
+#[cfg(all(not(test), feature = "vbat_rtc"))]
 pub fn resync_from_hw(uptime_ms: u32) {
     py32_hal::rtc::RealTimeClock::sync_after_wake();
     let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
     clock_mut().reanchor_from_hw(hw_secs, uptime_ms);
 }
 
-#[cfg(any(test, not(feature = "target_k10pro")))]
+#[cfg(any(test, not(feature = "vbat_rtc")))]
 #[inline(always)]
 pub fn resync_from_hw(_uptime_ms: u32) {}
 
@@ -66,7 +66,7 @@ pub fn sync_clock(unix_secs: u32, uptime_ms: u32, source: TimeSource) -> bool {
     let persist_hw = clock_mut().sync(unix_secs, uptime_ms, source);
     let accepted = persist_hw
         || (source != TimeSource::Unsynced && (source == TimeSource::Manual || source >= prev));
-    #[cfg(all(not(test), feature = "target_k10pro"))]
+    #[cfg(all(not(test), feature = "vbat_rtc"))]
     if persist_hw {
         py32_hal::rtc::RealTimeClock::set_seconds(unix_secs);
     }
@@ -103,10 +103,10 @@ pub fn now_civil_live() -> CivilDateTime {
 
 /// Current Unix UTC timestamp in seconds.
 ///
-/// On VBAT/LSE targets (`UV-K10 Pro`), reads the live `32.768 kHz` LSE hardware RTC counter
+/// On `vbat_rtc` targets, reads the live `32.768 kHz` LSE hardware RTC counter
 /// directly once synced (~100 ns shadow-register read), eliminating HSI `SysTick` drift while awake.
 pub fn now_unix(uptime_ms: u32) -> u32 {
-    #[cfg(all(not(test), feature = "target_k10pro"))]
+    #[cfg(all(not(test), feature = "vbat_rtc"))]
     if RTC_IS_LSE.load(core::sync::atomic::Ordering::Relaxed)
         && clock().source() != TimeSource::Unsynced
     {

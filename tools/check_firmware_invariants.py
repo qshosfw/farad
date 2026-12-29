@@ -369,6 +369,31 @@ KNOWN_GENERIC_FIRST_DEBT = {
 }
 
 
+def check_no_board_target_privileging():
+    """Enforce platform neutrality: portable layers must never gate on board-specific `target_*` features."""
+    errors = []
+    board_feat_re = re.compile(r'\bfeature\s*=\s*"target_[a-z0-9_]+"')
+    portable_dirs = [
+        "src/kernel/src",
+        "src/drivers/src",
+        "src/fs/src",
+        "src/gfx/src",
+        "src/hal-traits/src",
+    ]
+    for d in portable_dirs:
+        for rel, src in iter_rs_files(d):
+            clean = strip_cfg_test(src)
+            for lineno, line in enumerate(clean.splitlines(), 1):
+                code_part = line.split("//", 1)[0]
+                m = board_feat_re.search(code_part)
+                if m:
+                    errors.append(
+                        f"{rel}:{lineno}: board-specific feature gate ({m.group(0)}) banned in portable crate "
+                        f"(use hardware capability features or trait associated constants instead)"
+                    )
+    return errors
+
+
 def check_generic_first():
     """RadioFoundry check_generic pattern: generic crates never reference board/MCU names in code."""
     errors = []
@@ -494,6 +519,7 @@ def main():
     all_errors.extend(iso_errors)
     gen_errors, generic_debt_files = check_generic_first()
     all_errors.extend(gen_errors)
+    all_errors.extend(check_no_board_target_privileging())
     all_errors.extend(check_realtime_stall_bounds())
     all_errors.extend(check_shared_register_safety())
     all_errors.extend(check_no_unguarded_flash_unlock_keys())

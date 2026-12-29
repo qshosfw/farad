@@ -129,6 +129,7 @@ present = false
 
 [build]
 display = "TK11"
+tier = "experimental"
 aliases = ["tk11", "quansheng.tk11"]
 cargo_features = []
 xfw_slug = "tk11"

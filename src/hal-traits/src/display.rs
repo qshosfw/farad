@@ -201,8 +201,29 @@ impl DisplayCaps {
 
 /// 4-wire SPI + CS + DC/A0 + Delay bus for command/data LCD controllers (ST7565, ST7735, etc.).
 pub trait CommandDisplayBus: crate::spi::SpiDevice + crate::time::Delay {
+    /// Post-reset settling delay in milliseconds (override per panel glass if needed).
+    const RESET_DELAY_MS: u8 = 20;
+    /// Post-booster power-up settling delay in milliseconds (override per panel glass if needed).
+    const BOOSTER_DELAY_MS: u8 = 20;
+
     fn cs_low(&mut self);
     fn cs_high(&mut self);
     fn dc_low(&mut self);
     fn dc_high(&mut self);
+}
+
+/// Zero-cost static-dispatch 2D rendering surface contract.
+///
+/// Decouples modular UI frontends and views from concrete framebuffer layouts
+/// (e.g. 1-bit ST7565 page-strips today, 2-bit grayscale, or tile-streamed RGB565 TFTs tomorrow)
+/// with 0 B dynamic-dispatch overhead on Cortex-M0+.
+pub trait RenderSurface {
+    /// Hardware geometry, safe-area insets, pixel format, and capabilities of this surface.
+    fn caps(&self) -> DisplayCaps;
+    /// Clear the entire surface to [`SemanticColor::Bg`].
+    fn clear_surface(&mut self);
+    /// Fill an axis-aligned rectangle using a logical [`SemanticColor`].
+    fn fill_rect_semantic(&mut self, x: i16, y: i16, w: i16, h: i16, color: SemanticColor);
+    /// Draw a single pixel using a logical [`SemanticColor`].
+    fn draw_pixel_semantic(&mut self, x: i16, y: i16, color: SemanticColor);
 }

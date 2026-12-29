@@ -79,6 +79,20 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
     bld = data.get("build")
     if not isinstance(bld, dict) or not bld.get("display") or "buildable" not in bld:
         errs.append(f"{rel}: missing required [build] table with 'display' and 'buildable'")
+    else:
+        tier = str(bld.get("tier", "")).strip().lower()
+        if tier not in ("release", "bringup", "experimental"):
+            errs.append(f"{rel}: [build].tier must be one of 'release', 'bringup', 'experimental' (got {tier!r})")
+
+    # 0c. Required [display] geometry (enables offset-free, display-agnostic UI & renderer selection)
+    disp = data.get("display")
+    if not isinstance(disp, dict):
+        errs.append(f"{rel}: missing required [display] table")
+    else:
+        if not disp.get("controller") or not disp.get("format"):
+            errs.append(f"{rel}: [display] must declare 'controller' and 'format'")
+        if int(disp.get("width", 0)) <= 0 or int(disp.get("height", 0)) <= 0:
+            errs.append(f"{rel}: [display] width and height must be positive integers")
 
     # 1. Flash & linker geometry checks
     fl = data.get("flash", {})

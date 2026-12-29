@@ -271,6 +271,11 @@ impl kern_platform_traits::time::Delay for LcdBus {
 }
 
 impl kern_platform_traits::display::CommandDisplayBus for LcdBus {
+    #[cfg(feature = "target_k10pro")]
+    const RESET_DELAY_MS: u8 = 120;
+    #[cfg(feature = "target_k10pro")]
+    const BOOSTER_DELAY_MS: u8 = 40;
+
     #[inline(always)]
     fn cs_low(&mut self) {
         board_pins::LCD_CS.set_low();

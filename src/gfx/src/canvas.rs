@@ -27,7 +27,7 @@ impl Color {
     }
 }
 
-use kern_platform_traits::display::PagedFramebuffer;
+use kern_platform_traits::display::{DisplayCaps, PagedFramebuffer, RenderSurface, SemanticColor};
 
 #[repr(C, align(4))]
 #[derive(Clone, Copy)]
@@ -785,6 +785,38 @@ impl PagedFramebuffer for Canvas {
     #[inline(always)]
     fn dither_byte(&self, page: usize, col: usize) -> u8 {
         self.get_dither_byte(page, col)
+    }
+}
+
+impl RenderSurface for Canvas {
+    #[inline(always)]
+    fn caps(&self) -> DisplayCaps {
+        #[cfg(feature = "grayscale")]
+        {
+            DisplayCaps {
+                format: kern_platform_traits::display::PixelFormat::Gray2,
+                ..DisplayCaps::MONO_128X64
+            }
+        }
+        #[cfg(not(feature = "grayscale"))]
+        {
+            DisplayCaps::MONO_128X64
+        }
+    }
+
+    #[inline(always)]
+    fn clear_surface(&mut self) {
+        self.clear();
+    }
+
+    #[inline(always)]
+    fn fill_rect_semantic(&mut self, x: i16, y: i16, w: i16, h: i16, color: SemanticColor) {
+        self.fill_rect_i(x, y, w, h, Self::color_from_semantic(color));
+    }
+
+    #[inline(always)]
+    fn draw_pixel_semantic(&mut self, x: i16, y: i16, color: SemanticColor) {
+        self.draw_pixel_i(x, y, Self::color_from_semantic(color));
     }
 }
 

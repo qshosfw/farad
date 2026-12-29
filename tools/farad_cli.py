@@ -29,7 +29,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Firmware & Build",
         [
-            ("build", "Build firmware + stack & invariant checks (--profile release|fast|dev, --target UV-K1|all)"),
+            ("build", "Build firmware + stack & invariant checks (--profile release|fast|dev, --target <board>|all)"),
             ("check", "Fast type and syntax check without emitting binary"),
             ("watch", "Live watch mode — auto-check or --fast rebuild on save"),
             ("status", "Instant zero-compile health snapshot: Flash/SRAM/Stack, invariants & ports (--json)"),
@@ -111,7 +111,7 @@ def _print_help() -> int:
         ("-h, --help", "Show this help message (or `<cmd> --help` for subcommand help)"),
         ("-V, --version", "Show CLI version"),
         ("--no-color", "Disable ANSI colors (also respects NO_COLOR=1)"),
-        ("--target, -t", "Override device target (UV-K1, UV-K5v3, UV-K10Pro, all)"),
+        ("--target, -t", "Override device target (any src/board/*/board.toml slug/alias, or 'all')"),
         ("--profile", "Cargo profile ('release', 'fast', 'dev') or --fast / --dev"),
         ("--preset", "Build preset ('full', 'lean', 'security')"),
         ("--reproducible", "Pin SOURCE_DATE_EPOCH to HEAD commit for deterministic builds"),
@@ -429,9 +429,11 @@ def _run_status(args: list[str]) -> int:
             cfg = {}
     proj = cfg.get("project", {}) if isinstance(cfg.get("project"), dict) else {}
     tgt = cfg.get("target", {}) if isinstance(cfg.get("target"), dict) else {}
-    device = str(tgt.get("device", "UV-K1"))
-    flash_budget = int(proj.get("flash_budget", 120_320))
-    ram_budget = int(proj.get("ram_budget", 16_384))
+    import boards as _boards
+    _def_board = _boards.default_board(REPO_ROOT)
+    device = str(tgt.get("device") or (_def_board.display if _def_board else "unknown"))
+    flash_budget = int(proj.get("flash_budget", _def_board.flash_budget if _def_board else 120_320))
+    ram_budget = int(proj.get("ram_budget", _def_board.ram_budget if _def_board else 16_384))
     elf_str = stackcheck.find_latest_elf()
     elf_path = Path(elf_str) if elf_str else None
 
