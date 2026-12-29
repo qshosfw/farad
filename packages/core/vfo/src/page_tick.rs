@@ -16,23 +16,35 @@ fn dispatch_pipe(api: &KrxApiTable, st: &mut VfoState, svc: kern_sdk::svc::Servi
     if !svc.available(api) {
         return;
     }
-    let ch = *active_ch(st);
+    let ch = active_ch(st);
+    let (rx_hz, tx_hz, rx_sub, tx_sub, uid, mod_mode, pwr_mw, sc0, sc1, sc2) = (
+        ch.rx_frequency_hz,
+        ch.tx_frequency_hz,
+        ch.rx_subaudible,
+        ch.tx_subaudible,
+        ch.uid,
+        ch.modulation,
+        ch.power_mw,
+        ch.scram_mode,
+        ch.scram_param,
+        ch.scram_hop,
+    );
     let ctx = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut VfoPipeCtx) };
     *ctx = VfoPipeCtx {
-        rx_freq_hz: ch.rx_frequency_hz,
-        tx_freq_hz: ch.tx_frequency_hz,
+        rx_freq_hz: rx_hz,
+        tx_freq_hz: tx_hz,
         duration_ms: 0,
-        rx_subaudible: ch.rx_subaudible,
-        tx_subaudible: ch.tx_subaudible,
-        ch_uid: ch.uid,
+        rx_subaudible: rx_sub,
+        tx_subaudible: tx_sub,
+        ch_uid: uid,
         rssi_dbm: st.radio.rssi_dbm,
         vfo_slot: st.active_slot,
-        mod_mode: ch.modulation,
-        power_lvl: if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 },
+        mod_mode,
+        power_lvl: if pwr_mw >= 4000 { 2 } else if pwr_mw >= 1500 { 1 } else { 0 },
         event_kind: kind,
         step_dir: st.hold_dir,
         flags: st.radio.squelch_open | (st.radio.ptt_active << 1),
-        aux: [ch.scram_mode, ch.scram_param, ch.scram_hop, 0, 0, 0],
+        aux: [sc0, sc1, sc2, 0, 0, 0],
     };
     let _ = svc.call_with(api, kind as u32, ctx);
 }
@@ -117,13 +129,13 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
             && (st.pop_kind == POP_SLIDER || st.pop_kind == POP_MIC_GAIN || st.pop_kind == POP_RF_AFC)
         {
             let tgt: i16 = if st.pop_kind == POP_SLIDER {
-                let v = st.pop_val.clamp(0, 9) as i16;
+                let v = st.pop_val.min(9) as i16;
                 (v * 13 + (v >> 3)) << 4
             } else if st.pop_kind == POP_MIC_GAIN {
-                let v = st.pop_val.clamp(0, 31) as i16;
+                let v = st.pop_val.min(31) as i16;
                 (v * 3 + ((v * 13) >> 4)).min(118) << 4
             } else {
-                ((st.pop_val.clamp(0, 8) as i16) * 15).min(118) << 4
+                ((st.pop_val.min(8) as i16) * 15).min(118) << 4
             };
             if st.sel_y_q4 != tgt {
                 st.sel_y_q4 = sp_step(st.sel_y_q4, tgt, s1);
@@ -154,11 +166,11 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
     if st.radio.squelch_open != 0 && st.cfg.rx_style == RX_STYLE_DITHER && (st.tick_div & 3) == 0 {
         dirty = true;
     }
-    if s1 != 0 && (st.cfg.ch_display_mode & 7) != 0 && (st.tick_div & 1) == 0 {
-        if (st.op_modes[0] | st.op_modes[1] | st.op_modes[2]) != 0 {
-            st.marquee_px = st.marquee_px.wrapping_add(1);
-            dirty = true;
-        }
+    if s1 != 0 && (st.cfg.ch_display_mode & 7) != 0 && (st.tick_div & 3) == 0
+        && st.op_modes[0] != 0 && st.channels[0].name[12] != 0
+    {
+        st.marquee_px = st.marquee_px.wrapping_add(1);
+        dirty = true;
     }
 
     if st.radio.ptt_active != 0 {
@@ -237,7 +249,7 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
     let chg_full = next.squelch_open != st.radio.squelch_open
         || next.ptt_active != st.radio.ptt_active
         || next.active_vfo != st.radio.active_vfo
-        || next.listening_vfo != st.radio.listening_vfo
+        || (next.listening_vfo != st.radio.listening_vfo && next.squelch_open != 0)
         || next.lock_active != st.radio.lock_active
         || next.subaudible_matched != st.radio.subaudible_matched
         || next._reserved != st.radio._reserved;
@@ -283,12 +295,11 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
     u32::from(dirty)
 }
 
-fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
     }
-    let st = unsafe { &mut *(arg as *mut VfoState) };
-    if cmd as u8 == CMD_CTRL_TICK { on_tick(api, st) } else { 0 }
+    on_tick(api, unsafe { &mut *(arg as *mut VfoState) })
 }
 
 krx_entry!(entry);

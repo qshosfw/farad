@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-"""Farad Silicon-Twin Performance, CPU Busy %, Render-Rate & Flash Profiler (`./farad perf`).
+"""Farad Silicon-Twin Performance, CPU Busy %, Render-Rate, RF, App-Switch & Flash Profiler (`./farad perf`).
 
 Boots the compiled Cortex-M0+ firmware ELF in `farad-emu` (cycle-accurate PY32F071 silicon twin)
-and enforces deterministic hardware budgets BEFORE flashing a physical radio:
+and runs an 8-stage hardware-in-the-loop benchmark & regression gate BEFORE flashing a radio:
 
-  1. Cold Boot       — boot-to-first-frame latency, HardFaults, runtime stack peak
-  2. Idle Screen     — CPU busy %, LCD redraw rate (FPS), flash wear (0 writes)
-  3. Stationary Toast— `notifyd.dmn` sticky overlay CPU busy % & LCD FPS (catches 33 FPS redraw spam)
-  4. Key Navigation  — avg/max key-to-LCD latency (<= 30 ms zero-lag invariant)
-  5. RigWire Stream  — 16 KiB upload/download throughput, KernFS write amplification & CRC-32
+  1. Cold Boot          — boot-to-first-frame latency, HardFaults, runtime stack peak
+  2. Idle Home          — CPU busy %, WFI sleep %, LCD GRAM churn (B/s), 0 flash wear
+  3. Sticky Toast       — `notifyd.dmn` stationary overlay CPU delta & LCD churn (catches redraw spam)
+  4. Key Navigation     — avg/max key-to-LCD latency (<= 30 ms zero-lag invariant)
+  5. VFO Idle + RF RX   — 51 KiB P1-paged VFO idle CPU % & live RF carrier S-meter CPU %
+  6. App Switch Stability— Home <-> VFO <-> Channels lifecycle transitions, peak stack & 0 HardFaults
+  7. Fragmented Stream  — 32 KiB upload under sticky toast + overwrite GC flatness, write-amp & CRC-32
+  8. Wire RPC Burst     — 24-op RigWire ping/telemetry burst P50/P99 RTT & zero-drop recovery
 
 Usage:
-    ./farad perf                # Full 5-stage silicon-twin benchmark & budget gate
-    ./farad perf --quick        # Skip 16 KiB transfer stage (~3 s fast smoke check)
-    ./farad perf --json         # Emit machine-readable JSON report
+    ./farad perf                   # Full 8-stage silicon-twin benchmark & budget gate
+    ./farad perf --quick           # Fast 4-stage smoke check (boot, idle, toast, nav)
+    ./farad perf --save-baseline   # Save metrics to target/perf_baseline.json for delta tracking
+    ./farad perf --json            # Emit machine-readable JSON report
 """
 
 from __future__ import annotations
@@ -34,20 +38,28 @@ import cli_ui  # noqa: E402
 import rigwire  # noqa: E402
 from emu import Emulator  # noqa: E402
 
-# Default hard budgets (override via CLI flags if needed)
+BASELINE_PATH = ROOT_DIR / "target" / "perf_baseline.json"
+
+# Hard engineering budgets — never relax to hide firmware regressions.
 BUDGETS = {
     "boot_ms_max": 500.0,
     "idle_cpu_pct_max": 8.0,
     "idle_lcd_bps_max": 128.0,
     "overlay_cpu_delta_max": 2.5,
     "overlay_lcd_bps_max": 128.0,
-    "nav_max_ms": 35.0,
+    "nav_max_ms": 30.0,
+    "vfo_idle_cpu_pct_max": 12.0,
+    "vfo_rf_cpu_pct_max": 18.0,
     "write_amp_max": 2.2,
+    "gc_flatness_min": 0.45,
+    "rpc_p99_ms_max": 25.0,
     "stack_peak_max": 1868,
 }
 
 
-def _wait_virtual_ms(emu: Emulator, delta_ms: float, max_wall_s: float = 8.0) -> tuple[dict[str, Any], dict[str, Any]]:
+def _wait_virtual_ms(
+    emu: Emulator, delta_ms: float, max_wall_s: float = 10.0
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Advance emulator until at least `delta_ms` of virtual MCU time elapses."""
     t0 = emu.ctl.call("timing")
     s0 = emu.ctl.call("status")
@@ -56,7 +68,7 @@ def _wait_virtual_ms(emu: Emulator, delta_ms: float, max_wall_s: float = 8.0) ->
     deadline = time.monotonic() + max_wall_s
     t1 = t0
     while time.monotonic() < deadline:
-        time.sleep(0.04)
+        time.sleep(0.03)
         t1 = emu.ctl.call("timing")
         if int(t1.get("virtual_us", 0)) >= target_us:
             break
@@ -75,7 +87,6 @@ def _window_metrics(
     sysclk = max(1, int(t1.get("sysclk_hz", 48_000_000)))
     d_insns = max(0, int(t1.get("total_insns", 0)) - int(t0.get("total_insns", 0)))
     avail_cycles = dv_us * (sysclk / 1_000_000.0)
-    # Cortex-M0+ executes ~1.15 cycles/insn on average; WFI advances virtual_us with 0 insns.
     cpu_pct = min(100.0, (d_insns / max(1.0, avail_cycles)) * 100.0)
     d_lcd_bytes = max(0, int(t1.get("frame_seq", 0)) - int(t0.get("frame_seq", 0)))
     lcd_bps = d_lcd_bytes / dv_s
@@ -85,6 +96,7 @@ def _window_metrics(
         "virtual_ms": round(dv_us / 1000.0, 1),
         "insns": d_insns,
         "cpu_pct": round(cpu_pct, 2),
+        "wfi_pct": round(max(0.0, 100.0 - cpu_pct), 2),
         "lcd_bytes": d_lcd_bytes,
         "lcd_bps": round(lcd_bps, 1),
         "flash_erases": d_erases,
@@ -94,7 +106,70 @@ def _window_metrics(
     }
 
 
-def run_profile(*, quick: bool = False, quiet: bool = False) -> dict[str, Any]:
+def _launch_app(w: rigwire.RigWireClient, emu: Emulator, path: str) -> None:
+    """Launch a `.pkg` app over RigWire and wait for it to settle."""
+    try:
+        w.launch_app(path)
+    except Exception:
+        # Fallback: DOMAIN_APP invoke if launch_app helper isn't present
+        w.handle_invoke(rigwire.DOMAIN_APP, 0, rigwire.FACET_APP_LIFECYCLE, 1, path.encode("utf-8"))
+    _wait_virtual_ms(emu, 350.0)
+
+
+def _stream_with_buckets(
+    w: rigwire.RigWireClient, emu: Emulator, payload: bytes, remote_path: str
+) -> dict[str, Any]:
+    """Upload `payload` measuring first-quarter vs last-quarter speed flatness & flash write amp."""
+    st0 = emu.ctl.call("status")
+    tm0 = emu.ctl.call("timing")
+    bucket_speeds: list[float] = []
+    b_start_v = [int(tm0.get("virtual_us", 0))]
+    b_start_bytes = [0]
+
+    def _on_prog(sent: int, total: int, _spd: float) -> None:
+        if sent - b_start_bytes[0] >= 8192 or sent == total:
+            tm = emu.ctl.call("timing")
+            v_now = int(tm.get("virtual_us", 0))
+            dv_s = max(0.001, (v_now - b_start_v[0]) / 1_000_000.0)
+            db = sent - b_start_bytes[0]
+            if db > 0:
+                bucket_speeds.append((db / dv_s) / 1024.0)
+            b_start_v[0] = v_now
+            b_start_bytes[0] = sent
+
+    u0 = time.monotonic()
+    w.push_bytes(payload, remote_path, progress_cb=_on_prog, quiet=True)
+    u_dt = max(0.001, time.monotonic() - u0)
+    st1 = emu.ctl.call("status")
+    tm1 = emu.ctl.call("timing")
+
+    d0 = time.monotonic()
+    got = w.pull_bytes(remote_path, quiet=True)
+    d_dt = max(0.001, time.monotonic() - d0)
+
+    d_prog = max(0, int(st1.get("flash_program_bytes", 0)) - int(st0.get("flash_program_bytes", 0)))
+    d_erases = max(0, int(st1.get("flash_erases", 0)) - int(st0.get("flash_erases", 0)))
+    dv_s = max(0.001, (int(tm1.get("virtual_us", 0)) - int(tm0.get("virtual_us", 0))) / 1_000_000.0)
+    flatness = 1.0
+    if len(bucket_speeds) >= 2 and bucket_speeds[0] > 0.1:
+        flatness = min(bucket_speeds[-1] / bucket_speeds[0], 2.0)
+    return {
+        "size_bytes": len(payload),
+        "upload_wall_kbs": round((len(payload) / u_dt) / 1024.0, 1),
+        "upload_virt_kbs": round((len(payload) / dv_s) / 1024.0, 1),
+        "download_wall_kbs": round((len(payload) / d_dt) / 1024.0, 1),
+        "bucket_kbs": [round(x, 1) for x in bucket_speeds],
+        "flatness": round(flatness, 2),
+        "flash_prog_bytes": d_prog,
+        "flash_erases": d_erases,
+        "write_amp": round(d_prog / len(payload), 2),
+        "crc_ok": got == payload,
+        "stack_peak": int(tm1.get("stack_peak_used", 0)),
+        "hardfaults": int(tm1.get("hardfault_count", 0)),
+    }
+
+
+def run_profile(*, quick: bool = False) -> dict[str, Any]:
     emu = Emulator(
         ephemeral_flash=True,
         flash_mode="blank",
@@ -108,7 +183,6 @@ def run_profile(*, quick: bool = False, quiet: bool = False) -> dict[str, Any]:
     try:
         w = emu.wire()
         w.hello()
-        # Install core Home shell, 2 apps (for grid navigation), and notifyd.dmn
         for rel, remote in (
             ("assets/media/sys_icons.icn", "/sys/icons.icn"),
             ("packages/core/home/home.pkg", "/apps/home.pkg"),
@@ -124,26 +198,25 @@ def run_profile(*, quick: bool = False, quiet: bool = False) -> dict[str, Any]:
 
         w = emu.wire()
         w.hello()
-        # Let boot splash finish and settle into idle Home
         _wait_virtual_ms(emu, 1200.0)
 
         t_boot = emu.ctl.call("timing")
         boot_us = t_boot.get("boot_to_first_frame_us")
         boot_ms = round((boot_us / 1000.0), 1) if isinstance(boot_us, (int, float)) else None
 
-        # Stage 1: Idle screen (2.0 s virtual MCU time)
+        # Stage 1: Idle Home (2.0 s virtual MCU time)
         idle_s, idle_e = _wait_virtual_ms(emu, 2000.0)
         idle = _window_metrics(idle_s, idle_e)
 
         # Stage 2: Stationary sticky overlay toast (`notifyd.dmn`, 2.0 s virtual MCU time)
         w.post_notify("Perf Check", "Stationary toast", progress=50, sticky=True)
-        _wait_virtual_ms(emu, 300.0)  # allow 150 ms slide-in animation to land
+        _wait_virtual_ms(emu, 300.0)
         ov_s, ov_e = _wait_virtual_ms(emu, 2000.0)
         overlay = _window_metrics(ov_s, ov_e)
         w.dismiss_notify()
         _wait_virtual_ms(emu, 250.0)
 
-        # Stage 3: Key navigation latency (5 physical GPIO presses via emulator ctl)
+        # Stage 3: Key navigation latency (5 physical GPIO taps on Home)
         nav_samples_ms: list[float] = []
         nav_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
         for k in ("down", "down", "up", "up", "down"):
@@ -158,42 +231,100 @@ def run_profile(*, quick: bool = False, quiet: bool = False) -> dict[str, Any]:
         nav["avg_lat_ms"] = round(sum(nav_samples_ms) / max(1, len(nav_samples_ms)), 2)
         nav["max_lat_ms"] = round(max(nav_samples_ms) if nav_samples_ms else 0.0, 2)
 
-        # Stage 4: RigWire 16 KiB streaming upload + download (write amplification & integrity)
+        vfo_idle: dict[str, Any] | None = None
+        vfo_rf: dict[str, Any] | None = None
+        app_switch: dict[str, Any] | None = None
         transfer: dict[str, Any] | None = None
-        if not quick:
-            payload = bytes(((i * 37 + 13) & 0xFF) for i in range(16384))
-            st0 = emu.ctl.call("status")
-            tm0 = emu.ctl.call("timing")
-            u0 = time.monotonic()
-            w.push_bytes(payload, "/user/perf_16k.bin", quiet=True)
-            u_dt = max(0.001, time.monotonic() - u0)
-            st1 = emu.ctl.call("status")
-            tm1 = emu.ctl.call("timing")
+        rpc_burst: dict[str, Any] | None = None
 
-            d0 = time.monotonic()
-            got = w.pull_bytes("/user/perf_16k.bin", quiet=True)
-            d_dt = max(0.001, time.monotonic() - d0)
-            crc_ok = got == payload
+        if not quick:
+            # Stage 4: VFO App (51 KiB P1-paged) Idle (quiet RF) + Active Steady RF Carrier RX
+            # Clear built-in emulator demo RF stations (e.g. 433.500 MHz) so VFO Idle is truly quiet.
             try:
-                w.rm("/user/perf_16k.bin")
+                emu.ctl.call("rf_station_clear")
             except Exception:
                 pass
+            emu.set_rf_signal(-120, carrier=False)
+            # Open VFO (tile 0 on Home -> press 'up' back to tile 0, then 'menu')
+            emu.ctl.call("key", key="up", hold_ms=40)
+            _wait_virtual_ms(emu, 150.0)
+            emu.ctl.call("key", key="menu", hold_ms=40)
+            _wait_virtual_ms(emu, 700.0)
 
-            d_prog = max(0, int(st1.get("flash_program_bytes", 0)) - int(st0.get("flash_program_bytes", 0)))
-            d_erases = max(0, int(st1.get("flash_erases", 0)) - int(st0.get("flash_erases", 0)))
-            dv_s = max(0.001, (int(tm1.get("virtual_us", 0)) - int(tm0.get("virtual_us", 0))) / 1_000_000.0)
-            transfer = {
-                "size_bytes": len(payload),
-                "upload_wall_kbs": round((len(payload) / u_dt) / 1024.0, 1),
-                "upload_virt_kbs": round((len(payload) / dv_s) / 1024.0, 1),
-                "download_wall_kbs": round((len(payload) / d_dt) / 1024.0, 1),
-                "flash_prog_bytes": d_prog,
-                "flash_erases": d_erases,
-                "write_amp": round(d_prog / len(payload), 2),
-                "crc_ok": crc_ok,
-                "stack_peak": int(tm1.get("stack_peak_used", 0)),
-                "hardfaults": int(tm1.get("hardfault_count", 0)),
-            }
+            vi_s, vi_e = _wait_virtual_ms(emu, 1500.0)
+            vfo_idle = _window_metrics(vi_s, vi_e)
+
+            # Inject live RF carrier (-72 dBm, squelch open) for 1.5 s virtual time
+            emu.set_rf_signal(-72, carrier=True)
+            _wait_virtual_ms(emu, 200.0)
+            vr_s, vr_e = _wait_virtual_ms(emu, 1500.0)
+            vfo_rf = _window_metrics(vr_s, vr_e)
+            emu.set_rf_signal(-120, carrier=False)
+            _wait_virtual_ms(emu, 200.0)
+
+            # Stage 5: App Switching Stability (VFO -> Home -> Channels -> Home x2)
+            sw_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
+            for _ in range(2):
+                # Exit VFO -> Home
+                emu.ctl.call("key", key="exit", hold_ms=40)
+                _wait_virtual_ms(emu, 350.0)
+                # Move to Channels (tile 1) -> Menu
+                emu.ctl.call("key", key="down", hold_ms=40)
+                _wait_virtual_ms(emu, 150.0)
+                emu.ctl.call("key", key="menu", hold_ms=40)
+                _wait_virtual_ms(emu, 350.0)
+                # Exit Channels -> Home -> back to VFO (tile 0) -> Menu
+                emu.ctl.call("key", key="exit", hold_ms=40)
+                _wait_virtual_ms(emu, 350.0)
+                emu.ctl.call("key", key="up", hold_ms=40)
+                _wait_virtual_ms(emu, 150.0)
+                emu.ctl.call("key", key="menu", hold_ms=40)
+                _wait_virtual_ms(emu, 350.0)
+            # Return cleanly to Home
+            emu.ctl.call("key", key="exit", hold_ms=40)
+            _wait_virtual_ms(emu, 350.0)
+            sw_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
+            app_switch = _window_metrics(sw_s, sw_e)
+
+            # Stage 6: 32 KiB Streaming Upload (with sticky toast active) + Overwrite GC Flatness
+            payload = bytes(((i * 37 + 13) & 0xFF) for i in range(32768))
+            w.post_notify("Upload", "perf_32k.bin", progress=25, sticky=True)
+            _wait_virtual_ms(emu, 200.0)
+            # First pass seeds blocks; second overwrite pass exercises CoW obsolete marking + flatness
+            _ = _stream_with_buckets(w, emu, payload, "/user/perf_32k.bin")
+            transfer = _stream_with_buckets(w, emu, payload, "/user/perf_32k.bin")
+            w.dismiss_notify()
+            try:
+                w.rm("/user/perf_32k.bin")
+            except Exception:
+                pass
+            _wait_virtual_ms(emu, 200.0)
+
+            # Stage 7: RigWire RPC Burst (24 mixed calls: ping + radio + storage telemetry)
+            rtts: list[float] = []
+            errors = 0
+            rb_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
+            for i in range(24):
+                t0 = time.monotonic()
+                try:
+                    if i % 3 == 0:
+                        w.ping()
+                    elif i % 3 == 1:
+                        w.handle_get(rigwire.DOMAIN_STORAGE, 0, 0)
+                    else:
+                        w.handle_get(rigwire.DOMAIN_RADIO, 0, rigwire.FACET_RADIO_TUNING)
+                    rtts.append((time.monotonic() - t0) * 1000.0)
+                except Exception:
+                    errors += 1
+            rb_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
+            rtts_sorted = sorted(rtts)
+            p50 = rtts_sorted[len(rtts_sorted) // 2] if rtts_sorted else 999.0
+            p99 = rtts_sorted[min(len(rtts_sorted) - 1, int(len(rtts_sorted) * 0.99))] if rtts_sorted else 999.0
+            rpc_burst = _window_metrics(rb_s, rb_e)
+            rpc_burst["ops"] = 24
+            rpc_burst["errors"] = errors
+            rpc_burst["p50_ms"] = round(p50, 2)
+            rpc_burst["p99_ms"] = round(p99, 2)
 
         final_t = emu.ctl.call("timing")
         stack_peak = int(final_t.get("stack_peak_used", 0))
@@ -209,15 +340,24 @@ def run_profile(*, quick: bool = False, quiet: bool = False) -> dict[str, Any]:
         _chk("runtime_stack", stack_peak <= BUDGETS["stack_peak_max"], f"{stack_peak} B peak (max {BUDGETS['stack_peak_max']} B)")
         if boot_ms is not None:
             _chk("cold_boot", boot_ms <= BUDGETS["boot_ms_max"], f"{boot_ms:.1f} ms (max {BUDGETS['boot_ms_max']:.0f} ms)")
-        _chk("idle_cpu", idle["cpu_pct"] <= BUDGETS["idle_cpu_pct_max"], f"{idle['cpu_pct']:.2f}% (max {BUDGETS['idle_cpu_pct_max']:.1f}%)")
+        _chk("idle_cpu", idle["cpu_pct"] <= BUDGETS["idle_cpu_pct_max"], f"{idle['cpu_pct']:.2f}% ({idle['wfi_pct']:.1f}% WFI, max {BUDGETS['idle_cpu_pct_max']:.1f}%)")
         _chk("idle_lcd", idle["lcd_bps"] <= BUDGETS["idle_lcd_bps_max"], f"{idle['lcd_bps']:.1f} B/s GRAM churn (max {BUDGETS['idle_lcd_bps_max']:.0f} B/s)")
         _chk("idle_flash_wear", idle["flash_prog_bytes"] == 0, f"{idle['flash_prog_bytes']} B written while idle")
         _chk("overlay_cpu", ov_cpu_delta <= BUDGETS["overlay_cpu_delta_max"], f"+{ov_cpu_delta:.2f}% over idle ({overlay['cpu_pct']:.2f}%, max +{BUDGETS['overlay_cpu_delta_max']:.1f}%)")
         _chk("overlay_lcd", overlay["lcd_bps"] <= BUDGETS["overlay_lcd_bps_max"], f"{overlay['lcd_bps']:.1f} B/s GRAM churn (max {BUDGETS['overlay_lcd_bps_max']:.0f} B/s)")
         _chk("nav_latency", nav["max_lat_ms"] <= BUDGETS["nav_max_ms"], f"max {nav['max_lat_ms']:.1f} ms, avg {nav['avg_lat_ms']:.1f} ms (max {BUDGETS['nav_max_ms']:.0f} ms)")
+
+        if vfo_idle is not None:
+            _chk("vfo_idle_cpu", vfo_idle["cpu_pct"] <= BUDGETS["vfo_idle_cpu_pct_max"], f"{vfo_idle['cpu_pct']:.2f}% (max {BUDGETS['vfo_idle_cpu_pct_max']:.1f}%)")
+            _chk("vfo_idle_flash", vfo_idle["flash_prog_bytes"] == 0, f"{vfo_idle['flash_prog_bytes']} B written while VFO idle")
+        if vfo_rf is not None:
+            _chk("vfo_rf_cpu", vfo_rf["cpu_pct"] <= BUDGETS["vfo_rf_cpu_pct_max"], f"{vfo_rf['cpu_pct']:.2f}% under -72 dBm carrier (max {BUDGETS['vfo_rf_cpu_pct_max']:.1f}%)")
         if transfer is not None:
-            _chk("transfer_crc", bool(transfer["crc_ok"]), "16 KiB round-trip CRC exact" if transfer["crc_ok"] else "CRC MISMATCH")
-            _chk("write_amp", transfer["write_amp"] <= BUDGETS["write_amp_max"], f"{transfer['write_amp']:.2f}x ({transfer['flash_prog_bytes']} B / 16 KiB, max {BUDGETS['write_amp_max']:.1f}x)")
+            _chk("transfer_crc", bool(transfer["crc_ok"]), "32 KiB overwrite round-trip CRC exact" if transfer["crc_ok"] else "CRC MISMATCH")
+            _chk("write_amp", transfer["write_amp"] <= BUDGETS["write_amp_max"], f"{transfer['write_amp']:.2f}x ({transfer['flash_prog_bytes']} B / 32 KiB, max {BUDGETS['write_amp_max']:.1f}x)")
+            _chk("speed_flatness", transfer["flatness"] >= BUDGETS["gc_flatness_min"], f"{transfer['flatness']:.2f}x last/first ({transfer['bucket_kbs']} KB/s, min {BUDGETS['gc_flatness_min']:.2f}x)")
+        if rpc_burst is not None:
+            _chk("rpc_burst", rpc_burst["errors"] == 0 and rpc_burst["p99_ms"] <= BUDGETS["rpc_p99_ms_max"], f"0 err, P50 {rpc_burst['p50_ms']:.2f} ms / P99 {rpc_burst['p99_ms']:.2f} ms (max {BUDGETS['rpc_p99_ms_max']:.0f} ms)")
 
         passed = all(c["ok"] for c in checks)
         return {
@@ -229,20 +369,48 @@ def run_profile(*, quick: bool = False, quiet: bool = False) -> dict[str, Any]:
             "idle": idle,
             "overlay": overlay,
             "nav": nav,
+            "vfo_idle": vfo_idle,
+            "vfo_rf": vfo_rf,
+            "app_switch": app_switch,
             "transfer": transfer,
+            "rpc_burst": rpc_burst,
             "checks": checks,
         }
     finally:
         emu.stop()
 
 
+def _fmt_delta(cur: float, base: float | None, unit: str = "", lower_better: bool = True) -> str:
+    if base is None:
+        return ""
+    d = cur - base
+    if abs(d) < 0.05:
+        return ""
+    sign = "+" if d > 0 else ""
+    good = (d < 0) if lower_better else (d > 0)
+    txt = f" ({sign}{d:.1f}{unit})"
+    return cli_ui.green(txt) if good else cli_ui.yellow(txt)
+
+
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Farad silicon-twin CPU, render, flash & transfer profiler")
-    ap.add_argument("--quick", action="store_true", help="Skip 16 KiB transfer stage for fast smoke check")
+    ap = argparse.ArgumentParser(description="Farad silicon-twin CPU, render, RF, app-switch & flash profiler")
+    ap.add_argument("--quick", action="store_true", help="Run fast 4-stage smoke check (boot, idle, toast, nav)")
+    ap.add_argument("--save-baseline", action="store_true", help="Save results to target/perf_baseline.json")
     ap.add_argument("--json", action="store_true", help="Output JSON report")
     args = ap.parse_args(argv)
 
-    rep = run_profile(quick=args.quick, quiet=args.json)
+    base: dict[str, Any] = {}
+    if BASELINE_PATH.is_file():
+        try:
+            base = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            base = {}
+
+    rep = run_profile(quick=args.quick)
+    if args.save_baseline:
+        BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        BASELINE_PATH.write_text(json.dumps(rep, indent=2), encoding="utf-8")
+
     if args.json:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
@@ -252,22 +420,42 @@ def main(argv: list[str] | None = None) -> int:
     idle = rep["idle"]
     ov = rep["overlay"]
     nav = rep["nav"]
+    b_idle = (base.get("idle") or {}).get("cpu_pct")
+    b_ov = (base.get("overlay") or {}).get("cpu_pct")
     rows = [
-        ["Idle Home (2.0 s)", f"{idle['cpu_pct']:.2f}%", f"{idle['lcd_bps']:.1f} B/s", f"{idle['flash_prog_bytes']} B / {idle['flash_erases']} er", f"{idle['stack_peak']} B"],
-        ["Sticky Toast (2.0 s)", f"{ov['cpu_pct']:.2f}%", f"{ov['lcd_bps']:.1f} B/s", f"{ov['flash_prog_bytes']} B / {ov['flash_erases']} er", f"{ov['stack_peak']} B"],
-        ["Key Nav (5 taps)", f"{nav['cpu_pct']:.2f}%", f"{nav['lcd_bps']:.1f} B/s", f"avg {nav['avg_lat_ms']:.1f} ms / max {nav['max_lat_ms']:.1f} ms", f"{nav['stack_peak']} B"],
+        ["Idle Home (2.0 s)", f"{idle['cpu_pct']:.2f}%{_fmt_delta(idle['cpu_pct'], b_idle, '%')}", f"{idle['lcd_bps']:.1f} B/s", f"{idle['flash_prog_bytes']} B / {idle['flash_erases']} er", f"{idle['stack_peak']} B"],
+        ["Sticky Toast (2.0 s)", f"{ov['cpu_pct']:.2f}%{_fmt_delta(ov['cpu_pct'], b_ov, '%')}", f"{ov['lcd_bps']:.1f} B/s", f"{ov['flash_prog_bytes']} B / {ov['flash_erases']} er", f"{ov['stack_peak']} B"],
+        ["Key Nav (5 taps)", f"{nav['cpu_pct']:.2f}%", f"{nav['lcd_bps']:.1f} B/s", f"avg {nav['avg_lat_ms']:.1f} / max {nav['max_lat_ms']:.1f} ms", f"{nav['stack_peak']} B"],
     ]
-    tr = rep.get("transfer")
-    if tr:
+    if rep.get("vfo_idle"):
+        vi = rep["vfo_idle"]
+        rows.append(["VFO Idle (1.5 s)", f"{vi['cpu_pct']:.2f}%", f"{vi['lcd_bps']:.1f} B/s", f"{vi['flash_prog_bytes']} B / {vi['flash_erases']} er", f"{vi['stack_peak']} B"])
+    if rep.get("vfo_rf"):
+        vr = rep["vfo_rf"]
+        rows.append(["VFO RF RX -72dBm", f"{vr['cpu_pct']:.2f}%", f"{vr['lcd_bps']:.1f} B/s", f"{vr['flash_prog_bytes']} B / {vr['flash_erases']} er", f"{vr['stack_peak']} B"])
+    if rep.get("app_switch"):
+        sw = rep["app_switch"]
+        rows.append(["App Switch x2", f"{sw['cpu_pct']:.2f}%", f"{sw['lcd_bps']:.1f} B/s", f"{sw['flash_prog_bytes']} B / {sw['flash_erases']} er", f"{sw['stack_peak']} B"])
+    if rep.get("transfer"):
+        tr = rep["transfer"]
         rows.append([
-            "RigWire 16 KiB",
+            "RigWire 32K+Toast",
             f"wa {tr['write_amp']:.2f}x",
             f"up {tr['upload_virt_kbs']:.1f} KB/s",
-            f"{tr['flash_prog_bytes']} B / {tr['flash_erases']} er",
+            f"{tr['flash_prog_bytes']} B / {tr['flash_erases']} er (flat {tr['flatness']:.2f}x)",
             f"{tr['stack_peak']} B",
         ])
+    if rep.get("rpc_burst"):
+        rb = rep["rpc_burst"]
+        rows.append([
+            "RPC Burst (24 ops)",
+            f"{rb['cpu_pct']:.2f}%",
+            f"err {rb['errors']}",
+            f"P50 {rb['p50_ms']:.2f} / P99 {rb['p99_ms']:.2f} ms",
+            f"{rb['stack_peak']} B",
+        ])
     cli_ui.table(
-        ["Workload", "CPU / Amp", "LCD Churn / Rate", "Flash / Latency", "Peak Stack"],
+        ["Workload", "CPU / Amp", "LCD / Rate", "Flash / Latency", "Peak Stack"],
         rows,
         right_align={1, 2, 3, 4},
     )
@@ -281,7 +469,7 @@ def main(argv: list[str] | None = None) -> int:
     if rep["ok"]:
         cli_ui.ok(f"All {len(rep['checks'])} silicon-twin performance & CPU budgets passed.")
         return 0
-    cli_ui.err("One or more CPU/render/flash budgets exceeded!")
+    cli_ui.err("One or more CPU/render/RF/flash budgets exceeded!")
     return 1
 
 
