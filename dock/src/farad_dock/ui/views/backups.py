@@ -859,9 +859,19 @@ class BackupsView:
                 msg += f" ({imp.skipped} row(s) skipped)"
 
             def _do_write() -> None:
+                lk = self.runtime.link
+
                 def _w() -> None:
                     try:
-                        be.write_bytes("/user/channels.ch", imp.table_bytes)
+                        if lk.client is not None:
+                            lk.push_curated(
+                                "/user/channels.ch",
+                                imp.table_bytes,
+                                kind="channels_write",
+                                label=f"{len(imp.channels)} ch",
+                            )
+                        else:
+                            be.write_bytes("/user/channels.ch", imp.table_bytes)
                         GLib.idle_add(self._on_toast, f"Imported {len(imp.channels)} CHIRP channel(s)")
                     except Exception as exc:
                         GLib.idle_add(self._on_toast, f"Write failed: {exc}")
@@ -886,9 +896,14 @@ class BackupsView:
             if not dst:
                 return
 
+            lk = self.runtime.link
+
             def _w() -> None:
                 try:
-                    raw = be.read_bytes("/user/channels.ch")
+                    if lk.client is not None:
+                        raw = lk.pull_curated("/user/channels.ch", kind="channels_read", label="CHIRP CSV")
+                    else:
+                        raw = be.read_bytes("/user/channels.ch")
                     csv_text = export_chirp_csv(raw)
                     Path(dst).write_text(csv_text, encoding="utf-8")
                     count = max(0, len(csv_text.splitlines()) - 1)

@@ -1826,7 +1826,7 @@ class RigWireClient:
             sticky: bool = True,
             chime: bool = False,
         ) -> None:
-            if not notify_progress:
+            if not notify_progress or self.is_headless():
                 return
             try:
                 self.post_notify(
@@ -1849,7 +1849,7 @@ class RigWireClient:
             if notify_progress:
                 now = time.monotonic()
                 pct = int(round((sent / float(max(1, total))) * 100.0))
-                if sent == 0 or (now - last_nt[0]) >= 1.0:
+                if sent == 0 or (now - last_nt[0]) >= 0.35:
                     last_nt[0] = now
                     body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                     _try_nt(body, pct, sticky=True)
@@ -1878,7 +1878,20 @@ class RigWireClient:
         info["remote_path"] = remote_path
         return info
 
-    def pull_bytes(self, remote_path: str, quiet: bool = False) -> bytes:
+    def is_headless(self) -> bool:
+        """Return True if the connected radio is running in headless (no-LCD) mode."""
+        cached = getattr(self, "_cached_headless", None)
+        if cached is not None:
+            return bool(cached)
+        try:
+            telem = self.get_system_telemetry()
+            val = bool(telem.get("headless", False))
+        except Exception:
+            val = False
+        self._cached_headless = val
+        return val
+
+    def pull_bytes(self, remote_path: str, quiet: bool = False, *, progress_cb=None) -> bytes:
         """Download file bytes via chunked streaming TRANSFER_OPEN/CHUNK/CLOSE."""
         self._validate_remote_path(remote_path)
         path_b = remote_path.encode("utf-8")
@@ -1898,6 +1911,8 @@ class RigWireClient:
         offset = 0
         t0 = time.monotonic()
         last_draw = 0.0
+        if progress_cb is not None:
+            progress_cb(0, total_size, 0.0)
         # Each read request is only 18 B on the wire, so win=3 (54 B << 256 B ring) is safe
         # on both USB CDC and UART/emu while saturating flash read bandwidth.
         win = 3 if self.max_payload >= 256 else 1
@@ -1938,9 +1953,11 @@ class RigWireClient:
                         break
 
                     elapsed = max(time.monotonic() - t0, 0.001)
+                    speed_kbs = (len(received) / elapsed) / 1024.0
+                    if progress_cb is not None:
+                        progress_cb(len(received), total_size, speed_kbs)
                     if not quiet and total_size > 0 and (len(received) >= total_size or (elapsed - last_draw) >= 0.05):
                         last_draw = elapsed
-                        speed_kbs = (len(received) / elapsed) / 1024.0
                         bar = cli_ui.progress_bar(len(received), total_size, width=26, stats=f"{speed_kbs:.1f} KB/s")
                         sys.stdout.write(f"\r\033[K  {bar}")
                         sys.stdout.flush()
@@ -1953,6 +1970,72 @@ class RigWireClient:
             raise
 
         return bytes(received)
+
+    def transfer_with_notify(
+        self,
+        mode: str,
+        remote_path: str,
+        data: bytes = b"",
+        *,
+        title: str = "Transfer",
+        label: str = "",
+        icon_id: int = 84,
+        tag_id: int = 0x504B,
+        notify_progress: bool = True,
+        progress_cb=None,
+        quiet: bool = False,
+    ) -> bytes:
+        """Push or pull `remote_path` with live radio progress bar (0 B Flash, skipped on headless)."""
+        short = (label or remote_path.rsplit("/", 1)[-1]).strip()
+        if len(short) > 13:
+            short = short[:12] + "~"
+        do_notify = bool(notify_progress and not self.is_headless())
+        t0 = time.monotonic()
+        last_nt = [0.0]
+
+        def _try_nt(body: str, pct: int, *, icon: int = icon_id, timeout_ms: int = 4000, sticky: bool = True, chime: bool = False) -> None:
+            if not do_notify:
+                return
+            try:
+                self.post_notify(
+                    title,
+                    body[:25],
+                    tag_id=tag_id,
+                    icon_id=icon,
+                    progress=pct,
+                    timeout_ms=timeout_ms,
+                    sticky=sticky,
+                    wake=True,
+                    chime=chime,
+                )
+            except Exception:
+                pass
+
+        def _cb(done: int, total: int, speed_kbs: float) -> None:
+            if progress_cb is not None:
+                progress_cb(done, total, speed_kbs)
+            if do_notify:
+                now = time.monotonic()
+                pct = int(round((done / float(max(1, total))) * 100.0)) if total > 0 else 0
+                if done == 0 or (now - last_nt[0]) >= 0.3:
+                    last_nt[0] = now
+                    body = f"{short} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short
+                    _try_nt(body, pct, sticky=True)
+
+        try:
+            if mode == "write":
+                self.push_bytes(data, remote_path, progress_cb=_cb if (progress_cb or do_notify) else None, quiet=quiet)
+                out = data
+            else:
+                out = self.pull_bytes(remote_path, quiet=quiet, progress_cb=_cb if (progress_cb or do_notify) else None)
+        except Exception:
+            _try_nt(f"{short} failed", 0, icon=89, timeout_ms=2500, sticky=False)
+            raise
+
+        elapsed = max(time.monotonic() - t0, 0.001)
+        avg_kbs = (len(out) / elapsed) / 1024.0
+        _try_nt(f"{short} {avg_kbs:.1f}K/s", 100, icon=87, timeout_ms=1800, sticky=False, chime=True)
+        return out
 
     def pull(self, remote_path: str, local_path: str):
         """Download file via chunked streaming TRANSFER_OPEN/CHUNK/CLOSE."""
@@ -3136,7 +3219,15 @@ def _dispatch_command(client: RigWireClient, args: argparse.Namespace) -> None:
         elif args.ch_action == "import":
             csv_text = Path(args.csv_path).read_text(encoding="utf-8")
             res = import_chirp_csv(csv_text)
-            client.push_bytes(res.table_bytes, "/user/channels.ch", quiet=as_json)
+            client.transfer_with_notify(
+                "write",
+                "/user/channels.ch",
+                res.table_bytes,
+                title="Write Channels",
+                label=f"{len(res.channels)} ch",
+                icon_id=85,
+                quiet=as_json,
+            )
             if as_json:
                 print(json.dumps({"imported": len(res.channels), "skipped": res.skipped, "warnings": res.warnings}, indent=2))
             else:
@@ -3144,7 +3235,14 @@ def _dispatch_command(client: RigWireClient, args: argparse.Namespace) -> None:
                 for w in res.warnings[:10]:
                     cli_ui.warn(w)
         elif args.ch_action == "export":
-            raw = client.pull_bytes("/user/channels.ch", quiet=as_json)
+            raw = client.transfer_with_notify(
+                "read",
+                "/user/channels.ch",
+                title="Read Channels",
+                label="CHIRP CSV",
+                icon_id=84,
+                quiet=as_json,
+            )
             csv_text = export_chirp_csv(raw)
             Path(args.csv_path).write_text(csv_text, encoding="utf-8")
             chs = decode_channels_table(raw)

@@ -682,9 +682,25 @@ class TableInspectorPlugin:
         if self._meta_lbl is not None:
             self._meta_lbl.set_text(f"Reading {label.lower()}…")
 
+        read_kind = {
+            b"CHAN": "channels_read",
+            b"BNDP": "bandplans_read",
+            b"ZONE": "zones_read",
+            b"FMBC": "fm_read",
+        }.get(fourcc, "transfer")
+
+        def _on_prog(_frac: float, msg: str) -> None:
+            from gi.repository import GLib
+
+            if self._meta_lbl is not None:
+                GLib.idle_add(self._meta_lbl.set_text, msg)
+
         def _w() -> None:
             try:
-                raw = self._ctx.read_kernfs(path) if self._ctx else b""
+                if lk.client is not None:
+                    raw = lk.pull_curated(path, kind=read_kind, label=label, on_progress=_on_prog)
+                else:
+                    raw = self._ctx.read_kernfs(path) if self._ctx else b""
                 ch_list: list[ChannelEntry] = []
                 bp_list: list[BandPlanEntry] = []
                 zn_list: list[ZoneEntry] = []
@@ -775,22 +791,31 @@ class TableInspectorPlugin:
         if self._is_channels_bank():
             for i, ch in enumerate(self._channels):
                 ch.location = i
-            path, blob, label = "/user/channels.ch", encode_channels_table(self._channels), f"{len(self._channels)} channel(s)"
+            path, blob, label, write_kind = "/user/channels.ch", encode_channels_table(self._channels), f"{len(self._channels)} ch", "channels_write"
         elif self._is_bandplans_bank():
-            path, blob, label = "/user/bandplans.bnd", encode_bandplans_table(self._bandplans), f"{len(self._bandplans)} band plan(s)"
+            path, blob, label, write_kind = "/user/bandplans.bnd", encode_bandplans_table(self._bandplans), f"{len(self._bandplans)} plans", "bandplans_write"
         elif self._is_zones_bank():
-            path, blob, label = "/user/zones.zn", encode_zones_table(self._zones), f"{len(self._zones)} zone(s)"
+            path, blob, label, write_kind = "/user/zones.zn", encode_zones_table(self._zones), f"{len(self._zones)} zones", "zones_write"
         elif self._is_fm_bank():
-            path, blob, label = "/user/fm_radio.fm", encode_fm_table(self._fm_presets), f"{len(self._fm_presets)} FM preset(s)"
+            path, blob, label, write_kind = "/user/fm_radio.fm", encode_fm_table(self._fm_presets), f"{len(self._fm_presets)} FM", "fm_write"
         else:
             return
 
         if self._meta_lbl is not None:
             self._meta_lbl.set_text(f"Writing {label}…")
 
+        def _on_prog(_frac: float, msg: str) -> None:
+            from gi.repository import GLib
+
+            if self._meta_lbl is not None:
+                GLib.idle_add(self._meta_lbl.set_text, msg)
+
         def _w() -> None:
             try:
-                self._ctx.write_kernfs(path, blob) if self._ctx else None
+                if lk.client is not None:
+                    lk.push_curated(path, blob, kind=write_kind, label=label, on_progress=_on_prog)
+                elif self._ctx:
+                    self._ctx.write_kernfs(path, blob)
                 err = ""
             except Exception as exc:
                 err = str(exc)

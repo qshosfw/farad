@@ -237,6 +237,7 @@ class RadioSettingsView:
         def _w() -> None:
             try:
                 self.runtime.link.sync_clock()
+                self.runtime.link.notify_status("Clock Sync", "RTC updated", timeout_ms=1400, chime=True)
                 GLib.idle_add(self._on_toast, "Radio clock synchronized")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Clock sync failed: {exc}")
@@ -364,7 +365,7 @@ class RadioSettingsView:
 
         def _worker() -> None:
             try:
-                self.runtime.link.set_config_domain(dom.index, payload)
+                self.runtime.link.set_config_domain(dom.index, payload, label=f.title)
                 GLib.idle_add(self._on_toast, f"Saved {f.title}")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Could not save {f.title}: {exc}")

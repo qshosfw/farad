@@ -291,7 +291,10 @@ class ScriptsView:
 
         def _worker() -> None:
             try:
-                raw = be.read_bytes(remote_path)
+                if lk.client is not None:
+                    raw = lk.pull_curated(remote_path, kind="script_read", label=Path(remote_path).name)
+                else:
+                    raw = be.read_bytes(remote_path)
                 text = raw.decode("utf-8", errors="replace")
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Read {remote_path} failed: {exc}")
@@ -397,6 +400,7 @@ class ScriptsView:
         def _worker() -> None:
             try:
                 be.remove(remote_path)
+                lk.notify_status("Script", f"Deleted {Path(remote_path).name}", timeout_ms=1400)
                 GLib.idle_add(self._on_toast, f"Deleted {remote_path}")
                 GLib.idle_add(self.refresh_remote_list)
             except Exception as exc:
@@ -432,7 +436,10 @@ class ScriptsView:
 
         def _worker() -> None:
             try:
-                be.write_bytes(target, payload)
+                if lk.client is not None:
+                    lk.push_curated(target, payload, kind="script_write", label=Path(target).name)
+                else:
+                    be.write_bytes(target, payload)
                 GLib.idle_add(self._on_save_done, target, len(payload))
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Push failed: {exc}")

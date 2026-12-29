@@ -993,7 +993,7 @@ class DockLink:
                 raise RuntimeError("Radio link closed")
             return bytes(cli.handle_get(rigwire.DOMAIN_CONFIG, int(domain_idx), 0))
 
-    def set_config_domain(self, domain_idx: int, raw: bytes) -> None:
+    def set_config_domain(self, domain_idx: int, raw: bytes, *, label: str = "") -> None:
         """Write raw `/pref/*.cfg` domain struct bytes (0..5) via `DOMAIN_CONFIG`."""
         if self.policy.read_only:
             raise PermissionError("Safe Mode / Read-Only blocks modifying radio settings")
@@ -1006,7 +1006,77 @@ class DockLink:
             if cli is None:
                 raise RuntimeError("Radio link closed")
             cli.handle_set(rigwire.DOMAIN_CONFIG, int(domain_idx), 0, bytes(raw))
+            if label and not self.headless:
+                try:
+                    cli.post_notify(
+                        "Settings",
+                        label[:25],
+                        tag_id=0x5345,  # "SE" coalescing tag
+                        icon_id=87,     # abi::icon::CHECK
+                        progress=100,
+                        timeout_ms=1300,
+                        sticky=False,
+                        wake=True,
+                        chime=False,
+                    )
+                except Exception:
+                    pass
             self._emit_log(f"Updated radio config domain {domain_idx}")
+
+    _CURATED_META: dict[str, tuple[str, int]] = {
+        "app_install": ("Install App", 84),     # abi::icon::DOWNLOAD
+        "app_update": ("Update App", 85),       # abi::icon::SYNC
+        "lang": ("Language", 96),               # abi::icon::FONT
+        "font": ("Font Pack", 96),              # abi::icon::FONT
+        "splash": ("Boot Splash", 123),         # abi::icon::EYE
+        "roger": ("Roger Tone", 105),           # abi::icon::FILE_AUDIO
+        "jingle": ("Boot Jingle", 105),         # abi::icon::FILE_AUDIO
+        "channels_write": ("Write Channels", 85),
+        "channels_read": ("Read Channels", 84),
+        "zones_write": ("Write Zones", 85),
+        "zones_read": ("Read Zones", 84),
+        "bandplans_write": ("Write Bandplan", 85),
+        "bandplans_read": ("Read Bandplan", 84),
+        "fm_write": ("Write FM List", 85),
+        "fm_read": ("Read FM List", 84),
+        "script_write": ("Save Script", 85),
+        "script_read": ("Read Script", 84),
+        "script_delete": ("Script", 87),
+        "settings_write": ("Settings", 87),
+    }
+
+    def notify_status(
+        self,
+        title: str,
+        body: str,
+        *,
+        icon_id: int = 87,
+        progress: int = 100,
+        timeout_ms: int = 1500,
+        chime: bool = False,
+        tag_id: int = 0x504B,
+    ) -> None:
+        """Push a non-sticky status toast to `notifyd.dmn` (0 B Flash, no-op on headless)."""
+        if self.headless or not self.connected or self.link_mode != "rigwire" or self.client is None:
+            return
+        with self.lock:
+            cli = self.client
+            if cli is None:
+                return
+            try:
+                cli.post_notify(
+                    title[:15],
+                    body[:25],
+                    tag_id=tag_id,
+                    icon_id=icon_id,
+                    progress=progress,
+                    timeout_ms=timeout_ms,
+                    sticky=False,
+                    wake=True,
+                    chime=chime,
+                )
+            except Exception:
+                pass
 
     def push_curated(
         self,
@@ -1018,27 +1088,15 @@ class DockLink:
         on_progress: Any = None,
     ) -> dict[str, Any]:
         """
-        Stream a curated package or media asset to KernFS with live minimalist progress toasts
-        pushed to the radio's `notifyd.dmn` (0 B resident firmware Flash) and Dock progress callback.
-
-        Curated kinds: ``app_install``, ``app_update``, ``lang``, ``font``, ``splash``, ``roger``, ``jingle``.
-        Ordinary raw file uploads (`FilesView`) bypass this helper to avoid notification noise.
+        Stream a curated package, channel bank, script, or media asset to KernFS with live
+        minimalist progress toasts pushed to `notifyd.dmn` (0 B Flash, strictly skipped on headless).
         """
         if self.policy.read_only:
             raise PermissionError("Safe Mode / Read-Only blocks writing to the radio")
         if not self.connected or self.link_mode != "rigwire" or self.client is None:
             raise RuntimeError("Connect a RigWire radio first")
 
-        meta = {
-            "app_install": ("Install App", 84),  # abi::icon::DOWNLOAD
-            "app_update": ("Update App", 85),    # abi::icon::SYNC
-            "lang": ("Language", 96),            # abi::icon::FONT
-            "font": ("Font Pack", 96),           # abi::icon::FONT
-            "splash": ("Boot Splash", 123),      # abi::icon::EYE
-            "roger": ("Roger Tone", 105),        # abi::icon::FILE_AUDIO
-            "jingle": ("Boot Jingle", 105),      # abi::icon::FILE_AUDIO
-        }
-        title, icon_id = meta.get(kind, ("Transfer", 84))
+        title, icon_id = self._CURATED_META.get(kind, ("Transfer", 84))
         short_name = (label or remote_path.rsplit("/", 1)[-1]).strip()
         if len(short_name) > 13:
             short_name = short_name[:12] + "~"
@@ -1056,6 +1114,8 @@ class DockLink:
             sticky: bool = True,
             chime: bool = False,
         ) -> None:
+            if self.headless:
+                return
             try:
                 if self.client is not None:
                     self.client.post_notify(
@@ -1078,7 +1138,7 @@ class DockLink:
                 speed_txt = f" · {speed_kbs:.1f} KB/s" if speed_kbs > 0.05 else ""
                 on_progress(sent / float(max(1, total)), f"{title}: {short_name} ({pct}%{speed_txt})")
             now = time.monotonic()
-            if sent == 0 or (now - last_notify[0]) >= 1.0:
+            if sent == 0 or (now - last_notify[0]) >= 0.3:
                 last_notify[0] = now
                 body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                 _try_notify(body[:25], pct, sticky=True)
@@ -1104,7 +1164,7 @@ class DockLink:
                     f"{short_name} {avg_kbs:.1f}K/s"[:25],
                     100,
                     icon=87,  # abi::icon::CHECK
-                    timeout_ms=2000,
+                    timeout_ms=1800,
                     sticky=False,
                     chime=True,
                 )
@@ -1115,6 +1175,99 @@ class DockLink:
                         pass
                 self._emit_log(f"{title}: {remote_path} ({len(data)} B, {avg_kbs:.1f} KB/s)")
                 return {"path": remote_path, "size": len(data), "elapsed_s": elapsed, "speed_kbs": avg_kbs}
+        finally:
+            self._transfer_active = False
+
+    def pull_curated(
+        self,
+        remote_path: str,
+        *,
+        kind: str = "transfer",
+        label: str | None = None,
+        on_progress: Any = None,
+    ) -> bytes:
+        """
+        Read a curated file (channels, zones, bandplans, FM presets, scripts) from KernFS
+        with live progress bar on `notifyd.dmn` (0 B Flash, strictly skipped on headless).
+        """
+        if not self.connected or self.link_mode != "rigwire" or self.client is None:
+            raise RuntimeError("Connect a RigWire radio first")
+
+        title, icon_id = self._CURATED_META.get(kind, ("Read File", 84))
+        short_name = (label or remote_path.rsplit("/", 1)[-1]).strip()
+        if len(short_name) > 13:
+            short_name = short_name[:12] + "~"
+
+        tag_id = 0x504B
+        t0 = time.monotonic()
+        last_notify = [0.0]
+
+        def _try_notify(
+            body: str,
+            pct: int,
+            *,
+            icon: int = icon_id,
+            timeout_ms: int = 4000,
+            sticky: bool = True,
+            chime: bool = False,
+        ) -> None:
+            if self.headless:
+                return
+            try:
+                if self.client is not None:
+                    self.client.post_notify(
+                        title,
+                        body,
+                        tag_id=tag_id,
+                        icon_id=icon,
+                        progress=pct,
+                        timeout_ms=timeout_ms,
+                        sticky=sticky,
+                        wake=True,
+                        chime=chime,
+                    )
+            except Exception:
+                pass
+
+        def _on_chunk(got: int, total: int, speed_kbs: float) -> None:
+            frac = got / float(max(1, total)) if total > 0 else 0.0
+            pct = int(round(frac * 100.0))
+            if on_progress is not None:
+                speed_txt = f" · {speed_kbs:.1f} KB/s" if speed_kbs > 0.05 else ""
+                on_progress(frac, f"{title}: {short_name} ({pct}%{speed_txt})")
+            now = time.monotonic()
+            if got == 0 or (now - last_notify[0]) >= 0.3:
+                last_notify[0] = now
+                body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
+                _try_notify(body[:25], pct, sticky=True)
+
+        self._transfer_active = True
+        try:
+            with self.lock:
+                cli = self.client
+                if cli is None:
+                    raise RuntimeError("Radio link closed")
+                prev_timeout = cli.timeout
+                cli.timeout = max(prev_timeout, 4.0)
+                try:
+                    data = cli.pull_bytes(remote_path, quiet=True, progress_cb=_on_chunk)
+                except Exception:
+                    _try_notify(f"{short_name} failed"[:25], 0, icon=89, timeout_ms=2500, sticky=False)
+                    raise
+                finally:
+                    cli.timeout = prev_timeout
+                elapsed = max(time.monotonic() - t0, 0.001)
+                avg_kbs = (len(data) / elapsed) / 1024.0
+                _try_notify(
+                    f"{short_name} {avg_kbs:.1f}K/s"[:25],
+                    100,
+                    icon=87,
+                    timeout_ms=1600,
+                    sticky=False,
+                    chime=False,
+                )
+                self._emit_log(f"{title}: {remote_path} ({len(data)} B, {avg_kbs:.1f} KB/s)")
+                return data
         finally:
             self._transfer_active = False
 
@@ -1189,7 +1342,7 @@ class DockLink:
                         str(pkg_path),
                         verify=verify,
                         force=force,
-                        notify_progress=notify_progress,
+                        notify_progress=bool(notify_progress and not self.headless),
                         progress_cb=_wrapped_cb if progress_cb is not None else None,
                     )
                 finally:
