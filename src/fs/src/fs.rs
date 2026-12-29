@@ -503,14 +503,13 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
 
     /// Commits a modified or deleted (`inode.ino == 0`) inode at `target_ino` in a single atomic page write.
     #[inline(never)]
-    pub(crate) fn commit_inode_at(
+    pub(crate) fn commit_inode_inner(
         &mut self,
         target_ino: u16,
         inode: Option<&Inode>,
         extra_obsolete: &[u16],
+        new_mp: u16,
     ) -> Result<(), FsError> {
-        let erases_before = self.total_erases;
-        let new_mp = self.alloc_page(true)?;
         if inode.is_none() && self.cur_inode.ino != 0 {
             self.cur_inode.generation = self.global_gen + 1;
         }
@@ -525,21 +524,27 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.program_page_buf(new_mp, 0, g as u16, TAG_KIND_META)?;
         self.meta_pages[g] = new_mp;
         let _ = self.set_tag_state(old_mp, TAG_STATE_OBSOLETE);
-        if self.total_erases == erases_before {
-            for &ep in extra_obsolete {
-                let _ = self.set_tag_state(ep, TAG_STATE_OBSOLETE);
-            }
+        for &ep in extra_obsolete {
+            let _ = self.set_tag_state(ep, TAG_STATE_OBSOLETE);
         }
         Ok(())
     }
 
-    #[inline(always)]
-    pub(crate) fn commit_inode(
+    #[inline(never)]
+    pub(crate) fn commit_inode_at(
         &mut self,
-        inode: &Inode,
+        target_ino: u16,
+        inode: Option<&Inode>,
         extra_obsolete: &[u16],
     ) -> Result<(), FsError> {
-        self.commit_inode_at(inode.ino, Some(inode), extra_obsolete)
+        let erases_before = self.total_erases;
+        let new_mp = self.alloc_page(true)?;
+        let obs = if self.total_erases == erases_before {
+            extra_obsolete
+        } else {
+            &[]
+        };
+        self.commit_inode_inner(target_ino, inode, obs, new_mp)
     }
 
     #[inline(always)]

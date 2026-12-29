@@ -1176,3 +1176,106 @@ fn test_inline_identical_write_elision_and_4mb_declarative_flash() {
     assert_eq!(fs.read_file("/sys/swap/a47.swp", &mut out).unwrap(), payload.len());
     assert_eq!(&out[..payload.len()], &payload);
 }
+
+#[test]
+fn test_streaming_512b_upload_under_fragmented_gc_no_corruption_or_spiral() {
+    // Reproduces real RigWire 512 B-staged uploads on a heavily fragmented 512-block (2 MiB)
+    // flash where `erased_block_count() <= RESERVE_BLOCKS` and hundreds of blocks hold mixed
+    // live DATA + obsolete L1/META pages. Previously this triggered BOTH:
+    //   1. A 3x-per-page GC relocation death spiral (241 page programs / 1.6s per 512 B write)
+    //   2. Silent data corruption when `commit_cur_inode` triggered GC while `new_l1` was uncommitted.
+    struct Flash2Mb {
+        buf: Vec<u8>,
+        erases: usize,
+        page_programs: usize,
+    }
+    impl BlockDevice for Flash2Mb {
+        const TOTAL_BLOCKS: usize = 512;
+        type BlockTable = [u8; 512];
+        fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), FsError> {
+            buf.copy_from_slice(&self.buf[offset..offset + buf.len()]);
+            Ok(())
+        }
+        fn program(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
+            if data.len() == 256 {
+                self.page_programs += 1;
+            }
+            for (d, &s) in self.buf[offset..offset + data.len()].iter_mut().zip(data) {
+                *d &= s;
+            }
+            Ok(())
+        }
+        fn erase_sector(&mut self, sector_addr: usize) -> Result<(), FsError> {
+            self.erases += 1;
+            self.buf[sector_addr..sector_addr + Self::BLOCK_SIZE].fill(0xFF);
+            Ok(())
+        }
+    }
+
+    let mut dev = Flash2Mb {
+        buf: vec![0xFF; 512 * 4096],
+        erases: 0,
+        page_programs: 0,
+    };
+    let mut fs = KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+
+    // Populate ~45% of flash with streaming-written apps (512 B chunks) and overwrite a few
+    // so the erased block pool drops down to RESERVE_BLOCKS with mixed live+obsolete blocks.
+    let mut app_buf = vec![0u8; 24 * 1024];
+    for idx in 0..24usize {
+        for (j, b) in app_buf.iter_mut().enumerate() {
+            *b = ((idx * 37 + j * 13) & 0xFF) as u8;
+        }
+        let path = std::format!("/apps/a{idx:02}.pkg");
+        fs.write_file(&path, &[]).unwrap();
+        for off in (0..app_buf.len()).step_by(512) {
+            fs.write_at(&path, off, &app_buf[off..off + 512]).unwrap();
+        }
+    }
+    // Overwrite 6 apps to fragment blocks further and exhaust pre-erased pool.
+    for idx in 0..6usize {
+        let path = std::format!("/apps/a{idx:02}.pkg");
+        fs.write_file(&path, &[]).unwrap();
+        for off in (0..app_buf.len()).step_by(512) {
+            fs.write_at(&path, off, &app_buf[off..off + 512]).unwrap();
+        }
+    }
+
+    // Now stream a 48 KiB file in 512 B chunks (exact RigWire `flush_write_stage` pattern)
+    // and assert both bounded per-chunk page programs (no GC death spiral!) and exact readback.
+    let upload: Vec<u8> = (0..49_152usize).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
+    fs.write_file("/user/bench.bin", &[]).unwrap();
+    let mut max_prog_per_512b = 0usize;
+    let total_prog_before = fs.dev.page_programs;
+    for off in (0..upload.len()).step_by(512) {
+        let p0 = fs.dev.page_programs;
+        fs.write_at("/user/bench.bin", off, &upload[off..off + 512])
+            .unwrap();
+        let dp = fs.dev.page_programs - p0;
+        if dp > max_prog_per_512b {
+            max_prog_per_512b = dp;
+        }
+    }
+    let total_prog = fs.dev.page_programs - total_prog_before;
+    // Previously `max_prog_per_512b` spiked to 241+ pages; with batched GC it must stay bounded.
+    assert!(
+        max_prog_per_512b <= 48,
+        "GC death spiral detected: max_prog_per_512b={max_prog_per_512b} (total_prog={total_prog})"
+    );
+    assert!(
+        total_prog <= 1200,
+        "excessive write amplification across 48 KiB upload: total_prog={total_prog}"
+    );
+
+    // Verify every single byte of the 48 KiB file (would fail with CorruptedData under Bug B).
+    let mut readback = vec![0u8; upload.len()];
+    let fd = fs.open("/user/bench.bin", false).unwrap();
+    let mut off = 0usize;
+    while off < upload.len() {
+        let n = fs.read_fd(fd, off, &mut readback[off..off + 512]).unwrap();
+        assert_eq!(n, 512);
+        off += n;
+    }
+    assert_eq!(readback, upload, "48 KiB streaming upload corrupted under fragmented GC");
+}

@@ -659,7 +659,7 @@ class RigWireClient:
             except Exception:
                 pass
         self.port = port_name
-        self.timeout = timeout
+        self._timeout = float(timeout)
         self.session_id = 0x4B45524E  # "KERN"
         self.sequence = 1
         self.max_payload = 264  # Full 256 B flash-page + 8 B subheader MTU
@@ -673,6 +673,20 @@ class RigWireClient:
         self.authenticated = False
         self.session_salt = b""
         self.session_key = b""
+
+    @property
+    def timeout(self) -> float:
+        return self._timeout
+
+    @timeout.setter
+    def timeout(self, value: float) -> None:
+        self._timeout = float(value)
+        ser = getattr(self, "ser", None)
+        if ser is not None and hasattr(ser, "write_timeout"):
+            try:
+                ser.write_timeout = max(self._timeout, 2.0)
+            except Exception:
+                pass
 
     def _frame_nonce(self, direction: int, service: int, seq: int) -> bytes:
         return self.session_salt + struct.pack("<BBIH", direction, service, self.session_id, seq)
@@ -1647,6 +1661,12 @@ class RigWireClient:
         if not quiet:
             print(f"  Transfer ID #{tid}: Uploading {total_size} bytes to {remote_path} (chunk: {chunk_size}B)...")
 
+        prev_wt = getattr(self.ser, "write_timeout", None)
+        if prev_wt is not None:
+            try:
+                self.ser.write_timeout = max(float(prev_wt), float(self._timeout), 5.0)
+            except Exception:
+                pass
         try:
             offset = 0
             acked = 0
@@ -1720,6 +1740,12 @@ class RigWireClient:
         except Exception:
             self._abort_transfer(tid)
             raise
+        finally:
+            if prev_wt is not None:
+                try:
+                    self.ser.write_timeout = prev_wt
+                except Exception:
+                    pass
 
         if len(resp_close) < 6:
             raise ValueError("Short TRANSFER_CLOSE response")

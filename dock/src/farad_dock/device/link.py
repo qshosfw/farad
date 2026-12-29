@@ -1090,7 +1090,7 @@ class DockLink:
                 if cli is None:
                     raise RuntimeError("Radio link closed")
                 prev_timeout = cli.timeout
-                cli.timeout = max(prev_timeout, 2.5)
+                cli.timeout = max(prev_timeout, 4.0)
                 try:
                     cli.push_bytes(data, remote_path, progress_cb=_on_chunk, quiet=True)
                 except Exception:
@@ -1183,7 +1183,7 @@ class DockLink:
                 if cli is None:
                     raise RuntimeError("RigWire client disconnected")
                 prev_timeout = cli.timeout
-                cli.timeout = max(prev_timeout, 2.5)
+                cli.timeout = max(prev_timeout, 4.0)
                 try:
                     return cli.sideload(
                         str(pkg_path),
