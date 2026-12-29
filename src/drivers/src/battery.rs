@@ -127,9 +127,8 @@ impl BatteryDriver {
     }
 
     pub fn set_thresholds(&mut self, warn_mv: u16, shut_mv: u16) {
-        // Enforce physical limits for 2S Li-ion battery pack:
-        // Warn threshold: 6400 mV (3.2V/cell) to 7100 mV (3.55V/cell), default 6800 mV (3.4V/cell)
-        // Shut threshold: 6000 mV (3.0V/cell) to 6500 mV (3.25V/cell), default 6300 mV (3.15V/cell)
+        // Default 2S Li-ion safety window; prefer `set_thresholds_for(..., spec)` when a board
+        // `PowerSpec` is available so 1S, 2S, and external-DC boards enforce their own limits.
         self.warn_threshold_mv = if warn_mv >= 6400 && warn_mv <= 7100 {
             warn_mv
         } else {
@@ -140,6 +139,31 @@ impl BatteryDriver {
         } else {
             6300
         };
+    }
+
+    /// Apply voltage warning/cutoff thresholds clamped to the board's declared [`PowerSpec`].
+    #[inline]
+    pub fn set_thresholds_for(
+        &mut self,
+        warn_mv: u16,
+        shut_mv: u16,
+        spec: &kern_platform_traits::power::PowerSpec,
+    ) {
+        self.warn_threshold_mv = spec.clamp_warn_mv(warn_mv);
+        self.shut_threshold_mv = spec.clamp_shut_mv(shut_mv);
+    }
+
+    /// Seed default ADC curve, pack type, internal resistance, and thresholds from a board [`PowerSpec`].
+    #[inline]
+    pub fn apply_power_spec(&mut self, spec: &kern_platform_traits::power::PowerSpec) {
+        self.set_calib_const(spec.default_calib_const);
+        self.calib_curve = spec.default_calib_curve;
+        self.has_calib_curve = true;
+        self.warn_threshold_mv = spec.warn_mv;
+        self.shut_threshold_mv = spec.shut_mv;
+        if let Some(pack) = spec.pack_by_id(spec.default_pack_id) {
+            self.internal_res_m_ohm = pack.internal_res_mohm;
+        }
     }
 
     pub fn set_battery_type(&self, bat_type: BatteryType) {

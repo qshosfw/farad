@@ -494,6 +494,13 @@ impl CalibrationBlock {
         if g > 0 && g <= 63 { Some(g) } else { None }
     }
 
+    /// Fast structural validation of Farad's canonical 512 B calibration sector (`/sys/calib.dat`).
+    /// Board-neutral entry point for firmware calibration services.
+    #[inline(always)]
+    pub fn is_canonical_layout(raw: &[u8; 512]) -> bool {
+        Self::is_k1_factory_layout(raw)
+    }
+
     /// Fast structural validation of a canonical 512 B Quansheng UV-K1 / UV-K5v3 calibration block
     /// (rejects erased `0x00`/`0xFF` pages and non-monotonic / out-of-range battery curves).
     pub fn is_k1_factory_layout(raw: &[u8; 512]) -> bool {

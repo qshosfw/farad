@@ -18,6 +18,8 @@ pub struct BoardSpec {
     pub usb_product_default: &'static str,
     /// Orthogonal RF + I/O capability bitmask pair.
     pub hw_caps: kern_platform_traits::caps::HwCaps,
+    /// Board-provided power supply, voltage bounds & supported battery pack list.
+    pub power: &'static kern_platform_traits::power::PowerSpec,
     pub has_flashlight: bool,
     pub has_rgb_backlight: bool,
     pub has_coproc: bool,
@@ -44,6 +46,10 @@ pub const BOARD_SPEC: BoardSpec = BoardSpec {
     hw_caps: bsp_uv_k10pro::HW_CAPS,
     #[cfg(not(feature = "target_k10pro"))]
     hw_caps: bsp_uv_k1::HW_CAPS,
+    #[cfg(feature = "target_k10pro")]
+    power: &bsp_uv_k10pro::POWER_SPEC,
+    #[cfg(not(feature = "target_k10pro"))]
+    power: &bsp_uv_k1::POWER_SPEC,
     has_flashlight: HAS_FLASHLIGHT,
     has_rgb_backlight: HAS_RGB_BACKLIGHT,
     has_coproc: HAS_COPROC,

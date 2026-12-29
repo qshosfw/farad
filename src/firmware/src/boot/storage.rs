@@ -35,13 +35,15 @@ pub fn flush_crash_log_if_pending(fs: &mut KernFS<'_, Py25q16FlashDriver<bsp::Fl
             core::mem::size_of::<kernel::boot::BootSlot>(),
         )
     };
-    if existing_len + 128 <= ring.len() {
+    let write_len = if existing_len + 128 <= ring.len() {
         ring[existing_len..existing_len + 128].copy_from_slice(slot_bytes);
-        let _ = fs.write_file("/log/crash.bin", &ring[..existing_len + 128]);
+        existing_len + 128
     } else {
-        let _ = fs.write_file("/log/crash.bin", &ring[128..1024]);
-        let _ = fs.append_file("/log/crash.bin", slot_bytes);
-    }
+        ring.copy_within(128..1024, 0);
+        ring[896..1024].copy_from_slice(slot_bytes);
+        1024
+    };
+    let _ = fs.write_file("/log/crash.bin", &ring[..write_len]);
 
     tag.flags &= !kernel::boot::BackupCrashTag::FLAG_DIRTY_CRASH;
     backup::write(tag);
@@ -121,7 +123,7 @@ fn rescue_raw_calibration(
     fs: &mut KernFS<Py25q16FlashDriver<bsp::FlashBus>>,
     raw_calib: &mut [u8; 512],
 ) -> bool {
-    for slot in bsp::pins::FACTORY_CALIB_SLOTS {
+    for slot in bsp::BOARD_SPEC.factory_calib_slots {
         if fs.dev.read_data(slot.flash_addr, raw_calib).is_ok()
             && calib::normalize_factory_calib(slot.format, raw_calib)
         {

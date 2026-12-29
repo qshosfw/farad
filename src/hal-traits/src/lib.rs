@@ -17,6 +17,7 @@ pub mod display;
 pub mod flash;
 pub mod gpio;
 pub mod input;
+pub mod power;
 pub mod radio;
 pub mod rtc;
 pub mod serial;

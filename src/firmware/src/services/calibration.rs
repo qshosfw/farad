@@ -93,7 +93,7 @@ pub fn is_valid_calibration(calib: &[u8]) -> bool {
     if calib.len() < 512 {
         return false;
     }
-    CalibrationBlock::is_k1_factory_layout(unsafe { &*(calib.as_ptr() as *const [u8; 512]) })
+    CalibrationBlock::is_canonical_layout(unsafe { &*(calib.as_ptr() as *const [u8; 512]) })
 }
 
 pub(crate) fn read_valid_calib<D: BlockDevice>(

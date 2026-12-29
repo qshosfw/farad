@@ -1,13 +1,13 @@
 //! High-Precision 2S Li-ion Battery Discharge Curves & Piecewise Interpolation.
 
-/// Battery chemistry / capacity type profiles.
+/// Battery chemistry / capacity type profiles (board-agnostic IDs matching `/pref/battery.cfg`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BatteryType {
     Type1600mAh = 0,
     Type2200mAh = 1,
     Type3500mAh = 2,
-    Type1500mAhK1 = 3,
-    Type2500mAhK1 = 4,
+    Type1500mAh = 3,
+    Type2500mAh = 4,
     TypeExternal = 5,
 }
 
@@ -17,8 +17,8 @@ impl BatteryType {
             0 => BatteryType::Type1600mAh,
             1 => BatteryType::Type2200mAh,
             2 => BatteryType::Type3500mAh,
-            3 => BatteryType::Type1500mAhK1,
-            4 => BatteryType::Type2500mAhK1,
+            3 => BatteryType::Type1500mAh,
+            4 => BatteryType::Type2500mAh,
             5 => BatteryType::TypeExternal,
             _ => BatteryType::Type1600mAh,
         }
@@ -51,7 +51,7 @@ pub struct CurveDefinition {
 }
 
 pub static VOLTAGE_CURVES: [CurveDefinition; 5] = [
-    // 1600 mAh Standard Pack (UV-K5)
+    // 1600 mAh Standard 2S Pack
     CurveDefinition {
         v_max: 838,
         segments: [
@@ -87,7 +87,7 @@ pub static VOLTAGE_CURVES: [CurveDefinition; 5] = [
             seg(600, 0, 6939),
         ],
     },
-    // 1500 mAh Compact Pack (K1)
+    // 1500 mAh Compact 2S Pack
     CurveDefinition {
         v_max: 836,
         segments: [
@@ -99,7 +99,7 @@ pub static VOLTAGE_CURVES: [CurveDefinition; 5] = [
             seg(600, 0, 5783),
         ],
     },
-    // 2500 mAh Extended Pack (K1)
+    // 2500 mAh Extended 2S Pack
     CurveDefinition {
         v_max: 839,
         segments: [

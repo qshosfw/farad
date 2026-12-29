@@ -143,8 +143,18 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
 
     # 0d. Orthogonal [power], [input], and [caps] sections
     pwr = data.get("power")
-    if not isinstance(pwr, dict) or str(pwr.get("source", "")).strip().lower() not in VALID_POWER_SOURCES:
+    pwr_src = str(pwr.get("source", "")).strip().lower() if isinstance(pwr, dict) else ""
+    if not isinstance(pwr, dict) or pwr_src not in VALID_POWER_SOURCES:
         errs.append(f"{rel}: [power].source must be one of {sorted(VALID_POWER_SOURCES)}")
+    elif pwr_src == "battery":
+        nom = int(pwr.get("nominal_mv", 0))
+        warn = int(pwr.get("warn_mv", 0))
+        shut = int(pwr.get("shut_mv", 0))
+        packs = pwr.get("packs_mah", [])
+        if not (0 < shut < warn < nom):
+            errs.append(f"{rel}: [power] battery thresholds must satisfy 0 < shut_mv < warn_mv < nominal_mv")
+        if not isinstance(packs, list) or not packs or any(int(m) <= 0 for m in packs):
+            errs.append(f"{rel}: [power].packs_mah must be a non-empty list of positive mAh values")
     inp = data.get("input")
     if not isinstance(inp, dict) or "keypad" not in inp or "ptt_count" not in inp:
         errs.append(f"{rel}: [input] must declare 'keypad' and 'ptt_count'")

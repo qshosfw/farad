@@ -400,8 +400,10 @@ def check_generic_first():
     debt = []
     generic_dirs = [
         "src/kernel/src",
+        "src/drivers/src",
         "src/fs/src",
         "src/gfx/src",
+        "src/hal-traits/src",
         "packages/core",
     ]
     for d in generic_dirs:
