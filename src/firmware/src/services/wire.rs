@@ -21,6 +21,8 @@ const ACT_CLOSE_APP: u8 = 1 << 1;
 #[cfg(all(feature = "krx_native", not(test)))]
 const ACT_AUTOSTART_DMN: u8 = 1 << 2;
 #[cfg(all(feature = "krx_native", not(test)))]
+const ACT_REDRAW: u8 = 1 << 3;
+#[cfg(all(feature = "krx_native", not(test)))]
 static mut PENDING_ACTIONS: u8 = 0;
 
 /// Execute deferred RigWire package reloads/reaps/daemon autostarts at top-level loop stack depth
@@ -48,6 +50,9 @@ pub fn service_pending_actions(hw: &mut SystemHardware, dirty_render: &mut bool)
         }
         if (acts & ACT_AUTOSTART_DMN) != 0 {
             crate::runtime::autostart_daemons();
+            *dirty_render = true;
+        }
+        if (acts & ACT_REDRAW) != 0 {
             *dirty_render = true;
         }
     }
@@ -145,6 +150,10 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
         if path == "/sys/icons.icn" {
             #[cfg(not(test))]
             crate::runtime::syscall::display::bind_external_icon_pack(crate::kern_fs());
+            #[cfg(all(feature = "krx_native", not(test)))]
+            unsafe {
+                *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= ACT_REDRAW;
+            }
             return;
         }
         if path.starts_with("/apps/") {
@@ -156,7 +165,15 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
                         *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= ACT_AUTOSTART_DMN;
                     }
                 }
-                reap_running_pkg(self.hw, path);
+                if self.hw.orchestrator.active_app_id() >= crate::AppRegistry::count()
+                    && crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg")
+                {
+                    unsafe {
+                        *core::ptr::addr_of_mut!(PENDING_ACTIONS) |= ACT_RELOAD_HOME;
+                    }
+                } else {
+                    reap_running_pkg(self.hw, path);
+                }
             }
             #[cfg(all(not(test), not(feature = "krx_native")))]
             if self.hw.orchestrator.active_app_id() == crate::apps::APP_ID_LAUNCHER {
