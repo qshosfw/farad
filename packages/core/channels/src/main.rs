@@ -61,6 +61,7 @@ fn handle_modal(api: &KrxApiTable, st: &mut ChState, ev: &KrxEvent) -> u32 {
     if res == MODAL_RESULT_SHEET_SELECTED {
         let (blk, cmd, arg) = match tag {
             MODAL_ACTIONS => (PAGE_ACTIONS, CMD_SUB_ACTION, pay),
+            MODAL_MANAGE => (PAGE_ACTIONS, CMD_SUB_ACTION, 0x80 | pay),
             MODAL_FILTER => (PAGE_LIST_CTRL, CMD_SUB_ACTION, pay),
             MODAL_BATCH => (PAGE_OPS, CMD_OPS_BATCH, pay),
             t if t >= MODAL_PICK_OFFSET => (PAGE_PICKER, 1, ((t - MODAL_PICK_OFFSET) << 4) | (pay & 15)),

@@ -87,7 +87,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         key::KEY6 => if st.edit_sel < 23 { adjust(st, 1); }
         key::MENU | key::STAR => {
             if st.edit_sel == 23 {
-                queue_blk(st, PAGE_ACTIONS, CMD_SUB_ACTION, 15);
+                queue_blk(st, PAGE_ACTIONS, CMD_SUB_ACTION, 0xFF);
             } else if matches!(st.edit_sel, 5..=9 | 13 | 15..=17) {
                 queue_blk(st, PAGE_PICKER, 0, st.edit_sel);
             } else {

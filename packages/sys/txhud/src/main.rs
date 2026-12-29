@@ -252,7 +252,7 @@ fn render_tx(api: &KrxApiTable, s: &State) {
     api.fill_rect(4, 21, 11, 9, fg);
     api.clear_corners(4, 21, 11, 9);
     api.draw_text(7, 28, &tag, FONT_MUMATRIX, bg, ALIGN_LEFT);
-    api.draw_text(4, 42, if s.latched != 0 { b"TX*" } else { b"TX" }, FONT_TOMTHUMB, fg, ALIGN_LEFT);
+    api.draw_text(4, 42, if s.latched != 0 { b"HOLD" } else { b"TX" }, FONT_TOMTHUMB, fg, ALIGN_LEFT);
 
     let disp_hz = s.tx_hz.saturating_sub((s.lo_offset_khz.max(0) as u32) * 1_000);
     let mut rem = 0u32;

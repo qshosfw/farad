@@ -118,6 +118,7 @@ pub const MODAL_PICK_STEP: u8 = 17;
 pub const MODAL_PICK_COMP: u8 = 18;
 pub const MODAL_PICK_ROGER: u8 = 19;
 pub const MODAL_PICK_STE: u8 = 20;
+pub const MODAL_MANAGE: u8 = 21;
 
 pub const STEP_VALS_X10: [u16; 8] = [250, 500, 625, 833, 1000, 1250, 2500, 5000];
 pub const STEP_NAMES: &[u8] = b"2.5k\05.0k\06.25k\08.33k\010k\012.5k\025k\050k\0";

@@ -14,9 +14,9 @@ mod shared;
 use kern_sdk::{KrxApiTable, key, krx_entry};
 use shared::*;
 
-// Clean, human-readable actions grouped with hairline `--` separators (134 B <= 161 B `KernelSheet.buf`).
+// Concise 2-group primary sheet (`modald` guideline: <= 6 options + submenu for deeper tools).
 const ACTIONS_SHEET: &[u8] =
-    b"Tune Radio\0Edit Channel\0New Channel\0Save VFO\0--\0Favorite\0Scan Skip\0Symbol\0Search\0--\0Duplicate\0Move Up\0Move Down\0Delete\0";
+    b"Tune Radio\0Edit Channel\0New Channel\0--\0Favorite\0Search\0Manage >\0";
 
 const FILTER_SHEET: &[u8] =
     b"All Memories\0Favorites\0Repeaters\0Simplex\0Scan Active\0--\0VHF Band\0UHF Band\0Airband\0";

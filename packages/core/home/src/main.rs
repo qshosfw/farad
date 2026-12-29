@@ -42,13 +42,14 @@ fn sync_config(api: &KrxApiTable, st: &mut State) {
 
 #[inline(always)]
 fn visible_app_lo(st: &State) -> (u16, u16) {
-    let per_page = grid_per_page(st.cfg.grid_density);
-    let vis_lo = match st.active_view {
-        VIEW_LIST => st.top,
-        VIEW_CARDS => st.sel.saturating_sub(1),
-        _ => grid_page_of(st.sel, st.cfg.grid_density) * per_page,
-    };
-    (vis_lo, per_page)
+    match st.active_view {
+        VIEW_LIST => (st.top, 4),
+        VIEW_CARDS => (st.sel.saturating_sub(1), 3),
+        _ => {
+            let per_page = grid_per_page(st.cfg.grid_density);
+            (grid_page_of(st.sel, st.cfg.grid_density) * per_page, per_page)
+        }
+    }
 }
 
 fn sync_window(api: &KrxApiTable, st: &mut State) {
@@ -70,13 +71,23 @@ fn sync_window(api: &KrxApiTable, st: &mut State) {
         st.list_scroll_y = st.list_target_y;
     }
     let _ = api.prop_set32(prop::HOME_NAV, (st.sel as u32) | ((st.top as u32) << 16));
-    let (app_lo, per_page) = visible_app_lo(st);
+    let (app_lo, vis_len) = visible_app_lo(st);
     let win_end = st.win_start.saturating_add(st.win_len as u16);
-    let need_end = app_lo.saturating_add(per_page).min(st.total_apps);
+    let need_end = app_lo.saturating_add(vis_len).min(st.total_apps);
     if st.dirty_scan != 0
         || (st.total_apps > MAX_WIN as u16 && (app_lo < st.win_start || need_end > win_end))
     {
-        st.win_start = app_lo;
+        let max_start = st.total_apps.saturating_sub(MAX_WIN as u16);
+        let slack = (MAX_WIN as u16).saturating_sub(vis_len);
+        st.win_start = if st.dirty_scan != 0 {
+            app_lo.saturating_sub(slack >> 1).min(max_start)
+        } else if app_lo < st.win_start {
+            // Scrolling UP: place cache slack above `app_lo` so upward scrolling is flash-free
+            app_lo.saturating_sub(slack).min(max_start)
+        } else {
+            // Scrolling DOWN: place cache slack below `app_lo`
+            app_lo.min(max_start)
+        };
         call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
         call_block(api, BLK_HOOKS, CMD_REFRESH_BADGES, st as *const State);
     }

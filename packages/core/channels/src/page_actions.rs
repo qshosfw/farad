@@ -8,8 +8,8 @@ mod shared;
 use kern_sdk::{KrxApiTable, KrxFsReq, Op, krx_entry, sub};
 use shared::*;
 
-const BATCH_SHEET: &[u8] =
-    b"All Power LOW\0All Power MID\0All Power HIGH\0All Skip ON\0All Skip OFF\0All Wide 25k\0All Narrow 12.5\0All Mode FM\0All Mode AM\0";
+const MANAGE_SHEET: &[u8] =
+    b"Save VFO\0Scan Skip\0Symbol\0--\0Duplicate\0Move Up\0Move Down\0--\0Delete\0";
 
 #[inline(never)]
 fn toggle_hit_blacklist(api: &KrxApiTable, st: &ChState) {
@@ -56,7 +56,31 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     let act = st.op_arg;
-    if matches!(act, 0 | 1 | 5 | 6 | 7 | 10 | 11 | 12) {
+    if act == 0xFF {
+        api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Channel?", b"Remove from memories?", b"Delete", b"Cancel", 500);
+        return 1;
+    }
+    if (act & 0x80) != 0 {
+        let sub = act & 0x7F;
+        if matches!(sub, 1 | 2 | 4 | 5 | 6) {
+            queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
+        }
+        match sub {
+            0 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
+            1 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
+            2 => {
+                st.icon_ret_view = VIEW_LIST;
+                queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
+            }
+            4 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
+            5 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
+            6 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
+            8 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Channel?", b"Remove from memories?", b"Delete", b"Cancel", 500),
+            _ => {}
+        }
+        return 1;
+    }
+    if matches!(act, 0 | 1 | 4) {
         queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
     }
     match act {
@@ -70,18 +94,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             queue_blk(st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
             api.set_status_title(b"New Channel");
         }
-        3 => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
-        5 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
-        6 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_SKIP, 0),
-        7 => {
-            st.icon_ret_view = VIEW_LIST;
-            queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
-        }
-        8 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
-        10 => queue_blk(st, PAGE_OPS, CMD_OPS_DUP, 0),
-        11 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 0),
-        12 => queue_blk(st, PAGE_OPS, CMD_OPS_MOVE, 1),
-        13 => api.show_confirm(MODAL_DEL_CONFIRM, b"Delete Channel?", b"Remove from memories?", b"Delete", b"Cancel", 500),
+        4 => queue_blk(st, PAGE_OPS, CMD_OPS_TOGGLE_FAV, 0),
+        5 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_SEARCH),
+        6 => api.show_sheet(MODAL_MANAGE, b"Manage Channel", MANAGE_SHEET, 0, false),
         _ => {}
     }
     1

@@ -111,11 +111,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         }
 
         if st.show_labels != 0 {
-            let raw_lbl = if is_torch && torch_on {
-                b"Torch*"
-            } else {
-                item_title(st, idx)
-            };
+            let raw_lbl = item_title(st, idx);
             if d == GRID_2X2 {
                 // Spacious 2x2 Large layout: auto-fit font so long titles never overflow tile
                 let font = if raw_lbl.len() <= 6 {

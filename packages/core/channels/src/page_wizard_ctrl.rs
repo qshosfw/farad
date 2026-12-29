@@ -32,7 +32,7 @@ fn adjust_field(api: &KrxApiTable, st: &mut ChState, dir: i8) {
         }
         3 => {
             st.cur.modulation = if dir > 0 {
-                (st.cur.modulation + 1) % 11
+                if st.cur.modulation >= 10 { 0 } else { st.cur.modulation + 1 }
             } else if st.cur.modulation == 0 {
                 10
             } else {
@@ -64,10 +64,10 @@ fn adjust_field(api: &KrxApiTable, st: &mut ChState, dir: i8) {
             };
         }
         6 => {
-            let lim = st.zone_count.max(1).min(16);
+            let lim = st.zone_count.clamp(1, 16);
             let cur_z = (st.cur.zone_mask.trailing_zeros() as u8).min(lim - 1);
             let nz = if dir > 0 {
-                (cur_z + 1) % lim
+                if cur_z + 1 >= lim { 0 } else { cur_z + 1 }
             } else if cur_z == 0 {
                 lim - 1
             } else {
@@ -128,6 +128,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             key::MENU => match st.wiz_step {
                 1 => queue_blk(st, PAGE_FREQ_CTRL, CMD_SUB_ACTION, VIEW_WIZARD),
                 2 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH),
+                3..=6 => {
+                    const PICK_MAP: [u8; 4] = [6, 7, 5, 13];
+                    queue_blk(st, PAGE_PICKER, 0, unsafe {
+                        *PICK_MAP.get_unchecked((st.wiz_step - 3) as usize)
+                    });
+                }
                 7 => {
                     st.icon_ret_view = VIEW_WIZARD;
                     queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);

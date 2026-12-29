@@ -64,9 +64,9 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let lbl = nth_packed_slice(ACT_LABELS, idx);
         let is_sel = idx == st.sub_sel;
         let val: &[u8] = if idx == 0 {
-            if st.dirty_fac != 0 || st.dirty_ext != 0 { b"Unsaved*" } else { b"Saved" }
+            if st.dirty_fac != 0 || st.dirty_ext != 0 { b"Pending" } else { b"Saved" }
         } else if idx == 1 {
-            if st.audit_mask != 0 { b"Fix!" } else { b"OK" }
+            if st.audit_mask != 0 { b"Fix" } else { b"OK" }
         } else {
             b""
         };

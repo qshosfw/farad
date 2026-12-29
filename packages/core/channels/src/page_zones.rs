@@ -51,7 +51,7 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
                 d3(count, &mut cbuf[0..3], false);
                 let mut s = 0usize;
                 while s < 2 && cbuf[s] == b' ' { s += 1; }
-                let vlen = if is_act { cbuf[3] = b'*'; 4 - s } else { 3 - s };
+                let vlen = 3 - s;
 
                 let mut ztmp = [b' '; 7];
                 let nl = name_len(&st.zone_names[zi]);
@@ -69,6 +69,10 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
                     && zb[0] != 0
                     && (zb[0] & 0x80) == 0;
                 api.draw_menu_item(y, lbl, &cbuf[s..s + vlen], if has_custom { 0xFE } else { icon::FOLDER }, flags);
+                if is_act && y >= 7 && y + 10 <= 64 {
+                    // Clean 3x3 active-filter dot indicator next to the right-aligned count (no `*`)
+                    api.fill_rect(96, y + 5, 3, 3, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                }
                 if has_custom {
                     api.draw_bitmap_color(
                         5,

@@ -55,11 +55,11 @@ Save & Backup\0";
                 subslice(&st.fmt_buf, 0, n + 1)
             } else if idx == 6 {
                 if st.dirty_fac != 0 || st.dirty_ext != 0 {
-                    b"Save*"
+                    b"Pending"
                 } else if st.audit_mask != 0 {
                     b"Fix"
                 } else {
-                    b"OK"
+                    b"Saved"
                 }
             } else {
                 b""

@@ -20,12 +20,20 @@ use shared::*;
 static mut STATE: core::mem::MaybeUninit<CalibState> = core::mem::MaybeUninit::uninit();
 
 #[inline(never)]
-fn update_title(api: &KrxApiTable, view: u8) {
+fn update_title(api: &KrxApiTable, st: &CalibState) {
     let t = nth_packed_slice(
         b"Calibration\0Squelch & RSSI\0Frequency Trim\0TX Power (PA)\0Audio & Mic\0Thermal & VREF\0Battery Curve\0Save & Backup\0",
-        view.min(7),
+        st.view.min(7),
     );
-    set_title(api, t);
+    let mut sb = [0u8; 64];
+    sb[0] = kern_sdk::KRX_STATUS_VISIBLE
+        | kern_sdk::KRX_STATUS_DIVIDER
+        | kern_sdk::KRX_STATUS_CUSTOM_TITLE;
+    let _ = copy_bytes(&mut sb, 12, t);
+    if st.dirty_fac != 0 || st.dirty_ext != 0 {
+        let _ = copy_bytes(&mut sb, 28, b"UNSAVED");
+    }
+    unsafe { api.set_status_bar(&*(sb.as_ptr() as *const kern_sdk::KrxStatusBar)) };
 }
 
 #[inline(never)]
@@ -202,7 +210,7 @@ fn on_confirm(api: &KrxApiTable, st: &mut CalibState) {
             let r46 = rf_reg_read(api, 0x46);
             rf_reg_write(api, 0x46, r46 | 0x8000);
         }
-        update_title(api, st.view);
+        update_title(api, st);
     } else if st.view == VIEW_AUTOSQL {
         if st.cap_mode == 0 {
             st.cap_mode = 1;
@@ -297,7 +305,7 @@ fn on_event(api: &KrxApiTable, st: &mut CalibState, ev: &KrxEvent) -> u32 {
                 }
                 if st.view != VIEW_HOME {
                     st.view = VIEW_HOME;
-                    update_title(api, VIEW_HOME);
+                    update_title(api, st);
                     return 1;
                 }
                 return 0;
@@ -387,13 +395,14 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         st.band_idx = 2; // VHF 137-174 default for TX PA
         let _ = call_page(api, PAGE_OPS, st, 0);
         sample_live(api, st);
-        update_title(api, VIEW_HOME);
+        update_title(api, st);
         return 1;
     }
     if op == KRX_OP_EVENT {
         return if param.is_null() { 0 } else { on_event(api, st, unsafe { &*(param as *const KrxEvent) }) };
     }
     if op == KRX_OP_RENDER {
+        update_title(api, st);
         api.clear();
         let (pg, cmd) = if st.view == VIEW_HOME {
             (PAGE_HOME, 0)

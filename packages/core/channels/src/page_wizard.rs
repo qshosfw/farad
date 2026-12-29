@@ -74,12 +74,19 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 flags |= ROW_CHEVRON;
                 if nl > 0 { &ch.name[..nl.min(9)] } else { b"Set" }
             }
-            3 => nth_packed_slice(MOD_NAMES, ch.modulation),
-            4 => nth_packed_slice(
-                PWR_NAMES,
-                if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 },
-            ),
+            3 => {
+                flags |= ROW_CHEVRON;
+                nth_packed_slice(MOD_NAMES, ch.modulation)
+            }
+            4 => {
+                flags |= ROW_CHEVRON;
+                nth_packed_slice(
+                    PWR_NAMES,
+                    if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 },
+                )
+            }
             5 => {
+                flags |= ROW_CHEVRON;
                 if ch.tx_frequency_hz == 0 || ch.tx_frequency_hz == ch.rx_frequency_hz {
                     b"Simplex"
                 } else if ch.tx_frequency_hz > ch.rx_frequency_hz {
@@ -91,6 +98,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 }
             }
             6 => {
+                flags |= ROW_CHEVRON;
                 let zi = (ch.zone_mask.trailing_zeros() as usize).min(15);
                 let znl = if zi < st.zone_count as usize { name_len(&st.zone_names[zi]) } else { 0 };
                 if znl > 0 {
