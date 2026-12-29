@@ -18,7 +18,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parent
 BOARDS_DIR = REPO_ROOT / "src" / "board"
 
-# Map declarative `board.toml` ISA identifiers to Rust target triples.
+# Map declarative `board.toml` ISA identifiers to Rust target triples (fallback if platform.toml omits rust_target).
 ISA_TO_RUST_TARGET: dict[str, str] = {
     "armv6m": "thumbv6m-none-eabi",
     "armv7m": "thumbv7m-none-eabi",
@@ -27,37 +27,22 @@ ISA_TO_RUST_TARGET: dict[str, str] = {
     "rv32imacb": "riscv32imac-unknown-none-elf",
 }
 
-# Target-specific Cargo feature overlays and friendly CLI aliases.
-# Boards sharing identical silicon & pinout (e.g. UV-K1 and UV-K5 v3) map to the same descriptor.
-_BOARD_META: dict[str, dict[str, Any]] = {
-    "uv-k1": {
-        "display": "UV-K1",
-        "aliases": ("uv-k1", "k1", "uv-k5v3", "k5v3", "quansheng.uv-k1"),
-        "cargo_features": (),
-        "xfw_slug": "uv-k1",
-        "artifact_slug": "uv-k1-k5v3",
-        "vault_reserve_bytes": 512,  # Top 512 B on-die A/B Monotonic Security Vault
-        "buildable": True,
-    },
-    "uv-k10pro": {
-        "display": "UV-K10Pro",
-        "aliases": ("uv-k10pro", "k10pro", "uv-k10-pro", "quansheng.uv-k10pro"),
-        "cargo_features": ("target_k10pro",),
-        "xfw_slug": "uv-k10pro",
-        "artifact_slug": "uv-k10pro",
-        "vault_reserve_bytes": 0,
-        "buildable": True,
-    },
-    "tk11": {
-        "display": "TK11",
-        "aliases": ("tk11", "quansheng.tk11"),
-        "cargo_features": (),
-        "xfw_slug": "tk11",
-        "artifact_slug": "tk11",
-        "vault_reserve_bytes": 0,
-        "buildable": False,  # Stage-0 bring-up
-    },
-}
+
+def discover_platforms(root: Path = REPO_ROOT) -> dict[str, dict[str, Any]]:
+    """Load all `src/mcu/*/platform.toml` descriptors keyed by MCU `id`."""
+    mcu_dir = root / "src" / "mcu"
+    out: dict[str, dict[str, Any]] = {}
+    if mcu_dir.is_dir():
+        for toml_path in sorted(mcu_dir.glob("*/platform.toml")):
+            try:
+                data = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+                pid = str(data.get("id", "")).strip()
+                if pid:
+                    data["_path"] = toml_path
+                    out[pid] = data
+            except Exception:
+                continue
+    return out
 
 
 @dataclass(frozen=True)
@@ -122,6 +107,7 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
         return list(_CACHE)
 
     board_dir = root / "src" / "board"
+    platforms = discover_platforms(root)
     profiles: list[BoardProfile] = []
     if board_dir.is_dir():
         for toml_path in sorted(board_dir.glob("*/board.toml")):
@@ -131,9 +117,11 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
             except Exception:
                 continue
 
-            meta = _BOARD_META.get(slug, {})
-            isa = str(data.get("isa", "armv6m")).strip().lower()
-            rust_target = ISA_TO_RUST_TARGET.get(isa, "thumbv6m-none-eabi")
+            mcu_id = str(data.get("mcu", "unknown"))
+            plat = platforms.get(mcu_id, {})
+            bld = data.get("build", {})
+            isa = str(data.get("isa", plat.get("isa", "armv6m"))).strip().lower()
+            rust_target = str(plat.get("rust_target") or ISA_TO_RUST_TARGET.get(isa, "thumbv6m-none-eabi"))
             fl = data.get("flash", {})
             sr = data.get("sram", {})
             ev = data.get("evidence", {})
@@ -141,35 +129,42 @@ def discover_boards(root: Path = REPO_ROOT, *, refresh: bool = False) -> list[Bo
 
             app_origin = int(fl.get("app_origin", 0x0800_2800))
             app_limit = int(fl.get("app_limit", 120_832))
-            vault_res = int(meta.get("vault_reserve_bytes", 0))
+            vault_res = int(bld.get("vault_reserve_bytes", 0))
             flash_budget = max(0, app_limit - vault_res)
-            ram_budget = int(sr.get("bytes", 16_384))
+            ram_budget = int(sr.get("bytes", plat.get("sram", {}).get("bytes", 16_384)))
             ext_bytes = int(fl.get("external_bytes", 0))
 
             rf_chains = data.get("rf", {}).get("chain", [])
             rf_chips = tuple(str(c.get("chip", "?")) for c in rf_chains if isinstance(c, dict))
 
-            buildable = bool(meta.get("buildable", build_ev == "verified"))
-            aliases = tuple(meta.get("aliases", (slug, str(data.get("id", slug)).lower())))
+            buildable = bool(bld.get("buildable", build_ev == "verified"))
+            raw_aliases = bld.get("aliases")
+            aliases = (
+                tuple(str(a).strip().lower() for a in raw_aliases)
+                if isinstance(raw_aliases, list) and raw_aliases
+                else (slug, str(data.get("id", slug)).lower())
+            )
+            raw_feats = bld.get("cargo_features", [])
+            cargo_features = tuple(str(f).strip() for f in raw_feats) if isinstance(raw_feats, list) else ()
 
             profiles.append(
                 BoardProfile(
                     slug=slug,
                     id=str(data.get("id", slug)),
                     name=str(data.get("name", slug)),
-                    display=str(meta.get("display", slug.upper())),
-                    mcu=str(data.get("mcu", "unknown")),
+                    display=str(bld.get("display", slug.upper())),
+                    mcu=mcu_id,
                     isa=isa,
                     rust_target=rust_target,
-                    clock_hz=int(data.get("clock_hz", 48_000_000)),
+                    clock_hz=int(data.get("clock_hz", plat.get("nominal_clock_hz", 48_000_000))),
                     flash_origin=app_origin,
                     flash_limit=app_limit,
                     flash_budget=flash_budget,
                     ram_budget=ram_budget,
                     external_flash_bytes=ext_bytes,
-                    xfw_slug=str(meta.get("xfw_slug", slug)),
-                    artifact_slug=str(meta.get("artifact_slug", slug)),
-                    cargo_features=tuple(meta.get("cargo_features", ())),
+                    xfw_slug=str(bld.get("xfw_slug", slug)),
+                    artifact_slug=str(bld.get("artifact_slug", slug)),
+                    cargo_features=cargo_features,
                     aliases=aliases,
                     buildable=buildable,
                     evidence_build=build_ev,

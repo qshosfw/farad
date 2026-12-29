@@ -19,6 +19,29 @@ __pycache__/
 *.zip.html
 /.agents/
 
+# NDA schematics, vendor datasheets, stock firmware & hardware dumps (NEVER commit)
+/nda/
+/schematics/
+/vendor_docs/
+/stock_fw/
+/dumps/
+**/*.pdf
+**/*.sch
+**/*.kicad_sch
+**/*.kicad_pcb
+**/*.kicad_pro
+**/*.dsn
+**/*.gbr
+**/*.drl
+**/*.dxf
+**/*.dwg
+**/*.step
+**/*.stp
+**/*.asc
+**/*.hex
+**/*.srec
+**/*.s19
+
 # Release artifacts & private signing keys (only keys/trusted-keys.json public keys are tracked)
 /dist/
 keys/*.key.json

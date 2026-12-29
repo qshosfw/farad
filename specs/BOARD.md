@@ -717,7 +717,27 @@ have to be written for it even though it can never run the firmware.
 
 ---
 
-## 14. Open questions
+## 14. Two-Tier Platform + Board Registry & Normative Rules
+
+To prevent MCU-level facts from being duplicated across boards sharing the same silicon, implementations split hardware metadata into two declarative TOML tiers:
+
+1. **MCU Platform Descriptor (`src/mcu/<family>/platform.toml`)**:
+   - Declares silicon-level invariants once: `id`, `family`, `isa`, `rust_target`, `max_clock_hz`, `nominal_clock_hz`, `[flash]` (`base`, `bytes`, `page_bytes`, `erase_bytes`), `[sram]` (`base`, `bytes`), and `[peripherals]`.
+2. **Board Descriptor (`src/board/<slug>/board.toml`)**:
+   - References its MCU by `mcu = "<platform.id>"` and adds only board-specific wiring (`[pins]`, `[dma1]`, `[display]`, `[tx_safety]`, `[[rf.chain]]`, `[[coproc]]`, `[rf_physics]`, `[evidence]`, and `[build]` metadata for dynamic CI/release discovery).
+
+### Normative Validation Rules (`tools/check_boards.py`)
+
+- **`BRD-01` (Platform Agreement)**: Every `board.toml` MUST resolve to an existing `platform.toml`; `isa`, `flash.internal_base`, `flash.internal_bytes`, `sram.base`, `sram.bytes`, and `clock_hz <= max_clock_hz` MUST agree.
+- **`BRD-02` (Bootloader & Flash Bounds)**: `app_origin >= internal_base + bootloader_bytes`, `app_origin + app_limit <= internal_base + internal_bytes`, and `erase_bytes` / `page_bytes` MUST be exact powers of two.
+- **`BRD-03` (Mandatory TX Safety)**: `tx_safety.reset_default == "off"`, `tx_safety.boot_release_required == true`, and `tx_safety.ptt_pin` MUST match `pins.ptt`.
+- **`BRD-04` (Zero Resource Collisions)**: Zero duplicate GPIO pin assignments in `[pins]` and zero duplicate peripheral bindings in `[dma1]`.
+- **`BRD-05` (Declarative Build Matrix)**: `[build]` MUST declare `display` and `buildable`; CI workflows MUST derive target matrices from the registry rather than hardcoding board lists.
+- **`BRD-06` (NDA Clean-Room Boundary)**: Board descriptors contain only clean, factual hardware wiring and safe operating bounds. Schematics, vendor PDFs, and NDA documents MUST NEVER be committed or cited as repository assets.
+
+---
+
+## 15. Open questions
 
 - **Antenna switching across chains.** The MD-9600 routes two chains to one connector with a
   relay; there is no field for that yet. Proposed: `[safety.antenna] switch = ...` with the

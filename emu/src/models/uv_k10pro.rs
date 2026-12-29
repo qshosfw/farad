@@ -1,6 +1,6 @@
 //! Quansheng UV-K10 Pro hardware model descriptor.
 //!
-//! Verified against `UVK10PRO_SCH.pdf` & `src/board/uv-k1/src/pins/k10_pro.rs`.
+//! Matches `src/board/uv-k10pro/board.toml`.
 
 use super::{BoardModel, ModelId, PinRef};
 

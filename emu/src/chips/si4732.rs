@@ -218,10 +218,8 @@ impl Si4732Chip {
                             self.active = false;
                         }
                     }
-                    1 => {
-                        if self.cmd_buf.len() < 16 {
-                            self.cmd_buf.push(self.cur_byte);
-                        }
+                    1 if self.cmd_buf.len() < 16 => {
+                        self.cmd_buf.push(self.cur_byte);
                     }
                     _ => {}
                 }

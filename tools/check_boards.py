@@ -24,7 +24,19 @@ def is_pow2(n: int) -> bool:
     return n > 0 and (n & (n - 1)) == 0
 
 
-def validate_board_toml(path: Path) -> list[str]:
+def load_platforms() -> dict[str, dict]:
+    mcu_dir = ROOT / "src" / "mcu"
+    out: dict[str, dict] = {}
+    if mcu_dir.is_dir():
+        for p in sorted(mcu_dir.glob("*/platform.toml")):
+            data = tomllib.loads(p.read_text(encoding="utf-8"))
+            pid = str(data.get("id", "")).strip()
+            if pid:
+                out[pid] = data
+    return out
+
+
+def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) -> list[str]:
     errs: list[str] = []
     rel = path.relative_to(ROOT)
     try:
@@ -37,6 +49,36 @@ def validate_board_toml(path: Path) -> list[str]:
     for req in ("id", "mcu", "isa", "clock_hz"):
         if not data.get(req):
             errs.append(f"{rel}: missing required top-level field '{req}'")
+
+    # 0. Cross-validate against src/mcu/*/platform.toml
+    if platforms is not None:
+        mcu_id = str(data.get("mcu", ""))
+        plat = platforms.get(mcu_id)
+        if plat is None:
+            errs.append(f"{rel}: mcu '{mcu_id}' has no matching src/mcu/*/platform.toml")
+        else:
+            if str(data.get("isa", "")).lower() != str(plat.get("isa", "")).lower():
+                errs.append(f"{rel}: isa '{data.get('isa')}' disagrees with platform.toml '{plat.get('isa')}'")
+            pfl = plat.get("flash", {})
+            psr = plat.get("sram", {})
+            fl_check = data.get("flash", {})
+            sr_check = data.get("sram", {})
+            if int(fl_check.get("internal_base", -1)) != int(pfl.get("base", -2)):
+                errs.append(f"{rel}: flash.internal_base disagrees with platform.toml")
+            if int(fl_check.get("internal_bytes", -1)) != int(pfl.get("bytes", -2)):
+                errs.append(f"{rel}: flash.internal_bytes disagrees with platform.toml")
+            if int(sr_check.get("base", -1)) != int(psr.get("base", -2)):
+                errs.append(f"{rel}: sram.base disagrees with platform.toml")
+            if int(sr_check.get("bytes", -1)) != int(psr.get("bytes", -2)):
+                errs.append(f"{rel}: sram.bytes disagrees with platform.toml")
+            max_clk = int(plat.get("max_clock_hz", 0))
+            if max_clk and int(data.get("clock_hz", 0)) > max_clk:
+                errs.append(f"{rel}: clock_hz exceeds platform.toml max_clock_hz ({max_clk})")
+
+    # 0b. Required [build] metadata (eliminates hardcoded target dicts in tools/boards.py)
+    bld = data.get("build")
+    if not isinstance(bld, dict) or not bld.get("display") or "buildable" not in bld:
+        errs.append(f"{rel}: missing required [build] table with 'display' and 'buildable'")
 
     # 1. Flash & linker geometry checks
     fl = data.get("flash", {})
@@ -106,9 +148,10 @@ def check_all_boards() -> list[str]:
     board_dir = ROOT / "src" / "board"
     if not board_dir.is_dir():
         return []
+    platforms = load_platforms()
     errors: list[str] = []
     for toml_path in sorted(board_dir.glob("*/board.toml")):
-        errors.extend(validate_board_toml(toml_path))
+        errors.extend(validate_board_toml(toml_path, platforms=platforms))
     return errors
 
 

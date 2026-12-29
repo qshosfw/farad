@@ -350,12 +350,12 @@ impl Phy6235Ble {
         if let Some((_, val)) = p.gatt_chars.iter_mut().find(|(h, _)| *h == handle) {
             *val = data.to_vec();
             // If writing to Meshtastic ToRadio (0x0020), synthesize an ACK on FromRadio (0x0022)
-            if handle == 0x0020 {
-                if let Some((_, from_radio)) = p.gatt_chars.iter_mut().find(|(h, _)| *h == 0x0022) {
-                    let mut ack = b"ACK:".to_vec();
-                    ack.extend_from_slice(data);
-                    *from_radio = ack;
-                }
+            if handle == 0x0020
+                && let Some((_, from_radio)) = p.gatt_chars.iter_mut().find(|(h, _)| *h == 0x0022)
+            {
+                let mut ack = b"ACK:".to_vec();
+                ack.extend_from_slice(data);
+                *from_radio = ack;
             }
             return true;
         }
@@ -677,16 +677,15 @@ impl Phy6235Ble {
                 self.enqueue_reply(b"#OK>>:");
             } else if cmd.starts_with("uartbin ") {
                 let parts: Vec<&str> = cmd.split_whitespace().collect();
-                if parts.len() >= 4 {
-                    if let Ok(len) = usize::from_str_radix(parts[3], 16) {
-                        if len >= 4 && len <= 8192 {
-                            self.rom_bin_rem = len;
-                            self.rom_bin_sum = 0;
-                            self.ram_hook_bytes = len as u16;
-                            self.enqueue_reply(b"by hex mode:");
-                            return;
-                        }
-                    }
+                if parts.len() >= 4
+                    && let Ok(len) = usize::from_str_radix(parts[3], 16)
+                    && (4..=8192).contains(&len)
+                {
+                    self.rom_bin_rem = len;
+                    self.rom_bin_sum = 0;
+                    self.ram_hook_bytes = len as u16;
+                    self.enqueue_reply(b"by hex mode:");
+                    return;
                 }
                 self.enqueue_reply(b"#ER\r\ncmd>>:");
             } else if cmd.starts_with("rd ") {

@@ -1,0 +1,87 @@
+name: Nightly Feature Matrix
+
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  feature-matrix:
+    name: Feature-Gate Matrix (${{ matrix.preset }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: ["full", "lean", "security"]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          targets: thumbv6m-none-eabi
+          components: rust-src, llvm-tools-preview
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: nightly-${{ matrix.preset }}
+
+      - name: Build UV-K1 with preset=${{ matrix.preset }} (0 warnings)
+        run: ./farad build --target UV-K1 --preset ${{ matrix.preset }} --deny-warnings
+
+  single-feature-off:
+    name: Single Feature Off (${{ matrix.feature }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        feature:
+          - "usb_cdc"
+          - "usb"
+          - "wire"
+          - "krx_paged"
+          - "animations"
+          - "overclock_72mhz"
+          - "audio_dma"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly
+          targets: thumbv6m-none-eabi
+          components: rust-src, llvm-tools-preview
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: nightly-off-${{ matrix.feature }}
+
+      - name: Verify clean compile with ${{ matrix.feature }} = false
+        run: |
+          python3 -c '
+          import pathlib, re
+          p = pathlib.Path("farad.toml")
+          txt = p.read_text()
+          new = re.sub(r"^(\s*${{ matrix.feature }}\s*=\s*)true\b", r"\1false", txt, flags=re.M)
+          assert new != txt, "feature not found or already false"
+          p.write_text(new)
+          '
+          ./farad check --target UV-K1

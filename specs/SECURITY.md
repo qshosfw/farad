@@ -135,7 +135,13 @@ bootloader can check without already trusting something in it. That is not an ar
 different design — it is why the release image is signed by a key from this file and the file
 itself must be provisioned out of band.
 
-## 7. Not done
+## 7. Repository, NDA & Clean-Room Boundary
+
+- **`SEC-NDA-01` (Zero Confidential Artifacts)**: Schematics (`*.sch`, `*.kicad_*`, `*.dsn`, `*.gbr`, `*.pdf`), vendor datasheets under NDA, stock firmware images (`*.bin`, `*.hex`, `*.srec`, `*.elf`), hardware flash dumps (`*.bkp`), and private signing/calibration keys (`*.key.json`, `*.private.json`, `*.lms-key.json`, `*.kcal.json`) MUST NEVER be tracked in git. Both `.gitignore` and `tools/check_firmware_invariants.py` enforce this mechanically.
+- **`SEC-FLASH-01` (Flash Unlock Isolation)**: Raw MCU flash-controller and option-byte unlock constants MUST NEVER appear in portable kernel, filesystem, graphics, driver, ABI, or userland package code.
+- **`SEC-ELF-01` (Zero-Bloat & Timing Safety)**: Release firmware ELFs MUST NOT pull in `core::fmt` formatting machinery, MUST NOT perform unsynchronized raw PAC steals of IRQ-shared peripherals outside `src/mcu/` and `boot/`, and MUST enforce bounded non-blocking execution in interactive and RF hot paths.
+
+## 8. Not done
 
 No reference implementation of Ascon-128 yet — `impl/cairn/krnlib.py` reads the containers, it does
 not compute or verify their MACs, because the MAC's key derivation is not fully stated in kern and

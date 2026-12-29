@@ -1,5 +1,5 @@
 # Declarative Board Descriptor — Quansheng UV-K10 Pro
-# Cross-verified against UVK10PRO_SCH.pdf, stock v8.02.16, Olafi, guanzi008 & BG5VYX hardware dumps.
+# Verified against hardware bring-up measurements and public community teardowns.
 
 schema = 1
 id = "quansheng.uv-k10pro"
@@ -160,3 +160,12 @@ beat_shift_clocks_hz = [44_240_000]
 cal_protect_ranges = [[0x020000, 0x020200], [0x0A0000, 0x0A3DD8]]
 i2c_slew_low_pullup = ["PB8", "PB9"]
 shared_uart1_mux = ["gnss:9600:bk_gpio6", "kport:38400"]
+
+[build]
+display = "UV-K10Pro"
+aliases = ["uv-k10pro", "k10pro", "uv-k10-pro", "quansheng.uv-k10pro"]
+cargo_features = ["target_k10pro"]
+xfw_slug = "uv-k10pro"
+artifact_slug = "uv-k10pro"
+vault_reserve_bytes = 0
+buildable = true

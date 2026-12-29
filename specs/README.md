@@ -151,12 +151,30 @@ Every specification in `specs/` is dual-licensed under **`MIT OR Apache-2.0`** (
 # Run Lattice Initiative conformance & 17-dump hardware calibration checks (Groups 50-54)
 ./farad verify --suite specs
 
+# Run mechanical architectural, NDA, timing/stall, shared-register & protocol-sync checks
+python3 tools/check_firmware_invariants.py
+python3 -m unittest discover -s tools/verify -p "test_*.py" -v
+
 # Run high-volume adversarial release fuzzing (NOR power-cut, RigWire COBS, RF, Calib)
 ./farad verify --suite fuzz
 
-# Validate all declarative board descriptors (UV-K1, UV-K10 Pro, TK11)
+# Validate all declarative MCU platform.toml + board.toml descriptors
 python3 tools/check_boards.py
 ```
+
+### Executable Mechanical Invariants
+
+Normative rules are enforced automatically in CI — prose without an executable check is considered incomplete:
+
+| Rule ID | Contract | Enforced By |
+|---|---|---|
+| `BRD-01..06` | Two-tier `src/mcu/*/platform.toml` + `src/board/*/board.toml` geometry, zero pin/DMA collisions, mandatory TX kill defaults, and dynamic CI matrix | `tools/check_boards.py`, `tools/boards.py` |
+| `SEC-NDA-01` | Zero tracked NDA schematics, vendor PDFs, stock firmware dumps, or private keys | `.gitignore`, `tools/check_firmware_invariants.py` |
+| `INV-RT-01` | No unannotated blocking waits (`> 5 ms`) in interactive or RF hot paths; cycle-accurate boot & navigation latency telemetry | `tools/check_firmware_invariants.py`, `emu/` `timing` RPC |
+| `INV-REG-01` | No unsynchronized raw PAC steals of IRQ-shared peripherals outside `src/mcu/` and `boot/` | `tools/check_firmware_invariants.py` |
+| `INV-GEN-01` | Generic-first isolation: `kernel`, `fs`, `gfx`, and `packages/core` never hardcode board/MCU names | `tools/check_firmware_invariants.py` |
+| `INV-WIRE-01` | RigWire `OP_CORE_*` / `OP_HANDLE_*` constants stay byte-identical across Rust kernel and host tools | `tools/check_firmware_invariants.py` |
+| `INV-ELF-01` | Release ELF fits physical & ratchet Flash ceilings, nested-IRQ stack margin, and contains zero `core::fmt` symbols | `tools/check_firmware_invariants.py`, `tools/stackcheck.py` |
 
 Reference implementations live in [`impl/`](impl/) (Python codecs and harnesses per format)
 and machine-readable schemas plus test vectors in [`schemas/`](schemas/). A conformance claim

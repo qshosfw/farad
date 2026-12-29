@@ -51,8 +51,10 @@ jobs:
       - name: Validate declarative board.toml descriptors
         run: ./farad boards --check
 
-      - name: Verify architectural, P0-retirement & TX-gate invariants
-        run: python3 tools/check_firmware_invariants.py
+      - name: Verify architectural, NDA, timing, P0-retirement & TX-gate invariants
+        run: |
+          python3 tools/check_firmware_invariants.py
+          python3 -m unittest discover -s tools/verify -p "test_*.py" -v
 
       - name: Run .xfw container & Ascon selftest
         run: ./farad xfw selftest
@@ -110,8 +112,10 @@ jobs:
       - name: Run workspace unit & SIL RF safety tests
         run: ./farad test
 
-      - name: Run emulator silicon twin unit tests
-        run: cargo test --manifest-path emu/Cargo.toml --target x86_64-unknown-linux-gnu
+      - name: Run emulator silicon twin unit tests & clippy
+        run: |
+          cargo test --manifest-path emu/Cargo.toml --target x86_64-unknown-linux-gnu
+          cargo clippy --manifest-path emu/Cargo.toml --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 
   packages:
     name: KRX Packages & P0-Retirement Suite
@@ -149,14 +153,33 @@ jobs:
       - name: Publish KRX zero-trust security audit summary
         run: python3 tools/audit_krx.py --all --markdown >> "$GITHUB_STEP_SUMMARY"
 
+  discover-boards:
+    name: Discover Buildable Boards
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.boards.outputs.targets }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Emit buildable board matrix from src/board/*/board.toml
+        id: boards
+        run: |
+          TARGETS=$(python3 -c 'import json, sys; sys.path.insert(0, "tools"); import boards; print(json.dumps([b.display for b in boards.buildable_boards()]))')
+          echo "targets=${TARGETS}" >> "$GITHUB_OUTPUT"
+
   firmware-build:
     name: Firmware Build (${{ matrix.target }})
+    needs: [discover-boards]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        target: ["UV-K1", "UV-K10Pro"]
+        target: ${{ fromJson(needs.discover-boards.outputs.targets) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

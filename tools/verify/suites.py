@@ -140,10 +140,10 @@ def suite_emu(**_opts: object) -> SuiteResult:
         return SuiteResult(name="emu", status=SKIP, summary="emu/Cargo.toml not found")
     target = toolchain.host_rust_target()
     rc, out = _run(["cargo", "test", "--manifest-path", str(manifest), "--target", target])
-    dt = time.monotonic() - t0
     passed, failed, ignored, suites, failed_names = _parse_cargo_tests(out)
     metrics = {"passed": passed, "failed": failed, "ignored": ignored}
     if rc != 0 or failed > 0:
+        dt = time.monotonic() - t0
         return SuiteResult(
             name="emu",
             status=FAIL,
@@ -153,10 +153,26 @@ def suite_emu(**_opts: object) -> SuiteResult:
             details=failed_names[:10],
             output=out,
         )
+    rc_clip, out_clip = _run(
+        [
+            "cargo", "clippy", "--manifest-path", str(manifest),
+            "--target", target, "--all-targets", "--", "-D", "warnings",
+        ]
+    )
+    dt = time.monotonic() - t0
+    if rc_clip != 0:
+        return SuiteResult(
+            name="emu",
+            status=FAIL,
+            summary="farad emu clippy failed (-D warnings)",
+            duration_s=dt,
+            metrics=metrics,
+            output=out_clip,
+        )
     return SuiteResult(
         name="emu",
         status=PASS,
-        summary=f"{passed} silicon twin tests passed",
+        summary=f"{passed} silicon twin tests + clippy passed",
         duration_s=dt,
         metrics=metrics,
         output=out,
@@ -234,6 +250,8 @@ def suite_cli(**_opts: object) -> SuiteResult:
         ("provision", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "provision", "--list-bundles", "--json"]),
         ("completions", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "completions", "bash"]),
         ("fwmap", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "map", "--help"]),
+        ("media", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "media", "list", "--json"]),
+        ("verify-unit", [sys.executable, "-m", "unittest", "discover", "-s", str(TOOLS_DIR / "verify"), "-p", "test_*.py"]),
     ]
     failed: list[str] = []
     logs: list[str] = []
@@ -406,6 +424,8 @@ def suite_sil(**_opts: object) -> SuiteResult:
     scripts = [
         ("wire-emu", TOOLS_DIR / "test_wire_emu.py"),
         ("boot-e2e", TOOLS_DIR / "test_emulator.py"),
+        ("home-shell", TOOLS_DIR / "test_home_shell_emu.py"),
+        ("vfo-settings", TOOLS_DIR / "test_vfo_settings_e2e.py"),
     ]
     failed: list[str] = []
     passed: list[str] = []

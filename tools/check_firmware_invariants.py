@@ -29,7 +29,7 @@ import toolchain  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
-# STM32 / PY32 Flash & Option-Byte unlock magic keys that must NEVER appear in kernel/apps/gfx/fs
+# STM32 / PY32 Flash & Option-Byte unlock keys that must NEVER appear in kernel/apps/gfx/fs
 BANNED_FLASH_KEYS = {
     0x45670123: "MCU FLASH_KEY1",
     0xCDEF89AB: "MCU FLASH_KEY2",
@@ -38,6 +38,63 @@ BANNED_FLASH_KEYS = {
 }
 
 HEX_RE = re.compile(r"\b0x([0-9a-fA-F_]+)\b")
+
+# Content-based format signatures for schematics, CAD/EDA files, vendor PDFs, firmware dumps & private keys.
+# Detected by actual file bytes/structure rather than trusting filenames or extensions.
+BINARY_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"%PDF-", "PDF document (vendor datasheet / schematic)"),
+    (b"\x7fELF", "compiled ELF binary"),
+    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "OLE2 compound binary (Altium/OrCAD schematic or vendor doc)"),
+    (b"ISO-10303-21;", "STEP 3D CAD model"),
+)
+DWG_HEADER_RE = re.compile(rb"^AC10\d\d")
+EDA_TEXT_SIGNATURES: tuple[tuple[bytes, str], ...] = (
+    (b"(kicad_sch", "KiCad schematic"),
+    (b"(kicad_pcb", "KiCad PCB layout"),
+    (b"EESchema Schematic File", "KiCad legacy schematic"),
+    (b"PCBNEW-BOARD", "KiCad legacy PCB"),
+    (b"<!DOCTYPE eagle", "EAGLE schematic/PCB"),
+    (b"<eagle version=", "EAGLE schematic/PCB"),
+    (b"|HEADER=Protel", "Altium/Protel schematic"),
+    (b"-----BEGIN PRIVATE KEY-----", "PEM private key"),
+    (b"-----BEGIN RSA PRIVATE KEY-----", "PEM RSA private key"),
+    (b"-----BEGIN EC PRIVATE KEY-----", "PEM EC private key"),
+    (b"-----BEGIN OPENSSH PRIVATE KEY-----", "OpenSSH private key"),
+)
+IHEX_LINE_RE = re.compile(rb"^:[0-9A-Fa-f]{10,}\r?$")
+SREC_LINE_RE = re.compile(rb"^S[0-9][0-9A-Fa-f]{8,}\r?$")
+NDA_WATERMARK_RE = re.compile(
+    rb"\b(?:PROPRIETARY AND CONFIDENTIAL|STRICTLY CONFIDENTIAL|DO NOT DISTRIBUTE|UNDER NDA ONLY)\b",
+    re.IGNORECASE,
+)
+# Files that define or test these detectors themselves.
+SNIFF_SELF_EXEMPT = {
+    "tools/check_firmware_invariants.py",
+    "tools/verify/test_invariants.py",
+}
+
+# Board/MCU identifiers banned from non-comment code in generic layers.
+GENERIC_BANNED_BOARD_RE = re.compile(
+    r"\b(uv[_-]?k1|uv[_-]?k5v3|uv[_-]?k10pro|py32f071|py32f071xb|ap8048|tk11)\b",
+    re.IGNORECASE,
+)
+
+# Blocking wait patterns scanned in interactive/radio hot paths (AGENTS.md §5.3).
+STALL_CALL_RE = re.compile(
+    r"\b(?:delay_ms|delay_us|busy_wait_ms|busy_wait_us|asm::delay)\s*\(\s*([0-9_]+)"
+)
+STALL_BUDGETS = {
+    "delay_ms": 5,           # <= 5 ms max without explicit // stall-ok(...)
+    "busy_wait_ms": 5,
+    "delay_us": 5_000,       # <= 5 ms
+    "busy_wait_us": 5_000,
+    "asm::delay": 240_000,   # <= ~5 ms @ 48 MHz
+}
+
+# Shared peripheral PAC direct-steal patterns banned outside mcu/ and boot/.
+SHARED_REG_STEAL_RE = re.compile(
+    r"\b(?:RCC|DMA1|ADC1|EXTI|SYSCFG)::ptr\s*\(\)|Peripherals::steal\s*\(\)"
+)
 
 
 def iter_rs_files(rel_dir):
@@ -172,6 +229,214 @@ def check_single_tx_gate_invariants():
     return errors, sorted(set(debt))
 
 
+def sniff_confidential_or_schematic(path: Path, rel: str = "") -> str | None:
+    """Inspect a file's actual bytes/headers to detect schematics, CAD, PDFs, dumps, or private keys."""
+    if rel in SNIFF_SELF_EXEMPT or not path.is_file():
+        return None
+    try:
+        with path.open("rb") as fp:
+            head = fp.read(4096)
+    except OSError:
+        return None
+    if not head:
+        return None
+
+    # 1. Binary format headers
+    for sig, label in BINARY_SIGNATURES:
+        if head.startswith(sig):
+            return label
+    if DWG_HEADER_RE.match(head):
+        return "AutoCAD DWG drawing"
+
+    # 2. Text-based EDA/CAD/schematic & private key headers
+    head_1k = head[:1024]
+    for sig, label in EDA_TEXT_SIGNATURES:
+        if sig in head_1k:
+            return label
+    if (b"%FSLA" in head_1k or b"%MOMM" in head_1k or b"%MOIN" in head_1k) and (b"G04" in head_1k or b"%ADD" in head_1k):
+        return "Gerber PCB fabrication file"
+    if head_1k.startswith(b"Version 4") and b"\nSHEET " in head_1k:
+        return "LTspice schematic"
+    if b"\nSECTION\n" in head_1k and b"\nHEADER\n" in head_1k and head_1k.lstrip().startswith(b"0"):
+        return "DXF CAD drawing"
+
+    # 3. Intel HEX / Motorola S-record firmware dumps (4+ consecutive valid records)
+    lines = [ln for ln in head.splitlines() if ln.strip()][:8]
+    if len(lines) >= 4:
+        if all(IHEX_LINE_RE.match(ln) for ln in lines[:4]):
+            return "Intel HEX firmware dump"
+        if all(SREC_LINE_RE.match(ln) for ln in lines[:4]):
+            return "Motorola S-record firmware dump"
+
+    # 4. Private key JSON material (ignore trusted public key rings & schemas)
+    if head.lstrip().startswith(b"{") and any(
+        tok in head for tok in (b'"lms_private"', b'"private_key_hex"', b'"signing_seed"')
+    ):
+        return "private cryptographic key JSON"
+
+    # 5. Explicit NDA / confidentiality watermarks in text files
+    if b"\x00" not in head and NDA_WATERMARK_RE.search(head):
+        return "explicit NDA/confidentiality watermark"
+
+    return None
+
+
+def check_nda_and_cleanroom_hygiene():
+    """Enforce NDA & clean-room guard by content-sniffing every git-tracked file."""
+    errors = []
+    try:
+        res = subprocess.run(
+            ["git", "ls-files"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0:
+            return errors
+        tracked = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    except OSError:
+        return errors
+
+    root_path = Path(ROOT)
+    for rel in tracked:
+        reason = sniff_confidential_or_schematic(root_path / rel, rel=rel)
+        if reason is not None:
+            errors.append(f"{rel}: blocked confidential/schematic artifact detected by content ({reason})")
+    return errors
+
+
+def check_realtime_stall_bounds():
+    """Enforce AGENTS.md §5.3: ban unannotated blocking delays > 5 ms in interactive & radio hot paths."""
+    errors = []
+    hot_dirs = [
+        "src/firmware/src/orchestrator",
+        "src/firmware/src/hardware",
+        "src/firmware/src/runtime",
+        "src/kernel/src/service/radio",
+    ]
+    for d in hot_dirs:
+        for rel, src in iter_rs_files(d):
+            clean = strip_cfg_test(src)
+            for lineno, line in enumerate(clean.splitlines(), 1):
+                if "stall-ok(" in line:
+                    continue
+                code_part = line.split("//", 1)[0]
+                m = STALL_CALL_RE.search(code_part)
+                if not m:
+                    continue
+                val = int(m.group(1).replace("_", ""))
+                fn_name = m.group(0).split("(")[0].strip()
+                limit = STALL_BUDGETS.get(fn_name, 0)
+                if val > limit:
+                    errors.append(
+                        f"{rel}:{lineno}: blocking wait {fn_name}({val}) exceeds {limit} hot-path budget "
+                        f"(use non-blocking state machine or annotate with // stall-ok(<reason>))"
+                    )
+    return errors
+
+
+def check_shared_register_safety():
+    """Ban raw unsynchronized PAC steals of IRQ-shared peripherals outside src/mcu/ and boot/."""
+    errors = []
+    scan_dirs = [
+        "src/kernel/src",
+        "src/drivers/src",
+        "src/firmware/src/orchestrator",
+        "src/firmware/src/apps",
+        "src/firmware/src/runtime",
+        "src/firmware/src/services",
+    ]
+    for d in scan_dirs:
+        for rel, src in iter_rs_files(d):
+            clean = strip_cfg_test(src)
+            for lineno, line in enumerate(clean.splitlines(), 1):
+                if "reg-ok(" in line:
+                    continue
+                code_part = line.split("//", 1)[0]
+                if SHARED_REG_STEAL_RE.search(code_part):
+                    errors.append(
+                        f"{rel}:{lineno}: raw shared-peripheral PAC access outside mcu/boot: {code_part.strip()}"
+                    )
+    return errors
+
+
+# Shrinking allowlist of generic-layer files with pre-existing hardcoded board display names
+# (RadioFoundry check_generic.py pattern: tracked as debt, CI fails on any new leak).
+KNOWN_GENERIC_FIRST_DEBT = {
+    "packages/core/settings/src/page_boot.rs",
+    "packages/core/settings/src/page_device.rs",
+}
+
+
+def check_generic_first():
+    """RadioFoundry check_generic pattern: generic crates never reference board/MCU names in code."""
+    errors = []
+    debt = []
+    generic_dirs = [
+        "src/kernel/src",
+        "src/fs/src",
+        "src/gfx/src",
+        "packages/core",
+    ]
+    for d in generic_dirs:
+        for rel, src in iter_rs_files(d):
+            clean = strip_cfg_test(src)
+            for lineno, line in enumerate(clean.splitlines(), 1):
+                if "generic-ok(" in line:
+                    continue
+                code_part = line.split("//", 1)[0]
+                m = GENERIC_BANNED_BOARD_RE.search(code_part)
+                if m:
+                    if rel in KNOWN_GENERIC_FIRST_DEBT:
+                        debt.append(rel)
+                    else:
+                        errors.append(
+                            f"{rel}:{lineno}: generic-first violation (board/MCU token '{m.group(0)}'): {code_part.strip()}"
+                        )
+    return errors, sorted(set(debt))
+
+
+def check_protocol_id_sync():
+    """Verify RigWire OP_CORE_* / OP_HANDLE_* constants match between Rust kernel and tools/rigwire.py."""
+    errors = []
+    rust_files = [
+        Path(ROOT) / "src/kernel/src/wire/ops_core.rs",
+        Path(ROOT) / "src/kernel/src/wire/ops_control.rs",
+    ]
+    py_file = Path(ROOT) / "tools/rigwire.py"
+    if not py_file.is_file():
+        return errors
+
+    rust_re = re.compile(r"^\s*pub\s+const\s+(OP_(?:CORE|HANDLE)_[A-Z0-9_]+)\s*:\s*u8\s*=\s*(0x[0-9a-fA-F]+|\d+)\s*;")
+    py_re = re.compile(r"^(OP_(?:CORE|HANDLE)_[A-Z0-9_]+)\s*=\s*(0x[0-9a-fA-F]+|\d+)\b")
+
+    rust_ids: dict[str, int] = {}
+    for rf in rust_files:
+        if not rf.is_file():
+            continue
+        for line in rf.read_text(encoding="utf-8", errors="ignore").splitlines():
+            m = rust_re.match(line)
+            if m:
+                rust_ids[m.group(1)] = int(m.group(2), 0)
+
+    py_ids: dict[str, int] = {}
+    for line in py_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        m = py_re.match(line)
+        if m:
+            py_ids[m.group(1)] = int(m.group(2), 0)
+
+    for name, rval in sorted(rust_ids.items()):
+        if name in py_ids and py_ids[name] != rval:
+            errors.append(
+                f"RigWire protocol ID mismatch for {name}: Rust=0x{rval:02X}, tools/rigwire.py=0x{py_ids[name]:02X}"
+            )
+    for name, pval in sorted(py_ids.items()):
+        if name not in rust_ids:
+            errors.append(f"tools/rigwire.py defines {name}=0x{pval:02X} not found in src/kernel/src/wire/ops_*.rs")
+    return errors
+
+
 def check_elf_sections(elf_path, strict_80k=False):
     warnings = []
     errors = []
@@ -193,11 +458,26 @@ def check_elf_sections(elf_path, strict_80k=False):
             errors.append(msg)
         else:
             warnings.append(msg)
+
+    # Ferrite-style zero-bloat ELF check: ban accidental core::fmt formatting machinery in release ELF.
+    nm_tool = toolchain.find_llvm_tool("llvm-nm", ("arm-none-eabi-nm",))
+    if nm_tool:
+        res = subprocess.run([nm_tool, str(p)], capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            fmt_syms = [
+                line.strip()
+                for line in res.stdout.splitlines()
+                if "core..fmt" in line or "_ZN4core3fmt" in line
+            ]
+            if fmt_syms:
+                errors.append(
+                    f"ELF contains {len(fmt_syms)} core::fmt symbol(s) (banned in no_std release): {fmt_syms[0]}"
+                )
     return warnings, errors
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Verify Farad architectural, safety, and ELF invariants.")
+    ap = argparse.ArgumentParser(description="Verify Farad architectural, safety, timing, NDA, and ELF invariants.")
     ap.add_argument(
         "--elf",
         default=os.path.join(ROOT, "target", "thumbv6m-none-eabi", "release", "firmware"),
@@ -208,11 +488,17 @@ def main():
     args = ap.parse_args()
 
     all_errors = []
+    all_errors.extend(check_nda_and_cleanroom_hygiene())
     all_errors.extend(check_kernel_hardware_agnosticism())
     iso_errors, debt_files = check_apps_and_drivers_isolation()
     all_errors.extend(iso_errors)
+    gen_errors, generic_debt_files = check_generic_first()
+    all_errors.extend(gen_errors)
+    all_errors.extend(check_realtime_stall_bounds())
+    all_errors.extend(check_shared_register_safety())
     all_errors.extend(check_no_unguarded_flash_unlock_keys())
     all_errors.extend(check_p0_retired_in_manifests())
+    all_errors.extend(check_protocol_id_sync())
     try:
         import check_boards
         all_errors.extend(check_boards.check_all_boards())
@@ -244,7 +530,10 @@ def main():
             cli_ui.err(e)
         sys.exit(1)
 
-    cli_ui.ok("Farad hardware-agnosticism, chip-isolation, P0-retirement, TX-gate, and flash-safety invariants verified.")
+    cli_ui.ok(
+        "Farad NDA, hardware-agnosticism, generic-first, timing/stall, shared-reg, "
+        "protocol-sync, P0-retirement, TX-gate, and ELF invariants verified."
+    )
 
 
 if __name__ == "__main__":

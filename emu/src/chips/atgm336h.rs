@@ -147,8 +147,8 @@ impl Atgm336hGnss {
         let mut ck = ((id as u32) << 24)
             .wrapping_add((cls as u32) << 16)
             .wrapping_add(plen as u32);
-        for chunk in frame[6..6 + plen].chunks_exact(4) {
-            let w = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for chunk in frame[6..6 + plen].as_chunks::<4>().0 {
+            let w = u32::from_le_bytes(*chunk);
             ck = ck.wrapping_add(w);
         }
         let rx_ck = u32::from_le_bytes([

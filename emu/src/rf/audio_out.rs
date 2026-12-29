@@ -133,16 +133,16 @@ impl AudioSink {
         for &s in samples {
             bytes.extend_from_slice(&s.to_le_bytes());
         }
-        if let Some(ref mut stdin) = self.live_stdin {
-            if stdin.write_all(&bytes).is_err() {
-                self.live_stdin = None;
-                self.live_backend = "closed";
-            }
+        if let Some(ref mut stdin) = self.live_stdin
+            && stdin.write_all(&bytes).is_err()
+        {
+            self.live_stdin = None;
+            self.live_backend = "closed";
         }
-        if let Some(ref mut f) = self.wav_file {
-            if f.write_all(&bytes).is_ok() {
-                self.data_bytes = self.data_bytes.saturating_add(bytes.len() as u32);
-            }
+        if let Some(ref mut f) = self.wav_file
+            && f.write_all(&bytes).is_ok()
+        {
+            self.data_bytes = self.data_bytes.saturating_add(bytes.len() as u32);
         }
     }
 

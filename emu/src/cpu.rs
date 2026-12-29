@@ -453,10 +453,8 @@ impl CortexM0Plus {
                 8 => self.msp = val & !3,
                 9 => self.psp = val & !3,
                 16 => self.primask = val & 1,
-                20 => {
-                    if self.ipsr() == 0 {
-                        self.control = val & 3;
-                    }
+                20 if self.ipsr() == 0 => {
+                    self.control = val & 3;
                 }
                 _ => {}
             }
@@ -668,9 +666,9 @@ impl CortexM0Plus {
                 let rn = ((op >> 8) & 7) as usize;
                 let list = op & 0xFF;
                 let mut addr = self.r[rn];
-                for i in 0..8usize {
+                for (i, &reg) in self.r.iter().enumerate().take(8) {
                     if (list & (1 << i)) != 0 {
-                        soc.write_u32(addr, self.r[i]);
+                        soc.write_u32(addr, reg);
                         addr = addr.wrapping_add(4);
                     }
                 }
@@ -681,9 +679,9 @@ impl CortexM0Plus {
                 let rn = ((op >> 8) & 7) as usize;
                 let list = op & 0xFF;
                 let mut addr = self.r[rn];
-                for i in 0..8usize {
+                for (i, reg) in self.r.iter_mut().enumerate().take(8) {
                     if (list & (1 << i)) != 0 {
-                        self.r[i] = soc.read_u32(addr);
+                        *reg = soc.read_u32(addr);
                         addr = addr.wrapping_add(4);
                     }
                 }
@@ -909,9 +907,9 @@ impl CortexM0Plus {
                 let count = list.count_ones() + u32::from(push_lr);
                 let new_sp = self.sp().wrapping_sub(count * 4);
                 let mut addr = new_sp;
-                for i in 0..8usize {
+                for (i, &reg) in self.r.iter().enumerate().take(8) {
                     if (list & (1 << i)) != 0 {
-                        soc.write_u32(addr, self.r[i]);
+                        soc.write_u32(addr, reg);
                         addr = addr.wrapping_add(4);
                     }
                 }
@@ -948,9 +946,9 @@ impl CortexM0Plus {
                 let pop_pc = (op & 0x0100) != 0;
                 let list = op & 0xFF;
                 let mut addr = self.sp();
-                for i in 0..8usize {
+                for (i, reg) in self.r.iter_mut().enumerate().take(8) {
                     if (list & (1 << i)) != 0 {
-                        self.r[i] = soc.read_u32(addr);
+                        *reg = soc.read_u32(addr);
                         addr = addr.wrapping_add(4);
                     }
                 }
