@@ -42,6 +42,7 @@ pub const PAGE_SEED: u8 = 20;
 pub const PAGE_MONO_HUD: u8 = 21;
 pub const PAGE_SCOPE_HUD: u8 = 22;
 pub const PAGE_MONO_BAR: u8 = 23;
+pub const PAGE_MEM_HUD: u8 = 24;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;
@@ -63,11 +64,17 @@ pub const LAYOUT_SPLIT_SCOPE: u8 = 3;
 pub const LAYOUT_DX_COCKPIT: u8 = 4;
 pub const LAYOUT_COUNT: u8 = 5;
 
-pub const CH_DISP_COUNT: u8 = 5;
+pub const CH_DISP_COUNT: u8 = 6;
 pub const CH_ALIGN_CENTER: u8 = 0;
 pub const CH_ALIGN_LEFT: u8 = 1;
 pub const CH_ALIGN_RIGHT: u8 = 2;
 pub const CH_ALIGN_COUNT: u8 = 3;
+
+pub const NAME_STYLE_BOLD: u8 = 0;
+pub const NAME_STYLE_CLEAN: u8 = 1;
+pub const NAME_STYLE_PILL: u8 = 2;
+pub const NAME_STYLE_COMPACT: u8 = 3;
+pub const NAME_STYLE_COUNT: u8 = 4;
 
 #[inline(always)]
 pub const fn ch_disp(m: u8) -> u8 {

@@ -15,25 +15,25 @@ use shared::*;
 const ITEM_COUNT: u8 = 13;
 // Toggles: 9=Outline, 10=SQL Caret, 12=Auto DX
 const TOGGLE_MASK: u16 = (1 << 9) | (1 << 10) | (1 << 12);
-const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Ch Align\0Digit Font\0Text Font\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0Watch\0Auto DX\0";
+const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Ch Align\0Digit Font\0Name Style\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0Watch\0Auto DX\0";
 // Single flat value pool (zero per-table fat-pointer overhead):
-// 0..5 Layout, 5..10 ChDisp, 10..13 ChAlign, 13..22 Font, 22..24 TextFont,
-// 24..27 Anim, 27..31 Meter, 31..34 TxStyle, 34..38 RxStyle, 38..43 Watch
+// 0..5 Layout, 5..11 ChDisp, 11..14 ChAlign, 14..23 Font, 23..27 NameStyle,
+// 27..30 Anim, 30..34 Meter, 34..37 TxStyle, 37..41 RxStyle, 41..46 Watch
 const VAL_POOL: &[u8] = b"\
 Dual\0Mono\0Triple\0Scope\0DX/CW\0\
-Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0\
+Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0Ch+Frq\0\
 Center\0Left\0Right\0\
 Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
-Normal\0Compact\0\
+Bold\0Clean\0Pill\0Tiny\0\
 Roll\0Slide\0Off\0\
 Segments\0Blocks\0Solid\0Slim\0\
 Invert\0Border\0Clean\0\
 Border\0Dither\0Invert\0Clean\0\
 Off\0Dual\0Prio\0Adap\0Trip\0";
-const VAL_BASE: [u8; 13] = [0, 5, 10, 13, 22, 24, 27, 31, 34, 0, 0, 38, 0];
+const VAL_BASE: [u8; 13] = [0, 5, 11, 14, 23, 27, 30, 34, 37, 0, 0, 41, 0];
 // Byte offset inside `VfoCfg` for simple u8 settings (0xFF = special/toggle)
 const CFG_OFF: [u8; 13] = [12, 0xFF, 0xFF, 15, 16, 58, 13, 57, 56, 0xFF, 0xFF, 18, 0xFF];
-const CFG_MAX: [u8; 13] = [LAYOUT_COUNT, CH_DISP_COUNT, CH_ALIGN_COUNT, FONT_COUNT, 2, ANIM_COUNT, METER_COUNT, TX_STYLE_COUNT, RX_STYLE_COUNT, 0, 0, 5, 0];
+const CFG_MAX: [u8; 13] = [LAYOUT_COUNT, CH_DISP_COUNT, CH_ALIGN_COUNT, FONT_COUNT, NAME_STYLE_COUNT, ANIM_COUNT, METER_COUNT, TX_STYLE_COUNT, RX_STYLE_COUNT, 0, 0, 5, 0];
 
 #[inline(never)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {

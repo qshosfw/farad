@@ -130,7 +130,7 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
     let dm = ch_disp(st.cfg.ch_display_mode);
     let al = ch_align(st.cfg.ch_display_mode);
     let show_nm = is_mr && (dm == 1 || dm == 2 || dm == 4) && st.channels[su].name[0] != 0;
-    let tfont = if st.cfg.text_font_id != 0 { FONT_TOMTHUMB } else { FONT_MUMATRIX };
+    let tfont = if st.cfg.text_font_id == NAME_STYLE_COMPACT { FONT_TOMTHUMB } else { FONT_MUMATRIX };
     let fp = unsafe { st.io_buf.as_mut_ptr().add(32) };
     let foff = fmt_freq(api, st.channels[su].rx_frequency_hz, fp);
 

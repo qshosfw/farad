@@ -196,8 +196,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let dm = ch_disp(st.cfg.ch_display_mode);
     let show_nm = st.op_modes[s] != 0
         && st.entry_len == 0
-        && (dm == 1 || dm == 2 || dm == 4)
-        && st.channels[s].name[0] != 0;
+        && dm != 0
+        && dm != 3
+        && (dm == 5 || st.channels[s].name[0] != 0);
     if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && st.vfo_slide_q4 == 0 && !show_nm {
         let p0 = if s == 0 { 1usize } else { 5usize };
         apply_outline(api.framebuffer_ptr(), 104 - (st.hero_w.min(13) as usize) * 6, p0);

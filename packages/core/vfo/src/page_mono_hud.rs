@@ -90,7 +90,8 @@ fn blit_big(fb: *mut u8, x: i16, y: i16, dy: u8, g: u8, st: &VfoState) {
 }
 
 #[inline(never)]
-fn draw_aligned_name(api: &KrxApiTable, st: &mut VfoState, x0: i16, y: i16, slot: usize, font: u8) {
+fn draw_aligned_name(api: &KrxApiTable, st: &mut VfoState, x0: i16, y: i16, slot: usize, style: u8) {
+    let font = style & 3;
     let rp = st.channels[slot].name.as_ptr();
     let mut n = 0usize;
     while n < 16 && unsafe { *rp.add(n) } != 0 {
@@ -106,7 +107,8 @@ fn draw_aligned_name(api: &KrxApiTable, st: &mut VfoState, x0: i16, y: i16, slot
     req.color = COLOR_FILL;
     req.flags = KRX_TEXT_MEASURE;
     req._pad = 0;
-    let free = 116 - call_text(api, req);
+    let tw = call_text(api, req) + i16::from((style & 4) != 0);
+    let free = 116 - tw;
     let mut draw_x = x0;
     if free > 0 {
         let al = ch_align(st.cfg.ch_display_mode);
@@ -116,10 +118,22 @@ fn draw_aligned_name(api: &KrxApiTable, st: &mut VfoState, x0: i16, y: i16, slot
             draw_x = x0 + free;
         }
     }
+    if (style & 8) != 0 {
+        let pw = (tw + 4).min(116) as u8;
+        let px = (draw_x - 2).max(x0);
+        rect(api, px, y - 7, pw, 9, COLOR_FILL);
+        api.clear_corners(px, y - 7, pw, 9);
+        req.color = COLOR_CLEAR;
+    }
     req.x = draw_x;
     req.arg = (x0 + 116) - draw_x;
     req.flags = KRX_TEXT_CLIP;
     let _ = call_text(api, req);
+    if (style & 4) != 0 {
+        req.x = draw_x + 1;
+        req.arg -= 1;
+        let _ = call_text(api, req);
+    }
 }
 
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -176,37 +190,31 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     tt(api, 125, 16, nth_packed_slice(STEP_NAMES, st.step_idx[su]), ALIGN_RIGHT);
     tt(api, 98, 16, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
 
-    // 2. Hero Band (y = 20..42): Big Hero Digits OR Aligned Channel Name + Full Freq
+    // 2. Hero Band (y = 18..43): Mono VFO shows Styled Name ABOVE Big Hero Digits in Name+Frq!
     let dm = ch_disp(st.cfg.ch_display_mode);
-    let al = ch_align(st.cfg.ch_display_mode);
     let slide = if st.cfg.anim_style != ANIM_NONE { (st.vfo_slide_q4 >> 4).min(4).max(-4) } else { 0 };
     let has_name = is_mr && !ent && st.channels[su].name[0] != 0;
-    if has_name && (dm == 1 || dm == 2 || dm == 4) {
-        let tfont = if st.cfg.text_font_id != 0 { FONT_TOMTHUMB } else { FONT_MUMATRIX };
-        draw_aligned_name(api, st, 6 + slide, if dm == 1 { 34 } else { 28 }, su, tfont);
-        if dm == 2 || dm == 4 {
-            unsafe { *sb = b'#'; }
-            let start = if dm == 4 { 0 } else { 5 + usize::from(unsafe { *sb.add(5) } == b'0') };
-            let (fx, fa) = if al == CH_ALIGN_CENTER {
-                (64 + slide, ALIGN_CENTER)
-            } else if al == CH_ALIGN_RIGHT {
-                (122 + slide, ALIGN_RIGHT)
-            } else {
-                (6 + slide, ALIGN_LEFT)
-            };
-            dtxt(
-                api,
-                fx,
-                40,
-                unsafe { core::slice::from_raw_parts(sb.add(start), 14 - start) },
-                FONT_MUMATRIX | (COLOR_FILL << 3) | ((fa as u8) << 4),
-            );
-        }
+    let ns = st.cfg.text_font_id;
+    let nstyle = (if ns == NAME_STYLE_COMPACT { FONT_TOMTHUMB } else { FONT_MUMATRIX })
+        | (if ns == NAME_STYLE_BOLD { 4 } else { 0 })
+        | (if ns == NAME_STYLE_PILL { 8 } else { 0 });
+    if has_name && dm == 1 {
+        draw_aligned_name(api, st, 6 + slide, 34, su, nstyle);
     } else {
+        let show_top_nm = has_name && (dm == 2 || dm == 4);
+        if show_top_nm {
+            draw_aligned_name(api, st, 6 + slide, 25, su, nstyle);
+        }
         let fb = api.framebuffer_ptr();
         let sw = st.hero_w.max(10) as i16;
         let hh = st.hero_h.max(11) as i16;
-        let y = if has_name && dm == 3 { 20 } else { 23 + ((15 - hh) >> 1) };
+        let y = if show_top_nm {
+            28
+        } else if has_name && dm == 3 {
+            20
+        } else {
+            23 + ((15 - hh) >> 1)
+        };
         let mut x = ((108 - (sw * 6 + 4)) >> 1) + 4 + slide;
         let mut i = 0usize;
         while i < 6 {

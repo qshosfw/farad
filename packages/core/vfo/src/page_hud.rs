@@ -8,7 +8,6 @@ mod shared;
 use kern_sdk::{
     ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
     KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice,
-    types::{KRX_TEXT_CLIP, KRX_TEXT_MEASURE},
 };
 use shared::*;
 
@@ -20,53 +19,6 @@ fn rect(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, c: u8) {
 #[inline(never)]
 fn call_text(api: &KrxApiTable, req: &KrxTextReq) -> i16 {
     api.call_op(Op::GfxText, req as *const KrxTextReq as usize, 0, 0) as i16
-}
-
-#[inline(never)]
-fn draw_aligned(
-    api: &KrxApiTable,
-    st: &mut VfoState,
-    x0: i16,
-    y: i16,
-    ptr: *const u8,
-    len: u16,
-    font: u8,
-) {
-    let req = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut KrxTextReq) };
-    req.text = ptr;
-    req.x = x0;
-    req.y = y;
-    req.len = len;
-    req.arg = 0;
-    req.font = font;
-    req.color = COLOR_FILL;
-    req.flags = KRX_TEXT_MEASURE;
-    req._pad = 0;
-    let tw = call_text(api, req);
-    let free = 96 - tw;
-    let mut draw_x = x0;
-    if free < 0 {
-        if st.anim_speed != 0 {
-            let span = (-free) as u32;
-            let half = span + 16;
-            let cyc = half << 1;
-            let mut ph = 0u32;
-            let _ = api.udivmod_rem(st.marquee_px as u32, cyc, &mut ph);
-            let pos = if ph < half { ph } else { cyc - ph };
-            draw_x = x0 - pos.saturating_sub(8).min(span) as i16;
-        }
-    } else {
-        let al = (st.cfg.ch_display_mode >> 4) & 3;
-        if al == CH_ALIGN_CENTER {
-            draw_x = x0 + (free >> 1);
-        } else if al == CH_ALIGN_RIGHT {
-            draw_x = x0 + free;
-        }
-    }
-    req.x = draw_x;
-    req.arg = (x0 + 96) - draw_x;
-    req.flags = KRX_TEXT_CLIP;
-    let _ = call_text(api, req);
 }
 
 #[inline(never)]
@@ -169,7 +121,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let hz = if is_tx && ch_tx >= MIN_FREQ_HZ { ch_tx } else { ch_rx };
 
     let is_mr = st.op_modes[su] != 0;
-    let ent = is_sel && st.entry_len > 0;
+    let ent = is_sel && st.entry_len > 0 && !is_mr;
+    let dm = st.cfg.ch_display_mode & 7;
+    if is_mr && !ent && dm != 0 && dm != 3 && (dm == 5 || st.channels[su].name[0] != 0) {
+        return chain_page(PAGE_MEM_HUD, slot, 0);
+    }
     let mut digs = [0u8; 8];
     let disp_hz = hz.saturating_sub((st.cfg.lo_offset_khz as u32) * 1_000);
     split_freq(api, disp_hz, &mut digs);
@@ -182,60 +138,30 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         0
     };
 
-    // Memory Display Modes: 0=Freq, 1=Name, 2=Name+Frq (default), 3=Frq+Name, 4=Name+Ch
-    let dm = st.cfg.ch_display_mode & 7;
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
     if is_mr {
         split3(st.mem_idx[su] + 1, unsafe { p.add(1) });
     }
-    let show_name_hero = is_mr && !ent && (dm == 1 || dm == 2 || dm == 4) && st.channels[su].name[0] != 0;
-    if show_name_hero {
-        let tfont = u8::from(st.cfg.text_font_id == 0);
-        let ny = if dm == 1 { y0 + 13 } else { y0 + 8 };
-        let x0 = 16 + slide;
-        let rp = st.channels[su].name.as_ptr();
-        let mut n = 0usize;
-        while n < 16 && unsafe { *rp.add(n) } != 0 {
-            n += 1;
+    let mut x = 112 - (sw * 6 + 4) + slide;
+    let mut i = 0usize;
+    while i < 6 {
+        if i == 3 {
+            rect(api, x + 1, y + hh - 2, 2, 2, COLOR_FILL);
+            x += 4;
         }
-        draw_aligned(api, st, x0, ny, rp, n as u16, tfont);
-        if dm != 1 {
-            unsafe {
-                *p = b'#';
-                *p.add(4) = b' ';
-                let mut k = 0usize;
-                while k < 8 {
-                    *p.add(5 + k + usize::from(k >= 3)) = *digs.as_ptr().add(k);
-                    k += 1;
-                }
-                *p.add(8) = b'.';
+        if !ent || i < st.entry_len as usize {
+            let d = if ent { st.entry_digits[i] } else { digs[i] - b'0' };
+            if !(i == 0 && d == 0 && !ent) {
+                blit_big(fb, x, y, if is_sel { st.digit_roll[i] } else { 0 }, d, st);
             }
-            let start = if dm == 4 { 0 } else { 5 + usize::from(digs[0] == b'0') };
-            draw_aligned(api, st, x0, y0 + 15, unsafe { p.add(start) }, (14 - start) as u16, FONT_TOMTHUMB);
+        } else {
+            rect(api, x + 2, y + (hh >> 1), (sw - 4) as u8, 2, COLOR_FILL);
         }
-        rect(api, 0, y0, 15, 17, COLOR_CLEAR);
-    } else {
-        let mut x = 112 - (sw * 6 + 4) + slide;
-        let mut i = 0usize;
-        while i < 6 {
-            if i == 3 {
-                rect(api, x + 1, y + hh - 2, 2, 2, COLOR_FILL);
-                x += 4;
-            }
-            if !ent || i < st.entry_len as usize {
-                let d = if ent { st.entry_digits[i] } else { digs[i] - b'0' };
-                if !(i == 0 && d == 0 && !ent) {
-                    blit_big(fb, x, y, if is_sel { st.digit_roll[i] } else { 0 }, d, st);
-                }
-            } else {
-                rect(api, x + 2, y + (hh >> 1), (sw - 4) as u8, 2, COLOR_FILL);
-            }
-            x += sw;
-            i += 1;
-        }
+        x += sw;
+        i += 1;
     }
 
-    // Crisp 11x9 [A]/[B] badge drawn last so marquee never bleeds over left gutter
+    // Crisp 11x9 [A]/[B] badge
     let vtag = [b'A' + slot];
     rect(api, 2, y0 + 3, 11, 9, COLOR_FILL);
     api.clear_corners(2, y0 + 3, 11, 9);
@@ -258,9 +184,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let tail_y = (y + hh).min(y0 + 15);
     let fm_y = (y + 4).min(tail_y - 8);
     txt(api, 126, fm_y, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
-    if !show_name_hero {
-        dtxt(api, 126, tail_y, &digs[6..8], FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4));
-    }
+    dtxt(api, 126, tail_y, &digs[6..8], FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4));
 
     let sq = [b'S', b'Q', b'0' + ch_sql.min(9)];
     let right_lbl = if is_sel { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
