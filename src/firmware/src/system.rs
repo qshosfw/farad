@@ -258,7 +258,7 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
     }
 
     #[cfg(all(feature = "wire", any(feature = "uart", feature = "usb_cdc")))]
-    for _ in 0..16 {
+    for _ in 0..8 {
         let Some(header) = hw.wire.poll() else {
             break;
         };
@@ -279,6 +279,11 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
                 command: header.op,
                 arg: header.seq,
             }));
+        }
+        // Cooperative spam/flood yield: cap wire dwell to <= 8 ms per loop iteration so
+        // WDT, 5 ms keypad scanning, audio_dma wakes, and RF safety are never starved.
+        if py32_hal::delay::millis().wrapping_sub(now) >= 8 {
+            break;
         }
     }
 }

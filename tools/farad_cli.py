@@ -62,8 +62,10 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         "Device & Radio Tools",
         [
             ("dock", "Launch graphical hardware companion (live LCD, keypad, mount)"),
+            ("tui", "Interactive zero-dependency terminal TUI (live screen, keys, themes, --snapshot)"),
             ("wire", "RigWire serial host tool & console (alias: monitor)"),
-            ("provision", "Provision .pkg/.mod package bundles over RigWire"),
+            ("setup", "One-command radio setup: provision bundle + icon theme + RTC sync (--dry-run)"),
+            ("provision", "Provision .pkg/.mod bundles & icon themes (--bundle, --icons, --icons-only)"),
             ("mount", "Mount radio KernFS over RigWire via cross-platform WebDAV"),
             ("ports", "List connected USB & serial radio ports (alias: devices)"),
             ("emu", "In-house Rust hardware emulator (RigWire TCP, Dock, agent CLI & tests)"),
@@ -76,7 +78,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("abi", "Regenerate or verify sdk/c/krx_ops.h from src/abi"),
             ("xfw", "Pack, inspect, verify, sign, trust, or extract .xfw release containers"),
             ("release", "Build, sign, verify, and publish multi-target release bundles"),
-            ("upgrade", "Safe 2-phase radio upgrade & signed update checker (.xfw)"),
+            ("upgrade", "Safe 2-phase radio upgrade & signed update checker (.xfw, alias: update)"),
             ("media", "Compile, preview & verify .icn/.fnt/.lng packs in parallel (all|list|inspect)"),
             ("cpx", "Convert, validate, and diff universal CPX v1.0 codeplugs"),
             ("doctor", "Check cross-platform toolchain, LLVM tools, boards & USB health"),
@@ -180,6 +182,7 @@ def _run_completions(args: list[str]) -> int:
         --profile)   COMPREPLY=( $(compgen -W "release fast dev" -- "${{cur}}") ); return 0 ;;
         --preset)    COMPREPLY=( $(compgen -W "full lean security" -- "${{cur}}") ); return 0 ;;
         --bundle)    COMPREPLY=( $(compgen -W "core sys radio usb examples all" -- "${{cur}}") ); return 0 ;;
+        --icons)     COMPREPLY=( $(compgen -W "classic bold minimal retro none" -- "${{cur}}") ); return 0 ;;
         --suite)     COMPREPLY=( $(compgen -W "arch unit emu wire cli specs dock budget packages matrix sil sdk fuzz" -- "${{cur}}") ); return 0 ;;
     esac
     if [[ ${{COMP_CWORD}} -eq 2 ]]; then
@@ -193,6 +196,9 @@ def _run_completions(args: list[str]) -> int:
             stack)        COMPREPLY=( $(compgen -W "--top --func --summary --verbose --max-pct --json" -- "${{cur}}") ); return 0 ;;
             status|health) COMPREPLY=( $(compgen -W "--json" -- "${{cur}}") ); return 0 ;;
             preflight|ci) COMPREPLY=( $(compgen -W "--json --no-stack" -- "${{cur}}") ); return 0 ;;
+            tui)          COMPREPLY=( $(compgen -W "--port --baud --snapshot --json" -- "${{cur}}") ); return 0 ;;
+            setup)        COMPREPLY=( $(compgen -W "--port --bundle --icons --build --dry-run --json" -- "${{cur}}") ); return 0 ;;
+            provision)    COMPREPLY=( $(compgen -W "--port --bundle --icons --icons-only --build --force --dry-run --json" -- "${{cur}}") ); return 0 ;;
             completions)  COMPREPLY=( $(compgen -W "bash zsh fish" -- "${{cur}}") ); return 0 ;;
         esac
     fi
@@ -616,6 +622,27 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("archlint.py", rest)
     if cmd in ("wire", "monitor"):
         return _run_py("rigwire.py", rest)
+    if cmd == "tui":
+        return _run_py("tui.py", rest)
+    if cmd == "setup":
+        if "-h" in rest or "--help" in rest:
+            print("Usage: ./farad setup [--port PORT] [--bundle core|sys|all] [--icons classic|bold|minimal|retro] [--build] [--dry-run] [--json]\n\nOne-command radio onboarding: provisions packages + icon theme over RigWire and syncs RTC.")
+            return cli_ui.EXIT_OK
+        has_bundle = any(a == "--bundle" or a.startswith("--bundle=") for a in rest)
+        prov_args = rest if has_bundle else ["--bundle", "core", *rest]
+        rc = _run_py("provision.py", prov_args)
+        if rc != 0 or "--dry-run" in rest:
+            return rc
+        # Sync RTC clock over RigWire after provisioning
+        port_args: list[str] = []
+        for idx, a in enumerate(rest):
+            if a in ("-p", "--port") and idx + 1 < len(rest):
+                port_args = ["-p", rest[idx + 1]]
+                break
+            if a.startswith("--port="):
+                port_args = [a]
+                break
+        return _run_py("rigwire.py", [*port_args, "sync"])
     if cmd == "provision":
         return _run_py("provision.py", rest)
     if cmd == "media":
@@ -624,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("xfw.py", rest)
     if cmd == "release":
         return _run_py("release.py", rest)
-    if cmd == "upgrade":
+    if cmd in ("upgrade", "update"):
         if rest and rest[0] in ("--check", "check"):
             return _run_py("xfw.py", ["check-update", *rest[1:]])
         return _run_py("xfw.py", ["upgrade", *rest])
@@ -701,7 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd.startswith("-"):
         return _run_py("builder.py", args)
 
-    known = [c for _, grp in COMMAND_GROUPS for c, _ in grp] + ["format", "devices", "monitor", "packages", "health", "ci", "help", "version"]
+    known = [c for _, grp in COMMAND_GROUPS for c, _ in grp] + ["format", "devices", "monitor", "packages", "health", "ci", "update", "help", "version"]
     matches = difflib.get_close_matches(cmd, known, n=2, cutoff=0.6)
     hint = f" Did you mean: {', '.join(matches)}?" if matches else " Run './farad help' to list commands."
     cli_ui.err(f"Unknown command '{cmd}'.{hint}")
