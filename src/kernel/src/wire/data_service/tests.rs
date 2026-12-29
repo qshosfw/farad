@@ -16,6 +16,7 @@ impl MemFlash {
 
 impl kernfs::BlockDevice for MemFlash {
     const TOTAL_BLOCKS: usize = 16;
+    type BlockTable = [u8; 16];
 
     fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), kernfs::FsError> {
         if offset + buf.len() > self.data.len() {

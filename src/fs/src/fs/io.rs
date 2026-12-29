@@ -314,6 +314,16 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         data: &[u8],
         has_existing: bool,
     ) -> Result<(), FsError> {
+        // Zero-wear elision: if an existing inline file (`<= 24 B`) already holds the exact
+        // bytes being written, skip page allocation and metadata commit completely.
+        if has_existing
+            && self.cur_inode.is_inline()
+            && self.cur_inode.size as usize == data.len()
+            && data.len() <= MAX_INLINE_LEN
+            && &self.cur_inode.inline_data[..data.len()] == data
+        {
+            return Ok(());
+        }
         if !has_existing && !self.has_free_room_for_new() {
             return Err(FsError::CapacityFull);
         }

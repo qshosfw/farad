@@ -170,6 +170,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         let mut best_block = 0usize;
         let mut best_ec = 0u32;
         let mut best_score = 0u32;
+        let mut cold_block = 0usize;
+        let mut cold_ec = u32::MAX;
+        let mut max_ec = 0u32;
         let static_wl = (self.total_erases & 0xFF) == 0
             && self.total_erases >= D::TOTAL_BLOCKS as u32
             && self.erased_block_count() >= RESERVE_BLOCKS;
@@ -189,12 +192,29 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 continue;
             }
             let ec = self.read_block_ec(b);
-            let score = (reclaimable << 10) + 100u32.saturating_sub(ec).max(1);
+            if ec > max_ec {
+                max_ec = ec;
+            }
+            if reclaimable == 0 {
+                if ec < cold_ec {
+                    cold_ec = ec;
+                    cold_block = b;
+                }
+                continue;
+            }
+            // Full 16-bit wear-cycle differentiation (up to 65,535 erases/block) instead of saturating at 100.
+            let score = (reclaimable << 16) | 0xFFFFu32.saturating_sub(ec.min(0xFFFF));
             if score > best_score {
                 best_score = score;
                 best_block = b;
                 best_ec = ec;
             }
+        }
+
+        // Static wear leveling: rotate the coldest full block whenever wear spread exceeds 8 cycles.
+        if static_wl && cold_block != 0 && cold_ec.saturating_add(8) < max_ec {
+            best_block = cold_block;
+            best_ec = cold_ec;
         }
 
         if best_block == 0 {

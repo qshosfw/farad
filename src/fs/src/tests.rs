@@ -29,6 +29,7 @@ impl SmallFlash {
 
 impl BlockDevice for SmallFlash {
     const TOTAL_BLOCKS: usize = 16;
+    type BlockTable = [u8; 16];
 
     fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), FsError> {
         if offset + buf.len() > self.data.len() {
@@ -83,6 +84,7 @@ impl FullFlash {
 
 impl BlockDevice for FullFlash {
     const TOTAL_BLOCKS: usize = 512;
+    type BlockTable = [u8; 512];
 
     fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), FsError> {
         if offset + buf.len() > self.data.len() {
@@ -959,6 +961,7 @@ fn test_protected_partition_fencing_and_batched_l1_efficiency() {
     }
     impl BlockDevice for PartitionedFlash {
         const TOTAL_BLOCKS: usize = 16;
+        type BlockTable = [u8; 16];
         const PROTECTED: &'static [ProtectedRegion] = &[ProtectedRegion {
             start: 6 * 4096,
             end: 8 * 4096,
@@ -1113,4 +1116,63 @@ fn stress_kernfs_oracle_gc_and_remount_torture() {
         }
     }
     assert!(!oracle.is_empty());
+}
+
+#[test]
+fn test_inline_identical_write_elision_and_4mb_declarative_flash() {
+    use crate::format::{make_phys_page, page_flash_offset, split_phys_page};
+
+    // 1. Verify 4 MB (block 1023) and 16 MB (block 4095) physical page addressing never truncates.
+    assert_eq!(split_phys_page(make_phys_page(1023, 15)), (1023, 15));
+    assert_eq!(page_flash_offset(make_phys_page(1023, 15)), 1023 * 4096 + 15 * 256);
+    assert_eq!(split_phys_page(make_phys_page(4095, 1)), (4095, 1));
+
+    // 2. Declarative 4 MB BlockDevice (1,024 * 4 KB) mounts, formats, and writes with zero feature flags!
+    struct Flash4Mb(Vec<u8>);
+    impl BlockDevice for Flash4Mb {
+        const TOTAL_BLOCKS: usize = 1024;
+        type BlockTable = [u8; 1024];
+        fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), FsError> {
+            buf.copy_from_slice(&self.0[offset..offset + buf.len()]);
+            Ok(())
+        }
+        fn program(&mut self, offset: usize, data: &[u8]) -> Result<(), FsError> {
+            for (d, &s) in self.0[offset..offset + data.len()].iter_mut().zip(data) {
+                *d &= s;
+            }
+            Ok(())
+        }
+        fn erase_sector(&mut self, sector_addr: usize) -> Result<(), FsError> {
+            self.0[sector_addr..sector_addr + Self::BLOCK_SIZE].fill(0xFF);
+            Ok(())
+        }
+    }
+    let mut dev4 = Flash4Mb(vec![0xFF; 1024 * 4096]);
+    {
+        let mut fs4 = KernFS::new(&mut dev4);
+        fs4.format(None).unwrap();
+        assert_eq!(fs4.stats().total_sectors, 1024);
+        fs4.write_file("/sys/swap/a47.swp", b"4mb-inline-ok").unwrap();
+        let mut out = [0u8; 24];
+        assert_eq!(fs4.read_file("/sys/swap/a47.swp", &mut out).unwrap(), 13);
+        assert_eq!(&out[..13], b"4mb-inline-ok");
+    }
+
+    // 3. Zero-wear identical inline rewrite elision (<= 24 B): 50 rewrites = 0 program ops!
+    let mut dev = SmallFlash::new();
+    let mut fs = KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+    let payload = [0x47u8, 0x01, 0x20, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x10, 0xAA, 0x55];
+    fs.write_file("/sys/swap/a47.swp", &payload).unwrap();
+    let ops_after_first = fs.dev.program_ops;
+    let wear_after_first = fs.stats().wear_cycles;
+    for _ in 0..50 {
+        fs.write_file("/sys/swap/a47.swp", &payload).unwrap();
+    }
+    assert_eq!(fs.dev.program_ops, ops_after_first);
+    assert_eq!(fs.stats().wear_cycles, wear_after_first);
+
+    let mut out = [0u8; 24];
+    assert_eq!(fs.read_file("/sys/swap/a47.swp", &mut out).unwrap(), payload.len());
+    assert_eq!(&out[..payload.len()], &payload);
 }

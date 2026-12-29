@@ -2,7 +2,7 @@
 
 mod io;
 
-use crate::device::{BlockDevice, FsError};
+use crate::device::{BlockDevice, BlockTableBuf, FsError};
 use crate::format::*;
 #[cfg(feature = "secure_fs")]
 use crypto::ascon::Ascon128;
@@ -87,7 +87,7 @@ pub struct KernFS<'a, D: BlockDevice> {
     pub(crate) cur_tag: PageTag,
     pub(crate) cur_inode: Inode,
     pub(crate) meta_pages: [u16; MAX_META_GROUPS],
-    pub(crate) block_table: [u8; MAX_BLOCKS],
+    pub(crate) block_table: D::BlockTable,
     pub(crate) page_buf: [u8; PAGE_SIZE],
     #[cfg(feature = "secure_fs")]
     pub(crate) session_unlocked: bool,
@@ -114,7 +114,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             core::ptr::write_bytes(
                 core::ptr::addr_of_mut!((*dst).block_table) as *mut u8,
                 BLOCK_TBL_ERASED,
-                MAX_BLOCKS,
+                core::mem::size_of::<D::BlockTable>(),
             );
             #[cfg(feature = "secure_fs")]
             core::ptr::write(core::ptr::addr_of_mut!((*dst).nonce_ctr), 1);
@@ -215,7 +215,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.invalidate_cache();
         self.active_files = 0;
         self.meta_pages.fill(0);
-        self.block_table.fill(BLOCK_TBL_ERASED);
+        self.block_table.fill_erased();
     }
 
     /// Enable or clear the brown-out guard (blocks erases/writes below safe voltage).

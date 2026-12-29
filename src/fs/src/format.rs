@@ -13,7 +13,6 @@ pub const PAGES_PER_BLOCK: usize = 16;
 pub const DATA_PAGES_PER_BLOCK: usize = 15;
 pub const SUPER_BLOCKS: usize = 2; // Blocks 0 and 1
 pub const FIRST_DATA_BLOCK: usize = 2;
-pub const MAX_BLOCKS: usize = 512;
 pub const INODES_PER_PAGE: usize = 4;
 pub const INDEX_PTRS_PER_PAGE: usize = 128;
 #[cfg(target_arch = "arm")]
@@ -74,12 +73,10 @@ pub const fn make_phys_page(block: usize, page_in_block: usize) -> u16 {
 }
 
 /// Split a physical page ID into `(block, page_in_block)`.
+/// Supports up to 4,096 blocks (16 MiB) natively in the 12-bit block field.
 #[inline(always)]
 pub const fn split_phys_page(phys_page: u16) -> (usize, usize) {
-    (
-        ((phys_page >> 4) as usize) & (MAX_BLOCKS - 1),
-        (phys_page & 0x0F) as usize,
-    )
+    ((phys_page >> 4) as usize, (phys_page & 0x0F) as usize)
 }
 
 /// Byte offset on flash for a physical page ID.

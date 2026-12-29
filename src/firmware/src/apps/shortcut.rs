@@ -762,6 +762,7 @@ mod tests {
         impl BlockDevice for MemFlash {
             const BLOCK_SIZE: usize = 4096;
             const TOTAL_BLOCKS: usize = 16;
+            type BlockTable = [u8; 16];
             fn read(&mut self, addr: usize, buf: &mut [u8]) -> Result<(), FsError> {
                 buf.copy_from_slice(&self.0[addr..addr + buf.len()]);
                 Ok(())
@@ -786,18 +787,54 @@ mod tests {
 
         // Mirror vfo.pkg: 2 HOOK actions followed by 10 SHORTCUT|DRAWER actions (12 total)
         let vfo_actions: [(u16, u8, &[u8]); 12] = [
-            (::abi::hook_id(b"settings.radio"), ::abi::scope::HOOK, b"VFO & Radio"),
-            (::abi::hook_id(b"settings.display"), ::abi::scope::HOOK, b"VFO Fonts"),
-            (1, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Tone Sniff"),
-            (2, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Bandscope"),
-            (3, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Swap A/B"),
-            (4, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"VFO / Mem"),
-            (5, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Cycle Band"),
-            (6, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"TX Power"),
+            (
+                ::abi::hook_id(b"settings.radio"),
+                ::abi::scope::HOOK,
+                b"VFO & Radio",
+            ),
+            (
+                ::abi::hook_id(b"settings.display"),
+                ::abi::scope::HOOK,
+                b"VFO Fonts",
+            ),
+            (
+                1,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"Tone Sniff",
+            ),
+            (
+                2,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"Bandscope",
+            ),
+            (
+                3,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"Swap A/B",
+            ),
+            (
+                4,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"VFO / Mem",
+            ),
+            (
+                5,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"Cycle Band",
+            ),
+            (
+                6,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"TX Power",
+            ),
             (7, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Reverse"),
             (8, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Scan"),
             (9, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Weather"),
-            (10, ::abi::scope::SHORTCUT | ::abi::scope::DRAWER, b"Audio DSP"),
+            (
+                10,
+                ::abi::scope::SHORTCUT | ::abi::scope::DRAWER,
+                b"Audio DSP",
+            ),
         ];
         let vfo_img = make_krx_with_actions(&vfo_actions);
         let exp_img = make_krx_with_actions(&[]);

@@ -162,6 +162,7 @@ impl<B: SpiFlashBus> Py25q16FlashDriver<B> {
 }
 
 impl<B: SpiFlashBus> kernfs::BlockDevice for Py25q16FlashDriver<B> {
+    type BlockTable = [u8; 512];
     fn read(&mut self, offset: usize, buf: &mut [u8]) -> Result<(), kernfs::FsError> {
         self.read_data(offset as u32, buf)
             .map_err(|_| kernfs::FsError::IoError)

@@ -13,10 +13,10 @@ pub use abi::{SWAP_MODE_AUTO, SWAP_MODE_DISABLED, SWAP_MODE_RAM_ONLY};
 
 pub const SWAP: Service = Service(SVC_SWAP);
 
-/// Checkpoint `data` (`1..=480 B`) under actor `key` (`0..=127` for foreground apps).
+/// Checkpoint `data` (`1..=256 B`) under actor `key` (`0..=127` for foreground apps).
 #[inline(always)]
 pub fn put(api: &KrxApiTable, key: u8, data: &[u8]) -> bool {
-    if data.is_empty() || data.len() > 480 {
+    if data.is_empty() || data.len() > 256 {
         return false;
     }
     let req = KrxSwapReq {
@@ -36,7 +36,7 @@ pub fn get(api: &KrxApiTable, key: u8, out: &mut [u8]) -> usize {
     }
     let req = KrxSwapReq {
         key: (key & 0x7F) as u16,
-        len: out.len().min(480) as u16,
+        len: out.len().min(256) as u16,
         ptr: out.as_mut_ptr() as u32,
         reserved: [0; 2],
     };
@@ -53,6 +53,12 @@ pub fn clear(api: &KrxApiTable, key: u8) {
 #[inline(always)]
 pub fn purge(api: &KrxApiTable, key: u8) -> bool {
     SWAP.call(api, SWAP_OP_PURGE, (key & 0x7F) as usize as *const ()) == Some(0)
+}
+
+/// Purge all Tier-1 RAM slots and Tier-2 `/sys/swap/*.swp` files; returns removed file count.
+#[inline(always)]
+pub fn purge_all(api: &KrxApiTable) -> u32 {
+    SWAP.call(api, SWAP_OP_PURGE, 0xFFFFusize as *const ()).unwrap_or(0)
 }
 
 /// Query current swap policy (`SWAP_MODE_*`), or `None` if `swap.dmn` isn't installed.

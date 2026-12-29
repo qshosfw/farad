@@ -39,11 +39,8 @@ fn clean_log_dir(api: &KrxApiTable) -> u16 {
             break;
         }
     }
-    // Also remove hibernation swap cache if present
-    let swap = b"/sys/swap.bin";
-    if api.call_op(Op::FsMeta, sub::fs_meta::REMOVE as usize, swap.as_ptr() as usize, swap.len()) == 0 {
-        removed += 1;
-    }
+    // Purge Tier-1 RAM & Tier-2 `/sys/swap/*.swp` hibernation caches via `swap.dmn`
+    removed = removed.saturating_add(kern_sdk::swap::purge_all(api) as u16);
     removed
 }
 

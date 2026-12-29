@@ -53,11 +53,29 @@ pub const fn guard_write(regions: &[ProtectedRegion], off: u32, len: u32) -> Res
     Ok(())
 }
 
+/// Compile-time fixed-size block-table backing array (`[u8; D::TOTAL_BLOCKS]`) so `KernFS`
+/// sizes itself declaratively from each board's `BlockDevice` (e.g. 512 B for 2 MB `PY25Q16`,
+/// 1024 B for 4 MB `PY25Q32`) with zero Cargo feature flags and zero heap allocation.
+pub trait BlockTableBuf:
+    core::ops::Index<usize, Output = u8> + core::ops::IndexMut<usize>
+{
+    fn fill_erased(&mut self);
+}
+
+impl<const N: usize> BlockTableBuf for [u8; N] {
+    #[inline(always)]
+    fn fill_erased(&mut self) {
+        self.fill(crate::format::BLOCK_TBL_ERASED);
+    }
+}
+
 pub trait BlockDevice {
     const READ_SIZE: usize = 256;
     const WRITE_SIZE: usize = 256;
     const BLOCK_SIZE: usize = 4096;
     const TOTAL_BLOCKS: usize = 512; // 2MB SPI Flash (512 * 4KB)
+    /// Backing `[u8; Self::TOTAL_BLOCKS]` table for `KernFS` block state tracking.
+    type BlockTable: BlockTableBuf;
     /// Board-declared write-protected physical ranges (empty by default -> 0 B overhead).
     const PROTECTED: &'static [ProtectedRegion] = &[];
 
