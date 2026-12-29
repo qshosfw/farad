@@ -49,6 +49,19 @@ class TestDiagFault(unittest.TestCase):
         self.assertIsNotNone(m["arena_base"])
         self.assertEqual(len(m["regions"]), 3)
 
+    def test_extract_tokens_from_raw_fault_dialog(self) -> None:
+        self.assertEqual(diag_fault.extract_tokens(["APP FAULT: Home +0x1A00"]), ["+0x1A00"])
+        self.assertEqual(
+            diag_fault.extract_tokens(["PC=0x08005001 LR=0x20003420"]),
+            ["0x08005001", "0x20003420"],
+        )
+
+    def test_audit_arena_packages(self) -> None:
+        rep = diag_fault.audit_arena_packages()
+        self.assertTrue(rep["ok"], rep["overflows"])
+        self.assertGreater(rep["count"], 0)
+        self.assertIsNotNone(rep["worst_zone_b"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,13 +44,13 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Quality & Analysis",
         [
-            ("preflight", "Fast parallel pre-commit gate: check, invariants, boards, ABI, RigWire & stack (--json)"),
+            ("preflight", "Fast parallel pre-commit gate: check, invariants, boards, ABI, RigWire, stack & arena (--deep, --json)"),
             ("verify", "Run parallel modular verification suite (--all, --suite, --json)"),
             ("test", "Run native host unit tests across the workspace"),
             ("clippy", "Run Clippy static analysis on firmware or --host workspace"),
             ("stack", "Cortex-M0+ demangled stack analyzer (--top N, --func SUBSTR, --summary, --json)"),
-            ("perf", "Silicon-twin 9-stage vaccine: CPU %, LCD churn, nav, VFO RF, Dock live-update & flash (--quick, --save-baseline, --json)"),
-            ("diag", "Zero-guesswork fault & arena symbolizer (+0x1A00, 0x0800xxxx, --live [PORT])"),
+            ("perf", "Silicon-twin 8-stage vaccine: CPU %, LCD churn, nav, VFO RF, Dock live-update & flash (--quick, --stage, --json)"),
+            ("diag", "Fault, arena headroom & live-radio diagnostics (+0x1A00, --arena, --map, --live)"),
             ("map", "Deep firmware call-graph, IRQ re-entrancy & module map (alias: graph)"),
             ("invariants", "Check architectural, chip-isolation, TX-gate & ELF invariants"),
             ("audit", "Run KRX zero-trust package security & capability auditor"),
@@ -196,8 +196,10 @@ def _run_completions(args: list[str]) -> int:
             media)        COMPREPLY=( $(compgen -W "all build list inspect pack-icons export-sys-icons build-tiny5 pack-bdf pack-lang check-lang" -- "${{cur}}") ); return 0 ;;
             pkg|packages) COMPREPLY=( $(compgen -W "all core sys usb apps examples --list --watch --force --clean --json" -- "${{cur}}") ); return 0 ;;
             stack)        COMPREPLY=( $(compgen -W "--top --func --summary --verbose --max-pct --json" -- "${{cur}}") ); return 0 ;;
+            perf|profile|bench) COMPREPLY=( $(compgen -W "--quick --stage --list-stages --no-cache --save-baseline --json" -- "${{cur}}") ); return 0 ;;
+            diag|fault)   COMPREPLY=( $(compgen -W "--arena --summary --map --live --elf --json" -- "${{cur}}") ); return 0 ;;
             status|health) COMPREPLY=( $(compgen -W "--json" -- "${{cur}}") ); return 0 ;;
-            preflight|ci) COMPREPLY=( $(compgen -W "--json --no-stack" -- "${{cur}}") ); return 0 ;;
+            preflight|ci) COMPREPLY=( $(compgen -W "--deep --quick --no-stack --json" -- "${{cur}}") ); return 0 ;;
             tui)          COMPREPLY=( $(compgen -W "--port --baud --snapshot --json" -- "${{cur}}") ); return 0 ;;
             setup)        COMPREPLY=( $(compgen -W "--port --bundle --icons --build --dry-run --json" -- "${{cur}}") ); return 0 ;;
             provision)    COMPREPLY=( $(compgen -W "--port --bundle --icons --icons-only --build --force --dry-run --json" -- "${{cur}}") ); return 0 ;;
@@ -543,6 +545,7 @@ def _run_preflight(args: list[str]) -> int:
         ("boards", [sys.executable, str(TOOLS_DIR / "check_boards.py")], True),
         ("abi", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "abi", "--check"], True),
         ("rigwire", [sys.executable, str(TOOLS_DIR / "rigwire.py"), "test"], True),
+        ("arena", [sys.executable, str(TOOLS_DIR / "diag_fault.py"), "--arena", "--summary"], True),
     ]
     elf_str = stackcheck.find_latest_elf()
     if not skip_stack and elf_str:
@@ -714,9 +717,11 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "stack":
         return _run_py("stackcheck.py", rest)
     if cmd in ("perf", "profile", "bench"):
-        return _run_py("perf_bench.py", rest)
+        import perf_bench
+        return perf_bench.main(rest)
     if cmd in ("diag", "fault"):
-        return _run_py("diag_fault.py", rest)
+        import diag_fault
+        return diag_fault.main(rest)
     if cmd in ("map", "graph"):
         return _run_py("fwmap.py", rest)
     if cmd == "invariants":
@@ -769,7 +774,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd.startswith("-"):
         return _run_py("builder.py", args)
 
-    known = [c for _, grp in COMMAND_GROUPS for c, _ in grp] + ["format", "devices", "monitor", "packages", "health", "ci", "update", "help", "version"]
+    known = [c for _, grp in COMMAND_GROUPS for c, _ in grp] + ["format", "devices", "monitor", "packages", "health", "ci", "update", "fault", "profile", "bench", "help", "version"]
     matches = difflib.get_close_matches(cmd, known, n=2, cutoff=0.6)
     hint = f" Did you mean: {', '.join(matches)}?" if matches else " Run './farad help' to list commands."
     cli_ui.err(f"Unknown command '{cmd}'.{hint}")

@@ -1,30 +1,39 @@
 #!/usr/bin/env python3
-"""Farad Silicon-Twin Performance, CPU Busy %, Render-Rate, RF, App-Switch & Flash Profiler (`./farad perf`).
+"""Farad Silicon-Twin Performance, CPU Busy %, Render-Rate, RF & Vaccine Suite (`./farad perf`).
 
 Boots the compiled Cortex-M0+ firmware ELF in `farad-emu` (cycle-accurate PY32F071 silicon twin)
-and runs an 8-stage hardware-in-the-loop benchmark & regression gate BEFORE flashing a radio:
+and runs an 8-stage hardware-in-the-loop benchmark & generalized vaccine gate BEFORE flashing:
 
-  1. Cold Boot          — boot-to-first-frame latency, HardFaults, runtime stack peak
-  2. Idle Home          — CPU busy %, WFI sleep %, LCD GRAM churn (B/s), 0 flash wear
-  3. Sticky Toast       — `notifyd.dmn` stationary overlay CPU delta & LCD churn (catches redraw spam)
-  4. Key Navigation     — avg/max key-to-LCD latency (<= 30 ms zero-lag invariant)
-  5. VFO Idle + RF RX   — 51 KiB P1-paged VFO idle CPU % & live RF carrier S-meter CPU %
-  6. App Switch Stability— Home <-> VFO <-> Channels lifecycle transitions, peak stack & 0 HardFaults
-  7. Fragmented Stream  — 32 KiB upload under sticky toast + overwrite GC flatness, write-amp & CRC-32
-  8. Wire RPC Burst     — 24-op RigWire ping/telemetry burst P50/P99 RTT & zero-drop recovery
+  1. idle      — Idle Home CPU busy %, WFI sleep %, LCD GRAM churn (B/s), 0 flash wear
+  2. overlay   — `notifyd.dmn` stationary sticky toast CPU delta & LCD churn (catches redraw spam)
+  3. nav       — Key-to-LCD latency (<= 30 ms) + anti-runaway light-tap & orphan-PRESS vaccine
+  4. vfo       — 51 KiB P1-paged VFO quiet idle CPU % & live -72 dBm RF carrier S-meter CPU %
+  5. switch    — Home <-> VFO <-> Channels lifecycle transitions, peak stack & 0 HardFaults
+  6. transfer  — 32 KiB upload under sticky toast + overwrite GC flatness, write-amp & CRC-32
+  7. dock      — Real `DockLink` live `home.pkg` update + background poll + 3-view Home nav
+  8. rpc       — 24-op RigWire ping/telemetry burst P50/P99 RTT & zero-drop recovery
 
 Usage:
-    ./farad perf                   # Full 8-stage silicon-twin benchmark & budget gate
-    ./farad perf --quick           # Fast 4-stage smoke check (boot, idle, toast, nav)
-    ./farad perf --save-baseline   # Save metrics to target/perf_baseline.json for delta tracking
-    ./farad perf --json            # Emit machine-readable JSON report
+    ./farad perf                      # Full 8-stage silicon-twin vaccine & budget gate
+    ./farad perf --quick              # Fast 3-stage smoke check (idle, overlay, nav)
+    ./farad perf --stage dock,nav     # Run only selected stage(s) for rapid iteration
+    ./farad perf --list-stages        # List available stage names
+    ./farad perf --save-baseline      # Save metrics to target/perf_baseline.json
+    ./farad perf --no-cache           # Bypass content-hashed seed flash cache
+    ./farad perf --json               # Emit machine-readable JSON report
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import hashlib
+import io
 import json
+import os
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -37,13 +46,25 @@ if str(TOOLS_DIR) not in sys.path:
 import cli_ui  # noqa: E402
 import diag_fault  # noqa: E402
 import rigwire  # noqa: E402
-from emu import Emulator  # noqa: E402
+from emu import Emulator, resolve_firmware_image  # noqa: E402
 
 DOCK_SRC = ROOT_DIR / "dock" / "src"
 if DOCK_SRC.is_dir() and str(DOCK_SRC) not in sys.path:
     sys.path.insert(0, str(DOCK_SRC))
 
 BASELINE_PATH = ROOT_DIR / "target" / "perf_baseline.json"
+SEED_FILES: tuple[tuple[str, str], ...] = (
+    ("assets/media/sys_icons.icn", "/sys/icons.icn"),
+    ("packages/core/home/home.pkg", "/apps/home.pkg"),
+    ("packages/core/vfo/vfo.pkg", "/apps/vfo.pkg"),
+    ("packages/core/channels/channels.pkg", "/apps/channels.pkg"),
+    ("packages/core/settings/settings.pkg", "/apps/settings.pkg"),
+    ("packages/sys/notifyd/notifyd.dmn", "/apps/notifyd.dmn"),
+    ("packages/sys/modald/modald.dmn", "/apps/modald.dmn"),
+    ("packages/sys/swap/swap.dmn", "/apps/swap.dmn"),
+)
+ALL_STAGES: tuple[str, ...] = ("idle", "overlay", "nav", "vfo", "switch", "transfer", "dock", "rpc")
+QUICK_STAGES: tuple[str, ...] = ("idle", "overlay", "nav")
 
 # Hard engineering budgets — never relax to hide firmware regressions.
 BUDGETS = {
@@ -62,6 +83,65 @@ BUDGETS = {
 }
 
 
+def _seed_cache_key() -> str:
+    h = hashlib.sha256()
+    try:
+        fw = resolve_firmware_image()
+        st = fw.stat()
+        h.update(f"fw:{fw.name}:{st.st_size}:{int(st.st_mtime)}".encode())
+    except Exception:
+        pass
+    for rel, remote in SEED_FILES:
+        p = ROOT_DIR / rel
+        if p.is_file():
+            st = p.stat()
+            h.update(f"{remote}:{st.st_size}:{int(st.st_mtime)}".encode())
+    return h.hexdigest()[:12]
+
+
+def _prepare_seed_flash(use_cache: bool, log: Any) -> tuple[Path, bool]:
+    """Return `(seed_flash_path, cache_hit)` — builds a seeded 2 MiB flash once per package/FW hash."""
+    key = _seed_cache_key()
+    cache_dir = ROOT_DIR / "target"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    seed_path = cache_dir / f"perf_seed_{key}.bin"
+    if use_cache and seed_path.is_file() and seed_path.stat().st_size > 0:
+        return seed_path, True
+
+    log("Seeding flash image (cached for future runs)...")
+    tmp_seed = cache_dir / f"perf_seed_{key}.tmp.{os.getpid()}.bin"
+    if tmp_seed.exists():
+        tmp_seed.unlink()
+    emu = Emulator(
+        ephemeral_flash=False,
+        flash=tmp_seed,
+        flash_mode="normal",
+        turbo=True,
+        serial_port=4488,
+        ctl_port=4483,
+        state_file=Path("/tmp/farad-emu-perf-seed.json"),
+    )
+    emu.start(wait_rigwire=True, timeout=8.0)
+    try:
+        w = emu.wire()
+        w.hello()
+        for rel, remote in SEED_FILES:
+            p = ROOT_DIR / rel
+            if p.is_file():
+                w.push_bytes(p.read_bytes(), remote, quiet=True)
+        w.reboot(0)
+        time.sleep(0.5)
+    finally:
+        emu.stop()
+
+    tmp_seed.replace(seed_path)
+    # Clean up stale seed caches
+    for old in cache_dir.glob("perf_seed_*.bin"):
+        if old != seed_path:
+            old.unlink(missing_ok=True)
+    return seed_path, False
+
+
 def _wait_virtual_ms(
     emu: Emulator, delta_ms: float, max_wall_s: float = 10.0
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -73,7 +153,7 @@ def _wait_virtual_ms(
     deadline = time.monotonic() + max_wall_s
     t1 = t0
     while time.monotonic() < deadline:
-        time.sleep(0.03)
+        time.sleep(0.025)
         t1 = emu.ctl.call("timing")
         if int(t1.get("virtual_us", 0)) >= target_us:
             break
@@ -135,16 +215,6 @@ def _window_metrics(
     }
 
 
-def _launch_app(w: rigwire.RigWireClient, emu: Emulator, path: str) -> None:
-    """Launch a `.pkg` app over RigWire and wait for it to settle."""
-    try:
-        w.launch_app(path)
-    except Exception:
-        # Fallback: DOMAIN_APP invoke if launch_app helper isn't present
-        w.handle_invoke(rigwire.DOMAIN_APP, 0, rigwire.FACET_APP_LIFECYCLE, 1, path.encode("utf-8"))
-    _wait_virtual_ms(emu, 350.0)
-
-
 def _stream_with_buckets(
     w: rigwire.RigWireClient, emu: Emulator, payload: bytes, remote_path: str
 ) -> dict[str, Any]:
@@ -198,116 +268,131 @@ def _stream_with_buckets(
     }
 
 
-def run_profile(*, quick: bool = False) -> dict[str, Any]:
+def run_profile(
+    *,
+    stages: set[str] | None = None,
+    use_cache: bool = True,
+    show_progress: bool = False,
+) -> dict[str, Any]:
+    active = set(ALL_STAGES) if stages is None else set(stages)
+    ordered = [s for s in ALL_STAGES if s in active]
+    t_wall0 = time.monotonic()
+
+    def _prog(msg: str) -> None:
+        if show_progress:
+            dt = time.monotonic() - t_wall0
+            sys.stderr.write(f"\r  {cli_ui.cyan('⚡', stream=sys.stderr)} {msg:<48s} {cli_ui.gray(f'{dt:4.1f}s', stream=sys.stderr)}\033[K")
+            sys.stderr.flush()
+
+    seed_path, cache_hit = _prepare_seed_flash(use_cache, _prog)
+    run_flash = Path(tempfile.gettempdir()) / f"farad-perf-run-{os.getpid()}.bin"
+    shutil.copyfile(seed_path, run_flash)
+
     emu = Emulator(
-        ephemeral_flash=True,
-        flash_mode="blank",
+        ephemeral_flash=False,
+        flash=run_flash,
+        flash_mode="normal",
         turbo=True,
         serial_port=4488,
         ctl_port=4483,
         state_file=Path("/tmp/farad-emu-perf.json"),
     )
-    t_wall0 = time.monotonic()
+    _prog(f"Booting silicon twin ({'cached seed' if cache_hit else 'fresh seed'})...")
     emu.start(wait_rigwire=True, timeout=8.0)
     try:
         w = emu.wire()
         w.hello()
-        for rel, remote in (
-            ("assets/media/sys_icons.icn", "/sys/icons.icn"),
-            ("packages/core/home/home.pkg", "/apps/home.pkg"),
-            ("packages/core/vfo/vfo.pkg", "/apps/vfo.pkg"),
-            ("packages/core/channels/channels.pkg", "/apps/channels.pkg"),
-            ("packages/core/settings/settings.pkg", "/apps/settings.pkg"),
-            ("packages/sys/notifyd/notifyd.dmn", "/apps/notifyd.dmn"),
-            ("packages/sys/modald/modald.dmn", "/apps/modald.dmn"),
-            ("packages/sys/swap/swap.dmn", "/apps/swap.dmn"),
-        ):
-            p = ROOT_DIR / rel
-            if p.is_file():
-                w.push_bytes(p.read_bytes(), remote, quiet=True)
-        w.reboot(0)
-        time.sleep(0.9)
-
-        w = emu.wire()
-        w.hello()
-        _wait_virtual_ms(emu, 1200.0)
+        _wait_virtual_ms(emu, 900.0)
 
         t_boot = emu.ctl.call("timing")
         boot_us = t_boot.get("boot_to_first_frame_us")
         boot_ms = round((boot_us / 1000.0), 1) if isinstance(boot_us, (int, float)) else None
 
-        # Stage 1: Idle Home (2.0 s virtual MCU time) + page diff tracking
-        fb_idle0 = emu.framebuffer(direct=True)
-        idle_s, idle_e = _wait_virtual_ms(emu, 2000.0)
-        fb_idle1 = emu.framebuffer(direct=True)
-        idle = _window_metrics(idle_s, idle_e, _lcd_page_diff(fb_idle0, fb_idle1))
-
-        # Stage 2: Stationary sticky overlay toast (`notifyd.dmn`, 2.0 s virtual MCU time)
-        w.post_notify("Perf Check", "Stationary toast", progress=50, sticky=True)
-        _wait_virtual_ms(emu, 300.0)
-        fb_ov0 = emu.framebuffer(direct=True)
-        ov_s, ov_e = _wait_virtual_ms(emu, 2000.0)
-        fb_ov1 = emu.framebuffer(direct=True)
-        overlay = _window_metrics(ov_s, ov_e, _lcd_page_diff(fb_ov0, fb_ov1))
-        w.dismiss_notify()
-        _wait_virtual_ms(emu, 250.0)
-
-        # Stage 3: Key navigation latency (5 physical GPIO taps) + anti-runaway vaccine
-        nav_samples_ms: list[float] = []
-        nav_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
-        for k in ("down", "down", "up", "up", "down"):
-            emu.ctl.call("key", key=k, hold_ms=40)
-            _wait_virtual_ms(emu, 180.0)
-            tm = emu.ctl.call("timing")
-            lat = tm.get("last_nav_latency_us")
-            if isinstance(lat, (int, float)) and lat > 0:
-                nav_samples_ms.append(lat / 1000.0)
-        tile_after_tap = _selected_tile_3x2(emu.framebuffer(direct=True))
-        _wait_virtual_ms(emu, 600.0)
-        tile_after_idle = _selected_tile_3x2(emu.framebuffer(direct=True))
-        # Orphan PRESS (no RELEASE) must advance once and never runaway-repeat
-        w.inject_key(rigwire.KEY_CODES["down"], rigwire.KEY_STATES["press"])
-        _wait_virtual_ms(emu, 160.0)
-        tile_orphan0 = _selected_tile_3x2(emu.framebuffer(direct=True))
-        _wait_virtual_ms(emu, 600.0)
-        tile_orphan1 = _selected_tile_3x2(emu.framebuffer(direct=True))
-        # Return to tile 1 so Stage 4's 'up' lands on tile 0 (VFO)
-        w.inject_key(rigwire.KEY_CODES["up"], rigwire.KEY_STATES["press"])
-        w.inject_key(rigwire.KEY_CODES["up"], rigwire.KEY_STATES["release"])
-        _wait_virtual_ms(emu, 150.0)
-        nav_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
-        nav = _window_metrics(nav_s, nav_e)
-        nav["avg_lat_ms"] = round(sum(nav_samples_ms) / max(1, len(nav_samples_ms)), 2)
-        nav["max_lat_ms"] = round(max(nav_samples_ms) if nav_samples_ms else 0.0, 2)
-        nav["anti_runaway_ok"] = (tile_after_tap == tile_after_idle) and (tile_orphan0 == tile_orphan1)
-
+        idle: dict[str, Any] | None = None
+        overlay: dict[str, Any] | None = None
+        nav: dict[str, Any] | None = None
         vfo_idle: dict[str, Any] | None = None
         vfo_rf: dict[str, Any] | None = None
         app_switch: dict[str, Any] | None = None
-        dock_live_update: dict[str, Any] | None = None
         transfer: dict[str, Any] | None = None
+        dock_live_update: dict[str, Any] | None = None
         rpc_burst: dict[str, Any] | None = None
+        step_i = 0
 
-        if not quick:
-            # Stage 4: VFO App (51 KiB P1-paged) Idle (quiet RF) + Active Steady RF Carrier RX
-            # Clear built-in emulator demo RF stations (e.g. 433.500 MHz) so VFO Idle is truly quiet.
+        def _stage(name: str, label: str) -> bool:
+            nonlocal step_i
+            if name not in active:
+                return False
+            step_i += 1
+            _prog(f"[{step_i}/{len(ordered)}] {label}...")
+            return True
+
+        # Stage 1: Idle Home (2.0 s virtual MCU time) + page diff tracking
+        if _stage("idle", "Idle Home (2.0 s)"):
+            fb_idle0 = emu.framebuffer(direct=True)
+            idle_s, idle_e = _wait_virtual_ms(emu, 2000.0)
+            fb_idle1 = emu.framebuffer(direct=True)
+            idle = _window_metrics(idle_s, idle_e, _lcd_page_diff(fb_idle0, fb_idle1))
+
+        # Stage 2: Stationary sticky overlay toast (`notifyd.dmn`, 2.0 s virtual MCU time)
+        if _stage("overlay", "Sticky Toast overlay (2.0 s)"):
+            w.post_notify("Perf Check", "Stationary toast", progress=50, sticky=True)
+            _wait_virtual_ms(emu, 300.0)
+            fb_ov0 = emu.framebuffer(direct=True)
+            ov_s, ov_e = _wait_virtual_ms(emu, 2000.0)
+            fb_ov1 = emu.framebuffer(direct=True)
+            overlay = _window_metrics(ov_s, ov_e, _lcd_page_diff(fb_ov0, fb_ov1))
+            w.dismiss_notify()
+            _wait_virtual_ms(emu, 250.0)
+
+        # Stage 3: Key navigation latency (5 physical GPIO taps) + anti-runaway vaccine
+        if _stage("nav", "Key Nav + Anti-Runaway vaccine"):
+            nav_samples_ms: list[float] = []
+            nav_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
+            for k in ("down", "down", "up", "up", "down"):
+                emu.ctl.call("key", key=k, hold_ms=40)
+                _wait_virtual_ms(emu, 180.0)
+                tm = emu.ctl.call("timing")
+                lat = tm.get("last_nav_latency_us")
+                if isinstance(lat, (int, float)) and lat > 0:
+                    nav_samples_ms.append(lat / 1000.0)
+            tile_after_tap = _selected_tile_3x2(emu.framebuffer(direct=True))
+            _wait_virtual_ms(emu, 600.0)
+            tile_after_idle = _selected_tile_3x2(emu.framebuffer(direct=True))
+            # Orphan PRESS (no RELEASE) must advance once and never runaway-repeat
+            w.inject_key(rigwire.KEY_CODES["down"], rigwire.KEY_STATES["press"])
+            _wait_virtual_ms(emu, 160.0)
+            tile_orphan0 = _selected_tile_3x2(emu.framebuffer(direct=True))
+            _wait_virtual_ms(emu, 600.0)
+            tile_orphan1 = _selected_tile_3x2(emu.framebuffer(direct=True))
+            # Return cleanly to tile 0 (VFO)
+            for _ in range(2):
+                w.inject_key(rigwire.KEY_CODES["up"], rigwire.KEY_STATES["press"])
+                w.inject_key(rigwire.KEY_CODES["up"], rigwire.KEY_STATES["release"])
+                _wait_virtual_ms(emu, 120.0)
+            nav_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
+            nav = _window_metrics(nav_s, nav_e)
+            nav["avg_lat_ms"] = round(sum(nav_samples_ms) / max(1, len(nav_samples_ms)), 2)
+            nav["max_lat_ms"] = round(max(nav_samples_ms) if nav_samples_ms else 0.0, 2)
+            nav["anti_runaway_ok"] = (tile_after_tap == tile_after_idle) and (tile_orphan0 == tile_orphan1)
+
+        # Stage 4: VFO App (51 KiB P1-paged) Idle (quiet RF) + Active Steady RF Carrier RX
+        in_vfo = False
+        if _stage("vfo", "VFO Idle + RF RX (-72 dBm)"):
             try:
                 emu.ctl.call("rf_station_clear")
             except Exception:
                 pass
             emu.set_rf_signal(-120, carrier=False)
-            # Open VFO (tile 0 on Home -> press 'up' back to tile 0, then 'menu')
-            emu.ctl.call("key", key="up", hold_ms=40)
-            _wait_virtual_ms(emu, 150.0)
             emu.ctl.call("key", key="menu", hold_ms=40)
             _wait_virtual_ms(emu, 700.0)
+            in_vfo = True
 
             fb_vi0 = emu.framebuffer(direct=True)
             vi_s, vi_e = _wait_virtual_ms(emu, 1500.0)
             fb_vi1 = emu.framebuffer(direct=True)
             vfo_idle = _window_metrics(vi_s, vi_e, _lcd_page_diff(fb_vi0, fb_vi1))
 
-            # Inject live RF carrier (-72 dBm, squelch open) for 1.5 s virtual time
             emu.set_rf_signal(-72, carrier=True)
             _wait_virtual_ms(emu, 200.0)
             fb_vr0 = emu.framebuffer(direct=True)
@@ -317,35 +402,41 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
             emu.set_rf_signal(-120, carrier=False)
             _wait_virtual_ms(emu, 200.0)
 
-            # Stage 5: App Switching Stability (VFO -> Home -> Channels -> Home x2)
+        # Stage 5: App Switching Stability (VFO -> Home -> Channels -> Home x2)
+        if _stage("switch", "App Switch x2 (VFO <-> Channels)"):
+            if not in_vfo:
+                emu.ctl.call("key", key="menu", hold_ms=40)
+                _wait_virtual_ms(emu, 500.0)
+                in_vfo = True
             sw_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
             for _ in range(2):
-                # Exit VFO -> Home
                 emu.ctl.call("key", key="exit", hold_ms=40)
                 _wait_virtual_ms(emu, 350.0)
-                # Move to Channels (tile 1) -> Menu
                 emu.ctl.call("key", key="down", hold_ms=40)
                 _wait_virtual_ms(emu, 150.0)
                 emu.ctl.call("key", key="menu", hold_ms=40)
                 _wait_virtual_ms(emu, 350.0)
-                # Exit Channels -> Home -> back to VFO (tile 0) -> Menu
                 emu.ctl.call("key", key="exit", hold_ms=40)
                 _wait_virtual_ms(emu, 350.0)
                 emu.ctl.call("key", key="up", hold_ms=40)
                 _wait_virtual_ms(emu, 150.0)
                 emu.ctl.call("key", key="menu", hold_ms=40)
                 _wait_virtual_ms(emu, 350.0)
-            # Return cleanly to Home
             emu.ctl.call("key", key="exit", hold_ms=40)
             _wait_virtual_ms(emu, 350.0)
+            in_vfo = False
             sw_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
             app_switch = _window_metrics(sw_s, sw_e)
+        elif in_vfo:
+            emu.ctl.call("key", key="exit", hold_ms=40)
+            _wait_virtual_ms(emu, 350.0)
+            in_vfo = False
 
-            # Stage 6: 32 KiB Streaming Upload (with sticky toast active) + Overwrite GC Flatness
+        # Stage 6: 32 KiB Streaming Upload (with sticky toast active) + Overwrite GC Flatness
+        if _stage("transfer", "RigWire 32 KiB Stream + Overwrite GC"):
             payload = bytes(((i * 37 + 13) & 0xFF) for i in range(32768))
             w.post_notify("Upload", "perf_32k.bin", progress=25, sticky=True)
             _wait_virtual_ms(emu, 200.0)
-            # First pass seeds blocks; second overwrite pass exercises CoW obsolete marking + flatness
             _ = _stream_with_buckets(w, emu, payload, "/user/perf_32k.bin")
             transfer = _stream_with_buckets(w, emu, payload, "/user/perf_32k.bin")
             w.dismiss_notify()
@@ -355,7 +446,8 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
                 pass
             _wait_virtual_ms(emu, 200.0)
 
-            # Stage 6b: Dock Live-Update Vaccine (real DockLink + live poll thread updating active home.pkg!)
+        # Stage 7: Dock Live-Update Vaccine (real DockLink + live poll thread updating active home.pkg!)
+        if _stage("dock", "Dock Live-Update Vaccine (home.pkg)"):
             try:
                 from farad_dock.core.events import EventBus
                 from farad_dock.core.security import SecurityController
@@ -386,9 +478,13 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
                 w = emu.wire()
                 w.hello()
             except Exception as exc:
-                dock_live_update = {"ok": False, "error": str(exc), "hardfaults": 0, "cpu_pct": 0.0, "lcd_bps": 0.0, "flash_prog_bytes": 0, "flash_erases": 0, "stack_peak": 0}
+                dock_live_update = {
+                    "ok": False, "error": str(exc), "hardfaults": 0, "cpu_pct": 0.0,
+                    "lcd_bps": 0.0, "flash_prog_bytes": 0, "flash_erases": 0, "stack_peak": 0,
+                }
 
-            # Stage 7: RigWire RPC Burst (24 mixed calls: ping + radio + storage telemetry)
+        # Stage 8: RigWire RPC Burst (24 mixed calls: ping + radio + storage telemetry)
+        if _stage("rpc", "RigWire RPC Burst (24 ops)"):
             rtts: list[float] = []
             errors = 0
             rb_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
@@ -425,19 +521,22 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
         def _chk(name: str, ok: bool, detail: str) -> None:
             checks.append({"name": name, "ok": ok, "detail": detail})
 
-        ov_cpu_delta = round(max(0.0, overlay["cpu_pct"] - idle["cpu_pct"]), 2)
         _chk("hardfaults", hardfaults == 0, f"{hardfaults} HardFaults (max 0)")
         _chk("runtime_stack", stack_peak <= BUDGETS["stack_peak_max"], f"{stack_peak} B peak (max {BUDGETS['stack_peak_max']} B)")
         if boot_ms is not None:
             _chk("cold_boot", boot_ms <= BUDGETS["boot_ms_max"], f"{boot_ms:.1f} ms (max {BUDGETS['boot_ms_max']:.0f} ms)")
-        _chk("idle_cpu", idle["cpu_pct"] <= BUDGETS["idle_cpu_pct_max"], f"{idle['cpu_pct']:.2f}% ({idle['wfi_pct']:.1f}% WFI, max {BUDGETS['idle_cpu_pct_max']:.1f}%)")
-        _chk("idle_lcd", idle["lcd_bps"] <= BUDGETS["idle_lcd_bps_max"], f"{idle['lcd_bps']:.1f} B/s GRAM churn (pages {idle['diff_pages']}, max {BUDGETS['idle_lcd_bps_max']:.0f} B/s)")
-        _chk("idle_flash_wear", idle["flash_prog_bytes"] == 0, f"{idle['flash_prog_bytes']} B written while idle")
-        _chk("overlay_cpu", ov_cpu_delta <= BUDGETS["overlay_cpu_delta_max"], f"+{ov_cpu_delta:.2f}% over idle ({overlay['cpu_pct']:.2f}%, max +{BUDGETS['overlay_cpu_delta_max']:.1f}%)")
-        _chk("overlay_lcd", overlay["lcd_bps"] <= BUDGETS["overlay_lcd_bps_max"], f"{overlay['lcd_bps']:.1f} B/s GRAM churn (pages {overlay['diff_pages']}, max {BUDGETS['overlay_lcd_bps_max']:.0f} B/s)")
-        _chk("nav_latency", nav["max_lat_ms"] <= BUDGETS["nav_max_ms"], f"max {nav['max_lat_ms']:.1f} ms, avg {nav['avg_lat_ms']:.1f} ms (max {BUDGETS['nav_max_ms']:.0f} ms)")
-        _chk("anti_runaway", bool(nav["anti_runaway_ok"]), "light-tap & orphan-PRESS zero runaway" if nav["anti_runaway_ok"] else "RUNAWAY SCROLL DETECTED")
-
+        if idle is not None:
+            _chk("idle_cpu", idle["cpu_pct"] <= BUDGETS["idle_cpu_pct_max"], f"{idle['cpu_pct']:.2f}% ({idle['wfi_pct']:.1f}% WFI, max {BUDGETS['idle_cpu_pct_max']:.1f}%)")
+            _chk("idle_lcd", idle["lcd_bps"] <= BUDGETS["idle_lcd_bps_max"], f"{idle['lcd_bps']:.1f} B/s GRAM churn (pages {idle['diff_pages']}, max {BUDGETS['idle_lcd_bps_max']:.0f} B/s)")
+            _chk("idle_flash_wear", idle["flash_prog_bytes"] == 0, f"{idle['flash_prog_bytes']} B written while idle")
+        if overlay is not None:
+            base_cpu = idle["cpu_pct"] if idle is not None else 6.5
+            ov_cpu_delta = round(max(0.0, overlay["cpu_pct"] - base_cpu), 2)
+            _chk("overlay_cpu", ov_cpu_delta <= BUDGETS["overlay_cpu_delta_max"], f"+{ov_cpu_delta:.2f}% over idle ({overlay['cpu_pct']:.2f}%, max +{BUDGETS['overlay_cpu_delta_max']:.1f}%)")
+            _chk("overlay_lcd", overlay["lcd_bps"] <= BUDGETS["overlay_lcd_bps_max"], f"{overlay['lcd_bps']:.1f} B/s GRAM churn (pages {overlay['diff_pages']}, max {BUDGETS['overlay_lcd_bps_max']:.0f} B/s)")
+        if nav is not None:
+            _chk("nav_latency", nav["max_lat_ms"] <= BUDGETS["nav_max_ms"], f"max {nav['max_lat_ms']:.1f} ms, avg {nav['avg_lat_ms']:.1f} ms (max {BUDGETS['nav_max_ms']:.0f} ms)")
+            _chk("anti_runaway", bool(nav["anti_runaway_ok"]), "light-tap & orphan-PRESS zero runaway" if nav["anti_runaway_ok"] else "RUNAWAY SCROLL DETECTED")
         if vfo_idle is not None:
             _chk("vfo_idle_cpu", vfo_idle["cpu_pct"] <= BUDGETS["vfo_idle_cpu_pct_max"], f"{vfo_idle['cpu_pct']:.2f}% (pages {vfo_idle['diff_pages']}, max {BUDGETS['vfo_idle_cpu_pct_max']:.1f}%)")
             _chk("vfo_idle_flash", vfo_idle["flash_prog_bytes"] == 0, f"{vfo_idle['flash_prog_bytes']} B written while VFO idle")
@@ -452,10 +551,15 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
         if rpc_burst is not None:
             _chk("rpc_burst", rpc_burst["errors"] == 0 and rpc_burst["p99_ms"] <= BUDGETS["rpc_p99_ms_max"], f"0 err, P50 {rpc_burst['p50_ms']:.2f} ms / P99 {rpc_burst['p99_ms']:.2f} ms (max {BUDGETS['rpc_p99_ms_max']:.0f} ms)")
 
-        passed = all(c["ok"] for c in checks)
+        if show_progress:
+            sys.stderr.write("\r\033[K")
+            sys.stderr.flush()
+
         return {
-            "ok": passed,
+            "ok": all(c["ok"] for c in checks),
             "wall_s": round(time.monotonic() - t_wall0, 2),
+            "seed_cached": cache_hit,
+            "stages": ordered,
             "boot_ms": boot_ms,
             "stack_peak": stack_peak,
             "hardfaults": hardfaults,
@@ -473,6 +577,7 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
         }
     finally:
         emu.stop()
+        run_flash.unlink(missing_ok=True)
 
 
 def _fmt_delta(cur: float, base: float | None, unit: str = "", lower_better: bool = True) -> str:
@@ -488,11 +593,41 @@ def _fmt_delta(cur: float, base: float | None, unit: str = "", lower_better: boo
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Farad silicon-twin CPU, render, RF, app-switch & flash profiler")
-    ap.add_argument("--quick", action="store_true", help="Run fast 4-stage smoke check (boot, idle, toast, nav)")
+    ap = argparse.ArgumentParser(description="Farad silicon-twin CPU, render, RF, app-switch & vaccine profiler")
+    ap.add_argument("--quick", action="store_true", help="Run fast 3-stage smoke check (idle, overlay, nav)")
+    ap.add_argument("--stage", help=f"Comma-separated stage filter ({','.join(ALL_STAGES)})")
+    ap.add_argument("--list-stages", action="store_true", help="List available benchmark/vaccine stages")
+    ap.add_argument("--no-cache", action="store_true", help="Bypass content-hashed seed flash cache")
     ap.add_argument("--save-baseline", action="store_true", help="Save results to target/perf_baseline.json")
-    ap.add_argument("--json", action="store_true", help="Output JSON report")
+    ap.add_argument("--json", action="store_true", help="Output machine-readable JSON report")
     args = ap.parse_args(argv)
+
+    if args.list_stages:
+        cli_ui.header("Farad Silicon-Twin Vaccine Stages", f"{len(ALL_STAGES)} stages")
+        for s, desc in (
+            ("idle", "Idle Home CPU %, WFI sleep %, LCD GRAM churn, 0 flash wear"),
+            ("overlay", "Stationary sticky toast (`notifyd.dmn`) CPU delta & LCD churn"),
+            ("nav", "GPIO key-to-LCD latency (<=30 ms) + anti-runaway tap/orphan-PRESS vaccine"),
+            ("vfo", "51 KiB P1-paged VFO quiet idle CPU % & live -72 dBm RF carrier RX"),
+            ("switch", "Home <-> VFO <-> Channels lifecycle transitions & stack stability"),
+            ("transfer", "32 KiB overwrite stream under toast: write-amp, GC flatness & CRC-32"),
+            ("dock", "Real `DockLink` live `home.pkg` update + poll loop + 3-view nav"),
+            ("rpc", "24-op RigWire ping/storage/radio burst P50/P99 latency & 0 drops"),
+        ):
+            print(f"    {cli_ui.cyan(f'{s:<10s}')} {desc}")
+        print()
+        return 0
+
+    selected: set[str] | None = None
+    if args.stage:
+        parts = [p.strip().lower() for p in args.stage.split(",") if p.strip()]
+        bad = [p for p in parts if p not in ALL_STAGES]
+        if bad:
+            cli_ui.err(f"Unknown stage(s): {', '.join(bad)} (valid: {', '.join(ALL_STAGES)})")
+            return cli_ui.EXIT_USAGE
+        selected = set(parts)
+    elif args.quick:
+        selected = set(QUICK_STAGES)
 
     base: dict[str, Any] = {}
     if BASELINE_PATH.is_file():
@@ -501,11 +636,10 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             base = {}
 
-    import contextlib
-    import io
-
+    show_prog = (not args.json) and sys.stderr.isatty()
     with contextlib.redirect_stdout(io.StringIO()):
-        rep = run_profile(quick=args.quick)
+        rep = run_profile(stages=selected, use_cache=not args.no_cache, show_progress=show_prog)
+
     if args.save_baseline:
         BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
         BASELINE_PATH.write_text(json.dumps(rep, indent=2), encoding="utf-8")
@@ -514,18 +648,33 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(rep, indent=2))
         return 0 if rep["ok"] else 1
 
-    cli_ui.header("Farad Silicon-Twin CPU & Performance Profile", f"farad-emu · {rep['wall_s']:.2f}s wall")
+    seed_tag = "cached seed" if rep["seed_cached"] else "fresh seed"
+    n_st = len(rep["stages"])
+    st_lbl = f"{n_st} stage" if n_st == 1 else f"{n_st} stages"
+    cli_ui.header("Farad Silicon-Twin CPU & Vaccine Profile", f"farad-emu · {st_lbl} · {rep['wall_s']:.2f}s wall ({seed_tag})")
+    print(cli_ui.memory_bar("STACK", rep["stack_peak"], BUDGETS["stack_peak_max"]))
+    if rep.get("idle"):
+        cur_cpu = rep["idle"]["cpu_pct"]
+        max_cpu = BUDGETS["idle_cpu_pct_max"]
+        ratio = min(1.0, cur_cpu / max(0.1, max_cpu))
+        filled = int(round(ratio * 30))
+        bar = "█" * filled + "░" * (30 - filled)
+        col = cli_ui.red if ratio >= 1.0 else (cli_ui.yellow if ratio >= 0.85 else cli_ui.green)
+        print(f"  {cli_ui.bold('IDLE  ')} [{col(bar)}] {cur_cpu:5.2f}% / {max_cpu:.1f}% budget ({rep['idle']['wfi_pct']:.1f}% WFI)")
+    print()
 
-    idle = rep["idle"]
-    ov = rep["overlay"]
-    nav = rep["nav"]
-    b_idle = (base.get("idle") or {}).get("cpu_pct")
-    b_ov = (base.get("overlay") or {}).get("cpu_pct")
-    rows = [
-        ["Idle Home (2.0 s)", f"{idle['cpu_pct']:.2f}%{_fmt_delta(idle['cpu_pct'], b_idle, '%')}", f"{idle['lcd_bps']:.1f} B/s", f"{idle['flash_prog_bytes']} B / {idle['flash_erases']} er", f"{idle['stack_peak']} B"],
-        ["Sticky Toast (2.0 s)", f"{ov['cpu_pct']:.2f}%{_fmt_delta(ov['cpu_pct'], b_ov, '%')}", f"{ov['lcd_bps']:.1f} B/s", f"{ov['flash_prog_bytes']} B / {ov['flash_erases']} er", f"{ov['stack_peak']} B"],
-        ["Key Nav (5 taps)", f"{nav['cpu_pct']:.2f}%", f"{nav['lcd_bps']:.1f} B/s", f"avg {nav['avg_lat_ms']:.1f} / max {nav['max_lat_ms']:.1f} ms", f"{nav['stack_peak']} B"],
-    ]
+    rows: list[list[str]] = []
+    if rep.get("idle"):
+        idle = rep["idle"]
+        b_idle = (base.get("idle") or {}).get("cpu_pct")
+        rows.append(["Idle Home (2.0 s)", f"{idle['cpu_pct']:.2f}%{_fmt_delta(idle['cpu_pct'], b_idle, '%')}", f"{idle['lcd_bps']:.1f} B/s", f"{idle['flash_prog_bytes']} B / {idle['flash_erases']} er", f"{idle['stack_peak']} B"])
+    if rep.get("overlay"):
+        ov = rep["overlay"]
+        b_ov = (base.get("overlay") or {}).get("cpu_pct")
+        rows.append(["Sticky Toast (2.0 s)", f"{ov['cpu_pct']:.2f}%{_fmt_delta(ov['cpu_pct'], b_ov, '%')}", f"{ov['lcd_bps']:.1f} B/s", f"{ov['flash_prog_bytes']} B / {ov['flash_erases']} er", f"{ov['stack_peak']} B"])
+    if rep.get("nav"):
+        nav = rep["nav"]
+        rows.append(["Key Nav (5 taps)", f"{nav['cpu_pct']:.2f}%", f"{nav['lcd_bps']:.1f} B/s", f"avg {nav['avg_lat_ms']:.1f} / max {nav['max_lat_ms']:.1f} ms", f"{nav['stack_peak']} B"])
     if rep.get("vfo_idle"):
         vi = rep["vfo_idle"]
         rows.append(["VFO Idle (1.5 s)", f"{vi['cpu_pct']:.2f}%", f"{vi['lcd_bps']:.1f} B/s", f"{vi['flash_prog_bytes']} B / {vi['flash_erases']} er", f"{vi['stack_peak']} B"])
@@ -549,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
         rows.append([
             "Dock Live Update",
             f"{dl['cpu_pct']:.2f}%",
-            "OK" if dl["ok"] else "FAULT",
+            cli_ui.green("OK") if dl["ok"] else cli_ui.red("FAULT"),
             f"{dl['flash_prog_bytes']} B / {dl['flash_erases']} er",
             f"{dl['stack_peak']} B",
         ])
@@ -562,11 +711,12 @@ def main(argv: list[str] | None = None) -> int:
             f"P50 {rb['p50_ms']:.2f} / P99 {rb['p99_ms']:.2f} ms",
             f"{rb['stack_peak']} B",
         ])
-    cli_ui.table(
-        ["Workload", "CPU / Amp", "LCD / Rate", "Flash / Latency", "Peak Stack"],
-        rows,
-        right_align={1, 2, 3, 4},
-    )
+    if rows:
+        cli_ui.table(
+            ["Workload", "CPU / Amp", "LCD / Rate", "Flash / Latency", "Peak Stack"],
+            rows,
+            right_align={1, 2, 3, 4},
+        )
 
     print()
     for c in rep["checks"]:
