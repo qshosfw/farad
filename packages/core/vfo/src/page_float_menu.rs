@@ -47,23 +47,22 @@ fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], col: u8, align: i16) {
     api.draw_text(x, y, s, FONT_TOMTHUMB, col, align);
 }
 
-const ZONE_NAMES: &[u8] = b"All\0PMR446\0LPD433\0FRS\0Ham\0WX\0Marine\0Air\0";
-
 #[inline(never)]
-fn format_val<'a>(st: &VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
+fn format_val<'a>(st: &'a VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
     let ch = active_ch(st);
-    let s = (st.active_slot & 3).min(2) as usize;
+    let s = (st.active_slot & 3) as usize;
     match idx {
         0 => nth(VALS, if st.op_modes[s] != 0 { 10 } else { 9 }),
         1 => {
-            if st.active_zone <= 7 {
-                nth(ZONE_NAMES, st.active_zone)
+            let z = st.active_zone[s];
+            if z == 0 {
+                b"All"
+            } else if st.zone_name[0] != 0 {
+                cstr(&st.zone_name)
             } else {
-                let z = st.active_zone.min(16);
-                let d1 = u8::from(z >= 10);
                 buf[0] = b'Z';
-                buf[1] = b'0' + d1;
-                buf[2] = b'0' + (z - if d1 != 0 { 10 } else { 0 });
+                buf[1] = if z >= 10 { b'1' } else { b'0' };
+                buf[2] = b'0' + if z >= 10 { z - 10 } else { z };
                 &buf[..3]
             }
         }

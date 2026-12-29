@@ -19,14 +19,13 @@ const MICRO_ICONS: [[u8; 5]; 6] = [
     [0x04, 0x0A, 0x15, 0x0A, 0x15], // 2: Wave (Compander)
     [0x07, 0x0D, 0x15, 0x0D, 0x07], // 3: Shield (Busy Lock)
     [0x0A, 0x0A, 0x1F, 0x0A, 0x0A], // 4: Swap Arrows (Reverse)
-    [0x1C, 0x1D, 0x04, 0x1D, 0x1C], // 5: Group of Persons (Active Zone)
+    [0x1F, 0x13, 0x12, 0x12, 0x1E], // 5: Crisp Folder (Active Zone / Bank)
 ];
 
 const TOK_ICON: u8 = 0x80;
 
 #[inline(never)]
 fn blit_ico5(fb: *mut u8, x: i16, y: i16, id: u8) {
-    if fb.is_null() { return; }
     let cols = unsafe { MICRO_ICONS.get_unchecked(id as usize) };
     let base = (((y as usize) >> 3) << 7) + (x as usize);
     let mut c = 0usize;
@@ -116,13 +115,13 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
         toks[n] = TOK_ICON | 3; n += 1;
     }
     if st.cfg.lo_offset_khz != 0 && n < 8 { toks[n] = 13; n += 1; }
-    if st.active_zone > 0 && st.op_modes[slot as usize] != 0 && n < 8 {
+    if unsafe { *st.active_zone.get_unchecked(su) } > 0 && st.op_modes[su] != 0 && n < 8 {
         toks[n] = TOK_ICON | 5; n += 1;
     }
 
     // Pass 2: Dynamic available-width fit + automatic abbreviation tier + justified spacing
     let right_w: i16 = if st.active_slot == slot {
-        (nth_packed_slice(STEP_NAMES, st.step_idx[slot as usize]).len() as i16) * 4
+        (nth_packed_slice(STEP_NAMES, st.step_idx[su]).len() as i16) * 4
     } else {
         12
     };

@@ -34,8 +34,13 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
     match idx {
         0 => q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
         1 => {
-            let max_z = st.zone_total.max(16) + 1;
-            st.active_zone = wrap(st.active_zone, dir, max_z);
+            let max_z = st.zone_total.max(1).min(16) + 1;
+            let next_z = wrap(st.active_zone[s], dir, max_z);
+            st.active_zone[s] = next_z;
+            if next_z > 0 && st.op_modes[s] == 0 {
+                st.shadow_freqs[s] = st.channels[s].rx_frequency_hz;
+                st.op_modes[s] = 1;
+            }
             if st.op_modes[s] != 0 {
                 q(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1);
             }

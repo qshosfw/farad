@@ -179,6 +179,7 @@ pub const CMD_STO_TOGGLE_VM: u8 = 6;
 pub const CMD_STO_CALL_CT: u8 = 7;
 pub const CMD_STO_SEED_CH: u8 = 8;
 pub const CMD_STO_JUMP_CH: u8 = 9;
+pub const CMD_STO_SCAN: u8 = 10;
 
 pub const CMD_OPS_SCAN_TICK: u8 = 0;
 pub const CMD_OPS_SNIFF_TONE: u8 = 1;
@@ -303,7 +304,6 @@ pub struct VfoState {
     pub return_to_settings: u8,
     pub active_slot: u8,
     pub op_modes: [u8; 3], // 0=VFO, 1=Memory, 2=Zone
-    pub active_zone: u8,
     pub zone_total: u8,
     pub mem_idx: [u16; 3],
     pub ch_total: u16,
@@ -338,6 +338,8 @@ pub struct VfoState {
     pub digit_roll_dir: i8,
     pub digit_roll: [u8; 8],
     pub scanning: u8,
+    pub scan_hang: u8,
+    pub scan_dir: u8, // 0 = forward/up, 1 = reverse/down
     pub sniffing_tone: u8,
     pub sniffed_ctcss: u16,
 
@@ -388,6 +390,8 @@ pub struct VfoState {
     // Built-in 64-bin inline Split-Scope ring
     pub scope_idx: u8,
     pub scope_bins: [u8; 64],
+    pub active_zone: [u8; 3],
+    pub zone_name: [u8; 12],
 
     // Cached declarative hooks (`vfo.menu` / `vfo.slot`)
     pub hook_count: u8,

@@ -76,8 +76,17 @@ fn step_ch(api: &KrxApiTable, st: &mut VfoState, up: bool) {
     let total = st.ch_total;
     let mut idx = st.mem_idx[s];
     let mut tries = 0u16;
-    let zmask = if st.active_zone > 0 && st.active_zone <= 16 {
-        1u16 << (st.active_zone - 1)
+    let az = st.active_zone[s];
+    if az > 0 && az <= 16 {
+        let off = 16u32 + (((az - 1) as u32) << 5) + 14;
+        if api.read_file_at(ZONE_PATH, off, &mut st.zone_name) != 12 {
+            st.zone_name[0] = 0;
+        }
+    } else {
+        st.zone_name[0] = 0;
+    }
+    let zmask = if az > 0 && az <= 16 {
+        1u16 << (az - 1)
     } else {
         0xFFFFu16
     };
@@ -107,7 +116,7 @@ fn step_ch(api: &KrxApiTable, st: &mut VfoState, up: bool) {
             let rec = unsafe { &*(st.io_buf.as_ptr().add(off) as *const ChannelRec) };
             if rec.rx_frequency_hz >= MIN_FREQ_HZ
                 && rec.rx_frequency_hz <= MAX_FREQ_HZ
-                && (rec.zone_mask == 0 || (rec.zone_mask & zmask) != 0)
+                && (az == 0 || (rec.zone_mask & zmask) != 0)
                 && (st.scanning == 0 || (rec.flags & CH_FLAG_SKIP) == 0)
             {
                 apply_mem_io(api, st, idx, off, if up { 1 } else { -1 });
@@ -196,10 +205,38 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     match cmd as u8 {
-        CMD_STO_STEP_CH => step_ch(api, st, st.op_arg != 0),
+        CMD_STO_STEP_CH => {
+            if (st.op_arg & 0x80) != 0 {
+                let s = (st.active_slot & 3).min(2) as usize;
+                let nz = (st.op_arg & 0x1F).min(16);
+                st.active_zone[s] = nz;
+                if nz > 0 {
+                    st.op_modes[s] = 1;
+                }
+                step_ch(api, st, true);
+            } else {
+                st.scan_hang = 0;
+                st.scan_dir = u8::from(st.op_arg == 0);
+                step_ch(api, st, st.op_arg != 0);
+            }
+        }
         CMD_STO_TOGGLE_VM => return toggle_vm(api, st),
         CMD_STO_SAVE_CH => return chain_page(PAGE_SEED, 1, 0),
         CMD_STO_JUMP_CH => jump_ch(api, st),
+        CMD_STO_SCAN => {
+            if st.radio.squelch_open != 0 {
+                st.scan_hang = 48;
+            } else if st.scan_hang > 0 {
+                st.scan_hang -= 1;
+            } else {
+                let s = (st.active_slot & 3).min(2) as usize;
+                if st.op_modes[s] != 0 {
+                    step_ch(api, st, st.scan_dir == 0);
+                } else {
+                    return chain_page(PAGE_SCOPE_HUD, 1, 0);
+                }
+            }
+        }
         CMD_STO_SEED_CH => {
             if st.hook_scanned == 0 {
                 queue_blk(st, PAGE_OPS, CMD_OPS_DISCOVER, 0);

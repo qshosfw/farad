@@ -100,7 +100,17 @@ fn draw_aligned_name(
     req._pad = 0;
     let free = w_max - call_text(api, req);
     let mut draw_x = x0;
-    if free > 0 {
+    if free < 0 {
+        if st.anim_speed != 0 {
+            let span = (-free) as u32;
+            let half = span + 16;
+            let cyc = half << 1;
+            let mut ph = 0u32;
+            let _ = api.udivmod_rem(st.marquee_px as u32, cyc, &mut ph);
+            let pos = if ph < half { ph } else { cyc - ph };
+            draw_x = x0 - pos.saturating_sub(8).min(span) as i16;
+        }
+    } else {
         let al = ch_align(st.cfg.ch_display_mode);
         if al == CH_ALIGN_CENTER {
             draw_x = x0 + (free >> 1);

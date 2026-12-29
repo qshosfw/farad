@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, key, krx_entry, nth_packed_slice, prop};
+use kern_sdk::{HANDOFF_VFO, KrxApiTable, key, krx_entry, nth_packed_slice, prop};
 use shared::*;
 
 const TX_ERRS: &[u8] = b"TX Locked\0UpConv RX Only\0RX Only Mode\0Channel Busy\0";
@@ -142,6 +142,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     st.anim_speed = api.prop_get(prop::UI_ANIMATIONS).min(3);
     st.nav_layout = api.prop_get(prop::NAV_LAYOUT);
     queue_blk(st, PAGE_STORAGE, CMD_STO_BOOT, 0);
+    let mut zb = [0u8; 4];
+    if api.ipc_handoff_take(HANDOFF_VFO, &mut zb) >= 2 && zb[0] == 0x5A {
+        queue_blk(st, PAGE_MEMORY, CMD_STO_STEP_CH, 0x80 | (zb[1] & 0x1F));
+    }
     if hval == settings_radio_hook() || hval == settings_display_hook() || hflag == 1 || hflag == 2 {
         st.return_to_settings = 1;
         st.ui_mode = UI_SETTINGS;

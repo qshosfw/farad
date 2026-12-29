@@ -64,7 +64,7 @@ fn flush_vfo_files(api: &KrxApiTable, st: &mut VfoState) {
         let mi = st.mem_idx[s];
         buf[8] = mi as u8;
         buf[9] = (mi >> 8) as u8;
-        buf[10] = st.active_zone;
+        buf[10] = unsafe { *st.active_zone.get_unchecked(s) };
         buf[11] = st.active_slot;
         let fd = st.fine_dhz[s] as u16;
         buf[12] = fd as u8;
@@ -90,8 +90,6 @@ fn flush_vfo_files(api: &KrxApiTable, st: &mut VfoState) {
 #[inline(never)]
 fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     if st.initialized == 0 {
-        st.cfg.ident = VFOC_IDENT;
-        st.cfg.version = 0x0100;
         st.cfg.meter_style = METER_SEGMENTS;
         st.cfg.ch_display_mode = 2; // Name + Freq default in Memory mode
         st.cfg.watch_hang_100ms = 25;
@@ -138,8 +136,8 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
                     st.last_vfo_crc[idx] = crc;
                     st.op_modes[idx] = vbuf[7].min(2);
                     st.mem_idx[idx] = u16::from_le_bytes([vbuf[8], vbuf[9]]);
+                    unsafe { *st.active_zone.get_unchecked_mut(idx) = vbuf[10].min(16); }
                     if s == 0 {
-                        st.active_zone = vbuf[10] & 15;
                         st.active_slot = vbuf[11].min(2);
                     }
                     st.fine_dhz[idx] = i16::from_le_bytes([vbuf[12], vbuf[13]]);
@@ -177,7 +175,7 @@ fn call_contact(api: &KrxApiTable, st: &mut VfoState) {
         return;
     }
     let idx = (st.pop_val as u16).min(st.ct_total - 1);
-    let raw = &mut st.io_buf[..32];
+    let raw = unsafe { core::slice::from_raw_parts_mut(st.io_buf.as_mut_ptr(), 32) };
     if api.read_file_at(CONTACT_PATH, 16u32 + ((idx as u32) << 5), raw) != 32 {
         return;
     }
@@ -207,7 +205,10 @@ fn call_contact(api: &KrxApiTable, st: &mut VfoState) {
     while n < 12 && raw[18 + n] != 0 {
         n += 1;
     }
-    api.show_toast(if n > 0 { &raw[18..18 + n] } else { b"Call" }, 950);
+    api.show_toast(
+        if n > 0 { unsafe { core::slice::from_raw_parts(raw.as_ptr().add(18), n) } } else { b"Call" },
+        950,
+    );
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {

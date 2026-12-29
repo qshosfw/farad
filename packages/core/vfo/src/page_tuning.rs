@@ -6,7 +6,7 @@
 mod shared;
 
 use kern_sdk::{
-    KrxApiTable, KrxSweepReq, Op, TUNER_OP_TUNE, VFO_PIPE_TUNE_SET, VFO_PIPE_TUNE_STEP, VfoPipeCtx,
+    KrxApiTable, Op, TUNER_OP_TUNE, VFO_PIPE_TUNE_SET, VFO_PIPE_TUNE_STEP, VfoPipeCtx,
     krx_entry, sub,
 };
 use shared::*;
@@ -21,7 +21,7 @@ const DECADES: [u32; 8] = [
 
 #[inline(never)]
 fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
-    let s = (st.active_slot & 3).min(2) as usize;
+    let s = (st.active_slot & 3) as usize;
     let cur = st.channels[s].rx_frequency_hz;
     let tx_off = if st.channels[s].tx_frequency_hz != 0 {
         st.channels[s].tx_frequency_hz.wrapping_sub(cur)
@@ -84,7 +84,9 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
 #[inline(never)]
 fn step_freq(api: &KrxApiTable, st: &mut VfoState, up: bool) {
     st.entry_len = 0;
-    let s = (st.active_slot & 3).min(2) as usize;
+    st.scan_hang = 0;
+    st.scan_dir = u8::from(!up);
+    let s = (st.active_slot & 3) as usize;
     let cur = st.channels[s].rx_frequency_hz;
     let step_x10 = unsafe { *STEPS_10HZ.get_unchecked((st.step_idx[s] as usize).min(15)) };
     let delta: u32 = if step_x10 == 833 {
@@ -106,7 +108,7 @@ fn step_freq(api: &KrxApiTable, st: &mut VfoState, up: bool) {
 
 #[inline(never)]
 fn step_vernier(api: &KrxApiTable, st: &mut VfoState, up: bool) {
-    let s = (st.active_slot & 3).min(2) as usize;
+    let s = (st.active_slot & 3) as usize;
     if st.cursor_pos >= 9 {
         let d_dhz: i16 = if st.cursor_pos == 9 { 10 } else { 1 };
         let next = if up { st.fine_dhz[s].saturating_add(d_dhz).min(999) }
@@ -142,43 +144,10 @@ fn commit_digits(api: &KrxApiTable, st: &mut VfoState) {
     }
 }
 
-#[inline(never)]
-fn fast_scan_step(api: &KrxApiTable, st: &mut VfoState) {
-    if st.radio.squelch_open != 0 { return; }
-    let s = (st.active_slot & 3).min(2) as usize;
-    if st.op_modes[s] != 0 {
-        queue_blk(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1);
-        return;
-    }
-    // Blazing-fast hardware burst scanner: sweep 8 frequencies per tick via Op::RfBulk (~240 ch/s!)
-    let step = step_hz_for(st.step_idx[s]);
-    let start = st.channels[s].rx_frequency_hz.saturating_add(step);
-    let rssi_ptr = st.io_buf.as_mut_ptr() as *mut i16;
-    let req = KrxSweepReq {
-        out_rssi: rssi_ptr,
-        start_hz: start,
-        step_hz: step,
-        count: 8,
-        _pad: 0,
-    };
-    let got = api.call_op(Op::RfBulk, sub::rf_bulk::SWEEP as usize, &req as *const KrxSweepReq as usize, 0).min(8);
-    let thresh = -124i16 + ((st.channels[s].squelch_level.min(9) as i16) * 6);
-    let mut i = 0usize;
-    while i < got && unsafe { *rssi_ptr.add(i) } < thresh { i += 1; }
-    let adv = if i < got { i } else { 7 };
-    let mut next_f = start.saturating_add((adv as u32) * step);
-    if next_f > MAX_FREQ_HZ { next_f = MIN_FREQ_HZ; }
-    st.channels[s].rx_frequency_hz = next_f;
-    st.channels[s].tx_frequency_hz = next_f;
-    if i < got {
-        let _ = api.call_op(Op::RfTune, next_f as usize, 0, step as usize);
-    }
-}
-
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
-    let s = (st.active_slot & 3).min(2) as usize;
+    let s = (st.active_slot & 3) as usize;
     match cmd as u8 {
         CMD_TUN_STEP => step_freq(api, st, st.op_arg != 0),
         CMD_TUN_DIGIT => {
@@ -223,7 +192,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 apply_freq(api, st, prev, 0);
             }
         }
-        CMD_TUN_SCAN => fast_scan_step(api, st),
+        CMD_TUN_SCAN => return chain_page(PAGE_MEMORY, CMD_STO_SCAN, 0),
         _ => {}
     }
     1

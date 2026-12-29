@@ -5,7 +5,8 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, div_rem_10, icon, key, krx_entry,
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, HANDOFF_VFO, KrxApiTable, div_rem_10, icon, key,
+    krx_entry,
 };
 use shared::*;
 
@@ -90,6 +91,11 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         match k {
             key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_ADD_ZONE),
             key::KEY7 if st.zone_sel >= 2 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_ZONE),
+            key::STAR if st.zone_sel != 1 => {
+                let z = if st.zone_sel == 0 { 0 } else { st.zone_sel - 1 };
+                let _ = api.ipc_handoff_put(HANDOFF_VFO, &[0x5A, z]);
+                let _ = api.launch_pkg(VFO_PKG);
+            }
             key::MENU => {
                 st.filter = if st.zone_sel < 2 { st.zone_sel } else { FILTER_ZONE_BASE + (st.zone_sel - 2) };
                 st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;

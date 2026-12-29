@@ -39,10 +39,10 @@ const SL_TBL: [[u8; 3]; 3] = [
     [POP_RF_AFC, prop::RF_AFC, 8],
 ];
 
-// Packed 4-bit (ox, oy, w, h) micro-icon table: Person (0..3), Group (3..8), UpDn (8..12), LR (12..16), L (16..21), R (21..26)
+// Packed 4-bit (ox, oy, w, h) micro-icon table: Person (0..3), Folder (3..8), UpDn (8..12), LR (12..16), L (16..21), R (21..26)
 const ICONS: [u16; 26] = [
     0x2132, 0x1451, 0x0571,                         // 0..3:   Person (bust)
-    0x5022, 0x1122, 0x4341, 0x5431, 0x0442,         // 3..8:   Group of Persons
+    0x0031, 0x0171, 0x0213, 0x6213, 0x0571,         // 3..8:   Folder (Zone / Bank)
     0x3111, 0x2231, 0x2431, 0x3511,                 // 8..12:  Up/Down keycap arrows
     0x1311, 0x2213, 0x4213, 0x5311,                 // 12..16: Left/Right keycap arrows
     0x2021, 0x1121, 0x0221, 0x1321, 0x2421,         // 16..21: Left chevron
@@ -152,7 +152,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.save_slot = (st.save_slot as i32 + d).clamp(0, 254) as u16;
         } else {
             let lim = if pk == POP_FONT { FONT_COUNT as i32 - 1 }
-                else if pk == POP_ZONE { st.zone_total.max(16) as i32 }
+                else if pk == POP_ZONE { st.zone_total.max(1).min(16) as i32 }
                 else if pk == POP_CONTACT { (st.ct_total as i32 - 1).max(0) }
                 else { 8 };
             if st.pop_val < 0 { st.pop_val = lim; } else if st.pop_val > lim { st.pop_val = 0; }
@@ -174,7 +174,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         if k == key::MENU {
             if pk == POP_SAVE_CH { q(st, PAGE_MEMORY, CMD_STO_SAVE_CH, 0); }
             else if pk == POP_ZONE {
-                st.active_zone = st.pop_val as u8;
+                let nz = st.pop_val as u8;
+                st.active_zone[s] = nz;
+                if nz > 0 && st.op_modes[s] == 0 {
+                    st.shadow_freqs[s] = st.channels[s].rx_frequency_hz;
+                    st.op_modes[s] = 1;
+                }
                 if st.op_modes[s] != 0 { q(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1); }
             } else if pk == POP_CONTACT {
                 q(st, PAGE_STORAGE, CMD_STO_CALL_CT, 0);
