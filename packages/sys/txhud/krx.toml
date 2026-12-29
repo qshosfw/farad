@@ -8,6 +8,7 @@ icon = "SIGNAL"
 caps = [
     "DISPLAY_DIRECT",
     "RADIO_RX",
+    "STORAGE_READ",
     "TASK_CONTROL",
 ]
 root = "main.rs"
