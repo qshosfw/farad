@@ -548,18 +548,6 @@ impl Orchestrator {
             return FilterFlow::Stop(true);
         }
 
-        // When locked, any non-intercepted key event (except Ptt, Side1, Side2) must be sunk
-        if self.lock_mgr.is_locked {
-            if let Event::Key { code, .. } = *event {
-                if !matches!(
-                    code,
-                    KeyCode::Ptt | KeyCode::Side1 | KeyCode::Side2 | KeyCode::Side3
-                ) {
-                    return FilterFlow::Stop(state_changed);
-                }
-            }
-        }
-
         if state_changed {
             FilterFlow::DirtyContinue
         } else {

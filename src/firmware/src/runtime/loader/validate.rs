@@ -123,19 +123,17 @@ fn read_app_cap_grant(
     }
 }
 
-#[inline(never)]
-fn validate_with_seal<'a>(
-    summary: &'a KrxSummary<'a>,
-    vflags: u8,
-    zone_a_off: usize,
-    need_seal: bool,
-) -> Result<(&'a SectionExecution, KrxProfile), KrxLaunchError> {
-    let device_seal_key = if need_seal {
-        crate::security::cached_device_seal_key()
-    } else {
-        None
-    };
-    validate_krx_layout(summary, vflags, zone_a_off, device_seal_key.as_ref())
+fn reserve_parked_zone_a(zone_a_off: usize, needed: usize, is_paged: bool) -> usize {
+    if !is_paged && BgManager::has_parked_hooks() {
+        let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
+            .saturating_sub(needed)
+            .min(crate::data::arena::ZONE_A_MAX_BYTES)
+            & !7;
+        if spare > zone_a_off && (zone_a_off > 0 || spare >= 512) {
+            return spare;
+        }
+    }
+    zone_a_off
 }
 
 #[inline(never)]
@@ -155,20 +153,25 @@ pub(super) fn validate_and_reclaim<'a>(
     KrxLaunchError,
 > {
     let mut zone_a_off = crate::data::arena::zone_a_used_bytes();
-    let mut user_grant = 0u32;
-    let mut cap_mask = u32::MAX;
-    if enforce_caps && let Some(g) = read_app_cap_grant(storage, path) {
-        user_grant = g;
-        cap_mask = g;
-    }
+    let (user_grant, cap_mask) = if enforce_caps && let Some(g) = read_app_cap_grant(storage, path)
+    {
+        (g, g)
+    } else {
+        (0u32, u32::MAX)
+    };
     let priv_missing = (summary.caps.raw() & kernel::runtime::PRIVILEGED_CAP_MASK) & !user_grant;
     let vflags =
         u8::from(enforce_caps) | (u8::from(is_bg) << 1) | (u8::from(priv_missing == 0) << 2);
-    let (exec, profile) = match validate_with_seal(
+    let device_seal_key = if enforce_caps && priv_missing != 0 {
+        crate::security::cached_device_seal_key()
+    } else {
+        None
+    };
+    let (exec, profile) = match validate_krx_layout(
         summary,
         vflags,
         zone_a_off,
-        enforce_caps && priv_missing != 0,
+        device_seal_key.as_ref(),
     ) {
         Ok(ok) => ok,
         Err(KrxLaunchError::InsufficientRam | KrxLaunchError::PayloadTooLarge)
@@ -189,34 +192,15 @@ pub(super) fn validate_and_reclaim<'a>(
                             .saturating_add(64),
                     )
                 });
-            zone_a_off = BgManager::reclaim_for_foreground(needed);
             let is_paged = summary.exec().is_some_and(|e| e.page_size > 0);
-            if BgManager::has_parked_hooks() && !is_paged {
-                let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
-                    .saturating_sub(needed)
-                    .min(crate::data::arena::ZONE_A_MAX_BYTES)
-                    & !7;
-                if spare > zone_a_off {
-                    zone_a_off = spare;
-                }
-            }
-            validate_with_seal(
-                summary,
-                vflags,
-                zone_a_off,
-                enforce_caps && priv_missing != 0,
-            )?
+            zone_a_off =
+                reserve_parked_zone_a(BgManager::reclaim_for_foreground(needed), needed, is_paged);
+            validate_krx_layout(summary, vflags, zone_a_off, device_seal_key.as_ref())?
         }
         Err(e) => return Err(e),
     };
-    if !is_bg && zone_a_off == 0 && exec.page_size == 0 && BgManager::has_parked_hooks() {
-        let spare = crate::data::arena::TRANSIENT_ARENA_BYTES
-            .saturating_sub(exec.payload_size as usize)
-            .min(crate::data::arena::ZONE_A_MAX_BYTES)
-            & !7;
-        if spare >= 512 {
-            zone_a_off = spare;
-        }
+    if !is_bg && zone_a_off == 0 {
+        zone_a_off = reserve_parked_zone_a(0, exec.payload_size as usize, exec.page_size != 0);
     }
     let required_caps = ::abi::CapabilitySet::from_raw(summary.caps.raw() & cap_mask);
     Ok((exec, profile, zone_a_off, required_caps))

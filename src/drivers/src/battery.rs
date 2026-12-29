@@ -506,7 +506,7 @@ impl BatteryDriver {
             6300
         };
 
-        if raw_adc == 0 || self.smoothed_mv == 0 || is_external {
+        if raw_adc == 0 || sm == 0 || is_external {
             self.is_low_state = false;
             self.is_critical_state = false;
         } else if self.is_charging {

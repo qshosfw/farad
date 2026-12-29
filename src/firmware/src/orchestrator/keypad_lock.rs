@@ -178,13 +178,7 @@ impl KeypadLockManager {
 
     pub fn reset_hold_tracking(&mut self) {
         self.clear_hold_flags();
-        self.hold_ui_open = false;
-        self.hold.reset();
-        self.hold.required_ms = 0;
-        if self.toast == LockToast::None {
-            self.sheet_anim.close();
-            self.sheet_anim.jump_complete();
-        }
+        self.clear_hold_overlay(self.toast == LockToast::None);
     }
 
     /// Stop advancing hold and let the progress bar springily rewind to 0 before closing.
@@ -416,7 +410,10 @@ impl KeypadLockManager {
                     }
                 }
             } else if self.is_locked {
-                if !matches!(code, KeyCode::Ptt | KeyCode::Side1 | KeyCode::Side2) {
+                if !matches!(
+                    code,
+                    KeyCode::Ptt | KeyCode::Side1 | KeyCode::Side2 | KeyCode::Side3
+                ) {
                     if *state == KeyState::Pressed {
                         self.show_toast(LockToast::PromptUnlock);
                     }

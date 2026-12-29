@@ -1,6 +1,6 @@
 //! I/O & Hardware Peripheral System Call Handlers (`Op::IoKey`, `Op::IoSerial`, `Op::IoBus`, domain `0x8`).
 
-use super::{ptr_ref, ptr_slice, ptr_slice_mut, slice_or_empty};
+use super::{ptr_ref, ptr_slice, ptr_slice_mut};
 #[cfg(feature = "usb")]
 use core::sync::atomic::{AtomicU8, Ordering};
 use kernel::proc::abi::KrxBusReq;
@@ -37,36 +37,6 @@ const HW_GPIO_PINS: [py32_hal::gpio::Pin; 6] = [
     py32_hal::gpio::Pin::new(py32_pac::gpio::GPIOA_BASE, 11), // PA11 (USB_DM)
     py32_hal::gpio::Pin::new(py32_pac::gpio::GPIOA_BASE, 12), // PA12 (USB_DP)
 ];
-
-#[inline(never)]
-fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
-    let is_flash = cs_pin == 0;
-    let (cs, spi) = if is_flash {
-        (bsp::pins::FLASH_CS, py32_pac::spi::SPI2)
-    } else {
-        (bsp::pins::LCD_CS, py32_pac::spi::SPI1)
-    };
-    cs.set_low();
-    let count = tx.len().max(rx.len());
-    let mut ok = true;
-    for i in 0..count {
-        let out_b = tx.get(i).copied().unwrap_or(0);
-        match py32_hal::spi::transfer_byte_instance(spi, out_b) {
-            Ok(in_b) => {
-                if let Some(d) = rx.get_mut(i) {
-                    *d = in_b;
-                }
-            }
-            Err(_) => {
-                ok = false;
-                break;
-            }
-        }
-    }
-    let _ = py32_hal::spi::wait_idle_instance(spi);
-    cs.set_high();
-    if ok { Ok(()) } else { Err(()) }
-}
 
 #[inline(always)]
 fn hw_gpio_pin(pin: u8) -> Option<py32_hal::gpio::Pin> {
@@ -308,15 +278,6 @@ pub unsafe fn op_io_bus(a0: usize, a1: usize, a2: usize) -> usize {
                 i2c.xfer_reg(r.addr as u8, (r.addr >> 8) as u8, tx_opt, rx_opt)
                     .is_err(),
             )
-        }
-        io_bus::SPI => {
-            let len = r.rx_len.max(r.tx_len) as usize;
-            if len == 0 {
-                return 1;
-            }
-            let tx_slice = unsafe { slice_or_empty(r.tx, len) };
-            let rx_slice = unsafe { ptr_slice_mut(r.rx, len) }.unwrap_or(&mut []);
-            usize::from(hw_spi_transfer(r.addr as u8, tx_slice, rx_slice).is_err())
         }
         io_bus::FLASH_RD => {
             if !super::has_cap(::abi::Cap::RawPeripheral) {

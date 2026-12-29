@@ -206,6 +206,7 @@ fn on_handle_get(
                 c.wr_u16(calib.xtal_freq_low() as u16);
                 c.wr_u16(calib.battery_calib_const());
             }
+            #[cfg(feature = "headless")]
             FACET_SYS_AUDIO => {
                 let dst = c.out_slice_mut(64);
                 c.pos += crate::system::drain_headless_notes(dst);
@@ -432,6 +433,7 @@ fn handle_resource_invoke(
         (DOMAIN_INPUT, ACTION_INPUT_LOCK_TOGGLE) => {
             crate::runtime::syscall::service::set_keypad_locked(&mut hw.orchestrator, 2);
         }
+        #[cfg(feature = "headless")]
         (DOMAIN_SYSTEM, ACTION_SYS_HEADLESS) => {
             let enable = match toggle_mode {
                 0 => false,
