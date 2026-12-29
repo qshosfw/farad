@@ -357,7 +357,7 @@ pub struct VfoState {
     pub mic_peak_hold: u8,
     pub center_wipe: u8,
     pub half_wipe: u8,
-    pub marquee_px: u8,
+    pub marquee_px: u16,
     pub anim_speed: u8,
     pub prev_ptt: u8,
     pub prev_rx: u8,

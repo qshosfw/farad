@@ -163,10 +163,14 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let ch = st.channels[su];
     draw_attrs(api, &ch);
 
-    if (is_tx && st.cfg.tx_style == TX_STYLE_BORDER) || (rx_live && st.cfg.rx_style == RX_STYLE_BORDER) {
+    if (is_tx && st.cfg.tx_style == TX_STYLE_BORDER)
+        || (rx_live && (st.cfg.rx_style == RX_STYLE_BORDER || st.cfg.rx_style == RX_STYLE_DITHER))
+    {
         dbox(api, 0, 8, 128, 56);
         api.clear_corners(0, 8, 128, 56);
-    } else if is_tx && st.cfg.tx_style == TX_STYLE_INVERT {
+    } else if (is_tx && st.cfg.tx_style == TX_STYLE_INVERT)
+        || (rx_live && st.cfg.rx_style == RX_STYLE_INVERT)
+    {
         let fb = api.framebuffer_ptr();
         if !fb.is_null() {
             let mut i = 128usize;

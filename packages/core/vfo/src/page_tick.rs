@@ -163,14 +163,14 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
         st.vfo_slide_q4 = if fast { 0 } else { sp_step(st.vfo_slide_q4, 0, s1) };
         dirty = true;
     }
-    if st.radio.squelch_open != 0 && st.cfg.rx_style == RX_STYLE_DITHER && (st.tick_div & 3) == 0 {
-        dirty = true;
-    }
-    if s1 != 0 && (st.cfg.ch_display_mode & 7) != 0 && (st.tick_div & 3) == 0
-        && st.op_modes[0] != 0 && st.channels[0].name[12] != 0
-    {
-        st.marquee_px = st.marquee_px.wrapping_add(1);
-        dirty = true;
+    if (st.tick_div & 3) == 0 {
+        if st.radio.squelch_open != 0 && st.cfg.rx_style == RX_STYLE_DITHER {
+            dirty = true;
+        }
+        if s1 != 0 && (st.cfg.ch_display_mode & 7) != 0 && active_ch(st).name[8] != 0 {
+            st.marquee_px = st.marquee_px.wrapping_add(1);
+            dirty = true;
+        }
     }
 
     if st.radio.ptt_active != 0 {
@@ -201,7 +201,6 @@ fn tick_kinetic(api: &KrxApiTable, st: &mut VfoState, rx_live: bool) -> bool {
     dirty
 }
 
-#[inline(never)]
 fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
     st.tick_div = st.tick_div.wrapping_add(1);
     if st.tick_div == 1 {

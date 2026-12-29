@@ -168,17 +168,23 @@ fn apply_outline(fb: *mut u8, x0: usize, p0: usize) {
     unsafe {
         let up = fb.add(p0 << 7);
         let lo = fb.add((p0 + 1) << 7);
-        let (mut l2, mut l1, mut cur, mut r1) = (0u32, 0u32, 0u32, 0u32);
-        let mut x = x0;
+        let col_span = |cx: usize| -> u32 {
+            if cx >= 112 { return 0; }
+            let ink = (*up.add(cx) as u32) | ((*lo.add(cx) as u32) << 8);
+            if ink == 0 { return 0; }
+            let mut r = 0u32;
+            let mut b = ink & ink.wrapping_neg();
+            while b != 0 && b <= ink { r |= b; b <<= 1; }
+            r
+        };
+        let x_start = x0.saturating_sub(2).max(15);
+        let mut l2 = 0u32;
+        let mut l1 = 0u32;
+        let mut cur = col_span(x_start);
+        let mut r1 = col_span(x_start + 1);
+        let mut x = x_start;
         while x < 112 {
-            let mut r2 = 0u32;
-            if x + 2 < 112 {
-                let ink = (*up.add(x + 2) as u32) | ((*lo.add(x + 2) as u32) << 8);
-                if ink != 0 {
-                    let mut b = ink & ink.wrapping_neg();
-                    while b != 0 && b <= ink { r2 |= b; b <<= 1; }
-                }
-            }
+            let r2 = col_span(x + 2);
             let mut m = l1 | cur | r1;
             m |= (m << 1) | (m >> 1) | l2 | r2;
             *up.add(x) ^= m as u8;
@@ -199,7 +205,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         && dm != 0
         && dm != 3
         && (dm == 5 || st.channels[s].name[0] != 0);
-    if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && st.vfo_slide_q4 == 0 && !show_nm {
+    if cmd == 0 && (st.cfg.flags & CFG_FLAG_HALO) != 0 && !show_nm {
         let p0 = if s == 0 { 1usize } else { 5usize };
         apply_outline(api.framebuffer_ptr(), 104 - (st.hero_w.min(13) as usize) * 6, p0);
     }
