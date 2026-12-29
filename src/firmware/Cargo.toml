@@ -70,9 +70,7 @@ target_k10pro = [
     "bsp/target_k10pro",
     "drivers/target_k10pro",
     "py32-hal/target_k10pro",
-    "gnss",
 ]
-gnss = ["drivers/gnss"]
 swd_debug = ["bsp/swd_debug", "drivers/swd_debug"]
 
 # 📦 Feature Bundles & Group Configurations

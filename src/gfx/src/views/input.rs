@@ -1,8 +1,6 @@
 //! Multi-Tap & Localized T9 Text Input Prompt View (`TextPromptView`, `TextPromptState`).
 
 use super::View;
-#[cfg(feature = "passcode")]
-use crate::elements::draw_rounded_box;
 use crate::elements::{draw_key_badge, draw_key_badge_right, draw_negated_header};
 use crate::fonts::mumatrix_regular::FONT as MUMATRIX;
 use crate::fonts::tomthumb::FONT as TOMTHUMB;
@@ -359,43 +357,6 @@ impl TextPromptView {
         }
         draw_key_badge_right(canvas, 126, by, "EXIT", exit_label);
     }
-
-    #[cfg(feature = "passcode")]
-    fn draw_passcode_dots(canvas: &mut Canvas, model: &TextPromptState, cy: i16, is_cycling: bool) {
-        let entered_len = model.buffer.len();
-        let total_slots = if model.expose_len {
-            model.max_len.max(1)
-        } else {
-            entered_len
-        };
-        if total_slots == 0 {
-            if (model.ticks & 8) != 0 {
-                canvas.draw_vertical_line(64, cy as u8, 8, Color::Fill);
-            }
-            return;
-        }
-        let spacing = if total_slots > 8 { 9i16 } else { 12i16 };
-        let start_x = 61 - ((total_slots as i16 - 1) * spacing) / 2;
-        let yu = cy as u8;
-        for i in 0..total_slots {
-            let cx = start_x + (i as i16) * spacing;
-            if i + 1 == entered_len && is_cycling {
-                text::draw_str(
-                    canvas,
-                    cx + 1,
-                    cy + 6,
-                    &model.buffer[entered_len - 1..],
-                    &MUMATRIX,
-                    Color::Fill,
-                );
-            } else {
-                draw_rounded_box(canvas, cx as u8, yu, 6, 6);
-                if i < entered_len {
-                    canvas.fill_rect((cx + 1) as u8, yu + 1, 4, 4, Color::Fill);
-                }
-            }
-        }
-    }
 }
 
 impl Default for TextPromptView {
@@ -432,12 +393,7 @@ impl View<TextPromptState> for TextPromptView {
             }
         }
 
-        #[cfg(feature = "passcode")]
-        let is_passcode = model.is_passcode;
-        #[cfg(not(feature = "passcode"))]
-        let is_passcode = false;
-
-        if !is_passcode {
+        {
             let mut num_buf = core::mem::MaybeUninit::<[u8; 12]>::uninit();
             let count_s = text::format_fraction_u32(
                 utf8_char_count(&model.buffer) as u32,
@@ -458,11 +414,7 @@ impl View<TextPromptState> for TextPromptView {
         let show_grid = model.needs_keypad_guide();
         let text_y = if show_grid { 26i16 } else { 33i16 };
 
-        #[cfg(feature = "passcode")]
-        if is_passcode {
-            Self::draw_passcode_dots(canvas, model, if show_grid { 22 } else { 29 }, is_cycling);
-        }
-        if !is_passcode {
+        {
             let text_x = 5i16;
             let cur_pos = cursor_byte_pos(&model.buffer, model.cursor_from_end);
             let prefix = unsafe {
@@ -546,13 +498,6 @@ impl View<TextPromptState> for TextPromptView {
                         if model.buffer.len() + c.len_utf8() <= model.max_len {
                             let mut b = [0u8; 4];
                             insert_at_cursor(model, c.encode_utf8(&mut b));
-                        }
-                        #[cfg(feature = "passcode")]
-                        if model.is_passcode
-                            && model.expose_len
-                            && model.buffer.len() >= model.max_len
-                        {
-                            model.is_done = true;
                         }
                     }
                 }
@@ -741,10 +686,6 @@ fn confirm_and_push(model: &mut TextPromptState, ch: u8) {
     {
         let buf = [ch];
         insert_at_cursor(model, unsafe { core::str::from_utf8_unchecked(&buf) });
-    }
-    #[cfg(feature = "passcode")]
-    if model.is_passcode && model.expose_len && utf8_char_count(&model.buffer) >= model.max_len {
-        model.is_done = true;
     }
 }
 

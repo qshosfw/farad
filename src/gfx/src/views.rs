@@ -7,9 +7,7 @@ pub mod grid;
 pub mod input;
 pub mod list;
 pub mod repeater;
-pub mod scene;
 pub mod sheet;
-pub mod tabs;
 
 use crate::Canvas;
 use kernel::event::Event;
@@ -26,9 +24,7 @@ pub use list::{
     get_edit_change_dir, get_list_nav_dir,
 };
 pub use repeater::KeyRepeater;
-pub use scene::{ListAction, ListCursor, SceneFrame, SceneStack};
 pub use sheet::{OptionSheet, SheetOptions, SheetResult, SheetView};
-pub use tabs::{TabConfig, TabState, TabView};
 
 /// Core View trait decoupling screen rendering and input dispatch from state models.
 pub trait View<M> {

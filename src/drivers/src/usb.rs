@@ -8,21 +8,12 @@ pub mod descriptors;
 mod ep0;
 pub mod regs;
 
-#[cfg(feature = "usb_msc_fat")]
-pub mod fat;
-
-#[cfg(feature = "usb_msc")]
-pub mod msc;
-
 #[cfg(feature = "usb_cdc")]
 pub mod cdc;
 
 use self::regs::*;
 use kern_platform_traits::usb::UsbBus;
 pub use kernel::event::UsbEvent;
-
-#[cfg(feature = "usb_msc")]
-use self::msc::MscEngine;
 
 #[cfg(feature = "usb_cdc")]
 use self::cdc::CdcEngine;
@@ -148,9 +139,6 @@ pub struct UsbDriver<B: UsbBus> {
     serial_id: [u8; 14],
     mac_addr: [u8; 6],
     ext_setup: [u8; 8],
-
-    #[cfg(feature = "usb_msc")]
-    msc: MscEngine,
 }
 
 impl<B: UsbBus> UsbDriver<B> {
@@ -225,9 +213,6 @@ impl<B: UsbBus> UsbDriver<B> {
 
             #[cfg(feature = "usb_cdc")]
             cdc: CdcEngine::new(),
-
-            #[cfg(feature = "usb_msc")]
-            msc: MscEngine::new(),
         }
     }
 
@@ -521,39 +506,7 @@ impl<B: UsbBus> UsbDriver<B> {
             }
         }
 
-        #[cfg(feature = "usb_msc")]
-        usb_critical(|| self.poll_msc_endpoints());
-
         event
-    }
-
-    #[cfg(feature = "usb_msc")]
-    fn poll_msc_endpoints(&mut self) {
-        if !self.configured {
-            return;
-        }
-
-        let out_ep = descriptors::MSC_EP_OUT & 0x7F;
-        let in_ep = descriptors::MSC_EP_IN & 0x7F;
-
-        // Check OUT (Host -> Radio commands / data)
-        set_active_ep(out_ep);
-        let out_csr = unsafe { USBD_OUT_CSR1_U8.read_volatile() };
-        if (out_csr & OUTCSR1_OUTPKTRDY) != 0 {
-            let count = unsafe { USBD_OUT_COUNT_U16.read_volatile() } as usize;
-            self.msc.handle_out_packet(out_ep, count);
-            // Clear OutPktRdy
-            unsafe {
-                USBD_OUT_CSR1_U8.write_volatile(0);
-            }
-        }
-
-        // Check IN (Radio -> Host data completed)
-        set_active_ep(in_ep);
-        let in_csr = unsafe { USBD_IN_CSR1_U8.read_volatile() };
-        if (in_csr & INCSR1_INPKTRDY) == 0 && self.msc.state() == msc::MscState::DataIn {
-            self.msc.handle_in_packet();
-        }
     }
 
     #[inline(always)]
@@ -702,19 +655,6 @@ impl<B: UsbBus> UsbDriver<B> {
     #[inline(always)]
     pub fn frame_number(&self) -> u16 {
         self.rd16(0x0C)
-    }
-
-    /// Whether the device is configured and active in USB Mass Storage Class mode.
-    #[inline(always)]
-    pub fn msc_active(&self) -> bool {
-        #[cfg(feature = "usb_msc")]
-        {
-            self.configured
-        }
-        #[cfg(not(feature = "usb_msc"))]
-        {
-            false
-        }
     }
 
     #[cfg(feature = "usb_cdc")]

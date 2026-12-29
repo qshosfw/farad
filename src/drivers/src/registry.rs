@@ -117,25 +117,6 @@ impl<B: 'static> Driver for crate::bk4829::Bk4829<'static, B> {
     }
 }
 
-#[cfg(feature = "fm_radio")]
-impl<I2C: 'static, D: 'static> Driver for crate::bk1080::Bk1080<I2C, D> {
-    fn descriptor(&self) -> DeviceDescriptor {
-        DeviceDescriptor::new(
-            DeviceType::BroadBandReceiver,
-            "BK1080",
-            CapabilitySet::NONE.with(Cap::BroadBandRx),
-        )
-    }
-
-    fn bus(&self) -> BusType {
-        BusType::I2c { address: 0x40 }
-    }
-
-    fn init(&mut self) -> Result<(), ()> {
-        Ok(())
-    }
-}
-
 #[cfg(feature = "usb")]
 impl<B: kern_platform_traits::usb::UsbBus + 'static> Driver for crate::usb::UsbDriver<B> {
     fn descriptor(&self) -> DeviceDescriptor {

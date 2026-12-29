@@ -5,8 +5,6 @@ use super::cdc;
 #[cfg(feature = "usb_cdc")]
 use super::descriptors;
 use super::descriptors::*;
-#[cfg(feature = "usb_msc")]
-use super::msc;
 use super::regs::*;
 use super::{
     EXT_EP_IN, EXT_EP_OUT, IRQ_FLAG_ACTIVITY, USB_EP0_MAX_PACKET_SIZE, UsbDriver, needs_ep0_zlp,
@@ -301,8 +299,6 @@ impl<B: UsbBus> UsbDriver<B> {
                     self.ep0_start_identity_transfer(desc_index == 6, w_length);
                     return;
                 }
-                #[cfg(feature = "usb_msc")]
-                7 => Some(&STRING_INTERFACE_STORAGE),
                 _ => None,
             },
             _ => None,
@@ -323,18 +319,6 @@ impl<B: UsbBus> UsbDriver<B> {
         index: u16,
         length: u16,
     ) {
-        #[cfg(feature = "usb_msc")]
-        if request == 0xFE {
-            // GET_MAX_LUN
-            let max_lun: [u8; 1] = [0];
-            self.ep0_start_transfer(&max_lun, length);
-            return;
-        } else if request == 0xFF {
-            // MSC_RESET
-            self.ep0_send_zlp();
-            return;
-        }
-
         #[cfg(feature = "usb_cdc")]
         if request == cdc::CDC_REQ_SET_CONTROL_LINE_STATE {
             self.cdc.set_control_line_state(value);
@@ -357,19 +341,6 @@ impl<B: UsbBus> UsbDriver<B> {
     }
 
     fn configure_endpoints(&mut self) {
-        #[cfg(feature = "usb_msc")]
-        {
-            let in_ep = descriptors::MSC_EP_IN & 0x07;
-            let out_ep = descriptors::MSC_EP_OUT & 0x07;
-            self.wr(0x0E, in_ep);
-            self.wr(0x14, INCSR2_MODE);
-            self.wr(0x16, 8);
-            self.wr(0x0A, self.rd(0x0A) | (1 << in_ep));
-            self.wr(0x0E, out_ep);
-            self.wr(0x1A, 8);
-            self.wr(0x09, self.rd(0x09) | (1 << out_ep));
-        }
-
         #[cfg(feature = "usb_cdc")]
         {
             let notif_ep = descriptors::CDC_EP_NOTIF & 0x07;
