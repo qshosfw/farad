@@ -31,8 +31,10 @@ from ...device.media import (
     apply_boot_transition,
     decode_kt_ton,
     decode_splash_blob,
+    detect_active_sys_icon_theme,
     discover_local_font_packs,
     discover_local_icon_packs,
+    render_icn_preview_rgba,
     draw_line,
     draw_rect,
     encode_kt_ton,
@@ -1408,7 +1410,11 @@ class _BootMediaPage:
                     self._ctx.toast(f"Invalid .{kind} file header")
                     return
                 if kind == "icn":
-                    remote = SYS_ICONS_PATH if p.name == "sys_icons.icn" else f"{SYS_ICONS_DIR}/{p.name}"
+                    is_sys_pack = (
+                        p.name.startswith("sys_icons")
+                        or (meta.get("base_id") == 22 and meta.get("width") == 8 and meta.get("height") == 8)
+                    )
+                    remote = SYS_ICONS_PATH if is_sys_pack else f"{SYS_ICONS_DIR}/{p.name}"
                 else:
                     remote = f"{USER_FONTS_DIR}/{p.name}"
                 self._install_asset_file(p, remote, p.name)
@@ -1598,31 +1604,60 @@ class _BootMediaPage:
             lb.remove(c)
         lb.append(self._Adw.ActionRow(title=title, subtitle=subtitle))
 
+    def _make_icn_preview_widget(self, path: Path) -> Any:
+        try:
+            from gi.repository import Gdk, GLib  # type: ignore[import-not-found]
+            w, h, rgba = render_icn_preview_rgba(path.read_bytes(), max_glyphs=6, scale=2)
+            if w > 0 and h > 0 and rgba:
+                tex = Gdk.MemoryTexture.new(w, h, Gdk.MemoryFormat.R8G8B8A8, GLib.Bytes.new(rgba), w * 4)
+                pic = self._Gtk.Picture.new_for_paintable(tex)
+                pic.set_size_request(w, h)
+                pic.set_can_shrink(False)
+                pic.set_valign(self._Gtk.Align.CENTER)
+                return pic
+        except Exception:
+            pass
+        return None
+
     def _refresh_asset_lists(self, radio_icons: dict[str, int], radio_fonts: dict[str, int]) -> None:
         Adw, Gtk = self._Adw, self._Gtk
         online = self._ctx.link.fs_backend is not None and self._ctx.link.connected
+        active_theme = detect_active_sys_icon_theme(self._ctx.link.fs_backend) if online else {"installed": False, "theme_id": ""}
 
         while (c := self.icon_packs_list.get_first_child()) is not None:
             self.icon_packs_list.remove(c)
         local_icns = discover_local_icon_packs()
         if not local_icns:
-            self._populate_empty_list(self.icon_packs_list, "No Local Icon Packs", "Generate via tools/pack_media.py or import .icn")
+            self._populate_empty_list(self.icon_packs_list, "No Local Icon Packs", "Generate via ./farad media all or import .icn")
         else:
             for pk in local_icns:
                 remote = str(pk["remote_path"])
-                inst_sz = radio_icons.get(remote)
-                status = f"Installed ({inst_sz} B)" if inst_sz is not None else ("Not installed" if online else f"Local ({pk['size']} B)")
+                is_theme = pk.get("role") == "sys_theme"
+                if is_theme:
+                    is_active = online and active_theme.get("installed") and active_theme.get("theme_id") == pk.get("theme_id")
+                    status = "Active on Radio" if is_active else (f"Theme · {pk['size']} B")
+                    btn_lbl = "Active" if is_active else "Activate"
+                    btn_sens = online and not is_active
+                else:
+                    inst_sz = radio_icons.get(remote)
+                    is_active = inst_sz is not None
+                    status = f"Installed ({inst_sz} B)" if inst_sz is not None else ("Not installed" if online else f"Local ({pk['size']} B)")
+                    btn_lbl = "Update" if inst_sz is not None else "Install"
+                    btn_sens = online
                 row = Adw.ActionRow(
                     title=str(pk["title"]),
                     subtitle=f"{remote} · {pk['count']}× {pk['width']}×{pk['height']} · {status}",
                 )
+                prev = self._make_icn_preview_widget(Path(pk["path"]))
+                if prev is not None:
+                    row.add_prefix(prev)
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
-                b_inst = Gtk.Button(label="Update" if inst_sz is not None else "Install", sensitive=online)
-                if inst_sz is None:
+                b_inst = Gtk.Button(label=btn_lbl, sensitive=btn_sens)
+                if not is_active:
                     b_inst.add_css_class("suggested-action")
                 b_inst.connect("clicked", lambda _b, p=Path(pk["path"]), r=remote, t=str(pk["title"]): self._install_asset_file(p, r, t))
                 box.append(b_inst)
-                if inst_sz is not None and online:
+                if not is_theme and radio_icons.get(remote) is not None and online:
                     b_del = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete from radio")
                     b_del.add_css_class("flat")
                     b_del.connect("clicked", lambda _b, r=remote: self._delete_radio_file(r))

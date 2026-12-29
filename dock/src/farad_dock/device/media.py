@@ -954,15 +954,22 @@ def _default_media_dir() -> Path:
     return REPO_ROOT / "assets" / "media"
 
 
+SYS_ICON_THEMES: dict[str, tuple[str, str, str]] = {
+    "sys_icons.icn": ("classic", "Classic (Farad Standard)", "Balanced 8×8 UI glyphs from system.rs"),
+    "sys_icons_bold.icn": ("bold", "Bold (High Contrast)", "Reinforced strokes for bright sunlight & small screens"),
+    "sys_icons_minimal.icn": ("minimal", "Minimal (Outline)", "Clean hollow perimeter glyphs with lightweight look"),
+    "sys_icons_retro.icn": ("retro", "Retro (Dithered)", "Crisp stippled interiors with classic handheld aesthetic"),
+}
+
+
 def discover_local_icon_packs(media_dir: Path | None = None) -> list[dict[str, Any]]:
-    """Discover local `.icn` icon packs in `assets/media/` with parsed metadata and canonical radio paths."""
+    """Discover local `.icn` icon packs in `assets/media/` with role, theme, CRC-32 & radio paths."""
     base = media_dir or _default_media_dir()
     if not base.is_dir():
         return []
-    labels = {
-        "sys_icons.icn": ("System UI Icons", SYS_ICONS_PATH),
-        "kern_kit.icn": ("Symbol Picker Kit", f"{SYS_ICONS_DIR}/kern_kit.icn"),
-        "kern_apps_16.icn": ("App 16×16 Icons", f"{SYS_ICONS_DIR}/kern_apps_16.icn"),
+    kit_labels = {
+        "kern_kit.icn": ("Symbol Picker Kit", "192 memory & UI symbols", f"{SYS_ICONS_DIR}/kern_kit.icn"),
+        "kern_apps_16.icn": ("App 16×16 Icons", "16×16 launcher & app artwork", f"{SYS_ICONS_DIR}/kern_apps_16.icn"),
     }
     out: list[dict[str, Any]] = []
     for p in sorted(base.glob("*.icn")):
@@ -973,10 +980,106 @@ def discover_local_icon_packs(media_dir: Path | None = None) -> list[dict[str, A
         meta = parse_icn_pack(raw)
         if not meta["valid"]:
             continue
-        title, remote = labels.get(p.name, (p.stem.replace("_", " ").title(), f"{SYS_ICONS_DIR}/{p.name}"))
-        meta.update({"name": p.name, "title": title, "remote_path": remote, "path": p})
+        crc32 = zlib.crc32(raw) & 0xFFFFFFFF
+        if p.name in SYS_ICON_THEMES:
+            theme_id, title, desc = SYS_ICON_THEMES[p.name]
+            meta.update({
+                "name": p.name,
+                "title": title,
+                "description": desc,
+                "role": "sys_theme",
+                "theme_id": theme_id,
+                "remote_path": SYS_ICONS_PATH,
+                "crc32": crc32,
+                "path": p,
+            })
+        else:
+            title, desc, remote = kit_labels.get(
+                p.name,
+                (p.stem.replace("_", " ").title(), "Custom .icn symbol pack", f"{SYS_ICONS_DIR}/{p.name}"),
+            )
+            meta.update({
+                "name": p.name,
+                "title": title,
+                "description": desc,
+                "role": "kit",
+                "theme_id": "",
+                "remote_path": remote,
+                "crc32": crc32,
+                "path": p,
+            })
         out.append(meta)
+    # Sort: System UI themes first (classic -> bold -> minimal -> retro), then symbol/app kits
+    theme_order = {"classic": 0, "bold": 1, "minimal": 2, "retro": 3}
+    out.sort(key=lambda m: (0 if m["role"] == "sys_theme" else 1, theme_order.get(m["theme_id"], 99), m["name"]))
     return out
+
+
+def render_icn_preview_rgba(
+    raw: bytes,
+    *,
+    max_glyphs: int = 8,
+    scale: int = 2,
+    fg_rgba: tuple[int, int, int, int] = (235, 240, 248, 255),
+    bg_rgba: tuple[int, int, int, int] = (0, 0, 0, 0),
+) -> tuple[int, int, bytes]:
+    """Render a crisp horizontal RGBA glyph-strip preview directly from an `ICN1` icon pack."""
+    meta = parse_icn_pack(raw)
+    if not meta["valid"] or meta["count"] <= 0:
+        return 0, 0, b""
+    w = int(meta["width"])
+    h = int(meta["height"])
+    stride = int(meta["stride"])
+    var_w = bool(meta["flags"] & 1)
+    n_show = min(int(meta["count"]), max(1, int(max_glyphs)))
+    sc = max(1, int(scale))
+    gap = max(2, sc * 2)
+    out_w = n_show * (w * sc) + (n_show - 1) * gap
+    out_h = h * sc
+    buf = bytearray(bg_rgba) * (out_w * out_h)
+    fg = bytes(fg_rgba)
+    row_bytes = (w + 7) >> 3
+
+    for gi in range(n_show):
+        rec_off = 16 + gi * stride
+        if rec_off + stride > len(raw):
+            break
+        rec = raw[rec_off : rec_off + stride]
+        data = rec[1:] if var_w else rec
+        gw = min(w, rec[0]) if var_w and rec[0] > 0 else w
+        x_base = gi * (w * sc + gap)
+        for y in range(h):
+            rb_off = y * row_bytes
+            if rb_off + row_bytes > len(data):
+                break
+            for x in range(gw):
+                b = data[rb_off + (x >> 3)]
+                if (b & (0x80 >> (x & 7))) != 0:
+                    for sy in range(sc):
+                        py = y * sc + sy
+                        row_px = py * out_w + x_base + x * sc
+                        for sx in range(sc):
+                            p = (row_px + sx) * 4
+                            buf[p : p + 4] = fg
+    return out_w, out_h, bytes(buf)
+
+
+def detect_active_sys_icon_theme(fs_backend: Any, *, media_dir: Path | None = None) -> dict[str, Any]:
+    """Identify which local System UI icon theme matches the radio's live `/sys/icons.icn` CRC-32."""
+    if fs_backend is None:
+        return {"installed": False, "theme_id": "", "title": "Disconnected", "crc32": 0, "size": 0}
+    try:
+        st = fs_backend.stat(SYS_ICONS_PATH)
+    except Exception:
+        return {"installed": False, "theme_id": "", "title": "Not installed", "crc32": 0, "size": 0}
+    if not st or not st.get("exists") or st.get("is_dir"):
+        return {"installed": False, "theme_id": "", "title": "Not installed", "crc32": 0, "size": 0}
+    crc = int(st.get("crc32", 0))
+    sz = int(st.get("size", 0))
+    for pk in discover_local_icon_packs(media_dir):
+        if pk["role"] == "sys_theme" and int(pk["crc32"]) == crc:
+            return {"installed": True, "theme_id": pk["theme_id"], "title": pk["title"], "crc32": crc, "size": sz}
+    return {"installed": True, "theme_id": "custom", "title": "Custom (/sys/icons.icn)", "crc32": crc, "size": sz}
 
 
 def discover_local_font_packs(media_dir: Path | None = None) -> list[dict[str, Any]]:
@@ -1008,16 +1111,27 @@ def discover_local_font_packs(media_dir: Path | None = None) -> list[dict[str, A
     return out
 
 
-def provision_icon_packs(fs_backend: Any, *, media_dir: Path | None = None) -> int:
-    """Provision local `.icn` packs (`/sys/icons.icn`, `/sys/icons/*.icn`) over RigWire KernFS."""
+def provision_icon_packs(
+    fs_backend: Any,
+    *,
+    media_dir: Path | None = None,
+    sys_theme: str = "classic",
+) -> int:
+    """Provision the selected System UI icon theme (`/sys/icons.icn`) and all symbol/app kits (`/sys/icons/*.icn`)."""
     packs = discover_local_icon_packs(media_dir)
     if not packs:
         return 0
     count = 0
-    for pk in packs:
-        data = Path(pk["path"]).read_bytes()
-        fs_backend.write_bytes(str(pk["remote_path"]), data)
+    chosen_theme = next((p for p in packs if p["role"] == "sys_theme" and p["theme_id"] == sys_theme), None)
+    if chosen_theme is None:
+        chosen_theme = next((p for p in packs if p["role"] == "sys_theme"), None)
+    if chosen_theme is not None:
+        fs_backend.write_bytes(SYS_ICONS_PATH, Path(chosen_theme["path"]).read_bytes())
         count += 1
+    for pk in packs:
+        if pk["role"] == "kit":
+            fs_backend.write_bytes(str(pk["remote_path"]), Path(pk["path"]).read_bytes())
+            count += 1
     return count
 
 
@@ -1043,13 +1157,14 @@ def provision_media_pack(
     jingles: bool = True,
     rogers: bool = True,
     icons: bool = True,
+    sys_theme: str = "classic",
     fonts: bool = False,
     set_defaults: bool = False,
 ) -> dict[str, int]:
     """Provision curated `.icn` icons, `.fnt` fonts, `.rle` boot splashes, and `.ton` melodies over RigWire."""
     counts = {"icons": 0, "fonts": 0, "splashes": 0, "jingles": 0, "rogers": 0}
     if icons:
-        counts["icons"] = provision_icon_packs(fs_backend)
+        counts["icons"] = provision_icon_packs(fs_backend, sys_theme=sys_theme)
     if fonts:
         counts["fonts"] = provision_font_packs(fs_backend)
     _ensure_dir(fs_backend, "/user")

@@ -66,7 +66,7 @@ def main() -> int:
         w = emu.wire()
         w.hello()
         for rel, remote in (
-            ("assets/media/icons.icn", "/sys/icons.icn"),
+            ("assets/media/sys_icons.icn", "/sys/icons.icn"),
             ("packages/core/home/home.pkg", "/apps/home.pkg"),
             ("packages/core/vfo/vfo.pkg", "/apps/vfo.pkg"),
             ("packages/core/channels/channels.pkg", "/apps/channels.pkg"),

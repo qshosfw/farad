@@ -13,12 +13,24 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import hashlib
+import json
+import os
 import re
 import struct
 import sys
+import time
 import tomllib
 import unicodedata
 from pathlib import Path
+
+TOOLS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import cli_ui  # noqa: E402
 
 FILE_ID_ICON_PACK = b"ICN1"
 FILE_ID_FONT_PACK = b"FNT1"
@@ -292,8 +304,57 @@ def compile_icon_pack(src: Path, dst: Path) -> None:
     print(f"Packed {len(icons)} icons ({cell_w}x{cell_h}, stride {stride} B) -> {dst} ({len(header)+len(payload)} bytes)")
 
 
-def export_sys_icons(src: Path, dst: Path, base_id: int = 22) -> None:
-    """Compile `src/gfx/src/assets/icons/system.rs` (`SYSTEM_ICONS_8`) into `/sys/icons.icn` (`ICN1`)."""
+SYS_ICON_STYLES: tuple[str, ...] = ("classic", "bold", "minimal", "retro")
+
+
+def _transform_8x8_glyph(rows: list[str], style: str) -> list[str]:
+    """Derive clean 8x8 monochrome icon style variants from canonical `system.rs` art."""
+    if style == "classic":
+        return rows
+    grid = [[c == "#" for c in r] for r in rows]
+
+    def at(y: int, x: int) -> bool:
+        return 0 <= y < 8 and 0 <= x < 8 and grid[y][x]
+
+    if style == "bold":
+        # Reinforce thin strokes horizontally by 1 px only where the cell to the right is empty
+        # and does not bridge into a separate vertical feature (keeps 1 px inner gaps crisp).
+        out = [row[:] for row in grid]
+        for y in range(8):
+            for x in range(7):
+                if grid[y][x] and not grid[y][x + 1] and not at(y, x + 2):
+                    out[y][x + 1] = True
+        return ["".join("#" if v else "." for v in r) for r in out]
+
+    if style == "minimal":
+        # Crisp hollow/outline pass: keep pixels on the 4-connected perimeter of filled regions
+        # while preserving all thin 1-px strokes untouched.
+        out = [[False] * 8 for _ in range(8)]
+        for y in range(8):
+            for x in range(8):
+                if not grid[y][x]:
+                    continue
+                interior = at(y - 1, x) and at(y + 1, x) and at(y, x - 1) and at(y, x + 1)
+                if not interior:
+                    out[y][x] = True
+        return ["".join("#" if v else "." for v in r) for r in out]
+
+    if style == "retro":
+        # Retro pixel-dithered interior: checkerboard-stipple dense 3x3 interiors while keeping
+        # all outer silhouettes and 1-px strokes razor sharp.
+        out = [row[:] for row in grid]
+        for y in range(1, 7):
+            for x in range(1, 7):
+                if grid[y][x] and at(y - 1, x) and at(y + 1, x) and at(y, x - 1) and at(y, x + 1):
+                    if ((x + y) & 1) == 1:
+                        out[y][x] = False
+        return ["".join("#" if v else "." for v in r) for r in out]
+
+    raise ValueError(f"Unknown system icon style '{style}' (choose: {', '.join(SYS_ICON_STYLES)})")
+
+
+def export_sys_icons(src: Path, dst: Path, base_id: int = 22, style: str = "classic") -> None:
+    """Compile `src/gfx/src/assets/icons/system.rs` (`SYSTEM_ICONS_8`) into an `ICN1` pack."""
     text = src.read_text(encoding="utf-8")
     pattern = re.compile(r'\(\s*icon::([A-Z0-9_]+)\s*,\s*"([^"]+)"\s*,?\s*\)', re.MULTILINE)
     matches = pattern.findall(text)
@@ -304,7 +365,8 @@ def export_sys_icons(src: Path, dst: Path, base_id: int = 22) -> None:
         rows = [line.strip() for line in art.strip().splitlines() if line.strip()]
         if len(rows) != 8 or any(len(r) != 8 for r in rows):
             raise ValueError(f"System icon {name} must be 8x8, got {len(rows)} rows")
-        payload.extend(pack_rows_msb(rows, 8))
+        styled = _transform_8x8_glyph(rows, style)
+        payload.extend(pack_rows_msb(styled, 8))
     crc = crc16_ccitt(bytes(payload))
     header = struct.pack(
         "<4sHHBBBBHH",
@@ -321,7 +383,7 @@ def export_sys_icons(src: Path, dst: Path, base_id: int = 22) -> None:
     assert len(header) == 16
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(header + payload)
-    print(f"Exported {len(matches)} system icons (base_id={base_id}) -> {dst} ({len(header)+len(payload)} bytes)")
+    print(f"Exported {len(matches)} system icons ({style}, base_id={base_id}) -> {dst} ({len(header)+len(payload)} bytes)")
 
 
 def pack_xy_offset(xo: int, yo: int) -> int:
@@ -838,7 +900,7 @@ def compile_lang_pack(
             print(f"    - {k!r} -> {v!r} ({px}px)")
 
 
-def inspect_pack(path: Path) -> None:
+def inspect_pack_info(path: Path) -> dict[str, object]:
     data = path.read_bytes()
     if len(data) < 16:
         raise ValueError("File smaller than 16-byte table header")
@@ -846,25 +908,302 @@ def inspect_pack(path: Path) -> None:
     if ident == FILE_ID_ICON_PACK:
         _, ver, count, cw, ch, stride, flags, base_id, crc = struct.unpack("<4sHHBBBBHH", data[:16])
         calc = crc16_ccitt(data[16:])
-        print(f"ICN1 v{ver>>8}.{ver&0xFF}: {count} icons ({cw}x{ch}, stride={stride} B, base_id={base_id}, flags={flags}, crc=0x{crc:04X} {'OK' if crc==calc else 'MISMATCH'})")
-    elif ident == FILE_ID_FONT_PACK:
+        return {
+            "path": str(path),
+            "kind": "ICN1",
+            "version": f"{ver >> 8}.{ver & 0xFF}",
+            "count": count,
+            "size": len(data),
+            "crc_ok": crc == calc,
+            "crc": f"0x{crc:04X}",
+            "detail": f"{cw}x{ch} · stride {stride} B · base {base_id}",
+            "cell_w": cw,
+            "cell_h": ch,
+            "stride": stride,
+            "base_id": base_id,
+        }
+    if ident == FILE_ID_FONT_PACK:
         _, ver, count, lh, base, enc, flags, crc, _res = struct.unpack("<4sHHBBBBHH", data[:16])
         calc = crc16_ccitt(data[16:])
         bmp_off = 16 + (count << 3)
-        print(f"FNT1 v{ver>>8}.{ver&0xFF}: {count} glyphs (line_h={lh}, baseline={base}, enc={enc}, bmp_off={bmp_off}, crc=0x{crc:04X} {'OK' if crc==calc else 'MISMATCH'})")
-    elif ident == FILE_ID_LANG_PACK:
+        return {
+            "path": str(path),
+            "kind": "FNT1",
+            "version": f"{ver >> 8}.{ver & 0xFF}",
+            "count": count,
+            "size": len(data),
+            "crc_ok": crc == calc,
+            "crc": f"0x{crc:04X}",
+            "detail": f"line_h={lh} · base={base} · enc={enc} · bmp@{bmp_off}",
+        }
+    if ident == FILE_ID_LANG_PACK:
         _, ver, count, code_b, fhint, flags, crc = struct.unpack("<4sHH4sBBH", data[:16])
         calc = crc16_ccitt(data[16:])
         code = code_b.rstrip(b"\x00").decode("ascii", errors="replace")
-        pool_off = (112 if (flags & 4) else 16) + (count << 3)
-        print(f"LNG1 v{ver>>8}.{ver&0xFF}: {count} entries (code={code!r}, font_hint=0x{fhint:02X}, flags={flags}, pool_off={pool_off}, crc=0x{crc:04X} {'OK' if crc==calc else 'MISMATCH'})")
+        bpe = bool(flags & 4)
+        return {
+            "path": str(path),
+            "kind": "LNG1",
+            "version": f"{ver >> 8}.{ver & 0xFF}",
+            "count": count,
+            "size": len(data),
+            "crc_ok": crc == calc,
+            "crc": f"0x{crc:04X}",
+            "detail": f"code={code!r} · font_hint=0x{fhint:02X} · {'BPE' if bpe else 'flat'}",
+        }
+    raise ValueError(f"Unknown FourCC: {ident!r}")
+
+
+def render_icn_preview(path: Path, *, limit: int = 12) -> str:
+    """Render 1-bit icons from an `.icn` pack directly in the terminal using Unicode half-blocks."""
+    data = path.read_bytes()
+    if len(data) < 16 or data[:4] != FILE_ID_ICON_PACK:
+        return ""
+    _, _ver, count, cw, ch, stride, _flags, base_id, _crc = struct.unpack("<4sHHBBBBHH", data[:16])
+    n = min(count, limit)
+    if n == 0 or cw == 0 or ch == 0 or stride == 0:
+        return ""
+    # Render up to 6 icons per row
+    cols = min(6, n)
+    lines: list[str] = []
+    for row_start in range(0, n, cols):
+        batch = list(range(row_start, min(n, row_start + cols)))
+        hdr = "  ".join(f"#{base_id + i:<{max(cw - 1, 3)}}" for i in batch)
+        lines.append("  " + cli_ui.gray(hdr))
+        for y in range(0, ch, 2):
+            row_chunks: list[str] = []
+            for idx in batch:
+                off = 16 + idx * stride
+                glyph = data[off : off + stride]
+                chars: list[str] = []
+                for x in range(cw):
+                    bit_t = y * cw + x
+                    top = (glyph[bit_t >> 3] >> (7 - (bit_t & 7))) & 1 if (bit_t >> 3) < len(glyph) else 0
+                    if y + 1 < ch:
+                        bit_b = (y + 1) * cw + x
+                        bot = (glyph[bit_b >> 3] >> (7 - (bit_b & 7))) & 1 if (bit_b >> 3) < len(glyph) else 0
+                    else:
+                        bot = 0
+                    chars.append("█" if (top and bot) else ("▀" if top else ("▄" if bot else " ")))
+                row_chunks.append("".join(chars))
+            lines.append("  " + "  ".join(row_chunks))
+    if count > n:
+        lines.append("  " + cli_ui.gray(f"… {count - n} more icons (pass --limit N to show more)"))
+    return "\n".join(lines)
+
+
+def inspect_pack(path: Path, *, as_json: bool = False, preview: bool = False, limit: int = 12) -> None:
+    info = inspect_pack_info(path)
+    if as_json:
+        print(json.dumps(info, indent=2))
+        return
+    crc_badge = cli_ui.green("OK") if info["crc_ok"] else cli_ui.red("MISMATCH")
+    cli_ui.header(f"Media Pack: {path.name}", f"{info['kind']} v{info['version']} · {info['size']:,} B")
+    cli_ui.kv("Entries", str(info["count"]))
+    cli_ui.kv("Details", str(info["detail"]))
+    cli_ui.kv("CRC-16", f"{info['crc']} ({crc_badge})")
+    if preview and info["kind"] == "ICN1":
+        cli_ui.section("Icon Preview")
+        print(render_icn_preview(path, limit=limit))
+
+
+def _sha256_files(paths: list[Path]) -> str:
+    h = hashlib.sha256()
+    for p in sorted(paths):
+        if p.is_file():
+            h.update(str(p).encode("utf-8"))
+            h.update(b"\x00")
+            h.update(p.read_bytes())
+            h.update(b"\x00")
+    return h.hexdigest()
+
+
+def _load_media_cache() -> dict[str, str]:
+    cp = REPO_ROOT / "target" / "media" / ".cache.json"
+    if not cp.is_file():
+        return {}
+    try:
+        return json.loads(cp.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_media_cache(cache: dict[str, str]) -> None:
+    cp = REPO_ROOT / "target" / "media" / ".cache.json"
+    cp.parent.mkdir(parents=True, exist_ok=True)
+    cp.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _cmd_list(media_dir: Path, as_json: bool) -> int:
+    files = sorted(
+        p for p in media_dir.rglob("*") if p.is_file() and p.suffix in (".icn", ".fnt", ".lng")
+    ) if media_dir.is_dir() else []
+    rows = []
+    bad = 0
+    for f in files:
+        try:
+            info = inspect_pack_info(f)
+            info["rel"] = f.relative_to(REPO_ROOT).as_posix() if f.is_relative_to(REPO_ROOT) else str(f)
+            if not info["crc_ok"]:
+                bad += 1
+            rows.append(info)
+        except Exception as exc:
+            bad += 1
+            rows.append({"rel": str(f), "kind": "ERR", "count": 0, "size": f.stat().st_size, "crc_ok": False, "detail": str(exc)})
+    if as_json:
+        print(json.dumps(rows, indent=2))
+        return cli_ui.EXIT_ERR if bad else cli_ui.EXIT_OK
+    cli_ui.header(f"Farad Media & Localization Packs ({len(rows)})", str(media_dir))
+    if not rows:
+        cli_ui.info("No compiled media packs found. Run `./farad media all`.")
+        return cli_ui.EXIT_OK
+    cli_ui.table(
+        ("Pack", "Kind", "Entries", "Size", "CRC", "Details"),
+        (
+            (
+                r["rel"],
+                cli_ui.cyan(str(r["kind"])),
+                r["count"],
+                f"{int(r['size']):,} B",
+                cli_ui.green("OK") if r["crc_ok"] else cli_ui.red("BAD"),
+                r["detail"],
+            )
+            for r in rows
+        ),
+        right_align=(2, 3),
+    )
+    total_b = sum(int(r["size"]) for r in rows)
+    cli_ui.ok(f"{len(rows)} pack(s) verified ({total_b:,} B total)." if not bad else f"{bad} pack(s) failed CRC check!")
+    return cli_ui.EXIT_ERR if bad else cli_ui.EXIT_OK
+
+
+def _cmd_build_all(args: argparse.Namespace) -> int:
+    t_all = time.monotonic()
+    cache = {} if args.force else _load_media_cache()
+    new_cache = dict(cache)
+    self_path = Path(__file__).resolve()
+
+    jobs: list[tuple[str, Path, list[Path], object]] = []
+
+    # 1. Icon catalogs -> assets/media/*.icn
+    icons_dir = REPO_ROOT / "assets" / "icons"
+    if icons_dir.is_dir():
+        for src in sorted(icons_dir.glob("*.txt")):
+            dst = REPO_ROOT / "assets" / "media" / f"{src.stem}.icn"
+            jobs.append((dst.relative_to(REPO_ROOT).as_posix(), dst, [src, self_path], lambda s=src, d=dst: compile_icon_pack(s, d)))
+
+    # 2. System icon themes from Rust source (`classic`, `bold`, `minimal`, `retro`)
+    sys_rs = REPO_ROOT / "src" / "gfx" / "src" / "assets" / "icons" / "system.rs"
+    if sys_rs.is_file():
+        for style in SYS_ICON_STYLES:
+            fname = "sys_icons.icn" if style == "classic" else f"sys_icons_{style}.icn"
+            dst = REPO_ROOT / "assets" / "media" / fname
+            jobs.append((
+                dst.relative_to(REPO_ROOT).as_posix(),
+                dst,
+                [sys_rs, self_path],
+                lambda s=sys_rs, d=dst, st=style: export_sys_icons(s, d, 22, st),
+            ))
+
+    # 3. Base Tiny5 font
+    tiny5_bdf = REPO_ROOT / "assets" / "fonts" / "Tiny5.bdf"
+    tiny5_dst = REPO_ROOT / "assets" / "media" / "tiny5.fnt"
+    if tiny5_bdf.is_file():
+        jobs.append((tiny5_dst.relative_to(REPO_ROOT).as_posix(), tiny5_dst, [tiny5_bdf, self_path], lambda s=tiny5_bdf, d=tiny5_dst: compile_bdf_font(s, d, "all")))
+
+    # 4. All TOML language catalogs -> assets/media/lang/*.lng
+    lang_dir = REPO_ROOT / "assets" / "lang"
+    lang_out = REPO_ROOT / "assets" / "media" / "lang"
+    if lang_dir.is_dir():
+        for src in sorted(lang_dir.glob("*.toml")):
+            dst = lang_out / f"{src.stem}.lng"
+            jobs.append((
+                dst.relative_to(REPO_ROOT).as_posix(),
+                dst,
+                [src, self_path],
+                lambda s=src, d=dst: compile_lang_pack(s, d, None, None, [], 96),
+            ))
+
+    results: list[dict[str, object]] = []
+    import builtins, threading
+    _orig_print = builtins.print
+    _suppress_tls = threading.local()
+
+    def _filtered_print(*p_args, **p_kwargs):
+        if getattr(_suppress_tls, "quiet", False):
+            return
+        _orig_print(*p_args, **p_kwargs)
+
+    def _run_one(label: str, dst: Path, inputs: list[Path], fn) -> dict[str, object]:
+        t0 = time.monotonic()
+        fp = _sha256_files(inputs)
+        if not args.force and dst.is_file() and cache.get(label) == fp:
+            return {"pack": label, "status": "cached", "size": dst.stat().st_size, "fp": fp, "duration_s": time.monotonic() - t0}
+        _suppress_tls.quiet = True
+        try:
+            fn()
+        finally:
+            _suppress_tls.quiet = False
+        return {"pack": label, "status": "built", "size": dst.stat().st_size, "fp": fp, "duration_s": time.monotonic() - t0}
+
+    max_w = max(1, min(args.jobs, len(jobs))) if jobs else 1
+    builtins.print = _filtered_print  # type: ignore[assignment]
+    try:
+        with cli_ui.LiveStep("MEDIA", f"Building {len(jobs)} media & lang packs ({max_w} jobs)", quiet=args.as_json) as live:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_w) as pool:
+                futs = {pool.submit(_run_one, lbl, dst, inp, fn): lbl for lbl, dst, inp, fn in jobs}
+                done = 0
+                for fut in concurrent.futures.as_completed(futs):
+                    res = fut.result()
+                    results.append(res)
+                    new_cache[str(res["pack"])] = str(res["fp"])
+                    done += 1
+                    live.update(f"{done}/{len(jobs)} · {res['pack']} ({res['status']})")
+            built_n = sum(1 for r in results if r["status"] == "built")
+            cached_n = len(results) - built_n
+            live.finish(True, f"{len(results)} media packs ready ({built_n} built, {cached_n} cached)")
+    finally:
+        builtins.print = _orig_print
+
+    _save_media_cache(new_cache)
+    results.sort(key=lambda r: str(r["pack"]))
+    total_s = time.monotonic() - t_all
+    if args.as_json:
+        print(json.dumps({"duration_s": round(total_s, 3), "packs": [{k: v for k, v in r.items() if k != "fp"} for r in results]}, indent=2))
     else:
-        raise ValueError(f"Unknown FourCC: {ident!r}")
+        cli_ui.table(
+            ("Media Pack", "Status", "Size", "Time"),
+            (
+                (
+                    r["pack"],
+                    cli_ui.green("built") if r["status"] == "built" else cli_ui.gray("cached"),
+                    f"{int(r['size']):,} B",
+                    f"{float(r['duration_s']):.2f}s",
+                )
+                for r in results
+            ),
+            right_align=(2, 3),
+        )
+    return cli_ui.EXIT_OK
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Farad .icn / .fnt / .lng binary pack compiler")
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        prog="farad media",
+        description="Farad .icn / .fnt / .lng parallel media & localization pack compiler",
+    )
     sub = ap.add_subparsers(dest="cmd", required=True)
+
+    for alias in ("all", "build"):
+        p_all = sub.add_parser(alias, help="Compile all workspace icons, fonts & language packs in parallel with caching")
+        p_all.add_argument("-f", "--force", action="store_true", help="Force rebuild even when cached inputs are unchanged")
+        p_all.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 4, 8), help="Parallel worker count")
+        p_all.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON build summary")
+
+    p_ls = sub.add_parser("list", help="List and verify CRC-16 of all compiled media packs under assets/media/")
+    p_ls.add_argument("dir", type=Path, nargs="?", default=REPO_ROOT / "assets" / "media")
+    p_ls.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+
     p_ic = sub.add_parser("pack-icons", help="Compile ASCII icon catalog into .icn pack")
     p_ic.add_argument("src", type=Path)
     p_ic.add_argument("dst", type=Path)
@@ -872,6 +1211,7 @@ def main() -> int:
     p_sys.add_argument("src", type=Path, nargs="?", default=Path("src/gfx/src/assets/icons/system.rs"))
     p_sys.add_argument("dst", type=Path, nargs="?", default=Path("assets/media/sys_icons.icn"))
     p_sys.add_argument("--base-id", type=int, default=22)
+    p_sys.add_argument("--style", choices=[*SYS_ICON_STYLES, "all"], default="classic")
     p_fn = sub.add_parser("build-tiny5", help="Build compact Tiny5-extended .fnt pack")
     p_fn.add_argument("dst", type=Path)
     p_bdf = sub.add_parser("pack-bdf", help="Compile BDF 2.1 font (Tiny5, Fusion Pixel CJK, Ark Pixel, Misaki) into .fnt")
@@ -895,13 +1235,27 @@ def main() -> int:
     p_chk.add_argument("out_dir", type=Path)
     p_chk.add_argument("--font", type=Path, required=True, help="Base .fnt pack (e.g. assets/media/tiny5.fnt) for glyph & width checks")
     p_chk.add_argument("--max-px", type=int, default=96)
-    p_in = sub.add_parser("inspect", help="Inspect and verify CRC of .icn, .fnt, or .lng pack")
+    p_in = sub.add_parser("inspect", help="Inspect, verify CRC-16, and optionally preview .icn, .fnt, or .lng pack")
     p_in.add_argument("file", type=Path)
-    args = ap.parse_args()
+    p_in.add_argument("--preview", action="store_true", help="Render 1-bit icons in terminal (for .icn packs)")
+    p_in.add_argument("--limit", type=int, default=12, help="Max icons to render with --preview (default: 12)")
+    p_in.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON metadata")
+
+    args = ap.parse_args(argv)
+    if args.cmd in ("all", "build"):
+        return _cmd_build_all(args)
+    if args.cmd == "list":
+        return _cmd_list(args.dir, args.as_json)
     if args.cmd == "pack-icons":
         compile_icon_pack(args.src, args.dst)
     elif args.cmd == "export-sys-icons":
-        export_sys_icons(args.src, args.dst, args.base_id)
+        if args.style == "all":
+            out_dir = args.dst.parent if args.dst.suffix == ".icn" else args.dst
+            for style in SYS_ICON_STYLES:
+                fname = "sys_icons.icn" if style == "classic" else f"sys_icons_{style}.icn"
+                export_sys_icons(args.src, out_dir / fname, args.base_id, style)
+        else:
+            export_sys_icons(args.src, args.dst, args.base_id, args.style)
     elif args.cmd == "build-tiny5":
         build_tiny5_font(args.dst)
     elif args.cmd == "pack-bdf":
@@ -917,7 +1271,7 @@ def main() -> int:
             compile_lang_pack(src, dst, None, None, [args.font], args.max_px)
             doc = tomllib.loads(src.read_text(encoding="utf-8"))
             hint = int(doc.get("meta", {}).get("font_hint", 1))
-            if hint == 1:  # Latin / Cyrillic / Greek / Polish / Ukrainian -> must be 100% in base tiny5.fnt
+            if hint == 1:
                 missing = set()
                 for v in list(doc.get("strings", {}).values()) + list(doc.get("keymap", {}).values()):
                     texts = [v.get("full", ""), v.get("short", "")] if isinstance(v, dict) else [str(v)]
@@ -927,14 +1281,14 @@ def main() -> int:
                                 missing.add(ch)
                 if missing:
                     missing_total += len(missing)
-                    print(f"  [MISSING GLYPHS] {src.name}: {''.join(sorted(missing))}")
+                    cli_ui.err(f"[MISSING GLYPHS] {src.name}: {''.join(sorted(missing))}")
         if missing_total:
-            return 1
-        print(f"Verified {len(tomls)} language packs cleanly (0 collisions, 0 missing glyphs in {args.font.name}).")
+            return cli_ui.EXIT_ERR
+        cli_ui.ok(f"Verified {len(tomls)} language packs cleanly (0 collisions, 0 missing glyphs in {args.font.name}).")
     elif args.cmd == "inspect":
-        inspect_pack(args.file)
-    return 0
+        inspect_pack(args.file, as_json=args.as_json, preview=args.preview, limit=args.limit)
+    return cli_ui.EXIT_OK
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    cli_ui.run_main(main)
