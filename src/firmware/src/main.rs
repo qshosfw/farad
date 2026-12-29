@@ -123,8 +123,8 @@ pub fn kern_fs()
 #[exception]
 fn SysTick() {
     let now = hal::delay::on_systick();
-    #[cfg(feature = "target_k10pro")]
-    crate::system::on_systick_k10pro_power_sense();
+    #[cfg(feature = "soft_power_off")]
+    crate::system::on_systick_power_sense();
     #[cfg(all(not(test), target_arch = "arm"))]
     crate::services::on_systick_audio(now);
     #[cfg(not(all(not(test), target_arch = "arm")))]
@@ -138,8 +138,8 @@ fn PendSV() {
     crate::services::on_pendsv_audio();
 }
 
-/// TIM16 interrupt handler (IRQ 21) for flicker-free ~2 kHz hardware-timed PF8 backlight PWM on UV-K1/K5v3.
-#[cfg(all(not(feature = "target_k10pro"), not(test), target_arch = "arm"))]
+/// TIM16 interrupt handler (IRQ 21) for flicker-free ~2 kHz hardware-timed mono backlight PWM.
+#[cfg(all(not(feature = "rgb_backlight"), not(test), target_arch = "arm"))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn TIM16() {
     let t16 = pac::tim::TimerInstance(pac::tim::TIM16_BASE);
@@ -220,9 +220,8 @@ unsafe extern "C" fn pre_init() {
         (0xE000_ED04 as *mut u32).write_volatile(1 << 25);
         pac::SCB_VTOR.write_volatile(hal::flash::FIRMWARE_MIN_ADDR);
 
-        // Keep PF8 backlight solidly lit across warm DFU/Recovery or Crash SYSRESETREQ before crt0 runs.
-        // (On UV-K10 Pro, PF8 is KB_COLS[0], not backlight; PB6 drives LCD_RLED.)
-        #[cfg(not(feature = "target_k10pro"))]
+        // Keep mono backlight solidly lit across warm DFU/Recovery or Crash SYSRESETREQ before crt0 runs.
+        #[cfg(not(feature = "rgb_backlight"))]
         {
             let apb1 = 0x4002_103C as *mut u32;
             apb1.write_volatile(apb1.read_volatile() | (1 << 28) | (1 << 10));
@@ -431,8 +430,13 @@ fn init_subsystems() -> (&'static mut SystemHardware<'static>, u32) {
         );
         kernel::service::radio::Radio::init_zeroed_with(core::ptr::addr_of_mut!((*p).radio), |c| {
             Bk4829::init_zeroed(c, bsp::RadioBus);
-            #[cfg(feature = "target_k10pro")]
-            (*c).set_gpio_led_disabled(true);
+            if const {
+                use kern_platform_traits::caps::IoCaps;
+                bsp::BOARD_SPEC.hw_caps.has_io(IoCaps::WIRELESS_LINK)
+                    || bsp::BOARD_SPEC.hw_caps.has_io(IoCaps::GNSS)
+            } {
+                (*c).set_gpio_led_disabled(true);
+            }
         });
         core::ptr::write(core::ptr::addr_of_mut!((*p).filesystem), filesystem);
         #[cfg(feature = "usb")]

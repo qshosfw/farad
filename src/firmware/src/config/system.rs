@@ -88,40 +88,31 @@ impl SystemConfig {
     }
 
     pub const fn is_k1(&self) -> bool {
-        #[cfg(feature = "target_k10pro")]
-        {
-            // UV-K10 Pro uses K1-style left/right navigation (nav_layout == 0); skip K1/K5v3 branches.
+        if const { bsp::BOARD_SPEC.default_model_id != 0 } {
             true
-        }
-        #[cfg(not(feature = "target_k10pro"))]
-        {
-            if self.model == 0 || self.model == 3 {
-                true
-            } else if self.model == 1 {
-                false
-            } else {
-                let bytes = &self.custom_model;
-                (bytes[0] == b'U'
-                    && bytes[1] == b'V'
-                    && bytes[2] == b'-'
-                    && bytes[3] == b'K'
-                    && bytes[4] == b'1')
-                    || (bytes[0] == b'K' && bytes[1] == b'1')
-                    || (bytes[0] == b'k' && bytes[1] == b'1')
-            }
+        } else if self.model == 0 || self.model == 3 {
+            true
+        } else if self.model == 1 {
+            false
+        } else {
+            let bytes = &self.custom_model;
+            (bytes[0] == b'U'
+                && bytes[1] == b'V'
+                && bytes[2] == b'-'
+                && bytes[3] == b'K'
+                && bytes[4] == b'1')
+                || (bytes[0] == b'K' && bytes[1] == b'1')
+                || (bytes[0] == b'k' && bytes[1] == b'1')
         }
     }
 
     pub fn model_str(&self) -> &str {
-        #[cfg(feature = "target_k10pro")]
-        {
+        if const { bsp::BOARD_SPEC.default_model_id == 3 } {
             match self.model {
                 3 => "UV-K10 Pro",
                 _ => self.custom_model_str(),
             }
-        }
-        #[cfg(not(feature = "target_k10pro"))]
-        {
+        } else {
             match self.model {
                 0 => "UV-K1",
                 1 => "UV-K5 V3",

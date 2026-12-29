@@ -67,11 +67,16 @@ grayscale = ["drivers/grayscale", "gfx/grayscale"]
 
 # 📻 Hardware Capability & Target Board Profiles
 # Capabilities are board-agnostic features; board profiles compose only the capabilities they carry.
+rgb_backlight = ["drivers/rgb_backlight"]
 vbat_rtc = []
+soft_power_off = []
+coproc_uart = []
 target_k10pro = [
     "bsp/target_k10pro",
-    "drivers/rgb_backlight",
+    "rgb_backlight",
     "vbat_rtc",
+    "soft_power_off",
+    "coproc_uart",
     "py32-hal/target_k10pro",
 ]
 swd_debug = ["bsp/swd_debug", "drivers/swd_debug"]

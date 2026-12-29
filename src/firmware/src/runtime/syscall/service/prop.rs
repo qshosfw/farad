@@ -39,7 +39,11 @@ pub fn live_prop_get(id: u8) -> usize {
         prop::STACK_FREE => kernel::sys::SystemDiagnostics::stack_margin_bytes() as u16 as usize,
         prop::RAND32 => crate::services::trng::next_u32() as usize,
         prop::FLASHLIGHT => {
-            if bsp::pins::HAS_FLASHLIGHT {
+            if const {
+                bsp::BOARD_SPEC
+                    .hw_caps
+                    .has_io(kern_platform_traits::caps::IoCaps::TORCH)
+            } {
                 bsp::pins::FLASHLIGHT.is_high() as usize
             } else {
                 0
@@ -121,7 +125,11 @@ fn sample_ext_port_state() -> usize {
 }
 
 pub fn set_flashlight(val: usize) -> usize {
-    if !bsp::pins::HAS_FLASHLIGHT {
+    if !const {
+        bsp::BOARD_SPEC
+            .hw_caps
+            .has_io(kern_platform_traits::caps::IoCaps::TORCH)
+    } {
         return ::abi::Status::Unsupported.to_raw();
     }
     let high = if val >= 2 {
@@ -185,7 +193,7 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
             let router = crate::hardware::serial_router_mut();
             match router.set_mode(port, mode, pid) {
                 Ok(_prev_gnss) => {
-                    #[cfg(feature = "target_k10pro")]
+                    #[cfg(feature = "coproc_uart")]
                     if ext_p == ::abi::ext_port::PORT_K1 {
                         if mode == 2 {
                             py32_hal::uart::set_baud(9_600);

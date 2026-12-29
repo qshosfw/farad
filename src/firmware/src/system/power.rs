@@ -56,14 +56,14 @@ fn flush_pending_config_safe(hw: &mut SystemHardware) {
 
 /// Atomic latch set by `SysTick` ISR once `PB7` (`POWER_SENSE`) has been observed HIGH and then
 /// LOW for 7 consecutive 10 ms samples (~70 ms), requesting a clean foreground shutdown & reset.
-#[cfg(feature = "target_k10pro")]
-static K10PRO_POWER_OFF_PENDING: core::sync::atomic::AtomicBool =
+#[cfg(feature = "soft_power_off")]
+static POWER_OFF_PENDING: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
-/// Latched once `PB7` (`POWER_SENSE`) has been observed HIGH since boot (guards USB-only bench
+/// Latched once `POWER_SENSE` has been observed HIGH since boot (guards USB-only bench
 /// power from reboot-looping, while arming both `SysTick` ISR and STOP-mode `EXTI7` power-off).
-#[cfg(feature = "target_k10pro")]
-static K10PRO_SEEN_HIGH: core::sync::atomic::AtomicBool =
+#[cfg(feature = "soft_power_off")]
+static POWER_SENSE_SEEN_HIGH: core::sync::atomic::AtomicBool =
     core::sync::atomic::AtomicBool::new(false);
 
 /// 1 kHz `SysTick` ISR sampler for the UV-K10 Pro rotary power-switch (`PB7`, active-high w/ pull-down).
@@ -78,8 +78,8 @@ static K10PRO_SEEN_HIGH: core::sync::atomic::AtomicBool =
 ///    `8.0x` bootloader so turning the knob OFF *always* recovers without a battery pull.
 /// 4. **STOP-Mode Instant Wake**: `run_stop_sleep_cycle()` arms `EXTI7` (`PB7` falling edge) so
 ///    turning the knob OFF during Deep Sleep wakes and resets immediately even with `SysTick` halted.
-#[cfg(feature = "target_k10pro")]
-pub fn on_systick_k10pro_power_sense() {
+#[cfg(feature = "soft_power_off")]
+pub fn on_systick_power_sense() {
     use core::sync::atomic::{AtomicU8, Ordering};
     static TICK_DIV: AtomicU8 = AtomicU8::new(0);
     static LOW_STREAK: AtomicU8 = AtomicU8::new(0);
@@ -93,7 +93,7 @@ pub fn on_systick_k10pro_power_sense() {
     }
     TICK_DIV.store(0, Ordering::Relaxed);
 
-    if K10PRO_POWER_OFF_PENDING.load(Ordering::Acquire) {
+    if POWER_OFF_PENDING.load(Ordering::Acquire) {
         // Dead-man failsafe: 50 * 10 ms = 500 ms grace window for graceful foreground flush
         let ft = FAILSAFE_TICKS.load(Ordering::Relaxed).saturating_add(1);
         FAILSAFE_TICKS.store(ft, Ordering::Relaxed);
@@ -104,26 +104,24 @@ pub fn on_systick_k10pro_power_sense() {
     }
 
     if bsp::pins::POWER_SENSE.is_high() {
-        K10PRO_SEEN_HIGH.store(true, Ordering::Relaxed);
+        POWER_SENSE_SEEN_HIGH.store(true, Ordering::Relaxed);
         LOW_STREAK.store(0, Ordering::Relaxed);
-    } else if K10PRO_SEEN_HIGH.load(Ordering::Relaxed) {
+    } else if POWER_SENSE_SEEN_HIGH.load(Ordering::Relaxed) {
         let streak = LOW_STREAK.load(Ordering::Relaxed).saturating_add(1);
         LOW_STREAK.store(streak, Ordering::Relaxed);
         if streak >= 7 {
             FAILSAFE_TICKS.store(0, Ordering::Relaxed);
-            K10PRO_POWER_OFF_PENDING.store(true, Ordering::Release);
+            POWER_OFF_PENDING.store(true, Ordering::Release);
         }
     }
 }
 
-/// UV-K10 Pro foreground power-off handler: services the `SysTick`-latched `PB7` power-off request
-/// by quenching RF TX/PA, suspending all external chips (`BK4829` + `BT_EN`/`GPS_EN`, `25Q32`
-/// deep power-down, `ST7565` off, audio PA off, RGB/key LEDs off, USB disconnect, dirty prefs
-/// flush), marking a clean reboot, and resetting so `IWDG` stops cleanly and the MCU drops into
-/// zero-backfeed STOP mode (`~4 uA`) with the `32.768 kHz` LSE RTC ticking continuously.
-#[cfg(feature = "target_k10pro")]
-pub(super) fn poll_k10pro_power_switch(hw: &mut SystemHardware) {
-    if !K10PRO_POWER_OFF_PENDING.load(core::sync::atomic::Ordering::Acquire) {
+/// Soft power-off foreground handler: services the `SysTick`-latched power-sense request
+/// by quenching RF TX/PA, suspending external chips, flushing dirty prefs, marking a clean
+/// reboot, and resetting cleanly into zero-backfeed STOP mode.
+#[cfg(feature = "soft_power_off")]
+pub(super) fn poll_power_switch(hw: &mut SystemHardware) {
+    if !POWER_OFF_PENDING.load(core::sync::atomic::Ordering::Acquire) {
         return;
     }
     let _g = crate::services::AudioIrqGuard::lock();
@@ -151,7 +149,7 @@ fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
         hw.lcd.enter_sleep();
     }
     hw.audio.shutdown();
-    #[cfg(feature = "target_k10pro")]
+    #[cfg(feature = "coproc_uart")]
     {
         let mut bus = bsp::RadioBus;
         bsp::Board::set_bk_gpio(&mut bus, bsp::pins::BK_GPIO_BT_EN, false);
@@ -284,7 +282,7 @@ fn run_stop_sleep_cycle() {
 
     py32_hal::exti::select_port(15, py32_hal::exti::Port::GpioB);
     py32_hal::exti::enable_line(15, py32_hal::exti::TriggerEdge::Falling);
-    #[cfg(feature = "target_k10pro")]
+    #[cfg(feature = "soft_power_off")]
     {
         py32_hal::exti::select_port(7, py32_hal::exti::Port::GpioB);
         py32_hal::exti::enable_line(7, py32_hal::exti::TriggerEdge::Falling);
@@ -296,7 +294,7 @@ fn run_stop_sleep_cycle() {
     }
     let exti_mask: u32 = (1 << 15)
         | if cfg!(feature = "uart") { 1 << 10 } else { 0 }
-        | if cfg!(feature = "target_k10pro") {
+        | if cfg!(feature = "soft_power_off") {
             1 << 7
         } else {
             0
@@ -346,8 +344,8 @@ fn run_stop_sleep_cycle() {
 
         py32_hal::wdt::Watchdog::feed();
 
-        #[cfg(feature = "target_k10pro")]
-        if K10PRO_SEEN_HIGH.load(core::sync::atomic::Ordering::Relaxed)
+        #[cfg(feature = "soft_power_off")]
+        if POWER_SENSE_SEEN_HIGH.load(core::sync::atomic::Ordering::Relaxed)
             && !bsp::pins::POWER_SENSE.is_high()
         {
             cortex_m::asm::delay(320_000); // ~20 ms @ 16 MHz HSI debounce

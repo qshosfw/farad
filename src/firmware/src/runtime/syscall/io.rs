@@ -175,7 +175,7 @@ unsafe fn serial_xfer(is_write: bool, ptr: usize, len: usize) -> usize {
 pub unsafe fn op_io_serial(a0: usize, a1: usize, a2: usize) -> usize {
     use ::abi::sub::io_serial;
     let sub = a0 as u8;
-    #[cfg(feature = "target_k10pro")]
+    #[cfg(feature = "coproc_uart")]
     if ((a0 >> 8) as u8) == 2 {
         // Coprocessor UART slot 0 (K10 Pro PHY6235SC over USART3 + BK4829 GPIO5 power gate).
         // Lean direct SR/DR byte pipe (~60 B on K10Pro, 0 B on UV-K1/K5v3).

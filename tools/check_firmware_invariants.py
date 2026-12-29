@@ -379,6 +379,7 @@ def check_no_board_target_privileging():
         "src/fs/src",
         "src/gfx/src",
         "src/hal-traits/src",
+        "src/firmware/src",
     ]
     for d in portable_dirs:
         for rel, src in iter_rs_files(d):

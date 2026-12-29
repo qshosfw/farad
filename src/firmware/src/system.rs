@@ -51,8 +51,8 @@ pub use headless::{
     wire_state_code as headless_wire_state,
 };
 pub use power::WAKE_EXTI_FLAGS;
-#[cfg(feature = "target_k10pro")]
-pub use power::on_systick_k10pro_power_sense;
+#[cfg(feature = "soft_power_off")]
+pub use power::on_systick_power_sense;
 pub use remote::{
     SleepBlock, has_pending_wire_io, is_wire_streaming, note_wire_activity, set_wire_tx,
     sleep_block_now,
@@ -571,8 +571,8 @@ fn poll_periodic_services(
         20
     };
     if let Some(dt) = timer_due(&mut ls.last_key_tick, now, key_period) {
-        #[cfg(feature = "target_k10pro")]
-        power::poll_k10pro_power_switch(hw);
+        #[cfg(feature = "soft_power_off")]
+        power::poll_power_switch(hw);
         poll_keypad_tick(hw, dt.min(50) as u16);
         headless::service_deferred(hw, &mut ls.dirty_render);
     }
