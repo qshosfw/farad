@@ -89,11 +89,6 @@ const TABLES_REPLY_WIRE: TablesReplyWire = TablesReplyWire {
     ],
 };
 
-#[inline(always)]
-const fn as_raw_bytes<T>(val: &T) -> &[u8] {
-    unsafe { core::slice::from_raw_parts(val as *const T as *const u8, core::mem::size_of::<T>()) }
-}
-
 #[inline(never)]
 pub(super) fn handle_core_service(
     op: u8,
@@ -111,17 +106,25 @@ pub(super) fn handle_core_service(
                 return Err(Status::InvalidArg);
             }
             let mtu = req_mtu.clamp(32, MAX_PAYLOAD_LEN as u16);
-            let tp = hw.wire.transport_profile.to_le_bytes();
-            let mb = mtu.to_le_bytes();
             hw.wire.session.begin_session(epoch, mtu);
             let hw_prof: u8 = if cfg!(feature = "target_k10pro") {
                 0x10
             } else {
                 0x01
             };
-            c.put(&[
-                0, mb[0], mb[1], 1, 0, 0, 0, tp[0], tp[1], hw_prof, 0, 0, 0, 2, 0, 0, 0,
-            ]);
+            let mtu_b = mtu.to_le_bytes();
+            // Bit 8 (0x0100) advertises lossless hardware NAK flow control (USB CDC only).
+            // Raw UART0 (`USART1`, 256 B DMA ring) clears bit 8 so hosts cap writes to 1 frame <= 256 B.
+            let tp: u16 = if hw.wire.port.active_interface == 1 {
+                0x0101
+            } else {
+                0x0001
+            };
+            let tp_b = tp.to_le_bytes();
+            let reply = [
+                0, mtu_b[0], mtu_b[1], 1, 0, 0, 0, tp_b[0], tp_b[1], hw_prof, 0, 0, 0, 2, 0, 0, 0,
+            ];
+            c.put(&reply);
         }
         OP_CORE_AUTH => {
             let inp = c.inp;
@@ -163,8 +166,8 @@ pub(super) fn handle_core_service(
             }
             *reboot_mode = c.inp.first().copied().unwrap_or(0);
         }
-        OP_CORE_CAPS => c.put(as_raw_bytes(&CAPS_REPLY_WIRE)),
-        OP_CORE_TABLES => c.put(as_raw_bytes(&TABLES_REPLY_WIRE)),
+        OP_CORE_CAPS => c.put_val(&CAPS_REPLY_WIRE),
+        OP_CORE_TABLES => c.put_val(&TABLES_REPLY_WIRE),
         _ => return Err(Status::Unsupported),
     }
     Ok(())

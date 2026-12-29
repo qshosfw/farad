@@ -663,6 +663,7 @@ class RigWireClient:
         self.session_id = 0x4B45524E  # "KERN"
         self.sequence = 1
         self.max_payload = 264  # Full 256 B flash-page + 8 B subheader MTU
+        self.transport_profile = 0  # Populated by hello(): bit 8 (0x0100) = lossless USB CDC NAK
         self._ser_rx = bytearray()
         self._deferred_frames: list[bytes] = []
         self.last_rtt_ms = 0.0
@@ -752,13 +753,14 @@ class RigWireClient:
         return resp
 
     def _is_flow_controlled(self) -> bool:
-        """True on transports with lossless backpressure (USB CDC hardware NAK or TCP)."""
+        """True only when the radio advertises lossless hardware NAK flow control (USB CDC)."""
+        tp = getattr(self, "transport_profile", 0)
+        if tp != 0:
+            return (tp & 0x0100) != 0
         if isinstance(self.ser, _SocketTransport):
-            return True
-        port_s = str(getattr(self, "port", "")).lower()
-        if any(tok in port_s for tok in ("ttyusb", "ttys", "cu.usbserial", "ttyama")):
             return False
-        return any(tok in port_s for tok in ("ttyacm", "usbmodem", "com"))
+        port_s = str(getattr(self, "port", "")).lower()
+        return ("ttyacm" in port_s) or ("usbmodem" in port_s)
 
     def resync(self) -> dict:
         """Flush stale RX bytes and re-establish session sequence=1 via CORE HELLO."""
@@ -901,6 +903,7 @@ class RigWireClient:
         fw_prof = struct.unpack("<I", resp[13:17])[0]
 
         self.max_payload = accepted_max_payload
+        self.transport_profile = transport_prof
         self.sequence = 1
 
         return {
@@ -992,16 +995,19 @@ class RigWireClient:
         out = []
         off = 1
         for _ in range(count):
-            if off + 12 > len(resp):
+            if off + 16 > len(resp):
                 break
-            tag, rec_sz, cap, sver, fl, _ = struct.unpack("<4sHHBBH", resp[off:off + 12])
-            off += 12
+            tag, rec_sz, rec_cnt, cap, sver, fl, tier, crc16 = struct.unpack("<4sHHHHBBH", resp[off:off + 16])
+            off += 16
             out.append({
                 "tag": tag.decode("ascii", errors="replace"),
                 "record_size": rec_sz,
+                "record_count": rec_cnt,
                 "capacity": cap,
                 "schema_ver": sver,
                 "flags": fl,
+                "tier": tier,
+                "summary_crc16": crc16,
             })
         return out
 
@@ -1623,7 +1629,11 @@ class RigWireClient:
             )
 
         file_crc32 = crc32_ieee(data)
-        chunk_size = max(16, min(self.max_payload - 8, 200))
+        flow_ctrl = self._is_flow_controlled()
+        # USB CDC (hardware NAK) streams full 256 B KernFS pages with window=2;
+        # raw UART / emu (256 B DMA RX ring) caps each frame <= 237 B (chunk <= 200 B) & window=1.
+        max_chunk = 256 if flow_ctrl else 200
+        chunk_size = max(16, min(self.max_payload - 8, max_chunk))
         path_b = remote_path.encode("utf-8")
 
         # 1. TRANSFER_OPEN (Write)
@@ -1633,19 +1643,17 @@ class RigWireClient:
             raise ValueError("Invalid TRANSFER_OPEN response")
         tid, negotiated_chunk, _existing_sz = struct.unpack("<HHI", resp_open[:8])
 
-        chunk_size = max(16, min(negotiated_chunk, 256))
+        chunk_size = max(16, min(negotiated_chunk, max_chunk))
         if not quiet:
             print(f"  Transfer ID #{tid}: Uploading {total_size} bytes to {remote_path} (chunk: {chunk_size}B)...")
 
         try:
-            # 2. STREAM CHUNKS (strict window=1 so the radio's 256 B UART/CDC RX ring never
-            #    overflows during SPI2 flash page programs or 40 ms sector erases; hits ~58 KB/s)
             offset = 0
             acked = 0
             t0 = time.monotonic()
             last_draw = 0.0
-            max_win = 1
-            win = 1
+            max_win = 2 if (flow_ctrl and self.max_payload >= 256) else 1
+            win = max_win
             inflight: list[tuple[int, int, int, bytes, float]] = []  # (seq, chunk_off, chunk_len, chunk_bytes, t_send)
 
             if progress_cb is not None:
@@ -1864,7 +1872,9 @@ class RigWireClient:
         offset = 0
         t0 = time.monotonic()
         last_draw = 0.0
-        win = 3 if (self.max_payload >= 256 and self._is_flow_controlled()) else 1
+        # Each read request is only 18 B on the wire, so win=3 (54 B << 256 B ring) is safe
+        # on both USB CDC and UART/emu while saturating flash read bandwidth.
+        win = 3 if self.max_payload >= 256 else 1
         inflight: list[tuple[int, int, int]] = []  # (seq, req_off, req_len)
 
         try:
@@ -2251,9 +2261,13 @@ def run_protocol_tests():
     pc.last_rtt_ms = 0.0
     assert pc.hello()["accepted_max_payload"] == 264
     assert pc._is_flow_controlled() is True
+    pc.transport_profile = 0x0001  # UART0 / emu (no hardware flow control)
+    assert pc._is_flow_controlled() is False
+    pc.transport_profile = 0
     pc.ser = object()
     pc.port = "/dev/ttyUSB0"
     assert pc._is_flow_controlled() is False
+    pc.transport_profile = 0x0101  # USB CDC (hardware NAK flow control)
     pc.port = "/dev/ttyACM0"
     pc.ser = _PipeSer(drop_chunk_calls={6, 28})
     blob = bytes((i * 73 + 19) & 0xFF for i in range(6144))

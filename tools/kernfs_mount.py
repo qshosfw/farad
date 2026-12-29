@@ -397,7 +397,7 @@ class RigWireFsBackend(FsBackend):
                     return full_data[:cap]
 
             path_b = path.encode("utf-8")
-            req_chunk = max(16, min(self._client.max_payload - 8, 256))
+            req_chunk = max(16, min(getattr(self._client, "max_payload", 264) - 8, 256))
             req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, req_chunk, len(path_b)) + path_b
             resp_open = self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_OPEN, req_open)
             if len(resp_open) < 8:
@@ -456,7 +456,7 @@ class RigWireFsBackend(FsBackend):
                     return full_data[off : off + req_total], sz
 
             path_b = path.encode("utf-8")
-            req_chunk = max(16, min(self._client.max_payload - 8, 256))
+            req_chunk = max(16, min(getattr(self._client, "max_payload", 264) - 8, 256))
             req_open = struct.pack("<BIHB", rigwire.TRANSFER_MODE_READ, 0, req_chunk, len(path_b)) + path_b
             resp_open = self._client.send_record(rigwire.SERVICE_DATA, rigwire.OP_TRANSFER_OPEN, req_open)
             if len(resp_open) < 8:

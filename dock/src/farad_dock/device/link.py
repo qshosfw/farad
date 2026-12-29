@@ -1089,11 +1089,15 @@ class DockLink:
                 cli = self.client
                 if cli is None:
                     raise RuntimeError("Radio link closed")
+                prev_timeout = cli.timeout
+                cli.timeout = max(prev_timeout, 2.5)
                 try:
                     cli.push_bytes(data, remote_path, progress_cb=_on_chunk, quiet=True)
                 except Exception:
                     _try_notify(f"{short_name} failed"[:25], 0, icon=89, timeout_ms=2500, sticky=False)
                     raise
+                finally:
+                    cli.timeout = prev_timeout
                 elapsed = max(time.monotonic() - t0, 0.001)
                 avg_kbs = (len(data) / elapsed) / 1024.0
                 _try_notify(
@@ -1178,13 +1182,18 @@ class DockLink:
                 cli = self.client
                 if cli is None:
                     raise RuntimeError("RigWire client disconnected")
-                return cli.sideload(
-                    str(pkg_path),
-                    verify=verify,
-                    force=force,
-                    notify_progress=notify_progress,
-                    progress_cb=_wrapped_cb if progress_cb is not None else None,
-                )
+                prev_timeout = cli.timeout
+                cli.timeout = max(prev_timeout, 2.5)
+                try:
+                    return cli.sideload(
+                        str(pkg_path),
+                        verify=verify,
+                        force=force,
+                        notify_progress=notify_progress,
+                        progress_cb=_wrapped_cb if progress_cb is not None else None,
+                    )
+                finally:
+                    cli.timeout = prev_timeout
         finally:
             self._transfer_active = False
 
