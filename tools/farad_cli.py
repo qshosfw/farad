@@ -49,7 +49,8 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("test", "Run native host unit tests across the workspace"),
             ("clippy", "Run Clippy static analysis on firmware or --host workspace"),
             ("stack", "Cortex-M0+ demangled stack analyzer (--top N, --func SUBSTR, --summary, --json)"),
-            ("perf", "Silicon-twin CPU busy %, LCD FPS, nav latency & flash write-amp profiler (--quick, --json)"),
+            ("perf", "Silicon-twin 9-stage vaccine: CPU %, LCD churn, nav, VFO RF, Dock live-update & flash (--quick, --save-baseline, --json)"),
+            ("diag", "Zero-guesswork fault & arena symbolizer (+0x1A00, 0x0800xxxx, --live [PORT])"),
             ("map", "Deep firmware call-graph, IRQ re-entrancy & module map (alias: graph)"),
             ("invariants", "Check architectural, chip-isolation, TX-gate & ELF invariants"),
             ("audit", "Run KRX zero-trust package security & capability auditor"),
@@ -518,12 +519,19 @@ def _run_status(args: list[str]) -> int:
 
 
 def _run_preflight(args: list[str]) -> int:
-    """Fast parallel pre-commit gate: check, invariants, boards, ABI, RigWire & stack."""
+    """Fast parallel pre-commit gate: check, invariants, boards, ABI, RigWire & stack (+ optional --deep silicon-twin perf vaccine)."""
     if "-h" in args or "--help" in args:
-        print("Usage: ./farad preflight [--no-stack] [--json]\n\nRun fast parallel pre-commit checks: cargo check, invariants, boards, ABI sync, RigWire tests & static stack.")
+        print(
+            "Usage: ./farad preflight [--deep] [--quick] [--no-stack] [--json]\n\n"
+            "Run fast parallel pre-commit checks: cargo check, invariants, boards, ABI sync, RigWire tests & static stack.\n"
+            "Pass --deep to also run the 9-stage silicon-twin vaccine suite (./farad perf) before flashing.\n"
+            "Combine --deep --quick for a fast pre-flash silicon-twin check."
+        )
         return cli_ui.EXIT_OK
     as_json = "--json" in args
     skip_stack = "--no-stack" in args
+    deep = "--deep" in args
+    quick = "--quick" in args
     import time
     from concurrent.futures import ThreadPoolExecutor
     import stackcheck
@@ -553,6 +561,25 @@ def _run_preflight(args: list[str]) -> int:
     with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
         results = list(pool.map(_exec, jobs))
 
+    if deep and not any(r["required"] and not r["ok"] for r in results):
+        perf_cmd = [sys.executable, str(TOOLS_DIR / "perf_bench.py")]
+        if quick:
+            perf_cmd.append("--quick")
+        if as_json:
+            perf_cmd.append("--json")
+        ts = time.monotonic()
+        if as_json:
+            p = subprocess.run(perf_cmd, cwd=str(REPO_ROOT), env=cli_ui.cargo_env(), capture_output=True, text=True)
+            dt = round(time.monotonic() - ts, 2)
+            out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+            summary = "silicon-twin vaccine passed" if p.returncode == 0 else f"vaccine failed (exit {p.returncode})"
+            results.append({"name": "perf", "ok": p.returncode == 0, "required": True, "duration_s": dt, "summary": summary, "output": out.strip()})
+        else:
+            p = subprocess.run(perf_cmd, cwd=str(REPO_ROOT), env=cli_ui.cargo_env())
+            dt = round(time.monotonic() - ts, 2)
+            summary = "silicon-twin vaccine passed" if p.returncode == 0 else f"vaccine failed (exit {p.returncode})"
+            results.append({"name": "perf", "ok": p.returncode == 0, "required": True, "duration_s": dt, "summary": summary, "output": ""})
+
     total_s = round(time.monotonic() - t0, 2)
     failed = [r for r in results if r["required"] and not r["ok"]]
 
@@ -571,6 +598,13 @@ def _run_preflight(args: list[str]) -> int:
     )
     print("")
     if failed:
+        for r in failed:
+            out = str(r.get("output") or "").strip()
+            if out:
+                tail = "\n".join(out.splitlines()[-15:])
+                cli_ui.section(f"Failure output: {r['name']}")
+                print(tail)
+                print("")
         cli_ui.err(f"Preflight failed ({len(failed)}/{len(results)} gate(s)): {', '.join(str(r['name']) for r in failed)}")
         return cli_ui.EXIT_ERR
     cli_ui.ok(f"All {len(results)} preflight gates passed in {total_s:.2f}s.")
@@ -681,6 +715,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("stackcheck.py", rest)
     if cmd in ("perf", "profile", "bench"):
         return _run_py("perf_bench.py", rest)
+    if cmd in ("diag", "fault"):
+        return _run_py("diag_fault.py", rest)
     if cmd in ("map", "graph"):
         return _run_py("fwmap.py", rest)
     if cmd == "invariants":

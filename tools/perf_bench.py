@@ -35,8 +35,13 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import cli_ui  # noqa: E402
+import diag_fault  # noqa: E402
 import rigwire  # noqa: E402
 from emu import Emulator  # noqa: E402
+
+DOCK_SRC = ROOT_DIR / "dock" / "src"
+if DOCK_SRC.is_dir() and str(DOCK_SRC) not in sys.path:
+    sys.path.insert(0, str(DOCK_SRC))
 
 BASELINE_PATH = ROOT_DIR / "target" / "perf_baseline.json"
 
@@ -76,10 +81,33 @@ def _wait_virtual_ms(
     return (t0, s0), (t1, s1)
 
 
+def _lcd_page_diff(fb0: bytes, fb1: bytes) -> list[int]:
+    """Return ST7565 page indices (0..7) whose pixels changed between `fb0` and `fb1`."""
+    return [p for p in range(8) if fb0[p * 128 : (p + 1) * 128] != fb1[p * 128 : (p + 1) * 128]]
+
+
+def _selected_tile_3x2(fb: bytes) -> int:
+    """Identify which 3x2 grid tile (0..5) holds the inverted selection capsule on the ST7565 LCD."""
+    best_idx, best_lit = -1, -1
+    for idx in range(6):
+        col, row = idx % 3, idx // 3
+        x0, y0 = 2 + col * 42, 9 + row * 27
+        lit = 0
+        for y in range(y0, y0 + 25):
+            page, bit, row_off = y >> 3, 1 << (y & 7), (y >> 3) * 128
+            for x in range(x0, x0 + 40):
+                if fb[row_off + x] & bit:
+                    lit += 1
+        if lit > best_lit:
+            best_lit, best_idx = lit, idx
+    return best_idx
+
+
 def _window_metrics(
     start: tuple[dict[str, Any], dict[str, Any]],
     end: tuple[dict[str, Any], dict[str, Any]],
-) -> dict[str, float | int]:
+    diff_pages: list[int] | None = None,
+) -> dict[str, Any]:
     t0, s0 = start
     t1, s1 = end
     dv_us = max(1, int(t1.get("virtual_us", 0)) - int(t0.get("virtual_us", 0)))
@@ -103,6 +131,7 @@ def _window_metrics(
         "flash_prog_bytes": d_prog,
         "stack_peak": int(t1.get("stack_peak_used", 0)),
         "hardfaults": int(t1.get("hardfault_count", 0)),
+        "diff_pages": diff_pages or [],
     }
 
 
@@ -188,7 +217,10 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
             ("packages/core/home/home.pkg", "/apps/home.pkg"),
             ("packages/core/vfo/vfo.pkg", "/apps/vfo.pkg"),
             ("packages/core/channels/channels.pkg", "/apps/channels.pkg"),
+            ("packages/core/settings/settings.pkg", "/apps/settings.pkg"),
             ("packages/sys/notifyd/notifyd.dmn", "/apps/notifyd.dmn"),
+            ("packages/sys/modald/modald.dmn", "/apps/modald.dmn"),
+            ("packages/sys/swap/swap.dmn", "/apps/swap.dmn"),
         ):
             p = ROOT_DIR / rel
             if p.is_file():
@@ -204,19 +236,23 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
         boot_us = t_boot.get("boot_to_first_frame_us")
         boot_ms = round((boot_us / 1000.0), 1) if isinstance(boot_us, (int, float)) else None
 
-        # Stage 1: Idle Home (2.0 s virtual MCU time)
+        # Stage 1: Idle Home (2.0 s virtual MCU time) + page diff tracking
+        fb_idle0 = emu.framebuffer(direct=True)
         idle_s, idle_e = _wait_virtual_ms(emu, 2000.0)
-        idle = _window_metrics(idle_s, idle_e)
+        fb_idle1 = emu.framebuffer(direct=True)
+        idle = _window_metrics(idle_s, idle_e, _lcd_page_diff(fb_idle0, fb_idle1))
 
         # Stage 2: Stationary sticky overlay toast (`notifyd.dmn`, 2.0 s virtual MCU time)
         w.post_notify("Perf Check", "Stationary toast", progress=50, sticky=True)
         _wait_virtual_ms(emu, 300.0)
+        fb_ov0 = emu.framebuffer(direct=True)
         ov_s, ov_e = _wait_virtual_ms(emu, 2000.0)
-        overlay = _window_metrics(ov_s, ov_e)
+        fb_ov1 = emu.framebuffer(direct=True)
+        overlay = _window_metrics(ov_s, ov_e, _lcd_page_diff(fb_ov0, fb_ov1))
         w.dismiss_notify()
         _wait_virtual_ms(emu, 250.0)
 
-        # Stage 3: Key navigation latency (5 physical GPIO taps on Home)
+        # Stage 3: Key navigation latency (5 physical GPIO taps) + anti-runaway vaccine
         nav_samples_ms: list[float] = []
         nav_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
         for k in ("down", "down", "up", "up", "down"):
@@ -226,14 +262,29 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
             lat = tm.get("last_nav_latency_us")
             if isinstance(lat, (int, float)) and lat > 0:
                 nav_samples_ms.append(lat / 1000.0)
+        tile_after_tap = _selected_tile_3x2(emu.framebuffer(direct=True))
+        _wait_virtual_ms(emu, 600.0)
+        tile_after_idle = _selected_tile_3x2(emu.framebuffer(direct=True))
+        # Orphan PRESS (no RELEASE) must advance once and never runaway-repeat
+        w.inject_key(rigwire.KEY_CODES["down"], rigwire.KEY_STATES["press"])
+        _wait_virtual_ms(emu, 160.0)
+        tile_orphan0 = _selected_tile_3x2(emu.framebuffer(direct=True))
+        _wait_virtual_ms(emu, 600.0)
+        tile_orphan1 = _selected_tile_3x2(emu.framebuffer(direct=True))
+        # Return to tile 1 so Stage 4's 'up' lands on tile 0 (VFO)
+        w.inject_key(rigwire.KEY_CODES["up"], rigwire.KEY_STATES["press"])
+        w.inject_key(rigwire.KEY_CODES["up"], rigwire.KEY_STATES["release"])
+        _wait_virtual_ms(emu, 150.0)
         nav_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
         nav = _window_metrics(nav_s, nav_e)
         nav["avg_lat_ms"] = round(sum(nav_samples_ms) / max(1, len(nav_samples_ms)), 2)
         nav["max_lat_ms"] = round(max(nav_samples_ms) if nav_samples_ms else 0.0, 2)
+        nav["anti_runaway_ok"] = (tile_after_tap == tile_after_idle) and (tile_orphan0 == tile_orphan1)
 
         vfo_idle: dict[str, Any] | None = None
         vfo_rf: dict[str, Any] | None = None
         app_switch: dict[str, Any] | None = None
+        dock_live_update: dict[str, Any] | None = None
         transfer: dict[str, Any] | None = None
         rpc_burst: dict[str, Any] | None = None
 
@@ -251,14 +302,18 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
             emu.ctl.call("key", key="menu", hold_ms=40)
             _wait_virtual_ms(emu, 700.0)
 
+            fb_vi0 = emu.framebuffer(direct=True)
             vi_s, vi_e = _wait_virtual_ms(emu, 1500.0)
-            vfo_idle = _window_metrics(vi_s, vi_e)
+            fb_vi1 = emu.framebuffer(direct=True)
+            vfo_idle = _window_metrics(vi_s, vi_e, _lcd_page_diff(fb_vi0, fb_vi1))
 
             # Inject live RF carrier (-72 dBm, squelch open) for 1.5 s virtual time
             emu.set_rf_signal(-72, carrier=True)
             _wait_virtual_ms(emu, 200.0)
+            fb_vr0 = emu.framebuffer(direct=True)
             vr_s, vr_e = _wait_virtual_ms(emu, 1500.0)
-            vfo_rf = _window_metrics(vr_s, vr_e)
+            fb_vr1 = emu.framebuffer(direct=True)
+            vfo_rf = _window_metrics(vr_s, vr_e, _lcd_page_diff(fb_vr0, fb_vr1))
             emu.set_rf_signal(-120, carrier=False)
             _wait_virtual_ms(emu, 200.0)
 
@@ -300,6 +355,39 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
                 pass
             _wait_virtual_ms(emu, 200.0)
 
+            # Stage 6b: Dock Live-Update Vaccine (real DockLink + live poll thread updating active home.pkg!)
+            try:
+                from farad_dock.core.events import EventBus
+                from farad_dock.core.security import SecurityController
+                from farad_dock.device.link import DockLink
+
+                emu.release_wire()
+                dl_s = (emu.ctl.call("timing"), emu.ctl.call("status"))
+                bus = EventBus()
+                sec = SecurityController(bus)
+                link = DockLink(bus, sec)
+                link.connect("tcp://127.0.0.1:4488")
+                dl_err = None
+                try:
+                    time.sleep(0.25)
+                    link.sideload("packages/core/home/home.pkg", force=True, notify_progress=True)
+                    _wait_virtual_ms(emu, 450.0)
+                    for k in ("down", "star", "star", "star"):
+                        emu.ctl.call("key", key=k, hold_ms=40)
+                        _wait_virtual_ms(emu, 200.0)
+                except Exception as exc:
+                    dl_err = str(exc)
+                finally:
+                    link.disconnect()
+                dl_e = (emu.ctl.call("timing"), emu.ctl.call("status"))
+                dock_live_update = _window_metrics(dl_s, dl_e)
+                dock_live_update["ok"] = dl_err is None and dock_live_update["hardfaults"] == 0
+                dock_live_update["error"] = dl_err
+                w = emu.wire()
+                w.hello()
+            except Exception as exc:
+                dock_live_update = {"ok": False, "error": str(exc), "hardfaults": 0, "cpu_pct": 0.0, "lcd_bps": 0.0, "flash_prog_bytes": 0, "flash_erases": 0, "stack_peak": 0}
+
             # Stage 7: RigWire RPC Burst (24 mixed calls: ping + radio + storage telemetry)
             rtts: list[float] = []
             errors = 0
@@ -327,8 +415,10 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
             rpc_burst["p99_ms"] = round(p99, 2)
 
         final_t = emu.ctl.call("timing")
+        final_studio = emu.ctl.call("studio_state")
         stack_peak = int(final_t.get("stack_peak_used", 0))
         hardfaults = int(final_t.get("hardfault_count", 0))
+        fault_frame = final_studio.get("fault_frame")
 
         checks: list[dict[str, Any]] = []
 
@@ -341,17 +431,20 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
         if boot_ms is not None:
             _chk("cold_boot", boot_ms <= BUDGETS["boot_ms_max"], f"{boot_ms:.1f} ms (max {BUDGETS['boot_ms_max']:.0f} ms)")
         _chk("idle_cpu", idle["cpu_pct"] <= BUDGETS["idle_cpu_pct_max"], f"{idle['cpu_pct']:.2f}% ({idle['wfi_pct']:.1f}% WFI, max {BUDGETS['idle_cpu_pct_max']:.1f}%)")
-        _chk("idle_lcd", idle["lcd_bps"] <= BUDGETS["idle_lcd_bps_max"], f"{idle['lcd_bps']:.1f} B/s GRAM churn (max {BUDGETS['idle_lcd_bps_max']:.0f} B/s)")
+        _chk("idle_lcd", idle["lcd_bps"] <= BUDGETS["idle_lcd_bps_max"], f"{idle['lcd_bps']:.1f} B/s GRAM churn (pages {idle['diff_pages']}, max {BUDGETS['idle_lcd_bps_max']:.0f} B/s)")
         _chk("idle_flash_wear", idle["flash_prog_bytes"] == 0, f"{idle['flash_prog_bytes']} B written while idle")
         _chk("overlay_cpu", ov_cpu_delta <= BUDGETS["overlay_cpu_delta_max"], f"+{ov_cpu_delta:.2f}% over idle ({overlay['cpu_pct']:.2f}%, max +{BUDGETS['overlay_cpu_delta_max']:.1f}%)")
-        _chk("overlay_lcd", overlay["lcd_bps"] <= BUDGETS["overlay_lcd_bps_max"], f"{overlay['lcd_bps']:.1f} B/s GRAM churn (max {BUDGETS['overlay_lcd_bps_max']:.0f} B/s)")
+        _chk("overlay_lcd", overlay["lcd_bps"] <= BUDGETS["overlay_lcd_bps_max"], f"{overlay['lcd_bps']:.1f} B/s GRAM churn (pages {overlay['diff_pages']}, max {BUDGETS['overlay_lcd_bps_max']:.0f} B/s)")
         _chk("nav_latency", nav["max_lat_ms"] <= BUDGETS["nav_max_ms"], f"max {nav['max_lat_ms']:.1f} ms, avg {nav['avg_lat_ms']:.1f} ms (max {BUDGETS['nav_max_ms']:.0f} ms)")
+        _chk("anti_runaway", bool(nav["anti_runaway_ok"]), "light-tap & orphan-PRESS zero runaway" if nav["anti_runaway_ok"] else "RUNAWAY SCROLL DETECTED")
 
         if vfo_idle is not None:
-            _chk("vfo_idle_cpu", vfo_idle["cpu_pct"] <= BUDGETS["vfo_idle_cpu_pct_max"], f"{vfo_idle['cpu_pct']:.2f}% (max {BUDGETS['vfo_idle_cpu_pct_max']:.1f}%)")
+            _chk("vfo_idle_cpu", vfo_idle["cpu_pct"] <= BUDGETS["vfo_idle_cpu_pct_max"], f"{vfo_idle['cpu_pct']:.2f}% (pages {vfo_idle['diff_pages']}, max {BUDGETS['vfo_idle_cpu_pct_max']:.1f}%)")
             _chk("vfo_idle_flash", vfo_idle["flash_prog_bytes"] == 0, f"{vfo_idle['flash_prog_bytes']} B written while VFO idle")
         if vfo_rf is not None:
             _chk("vfo_rf_cpu", vfo_rf["cpu_pct"] <= BUDGETS["vfo_rf_cpu_pct_max"], f"{vfo_rf['cpu_pct']:.2f}% under -72 dBm carrier (max {BUDGETS['vfo_rf_cpu_pct_max']:.1f}%)")
+        if dock_live_update is not None:
+            _chk("dock_live_upd", bool(dock_live_update["ok"]), "live Dock home.pkg update + 3-view nav clean" if dock_live_update["ok"] else f"FAILED: {dock_live_update.get('error') or 'HardFault'}")
         if transfer is not None:
             _chk("transfer_crc", bool(transfer["crc_ok"]), "32 KiB overwrite round-trip CRC exact" if transfer["crc_ok"] else "CRC MISMATCH")
             _chk("write_amp", transfer["write_amp"] <= BUDGETS["write_amp_max"], f"{transfer['write_amp']:.2f}x ({transfer['flash_prog_bytes']} B / 32 KiB, max {BUDGETS['write_amp_max']:.1f}x)")
@@ -366,12 +459,14 @@ def run_profile(*, quick: bool = False) -> dict[str, Any]:
             "boot_ms": boot_ms,
             "stack_peak": stack_peak,
             "hardfaults": hardfaults,
+            "fault_frame": fault_frame,
             "idle": idle,
             "overlay": overlay,
             "nav": nav,
             "vfo_idle": vfo_idle,
             "vfo_rf": vfo_rf,
             "app_switch": app_switch,
+            "dock_live_update": dock_live_update,
             "transfer": transfer,
             "rpc_burst": rpc_burst,
             "checks": checks,
@@ -406,7 +501,11 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             base = {}
 
-    rep = run_profile(quick=args.quick)
+    import contextlib
+    import io
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        rep = run_profile(quick=args.quick)
     if args.save_baseline:
         BASELINE_PATH.parent.mkdir(parents=True, exist_ok=True)
         BASELINE_PATH.write_text(json.dumps(rep, indent=2), encoding="utf-8")
@@ -445,6 +544,15 @@ def main(argv: list[str] | None = None) -> int:
             f"{tr['flash_prog_bytes']} B / {tr['flash_erases']} er (flat {tr['flatness']:.2f}x)",
             f"{tr['stack_peak']} B",
         ])
+    if rep.get("dock_live_update"):
+        dl = rep["dock_live_update"]
+        rows.append([
+            "Dock Live Update",
+            f"{dl['cpu_pct']:.2f}%",
+            "OK" if dl["ok"] else "FAULT",
+            f"{dl['flash_prog_bytes']} B / {dl['flash_erases']} er",
+            f"{dl['stack_peak']} B",
+        ])
     if rep.get("rpc_burst"):
         rb = rep["rpc_burst"]
         rows.append([
@@ -465,11 +573,16 @@ def main(argv: list[str] | None = None) -> int:
         tag = cli_ui.green("PASS") if c["ok"] else cli_ui.red("FAIL")
         print(f"  {tag}  {c['name']:<16s} {c['detail']}")
 
+    if rep.get("fault_frame"):
+        print()
+        cli_ui.warn("Hardware Fault Detected — Auto-Symbolized Root Cause:")
+        print(diag_fault.format_fault_frame(rep["fault_frame"]))
+
     print()
     if rep["ok"]:
-        cli_ui.ok(f"All {len(rep['checks'])} silicon-twin performance & CPU budgets passed.")
+        cli_ui.ok(f"All {len(rep['checks'])} silicon-twin performance & vaccine budgets passed.")
         return 0
-    cli_ui.err("One or more CPU/render/RF/flash budgets exceeded!")
+    cli_ui.err("One or more CPU/render/RF/flash/vaccine budgets exceeded!")
     return 1
 
 
