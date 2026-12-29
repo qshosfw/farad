@@ -44,6 +44,7 @@ BUNDLES: dict[str, list[str]] = {
         "core/settings",
         "sys/notifyd",
         "sys/modald",
+        "sys/txhud",
         "sys/swap",
         "sys/pkgman",
         "sys/power",

@@ -1,7 +1,7 @@
 pub mod calibration;
-#[cfg(all(feature = "filesystem", feature = "i18n"))]
+#[cfg(feature = "i18n")]
 pub mod lang;
-#[cfg(not(all(feature = "filesystem", feature = "i18n")))]
+#[cfg(not(feature = "i18n"))]
 pub mod lang {
     #[inline(always)]
     pub fn zone_a_end_bytes() -> usize {
@@ -417,6 +417,8 @@ pub fn handle_system_ptt_slot(
         crate::TX_ACTIVE_IRQ.store(r.is_tx(), core::sync::atomic::Ordering::Release);
         out
     };
+    #[cfg(feature = "krx_native")]
+    crate::runtime::background::BgManager::notify_mask(::abi::sub::wake::RF_RX);
     match outcome {
         PttOutcome::Started(refusal) if !refusal.is_granted() => {
             if refusal == TxRefusal::TxLocked && !crate::system::is_headless() {
@@ -557,22 +559,6 @@ fn draw_status_bar_right_for(
     render_status_right_tracked(canvas, &cfg)
 }
 
-#[cfg(feature = "passcode")]
-#[inline(always)]
-pub fn draw_boot_status_right(canvas: &mut gfx::Canvas, battery_format: u8, is_usb: bool) -> i16 {
-    let pwr = unsafe { &*core::ptr::addr_of!(crate::POWER_SERVICE) };
-    draw_status_bar_right_for(
-        canvas,
-        pwr,
-        battery_format,
-        crate::master_config_ref().display.shading_mode,
-        0,
-        is_usb && !crate::system::is_headless(),
-        gfx::views::chrome::STATUS_FLAG_INVERTED,
-        &[],
-    )
-}
-
 /// Composite hardware capability token set exposed by this firmware build.
 pub const fn system_caps() -> ::abi::CapabilitySet {
     const BASE_CAPS: ::abi::CapabilitySet = ::abi::CapabilitySet::NONE
@@ -599,7 +585,6 @@ pub const fn system_caps() -> ::abi::CapabilitySet {
 
     #[allow(unused_mut)]
     let mut c = BASE_CAPS;
-    #[cfg(feature = "filesystem")]
     {
         c = c.with(::abi::Cap::StorageAdmin);
     }

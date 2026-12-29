@@ -458,7 +458,11 @@ impl<R> Radio<R> {
             .claims
             .winner(RfRes::FSK)
             .is_some_and(|c| c.intent == ClaimIntent::FskListen);
-        dst.active_vfo = self.active_vfo as u8;
+        dst.active_vfo = if self.is_tx() {
+            self.tx_slot as u8
+        } else {
+            self.active_vfo as u8
+        };
         dst.listening_vfo = self.listening_vfo as u8;
         dst.dual_watch = self.watch_mode.code();
         dst.cross_band = self.cross_band as u8;
@@ -473,7 +477,8 @@ impl<R> Radio<R> {
             | ((fsk_active as u8) << 1)
             | ((self.thermal_folded as u8) << 2)
             | ((self.watch.is_held() as u8) << 3)
-            | ((self.claims.count().min(3)) << 4);
+            | ((self.claims.count().min(3)) << 4)
+            | ((self.ptt_latched as u8) << 6);
         dst.tot_remaining_s = self.tot_limit_s.saturating_sub(tot_elapsed_s);
         dst.rssi_dbm = self.rssi(self.listening_vfo);
     }

@@ -204,6 +204,16 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         st.prev_ptt = next.ptt_active;
         st.tx_ticks = 0;
         st.center_wipe = 0;
+        let saved = st.ptt_latched;
+        if next.ptt_active != 0 {
+            if st.ui_mode != UI_VFO {
+                st.ptt_latched = st.ui_mode;
+                st.ui_mode = UI_VFO;
+            }
+        } else if saved != 0 {
+            st.ui_mode = saved;
+            st.ptt_latched = 0;
+        }
         st.dirty_mask = DIRTY_ALL;
         dirty = true;
         dispatch_pipe(api, st, SVC_PTT, if next.ptt_active != 0 { VFO_PIPE_PRE_TX } else { VFO_PIPE_POST_TX });
@@ -231,7 +241,7 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         || next.lock_active != st.radio.lock_active
         || next.subaudible_matched != st.radio.subaudible_matched
         || next._reserved != st.radio._reserved;
-    let rx_live = next.squelch_open != 0 || api.prop_get(prop::RF_MONITOR) != 0;
+    let rx_live = next.squelch_open != 0 || (next._reserved & 1) != 0;
     let chg_rssi = st.ui_mode == UI_VFO && rx_live && next.rssi_dbm.abs_diff(st.radio.rssi_dbm) >= 3;
     st.radio = next;
     if chg_full {

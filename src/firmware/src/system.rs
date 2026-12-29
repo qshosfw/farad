@@ -502,7 +502,7 @@ fn poll_periodic_services(
         if timer_due(&mut ls.last_radio_tick, now, radio_period).is_some() {
             hw.tick_radio_services();
             #[cfg(feature = "krx_native")]
-            if hw.radio.is_carrier_open() {
+            if hw.radio.is_carrier_open() || hw.radio.is_tx() {
                 crate::runtime::background::BgManager::notify_mask(::abi::sub::wake::RF_RX);
             }
         }
@@ -677,6 +677,8 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
         py32_hal::wdt::Watchdog::feed();
         let now = py32_hal::delay::millis();
         let (is_ui_live, is_anim) = poll_periodic_services(hw, &adc, ls, now, boot_start_ms);
+        #[cfg(all(feature = "wire", any(feature = "uart", feature = "usb_cdc")))]
+        crate::services::wire::service_pending_actions(hw, &mut ls.dirty_render);
 
         let rendered = drain_events_and_render(
             hw,
