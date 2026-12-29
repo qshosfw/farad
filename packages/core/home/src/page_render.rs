@@ -68,7 +68,6 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         let ty = gy + stagger;
         let is_sel = idx == st.sel;
         let is_torch = idx == st.total_apps;
-        let is_radio = is_radio_item(st, idx);
         let fg = tile_fg;
 
         if st.show_nums != 0 {
@@ -79,21 +78,6 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 (tx + 3, ty + 6)
             };
             api.draw_text(nx, ny, &n, FONT_TOMTHUMB, fg, ALIGN_LEFT);
-        }
-        if st.cfg.live_badges != 0 {
-            if is_torch && torch_on {
-                let pulse = (st.tick >> 2) & 1;
-                api.fill_rect(tx + gw - 6, ty + 2, 3, 3, fg);
-                if pulse != 0 {
-                    api.fill_rect(tx + gw - 8, ty + 3, 1, 1, fg);
-                    api.fill_rect(tx + gw - 5, ty + 6, 1, 1, fg);
-                }
-            }
-            if is_radio && st.rf_active != 0 {
-                let w = 2 + ((st.tick >> 2) & 1);
-                api.fill_rect(tx + gw - 5, ty + 3, 2, 2, fg);
-                api.fill_rect(tx + gw - 7, ty + 2, 1, w, fg);
-            }
         }
 
         let icon_x = if d == GRID_2X2 {
@@ -107,6 +91,24 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             ty + if st.show_labels != 0 { 2 } else { 5 } - if is_sel { hop } else { 0 }
         };
         api.draw_bitmap_color(icon_x, icon_y, 16, 16, item_icon_16(st, idx), fg);
+
+        let badge = item_badge(st, idx, torch_on);
+        if badge != 0 {
+            let rx = if d == GRID_2X2 {
+                tx + gw - 3
+            } else {
+                (icon_x + 17).min(tx + gw - 2)
+            };
+            draw_corner_badge(
+                api,
+                rx,
+                ty + 1,
+                badge,
+                is_sel && st.pressed == 0,
+                st.tick,
+                d == GRID_4X2,
+            );
+        }
 
         if st.show_labels != 0 {
             let raw_lbl = if is_torch && torch_on {

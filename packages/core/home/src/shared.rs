@@ -28,6 +28,7 @@ pub const CMD_OPS_KEY: u32 = 9;
 pub const CMD_OPS_ENC: u32 = 10;
 pub const CMD_OPS_STATUS: u32 = 11;
 pub const CMD_SCAN_HOOKS: u32 = 14;
+pub const CMD_REFRESH_BADGES: u32 = 15;
 
 pub const VIEW_GRID: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -62,6 +63,8 @@ pub const ANIM_NAMES: &[u8] = b"Spring Glide\0Fast Snap\0Subtle Bounce\0Off\0";
 pub const TRANS_NAMES: &[u8] = b"Slide\0Bayer Dissolve\0Instant\0";
 
 pub const ITEM_FLAG_RADIO: u8 = 1 << 0;
+pub const BADGE_DOT_PULSE: u8 = 0xFE;
+pub const BADGE_DOT: u8 = 0xFF;
 
 pub const ICON_8_TORCH: [u8; 8] = [
     0x7E, 0xFF, 0x7E, 0x3C, 0x18, 0x18, 0x18, 0x00,
@@ -103,6 +106,8 @@ pub struct HomeItem {
     pub has_i8: u8,
     pub has_i16: u8,
     pub flags: u8,
+    pub badge: u8,
+    pub _pad: u8,
     pub icon_8: [u8; 8],
     pub icon_16: [u8; 32],
 }
@@ -173,6 +178,94 @@ pub fn item_at<'a>(st: &'a State, idx: u16) -> Option<&'a HomeItem> {
 #[inline(always)]
 pub fn is_radio_item(st: &State, idx: u16) -> bool {
     item_at(st, idx).is_some_and(|it| (it.flags & ITEM_FLAG_RADIO) != 0)
+}
+
+#[inline(always)]
+pub fn item_badge(st: &State, idx: u16, torch_on: bool) -> u8 {
+    if st.cfg.live_badges == 0 {
+        return 0;
+    }
+    if idx == st.total_apps {
+        return if torch_on { BADGE_DOT_PULSE } else { 0 };
+    }
+    if let Some(it) = item_at(st, idx) {
+        if it.badge != 0 {
+            return it.badge;
+        }
+        if (it.flags & ITEM_FLAG_RADIO) != 0 && st.rf_active != 0 {
+            return BADGE_DOT_PULSE;
+        }
+    }
+    0
+}
+
+/// Format a numeric badge (`1..=99`) into `buf`, returning byte length (`1` or `2`).
+/// When `compact` is true, values `> 9` render as `"9+"`.
+#[inline(always)]
+pub fn fmt_badge_num(val: u8, compact: bool, buf: &mut [u8; 2]) -> usize {
+    if val <= 9 {
+        buf[0] = b'0' + val;
+        1
+    } else if compact {
+        buf[0] = b'9';
+        buf[1] = b'+';
+        2
+    } else {
+        let (t, o) = kern_sdk::div_rem_10_u16(val.min(99) as u16);
+        buf[0] = b'0' + (t as u8);
+        buf[1] = b'0' + o;
+        2
+    }
+}
+
+/// Draw a high-contrast monochrome notification pill or status dot perched at `(rx, ty)`
+/// (top-right anchor) with a 1 px knockout halo so it pops cleanly on both light and
+/// inverted-selected tiles.
+#[inline(never)]
+pub fn draw_corner_badge(
+    api: &kern_sdk::KrxApiTable,
+    rx: i16,
+    ty: i16,
+    badge: u8,
+    inverted_bg: bool,
+    tick: u8,
+    compact: bool,
+) {
+    use kern_sdk::{ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB};
+    if badge == 0 {
+        return;
+    }
+    let pill = if inverted_bg { COLOR_CLEAR } else { COLOR_FILL };
+    let halo = if inverted_bg { COLOR_FILL } else { COLOR_CLEAR };
+    if badge >= BADGE_DOT_PULSE {
+        // 5x5 knockout halo + 3x3 rounded dot (pulses gently for BADGE_DOT_PULSE)
+        let x0 = rx - 4;
+        api.fill_rect(x0, ty, 5, 5, halo);
+        let pulse = badge == BADGE_DOT_PULSE && ((tick >> 3) & 1) != 0;
+        if pulse {
+            api.fill_rect(x0 + 1, ty + 2, 3, 1, pill);
+            api.fill_rect(x0 + 2, ty + 1, 1, 3, pill);
+        } else {
+            api.fill_rect(x0 + 1, ty + 1, 3, 3, pill);
+        }
+        return;
+    }
+    let mut nbuf = [0u8; 2];
+    let nlen = fmt_badge_num(badge, compact, &mut nbuf);
+    let pw: i16 = if nlen == 1 { 7 } else { 11 };
+    let px = rx - pw;
+    // 1 px knockout halo around rounded 7px-tall pill
+    api.fill_rect(px - 1, ty - 1, (pw + 2) as u8, 9, halo);
+    api.fill_rect(px, ty, pw as u8, 7, pill);
+    api.clear_corners(px, ty, pw as u8, 7);
+    api.draw_text(
+        px + (pw >> 1) + 1,
+        ty + 6,
+        subslice(&nbuf, 0, nlen),
+        FONT_TOMTHUMB,
+        halo,
+        ALIGN_CENTER,
+    );
 }
 
 #[inline(always)]

@@ -61,6 +61,18 @@ const USB_HERO: [[u8; 4]; 9] = [
     [8, 7, 4, 1],
 ];
 
+const NOTIFY_OP_BADGE_SET: u32 = 3;
+const NOTIFY_OP_BADGE_GET: u32 = 4;
+const MAX_BADGES: usize = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BadgeSlot {
+    hash: u16,
+    val: u8,
+    _pad: u8,
+}
+
 #[repr(C)]
 struct State {
     cur: KrxNotify,
@@ -71,6 +83,7 @@ struct State {
     eat: u8,
     disp_pct: u8,
     path: [u8; 22],
+    badges: [BadgeSlot; MAX_BADGES],
 }
 
 static mut ST: State = unsafe { core::mem::zeroed() };
@@ -174,6 +187,64 @@ fn copy_raw(dst: *mut u8, src: *const u8, len: usize) -> usize {
 }
 
 #[inline(never)]
+fn hash_stem(b: &[u8]) -> u16 {
+    let mut h: u16 = 0x811C;
+    let mut i = 0;
+    while i < b.len() {
+        let mut c = byte_at(b, i);
+        if c == 0 || c == b'.' {
+            break;
+        }
+        if c >= b'A' && c <= b'Z' {
+            c += 32;
+        }
+        h = (h ^ (c as u16)).wrapping_mul(0x0193);
+        i += 1;
+    }
+    if h == 0 { 1 } else { h }
+}
+
+#[inline(never)]
+fn set_badge_hash(s: &mut State, hash: u16, val: u8) {
+    if hash == 0 {
+        return;
+    }
+    let mut free = MAX_BADGES;
+    let mut i = 0;
+    while i < MAX_BADGES {
+        if s.badges[i].hash == hash {
+            s.badges[i].val = val;
+            if val == 0 {
+                s.badges[i].hash = 0;
+            }
+            return;
+        }
+        if s.badges[i].hash == 0 && free == MAX_BADGES {
+            free = i;
+        }
+        i += 1;
+    }
+    if val != 0 && free < MAX_BADGES {
+        s.badges[free] = BadgeSlot { hash, val, _pad: 0 };
+    }
+}
+
+#[inline(never)]
+fn get_badge_hash(s: &State, hash: u16) -> u8 {
+    if hash == 0 {
+        return 0;
+    }
+    let mut i = 0;
+    while i < MAX_BADGES {
+        if s.badges[i].hash == hash {
+            return s.badges[i].val;
+        }
+        i += 1;
+    }
+    0
+}
+
+#[inline(never)]
 fn post(api: &KrxApiTable, n: *const u8) -> u32 {
     let s = st();
     let same = s.shown && s.cur.tag_id != 0 && unsafe { *(n as *const u16) } == s.cur.tag_id;
@@ -186,6 +257,12 @@ fn post(api: &KrxApiTable, n: *const u8) -> u32 {
         s.shown = true;
         s.expanded = false;
         s.disp_pct = byte_at(&s.cur.action_arg, 0).min(100);
+        if byte_at(&s.cur.action_pkg, 0) != 0 {
+            let h = hash_stem(&s.cur.action_pkg);
+            let cur_b = get_badge_hash(s, h);
+            let next_b = if cur_b < 99 { cur_b + 1 } else { cur_b };
+            set_badge_hash(s, h, next_b);
+        }
         let f = s.cur.flags;
         // Start progress cards immediately visible on frame 1 so fast USB transfers show live progress
         if f & NOTIFY_FLAG_PROGRESS != 0 && s.anim < 24 {
@@ -217,6 +294,12 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
             }
             0
         }
+        NOTIFY_OP_BADGE_SET => {
+            let p = param as usize;
+            set_badge_hash(st(), (p & 0xFFFF) as u16, ((p >> 16) & 0xFF) as u8);
+            0
+        }
+        NOTIFY_OP_BADGE_GET => get_badge_hash(st(), (param as usize & 0xFFFF) as u16) as u32,
         _ => 1,
     }
 }

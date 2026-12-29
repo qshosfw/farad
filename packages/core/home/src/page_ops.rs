@@ -89,6 +89,9 @@ fn launch_selected(api: &KrxApiTable, st: &State, idx: u16) {
         let _ = api.prop_set(prop::FLASHLIGHT, 2);
     } else if let Some(it) = item_at(st, idx) {
         let fnm = cstr(&it.file);
+        if it.badge > 0 && it.badge < BADGE_DOT_PULSE {
+            let _ = kern_sdk::notify::clear_badge(api, fnm);
+        }
         let mut pbuf = [0u8; 32];
         let p = copy_bytes(&mut pbuf, 0, b"/apps/");
         let end = copy_bytes(&mut pbuf, p, fnm);

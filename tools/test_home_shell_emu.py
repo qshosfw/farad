@@ -161,6 +161,23 @@ def main() -> int:
             assert gap_fg == 0, f"Row {row} icon/text collision in x=13..15 gutter ({gap_fg} px)!"
             assert text_fg > 0, f"Row {row} missing title text at x>=16!"
         print("  • Test 5 (List View without /sys/icons.icn: all 4 rows have declarative 8x8 icons + clean 3px gap): PASS")
+
+        # 6. Focus Carousel View (press * again from List -> Focus):
+        #    Verify center 36x30 hero squircle, peeking left/right 16x16 neighbor icons, and title.
+        w.inject_key(rigwire.KEY_CODES["star"], rigwire.KEY_STATES["press"])
+        time.sleep(0.03)
+        w.inject_key(rigwire.KEY_CODES["star"], rigwire.KEY_STATES["release"])
+        time.sleep(0.35)
+        fb = emu.framebuffer(direct=True)
+        left_peek = sum(_px(x, y) for y in range(19, 35) for x in range(16, 32))
+        right_peek = sum(_px(x, y) for y in range(19, 35) for x in range(96, 112))
+        hero_lit = sum(_px(x, y) for y in range(11, 41) for x in range(46, 82))
+        title_lit = sum(_px(x, y) for y in range(44, 54) for x in range(36, 92))
+        assert left_peek > 0, "Focus carousel missing left peeking neighbor icon!"
+        assert right_peek > 0, "Focus carousel missing right peeking neighbor icon!"
+        assert hero_lit > 400, f"Focus carousel hero squircle not rendered ({hero_lit} px)!"
+        assert title_lit > 0, "Focus carousel missing centered app title!"
+        print("  • Test 6 (Focus Carousel View: 36x30 hero squircle + peeking neighbors + title): PASS")
     finally:
         emu.stop()
     print("All Home shell key & anti-runaway emulator stress tests PASSED.")

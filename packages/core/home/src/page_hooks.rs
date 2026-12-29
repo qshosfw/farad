@@ -67,6 +67,21 @@ fn scan_quick_hooks(api: &KrxApiTable, st: &mut State) {
     st.hooks_loaded = 1;
 }
 
+fn refresh_badges(api: &KrxApiTable, st: &mut State) -> u32 {
+    let mut changed = 0u32;
+    let mut i = 0usize;
+    let n = (st.win_len as usize).min(MAX_WIN);
+    while i < n {
+        let b = kern_sdk::notify::get_badge(api, cstr(&st.items[i].file));
+        if st.items[i].badge != b {
+            st.items[i].badge = b;
+            changed = 1;
+        }
+        i += 1;
+    }
+    changed
+}
+
 fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if param.is_null() {
         return 0;
@@ -80,6 +95,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             init_defaults(api, st);
             save_cfg(api, st);
         }
+        CMD_REFRESH_BADGES => return refresh_badges(api, st),
         _ => {}
     }
     0

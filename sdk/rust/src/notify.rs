@@ -37,6 +37,55 @@ pub fn post(api: &KrxApiTable, n: &KrxNotify) -> bool {
     SERVICE.call_with(api, NOTIFY_OP_POST, n) == Some(0)
 }
 
+/// `notifyd` op: set per-app Home icon badge (`param = hash16 | (badge << 16)`).
+pub const NOTIFY_OP_BADGE_SET: u32 = 3;
+/// `notifyd` op: query per-app Home icon badge (`param = hash16`, returns `0..=99`, `0xFE`, `0xFF`).
+pub const NOTIFY_OP_BADGE_GET: u32 = 4;
+/// Pulsing live activity dot on the app's Home icon.
+pub const BADGE_DOT_PULSE: u8 = 0xFE;
+/// Solid attention dot on the app's Home icon.
+pub const BADGE_DOT: u8 = 0xFF;
+
+/// Deterministic 16-bit FNV-1a stem hash (`b"vfo.pkg"` == `b"vfo"`).
+pub const fn badge_hash(pkg_stem: &[u8]) -> u16 {
+    let mut h: u16 = 0x811C;
+    let mut i = 0;
+    while i < pkg_stem.len() {
+        let mut c = pkg_stem[i];
+        if c == 0 || c == b'.' {
+            break;
+        }
+        if c >= b'A' && c <= b'Z' {
+            c += 32;
+        }
+        h = (h ^ (c as u16)).wrapping_mul(0x0193);
+        i += 1;
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Set a Home icon badge (`0` = clear, `1..=99` = counter, `BADGE_DOT` / `BADGE_DOT_PULSE`).
+/// Zero-cost no-op (returns `false`) when `notifyd.dmn` is not installed.
+#[inline(always)]
+pub fn set_badge(api: &KrxApiTable, pkg_stem: &[u8], val: u8) -> bool {
+    let p = (badge_hash(pkg_stem) as usize) | ((val as usize) << 16);
+    SERVICE.call(api, NOTIFY_OP_BADGE_SET, p as *const ()) == Some(0)
+}
+
+/// Clear a Home icon badge for `pkg_stem`.
+#[inline(always)]
+pub fn clear_badge(api: &KrxApiTable, pkg_stem: &[u8]) -> bool {
+    set_badge(api, pkg_stem, 0)
+}
+
+/// Query the current Home icon badge for `pkg_stem` (`0` if absent or `notifyd` not running).
+#[inline(always)]
+pub fn get_badge(api: &KrxApiTable, pkg_stem: &[u8]) -> u8 {
+    SERVICE
+        .call(api, NOTIFY_OP_BADGE_GET, badge_hash(pkg_stem) as usize as *const ())
+        .unwrap_or(0) as u8
+}
+
 /// Dismiss the banner with `tag_id` (`0` = whatever is showing).
 #[inline(always)]
 pub fn dismiss(api: &KrxApiTable, tag_id: u16) -> bool {

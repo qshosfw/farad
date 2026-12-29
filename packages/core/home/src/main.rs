@@ -78,6 +78,7 @@ fn sync_window(api: &KrxApiTable, st: &mut State) {
     {
         st.win_start = app_lo;
         call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
+        call_block(api, BLK_HOOKS, CMD_REFRESH_BADGES, st as *const State);
     }
 }
 
@@ -137,6 +138,11 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
             st.rf_active = rf;
             animating = true;
         }
+    }
+    if (st.tick & 15) == 0
+        && call_block(api, BLK_HOOKS, CMD_REFRESH_BADGES, st as *const State) != 0
+    {
+        animating = true;
     }
     if st.intro_prog < 16 {
         st.intro_prog = st.intro_prog.saturating_add(4).min(16);
@@ -302,6 +308,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             // one pass (zero duplicate `/apps/` scan when returning to Page 2+).
             st.win_start = visible_app_lo(st).0;
             call_block(api, BLK_SCAN, CMD_SCAN_WIN, st as *const State);
+            call_block(api, BLK_HOOKS, CMD_REFRESH_BADGES, st as *const State);
             sync_window(api, st);
             snap_anim(st);
             st.last_page = grid_page_of(st.sel, st.cfg.grid_density);

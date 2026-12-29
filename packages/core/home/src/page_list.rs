@@ -25,10 +25,15 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         if y > -12 && y < 64 {
             let is_sel = i == st.sel;
             let title = item_title(st, i);
+            let badge = item_badge(st, i, torch_on);
+            let mut bbuf = [0u8; 2];
             let val: &[u8] = if i == st.total_apps && torch_on {
                 b"ON"
             } else if is_radio_item(st, i) && st.rf_active != 0 {
                 b"RX"
+            } else if badge > 0 && badge < BADGE_DOT_PULSE {
+                let n = fmt_badge_num(badge, false, &mut bbuf);
+                subslice(&bbuf, 0, n)
             } else {
                 b""
             };
@@ -60,6 +65,10 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     bmp,
                     if filled { COLOR_CLEAR } else { COLOR_FILL },
                 );
+                if badge >= BADGE_DOT_PULSE && val.is_empty() {
+                    let rx = if is_sel { 110 } else { 118 };
+                    draw_corner_badge(api, rx, y + 4, badge, filled, st.tick, false);
+                }
             }
         }
         i += 1;
