@@ -103,6 +103,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         if k == key::MENU {
             st.menu_latch = 0;
             api.show_sheet(MODAL_ACTIONS, b"Actions", ACTIONS_SHEET, 0, false);
+        } else if k == key::EXIT && st.search_len > 0 {
+            st.search_len = 0;
+            st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
+            st.exit_swallow = 1;
+            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+            queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
         }
         return 1;
     }

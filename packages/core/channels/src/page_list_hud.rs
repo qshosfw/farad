@@ -17,13 +17,14 @@ const FILTER_TITLES: &[u8] =
 #[inline(never)]
 fn sync_title(api: &KrxApiTable, st: &ChState) {
     if st.search_len > 0 {
-        let mut t = core::mem::MaybeUninit::<[u8; 14]>::uninit();
+        let mut t = core::mem::MaybeUninit::<[u8; 16]>::uninit();
         let p = t.as_mut_ptr() as *mut u8;
-        unsafe { *p = b'?'; *p.add(1) = b' '; }
+        unsafe { *p = b'/'; *p.add(1) = b' '; }
         let n = (st.search_len as usize).min(12);
         let mut k = 0usize;
         while k < n { unsafe { *p.add(2 + k) = st.search_buf[k]; } k += 1; }
-        api.set_status_title(unsafe { core::slice::from_raw_parts(p, 2 + n) });
+        unsafe { *p.add(2 + n) = b'_'; }
+        api.set_status_title(unsafe { core::slice::from_raw_parts(p, 3 + n) });
     } else if st.filter >= FILTER_ZONE_BASE {
         let zi = ((st.filter - FILTER_ZONE_BASE) as usize) & 15;
         let nl = name_len(&st.zone_names[zi]);

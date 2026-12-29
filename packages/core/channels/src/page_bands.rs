@@ -5,8 +5,8 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, Op, icon, key, krx_entry,
-    sub,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, HANDOFF_VFO, KrxApiTable, Op, icon, key,
+    krx_entry, sub,
 };
 use shared::*;
 
@@ -72,8 +72,11 @@ fn recall_selected(api: &KrxApiTable, st: &mut ChState) {
     ch.modulation = rec.modulation;
     if rec.step_x10 > 0 { ch.step_hz_x10 = rec.step_x10; }
     let mut i = 0usize;
-    while i < 16 { ch.name[i] = if i < 14 { rec.name[i] } else { 0 }; i += 1; }
+    while i < 16 { ch.name[i] = 0; i += 1; }
     let _ = api.call_op(Op::RfVfo, sub::rf_vfo::SET_CHANNEL as usize, 0, ch as *const ChannelRec as usize);
+    let f = rec.start_freq_hz.to_le_bytes();
+    let s = rec.step_x10.to_le_bytes();
+    let _ = api.ipc_handoff_put(HANDOFF_VFO, &[0x42, rec.modulation, s[0], s[1], f[0], f[1], f[2], f[3]]);
     let _ = api.launch_pkg(VFO_PKG);
 }
 

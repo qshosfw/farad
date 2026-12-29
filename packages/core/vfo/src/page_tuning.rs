@@ -176,14 +176,39 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         CMD_TUN_BAND => {
             st.entry_len = 0;
-            let cur = active_ch(st).rx_frequency_hz;
-            let mut next = BAND_DEFAULTS[0];
-            let mut i = 0usize;
-            while i < BAND_DEFAULTS.len() {
-                if BAND_DEFAULTS[i] > cur { next = BAND_DEFAULTS[i]; break; }
-                i += 1;
+            if st.op_arg == 0xC0 {
+                let mut bb = [0u8; 8];
+                let bn = api.ipc_handoff_take(kern_sdk::HANDOFF_VFO, &mut bb);
+                if bn >= 2 && bb[0] == 0x5A {
+                    return chain_page(PAGE_MEMORY, CMD_STO_STEP_CH, 0x80 | (bb[1] & 0x1F));
+                }
+                if bn >= 8 && bb[0] == 0x42 {
+                    let s = (st.active_slot & 3).min(2) as usize;
+                    let hz = u32::from_le_bytes([bb[4], bb[5], bb[6], bb[7]]);
+                    if hz >= MIN_FREQ_HZ {
+                        st.op_modes[s] = 0;
+                        st.shadow_freqs[s] = hz;
+                        st.channels[s].rx_frequency_hz = hz;
+                        st.channels[s].tx_frequency_hz = hz;
+                        st.channels[s].modulation = bb[1];
+                        let stp = u16::from_le_bytes([bb[2], bb[3]]);
+                        if stp > 0 { st.channels[s].step_hz_x10 = stp; }
+                        let mut k = 0usize;
+                        while k < 16 { st.channels[s].name[k] = 0; k += 1; }
+                        push_channel_to_radio(api, st, st.active_slot);
+                        st.dirty_vfo_ticks = 48;
+                    }
+                }
+            } else {
+                let cur = active_ch(st).rx_frequency_hz;
+                let mut next = BAND_DEFAULTS[0];
+                let mut i = 0usize;
+                while i < BAND_DEFAULTS.len() {
+                    if BAND_DEFAULTS[i] > cur { next = BAND_DEFAULTS[i]; break; }
+                    i += 1;
+                }
+                apply_freq(api, st, next, 0);
             }
-            apply_freq(api, st, next, 0);
         }
         CMD_TUN_VERNIER => step_vernier(api, st, st.op_arg != 0),
         CMD_TUN_SWAP_LAST => {

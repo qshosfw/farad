@@ -103,7 +103,7 @@ unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     } else if d.b == 0xFE {
         Some(&gfx::icons::ICON_NONE)
     } else {
-        Some(gfx::icons::resolve_icon_8_or_unknown(d.b, &mut ext))
+        gfx::icons::resolve_icon_8(d.b, &mut ext)
     };
     spec.chevron_dx = chevron_dx;
     draw_list_row(canvas, &spec);
@@ -182,24 +182,12 @@ mod tests {
             "title text did not render at x>=16 for placeholder"
         );
 
-        // Unknown icon ID (0xFD) draws clean rounded ICON_UNKNOWN_8 at x=5..13,
-        // keeps a clean 3px gutter at x=13..15, and renders title text at x>=16.
+        // Unresolved icon ID (0xFD) falls back cleanly to text-only (no forced tofu box).
         canvas.clear();
         unsafe { draw_menu_item_widget(&mut canvas, &mk(0xFD)) };
         assert!(
-            (5..13usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
-            "unknown icon ID must render ICON_UNKNOWN_8 at x=5..13"
-        );
-        for x in 13..16usize {
-            assert_eq!(
-                canvas.buffer[1][x] | canvas.buffer[2][x],
-                0,
-                "unknown icon collided into 3px gutter at x={x}"
-            );
-        }
-        assert!(
-            (16..40usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
-            "title text did not render at x>=16 for unknown icon"
+            (5..40usize).any(|x| canvas.buffer[1][x] != 0 || canvas.buffer[2][x] != 0),
+            "title text did not render for unresolved icon"
         );
     }
 }

@@ -1,4 +1,4 @@
-//! P1 v2 Block 9 (`PAGE_WIZARD_CTRL`): 5-Step New Channel Wizard Input Controller.
+//! P1 v2 Block 9 (`PAGE_WIZARD_CTRL`): Streamlined Single-Screen New Channel Form Controller.
 #![no_std]
 #![no_main]
 
@@ -6,6 +6,84 @@ mod shared;
 
 use kern_sdk::{KrxApiTable, Op, key, krx_entry, sub};
 use shared::*;
+
+const FORM_COUNT: u8 = 9;
+
+#[inline(never)]
+fn adjust_field(api: &KrxApiTable, st: &mut ChState, dir: i8) {
+    match st.wiz_step {
+        0 => {
+            queue_blk(st, PAGE_STORE, CMD_STO_COMMIT_WIZ, 0);
+            st.view = VIEW_LIST;
+            st.slide_q4 = -(20 << 4);
+            api.set_status_title(b"Memories");
+        }
+        1 => {
+            let step = 25_000u32;
+            let f = if dir > 0 {
+                st.cur.rx_frequency_hz.saturating_add(step).min(1_300_000_000)
+            } else {
+                st.cur.rx_frequency_hz.saturating_sub(step).max(18_000_000)
+            };
+            if st.cur.tx_frequency_hz == st.cur.rx_frequency_hz {
+                st.cur.tx_frequency_hz = f;
+            }
+            st.cur.rx_frequency_hz = f;
+        }
+        3 => {
+            st.cur.modulation = if dir > 0 {
+                (st.cur.modulation + 1) % 11
+            } else if st.cur.modulation == 0 {
+                10
+            } else {
+                st.cur.modulation - 1
+            };
+        }
+        4 => {
+            st.cur.power_mw = if st.cur.power_mw < 1500 {
+                if dir > 0 { 2000 } else { 5000 }
+            } else if st.cur.power_mw < 4000 {
+                if dir > 0 { 5000 } else { 500 }
+            } else if dir > 0 {
+                500
+            } else {
+                2000
+            };
+        }
+        5 => {
+            let rx = st.cur.rx_frequency_hz;
+            let off = if rx >= 350_000_000 { 5_000_000u32 } else { 600_000u32 };
+            st.cur.tx_frequency_hz = if st.cur.tx_frequency_hz == rx {
+                if dir > 0 { rx.saturating_add(off) } else { rx.saturating_sub(off) }
+            } else if st.cur.tx_frequency_hz > rx {
+                if dir > 0 { rx.saturating_sub(off) } else { rx }
+            } else if dir > 0 {
+                rx
+            } else {
+                rx.saturating_add(off)
+            };
+        }
+        6 => {
+            let lim = st.zone_count.max(1).min(16);
+            let cur_z = (st.cur.zone_mask.trailing_zeros() as u8).min(lim - 1);
+            let nz = if dir > 0 {
+                (cur_z + 1) % lim
+            } else if cur_z == 0 {
+                lim - 1
+            } else {
+                cur_z - 1
+            };
+            st.cur.zone_mask = 1u16 << nz;
+        }
+        7 => {
+            let raw = rec_icon_raw(&st.cur);
+            let next = if dir > 0 { (raw + 1) & 15 } else { (raw + 15) & 15 };
+            rec_set_icon(&mut st.cur, next);
+        }
+        8 => rec_toggle_fav(&mut st.cur),
+        _ => {}
+    }
+}
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
@@ -22,90 +100,56 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         if st.cur.power_mw == 0 { st.cur.power_mw = 2000; }
         if st.cur.zone_mask == 0 { st.cur.zone_mask = 1; }
         st.cur.name = [0; 16];
+        st.wiz_step = 0;
+        st.wiz_sub = 0;
         return 1;
     }
     let k = st.op_arg & 0x3F;
     if ((st.op_arg >> 6) as u32) != key::STATE_PRESSED { return 1; }
 
-    match k {
-        key::KEY4 | key::STAR => {
-            if st.wiz_step > 0 {
-                st.wiz_step -= 1;
-                st.wiz_sub = 0;
-                st.slide_q4 = -(24 << 4);
-            }
-        }
-        key::KEY6 | key::HASH | key::F => {
-            if st.wiz_step < 4 {
-                st.wiz_step += 1;
-                st.wiz_sub = 0;
-                st.slide_q4 = 24 << 4;
-            }
-        }
-        key::UP | key::KEY2 | key::DOWN | key::KEY8 => {
-            let up = k == key::UP || k == key::KEY2;
-            match st.wiz_step {
-                0 => {
-                    let step = 25_000u32;
-                    let f = if up {
-                        st.cur.rx_frequency_hz.saturating_add(step).min(1_300_000_000)
-                    } else {
-                        st.cur.rx_frequency_hz.saturating_sub(step).max(18_000_000)
-                    };
-                    if st.cur.tx_frequency_hz == st.cur.rx_frequency_hz { st.cur.tx_frequency_hz = f; }
-                    st.cur.rx_frequency_hz = f;
+    let d = match k {
+        key::KEY2 => -1,
+        key::KEY8 => 1,
+        _ => nav_step(api, k),
+    };
+    if d != 0 {
+        let wrap = st.hold_dir == 0;
+        st.wiz_step = if d < 0 {
+            if st.wiz_step == 0 { if wrap { FORM_COUNT - 1 } else { 0 } } else { st.wiz_step - 1 }
+        } else if st.wiz_step + 1 >= FORM_COUNT {
+            if wrap { 0 } else { FORM_COUNT - 1 }
+        } else {
+            st.wiz_step + 1
+        };
+    } else {
+        match k {
+            key::KEY4 | key::STAR => adjust_field(api, st, -1),
+            key::KEY6 | key::HASH | key::F => adjust_field(api, st, 1),
+            key::MENU => match st.wiz_step {
+                1 => queue_blk(st, PAGE_FREQ_CTRL, CMD_SUB_ACTION, VIEW_WIZARD),
+                2 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH),
+                7 => {
+                    st.icon_ret_view = VIEW_WIZARD;
+                    queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
                 }
-                2 => {
-                    let raw = rec_icon_raw(&st.cur);
-                    let next = if up { (raw + 15) & 15 } else { (raw + 1) & 15 };
-                    rec_set_icon(&mut st.cur, next);
-                }
-                3 => st.wiz_sub = if up { (st.wiz_sub + 2) % 3 } else { (st.wiz_sub + 1) % 3 },
-                4 => st.wiz_sub ^= 1,
-                _ => {}
-            }
-        }
-        key::MENU => match st.wiz_step {
-            0 => queue_blk(st, PAGE_FREQ_CTRL, CMD_SUB_ACTION, VIEW_WIZARD),
-            1 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH),
-            2 => {
-                st.icon_ret_view = VIEW_WIZARD;
-                queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
-            }
-            3 => match st.wiz_sub {
-                0 => st.cur.modulation = (st.cur.modulation + 1) % 11,
-                1 => st.cur.power_mw = if st.cur.power_mw < 1500 { 2000 } else if st.cur.power_mw < 4000 { 5000 } else { 500 },
-                _ => {
-                    st.cur.tx_frequency_hz = if st.cur.tx_frequency_hz == st.cur.rx_frequency_hz {
-                        st.cur.rx_frequency_hz.saturating_add(600_000)
-                    } else if st.cur.tx_frequency_hz > st.cur.rx_frequency_hz {
-                        st.cur.rx_frequency_hz.saturating_sub(600_000)
-                    } else {
-                        st.cur.rx_frequency_hz
-                    };
-                }
+                _ => adjust_field(api, st, 1),
             },
-            _ => {
-                if st.wiz_sub == 0 {
-                    let next = ((st.cur.zone_mask & 15) + 1) & 15;
-                    st.cur.zone_mask = (st.cur.zone_mask & !15) | next.max(1);
-                } else {
-                    queue_blk(st, PAGE_STORE, CMD_STO_COMMIT_WIZ, 0);
-                    st.view = VIEW_LIST;
-                    st.slide_q4 = -(20 << 4);
-                    api.set_status_title(b"Channels");
-                }
+            key::EXIT => {
+                st.view = VIEW_HUB;
+                st.cur_y = (st.hub_top as i16) * 13;
+                st.target_y = st.cur_y;
+                st.slide_q4 = -16;
+                st.exit_swallow = 1;
+                api.set_status_title(b"Memories");
+                return 1;
             }
-        },
-        key::KEY5 if st.wiz_step == 4 => {
-            rec_toggle_fav(&mut st.cur);
+            _ => {}
         }
-        key::EXIT => {
-            st.view = VIEW_LIST;
-            st.exit_swallow = 1;
-            api.set_status_title(b"Channels");
-        }
-        _ => {}
+    }
+    if st.wiz_step < st.wiz_sub {
+        st.wiz_sub = st.wiz_step;
+    } else if st.wiz_step >= st.wiz_sub + 4 {
+        st.wiz_sub = st.wiz_step - 3;
     }
     1
 }

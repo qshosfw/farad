@@ -86,7 +86,7 @@ fn seed_bands(api: &KrxApiTable, st: &mut ChState) {
 
 #[inline(never)]
 fn save_zones(api: &KrxApiTable, st: &mut ChState, add: bool) {
-    let z_idx = if add { st.zone_count } else { st.zone_sel.saturating_sub(FILTER_ZONE_BASE) };
+    let z_idx = if add { st.zone_count } else { st.zone_sel };
     if (add && st.zone_count >= 16) || (!add && z_idx >= st.zone_count) { return; }
     let mut i = 0usize;
     while i < 12 {

@@ -93,8 +93,9 @@ fn draw_icon(canvas: &mut gfx::Canvas, x: i16, y: i16, icon_id: u8, col: gfx::Co
         return;
     }
     let mut ext = [0u8; 8];
-    let bits = gfx::icons::resolve_icon_8_or_unknown(icon_id, &mut ext);
-    gfx::icons::draw_icon_8(canvas, x, y, bits, col);
+    if let Some(bits) = gfx::icons::resolve_icon_8(icon_id, &mut ext) {
+        gfx::icons::draw_icon_8(canvas, x, y, bits, col);
+    }
 }
 
 pub unsafe fn draw_text_req(req: *const KrxTextReq) -> i16 {

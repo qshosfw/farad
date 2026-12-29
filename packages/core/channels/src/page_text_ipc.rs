@@ -62,7 +62,7 @@ fn launch_text(api: &KrxApiTable, st: &ChState, tag: u8) {
         MODAL_JUMP_CH => (b"Jump to #", 0, 4, FLAG_SINGLE_LINE | FLAG_DIGITS_ONLY),
         MODAL_ADD_ZONE => (b"New Zone", 0, 12, FLAG_SINGLE_LINE),
         _ => {
-            let zi = st.zone_sel.saturating_sub(FILTER_ZONE_BASE) as usize;
+            let zi = st.zone_sel as usize;
             let nl = if zi < 16 { name_len(&st.zone_names[zi]) } else { 0 };
             let mut i = 0usize;
             while i < nl { init[i] = st.zone_names[zi][i]; i += 1; }

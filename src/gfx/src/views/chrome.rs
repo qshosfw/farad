@@ -399,13 +399,54 @@ pub fn draw_status_bar_layout(
         draw_signal(canvas, left_x, 0, lvl, Color::Fill);
         left_x += (SIGNAL_WIDTH as i16) + 2;
     }
-    for opt in [config.title, config.left_badge] {
-        if let Some(s) = opt
-            && !s.is_empty()
-        {
-            left_x =
-                text::draw_str_max_x(canvas, left_x, 4, s, &TOMTHUMB, Color::Fill, right_limit) + 2;
+    if let Some(s) = config.title
+        && !s.is_empty()
+    {
+        left_x = text::draw_str_max_x(canvas, left_x, 4, s, &TOMTHUMB, Color::Fill, right_limit) + 2;
+    }
+    if let Some(raw) = config.left_badge
+        && !raw.is_empty()
+    {
+        let b = raw.as_bytes();
+        let (style, label) = if b[0] <= 3 && b.len() > 1 {
+            // Safety: `b[0] <= 3` is 1-byte ASCII and `b.len() > 1`.
+            (b[0], unsafe {
+                core::str::from_utf8_unchecked(core::slice::from_raw_parts(
+                    b.as_ptr().add(1),
+                    b.len() - 1,
+                ))
+            })
+        } else {
+            (0u8, raw)
+        };
+        let mut fg = Color::Fill;
+        if style < 3 && left_x >= 0 {
+            let bw = (text::str_width(label, &TOMTHUMB) + 3).min(right_limit - left_x);
+            if bw >= 5 {
+                const PAT: [[u8; 2]; 3] = [[0x3E, 0x3F], [0x1F, 0x20], [0x15, 0x20]];
+                let ux0 = left_x as usize;
+                let ux1 = ((left_x + bw) as usize).min(128);
+                let p = unsafe { *PAT.get_unchecked(style as usize) };
+                let mut ux = ux0;
+                while ux < ux1 {
+                    let m = if ux == ux0 || ux + 1 == ux1 {
+                        p[0]
+                    } else if style == 2 && (ux & 1) != 0 {
+                        0
+                    } else {
+                        p[1]
+                    };
+                    unsafe { *canvas.buffer[0].as_mut_ptr().add(ux) |= m; }
+                    ux += 1;
+                }
+                canvas.mark_span(0, ux0 as u8, (ux1 - 1) as u8);
+                if style == 0 {
+                    fg = Color::Clear;
+                }
+                left_x += 2;
+            }
         }
+        left_x = text::draw_str_max_x(canvas, left_x, 4, label, &TOMTHUMB, fg, right_limit) + 3;
     }
     left_x = draw_glyph_row(canvas, left_x, 0, right_limit - 1, config.left_icons);
 

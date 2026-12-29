@@ -197,24 +197,13 @@ impl LeanSheet {
         for row in 0..vis {
             let idx = self.scroll + row;
             let y = 18 + (row as i16) * 10;
-            let sel = idx == self.selected;
-            let fg = if sel {
+            let fg = if idx == self.selected {
                 canvas.fill_rect(9, y as u8, 110, 9, Color::Fill);
                 Color::Clear
             } else {
                 Color::Fill
             };
-            let mark = if self.radio && idx == self.checked {
-                Some('*')
-            } else if sel {
-                Some('>')
-            } else {
-                None
-            };
-            if let Some(ch) = mark {
-                gfx::text::draw_char(canvas, 11, y + 7, ch, font, fg);
-            }
-            gfx::text::draw_str_ellipsis(canvas, 17, y + 7, self.opt_at(idx), font, fg, 117);
+            gfx::text::draw_str_ellipsis(canvas, 12, y + 7, self.opt_at(idx), font, fg, 117);
         }
     }
 }
@@ -290,23 +279,13 @@ impl LeanDialog {
         let font = &gfx::fonts::tomthumb::FONT;
         draw_modal_frame(canvas, 8, 50, self.title.as_str(), self.msg.as_str());
         canvas.draw_horizontal_line(9, 44, 110, Color::Fill);
-        if self.holding && self.hold_ms > 0 {
-            canvas.draw_rect(10, 47, 108, 7, Color::Fill);
-            let w = ((self.held_ms >> 4) as u8).min(104);
-            if w > 0 {
-                canvas.fill_rect(12, 49, w, 3, Color::Fill);
-            }
-        } else {
-            let cancel = self.cancel.as_str();
-            if !cancel.is_empty() {
-                gfx::text::draw_str(canvas, 10, 53, "EX:", font, Color::Fill);
-                gfx::text::draw_str_ellipsis(canvas, 22, 53, cancel, font, Color::Fill, 65);
-            }
-            let ok = self.ok.as_str();
-            if !ok.is_empty() {
-                gfx::text::draw_str(canvas, 68, 53, "M:", font, Color::Fill);
-                gfx::text::draw_str_ellipsis(canvas, 77, 53, ok, font, Color::Fill, 119);
-            }
+        let cancel = self.cancel.as_str();
+        if !cancel.is_empty() {
+            gfx::text::draw_str_ellipsis(canvas, 10, 53, cancel, font, Color::Fill, 64);
+        }
+        let ok = self.ok.as_str();
+        if !ok.is_empty() {
+            gfx::text::draw_str_ellipsis(canvas, 68, 53, ok, font, Color::Fill, 118);
         }
     }
 }
@@ -794,12 +773,22 @@ impl OsCompositor {
         let mut merged_uninit = core::mem::MaybeUninit::<[kernel::ui::StatusGlyph; 4]>::uninit();
         let native_center_icons = unsafe { native_center_uninit.assume_init_mut() };
         let merged = unsafe { merged_uninit.assume_init_mut() };
-        let mut n = sb_cfg.left_icons.len().min(merged.len());
-        if n > 0 {
-            unsafe {
-                core::ptr::copy_nonoverlapping(sb_cfg.left_icons.as_ptr(), merged.as_mut_ptr(), n);
+        #[cfg(any(test, not(feature = "krx_native")))]
+        let mut n = {
+            let len = sb_cfg.left_icons.len().min(merged.len());
+            if len > 0 {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        sb_cfg.left_icons.as_ptr(),
+                        merged.as_mut_ptr(),
+                        len,
+                    );
+                }
             }
-        }
+            len
+        };
+        #[cfg(all(feature = "krx_native", not(test)))]
+        let mut n = 0usize;
         #[cfg(feature = "krx_native")]
         if active_app_id >= crate::apps::AppRegistry::count() {
             let (ln, cn, has_custom) =
@@ -829,13 +818,12 @@ impl OsCompositor {
         };
         if sb_cfg.context != ::abi::StatusBarContext::BareFullscreen {
             #[cfg(feature = "radio")]
-            let (tx, rx, dw, tx_lock, rssi_dbm) = {
+            let (tx, rx, tx_lock, rssi_dbm) = {
                 let rv = crate::services::radio::radio_view();
                 let rf = rv.flags;
                 (
                     (rf & kernel::service::radio::RADIO_FLAG_TX) != 0,
                     (rf & kernel::service::radio::RADIO_FLAG_RX_OPEN) != 0,
-                    (rf & kernel::service::radio::RADIO_FLAG_DUAL_WATCH) != 0,
                     crate::master_config_ref().system.tx_lock != 0
                         && crate::orchestrator::tx_lock_icon_active(),
                     rv.rssi_dbm,
@@ -859,9 +847,6 @@ impl OsCompositor {
                         );
                     }
                     push_icon(kernel::ui::Icon::Rx);
-                }
-                if dw {
-                    push_icon(kernel::ui::Icon::DualWatch);
                 }
             }
             if crate::hardware::is_torch_on() {
@@ -897,8 +882,21 @@ impl OsCompositor {
         #[cfg(not(feature = "krx_native"))]
         let reuse_dimmed_bg = false;
 
+        #[cfg(feature = "krx_native")]
+        let preserve_bg = active_app_id != crate::apps::APP_ID_LAUNCHER
+            && crate::runtime::native_runner::slot_preserves_bg();
+        #[cfg(not(feature = "krx_native"))]
+        let preserve_bg = false;
+
         if !reuse_dimmed_bg {
-            canvas.clear();
+            if preserve_bg {
+                #[cfg(feature = "krx_native")]
+                if crate::runtime::native_runner::take_bg_dim_needed() {
+                    canvas.dim_backdrop(9);
+                }
+            } else {
+                canvas.clear();
+            }
 
             let mut sb_cfg = kernel::app::StatusBarConfig::default();
             crate::AppRegistry::render(active_app_id, canvas, &mut sb_cfg);
@@ -909,7 +907,7 @@ impl OsCompositor {
             }
 
             if has_modal && has_blocking_modal {
-                canvas.dim_backdrop(if sb_visible { 9 } else { 0 });
+                canvas.dim_backdrop(if sb_visible || preserve_bg { 9 } else { 0 });
             }
         }
 
@@ -1423,5 +1421,27 @@ mod tests {
             core::mem::offset_of!(crate::config::keys::KeyConfig, ctx_rules),
             48
         );
+    }
+
+    #[cfg(feature = "krx_native")]
+    #[test]
+    fn preserve_bg_dims_once_and_resets_on_slot_init() {
+        use crate::runtime::native_runner::{
+            init_native_slot, set_slot_status_bar, slot_mut, slot_preserves_bg, take_bg_dim_needed,
+        };
+        init_native_slot();
+        assert!(!slot_preserves_bg());
+
+        slot_mut().is_loaded = true;
+        let mut sb = kernel::proc::abi::KrxStatusBar::EMPTY;
+        sb.flags = kernel::proc::abi::KRX_STATUS_PRESERVE_BG;
+        set_slot_status_bar(&sb);
+
+        assert!(slot_preserves_bg());
+        assert!(take_bg_dim_needed(), "first render must dim preserved backdrop");
+        assert!(!take_bg_dim_needed(), "subsequent renders must not re-dim dialog");
+
+        init_native_slot();
+        assert!(!slot_preserves_bg());
     }
 }
