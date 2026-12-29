@@ -49,6 +49,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("test", "Run native host unit tests across the workspace"),
             ("clippy", "Run Clippy static analysis on firmware or --host workspace"),
             ("stack", "Cortex-M0+ demangled stack analyzer (--top N, --func SUBSTR, --summary, --json)"),
+            ("perf", "Silicon-twin CPU busy %, LCD FPS, nav latency & flash write-amp profiler (--quick, --json)"),
             ("map", "Deep firmware call-graph, IRQ re-entrancy & module map (alias: graph)"),
             ("invariants", "Check architectural, chip-isolation, TX-gate & ELF invariants"),
             ("audit", "Run KRX zero-trust package security & capability auditor"),
@@ -676,6 +677,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("verify/runner.py", rest)
     if cmd == "stack":
         return _run_py("stackcheck.py", rest)
+    if cmd in ("perf", "profile", "bench"):
+        return _run_py("perf_bench.py", rest)
     if cmd in ("map", "graph"):
         return _run_py("fwmap.py", rest)
     if cmd == "invariants":
