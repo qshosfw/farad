@@ -85,22 +85,14 @@ fn step_settings(st: &mut State, delta: i8) {
 }
 
 fn launch_selected(api: &KrxApiTable, st: &State, idx: u16) {
-    let total = total_len(st);
-    if idx == 0 {
-        api.launch_pkg(b"/apps/vfo.pkg");
-    } else if idx == 1 {
-        api.launch_pkg(b"/apps/settings.pkg");
-    } else if idx + 1 == total {
+    if idx == st.total_apps {
         let _ = api.prop_set(prop::FLASHLIGHT, 2);
-    } else {
-        let app_i = idx - 2;
-        if app_i >= st.win_start && ((app_i - st.win_start) as usize) < (st.win_len as usize) {
-            let fnm = cstr(&st.items[(app_i - st.win_start) as usize].file);
-            let mut pbuf = [0u8; 32];
-            let p = copy_bytes(&mut pbuf, 0, b"/apps/");
-            let end = copy_bytes(&mut pbuf, p, fnm);
-            api.launch_pkg(subslice(&pbuf, 0, end));
-        }
+    } else if let Some(it) = item_at(st, idx) {
+        let fnm = cstr(&it.file);
+        let mut pbuf = [0u8; 32];
+        let p = copy_bytes(&mut pbuf, 0, b"/apps/");
+        let end = copy_bytes(&mut pbuf, p, fnm);
+        api.launch_pkg(subslice(&pbuf, 0, end));
     }
 }
 
@@ -178,21 +170,7 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, _is_repeat: bool
 
     if state == key::STATE_HELD && (k == key::MENU || k == key::KEY5) {
         st.pressed = 0;
-        let total = total_len(st);
-        let dir_off = if st.sel == 0 {
-            st.vfo_dir_off
-        } else if st.sel == 1 {
-            st.settings_dir_off
-        } else if st.sel + 1 < total {
-            let app_i = st.sel - 2;
-            if app_i >= st.win_start && ((app_i - st.win_start) as usize) < (st.win_len as usize) {
-                st.items[(app_i - st.win_start) as usize].dir_off
-            } else {
-                u16::MAX
-            }
-        } else {
-            u16::MAX
-        };
+        let dir_off = item_at(st, st.sel).map_or(u16::MAX, |it| it.dir_off);
         if dir_off != u16::MAX {
             api.launch_pkg_arg(b"/apps/pkgman.mod", (dir_off as usize) | 0x8000_0000);
         } else {

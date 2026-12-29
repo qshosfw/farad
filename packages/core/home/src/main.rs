@@ -48,7 +48,7 @@ fn visible_app_lo(st: &State) -> (u16, u16) {
         VIEW_CARDS => st.sel.saturating_sub(1),
         _ => grid_page_of(st.sel, st.cfg.grid_density) * per_page,
     };
-    (vis_lo.saturating_sub(2), per_page)
+    (vis_lo, per_page)
 }
 
 fn sync_window(api: &KrxApiTable, st: &mut State) {

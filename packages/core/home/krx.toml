@@ -6,6 +6,16 @@ page_size = 2048
 cache_blocks = 0
 root_max = 4096
 icon = "HOME"
+icon_8 = """
+...##...
+..####..
+.######.
+########
+.#....#.
+.#.##.#.
+.#.##.#.
+.######.
+"""
 caps = [
     "DISPLAY_DIRECT",
     "KEYPAD",
@@ -33,14 +43,3 @@ scope = ["HOOK"]
 hook = "settings.apps"
 flags = 1
 label = "Home Shell"
-
-icon_8 = """
-...##...
-..####..
-.######.
-########
-.#....#.
-.#.##.#.
-.#.##.#.
-.######.
-"""

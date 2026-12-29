@@ -9,7 +9,7 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, icon, key, krx_entry, nth_packed_slice,
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, KrxApiTable, key, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -44,7 +44,7 @@ fn render_root(api: &KrxApiTable, st: &ChState) {
             } else {
                 b""
             };
-            api.draw_menu_item(y, nth_packed_slice(ROOT_LABELS, idx), val, icon::CH, flags);
+            api.draw_menu_item(y, nth_packed_slice(ROOT_LABELS, idx), val, 0xFE, flags);
             if y >= 7 && y + 10 <= 64 {
                 api.fill_rect(5, y + 2, 8, 8, if is_sel { COLOR_FILL } else { COLOR_CLEAR });
                 api.draw_bitmap_color(

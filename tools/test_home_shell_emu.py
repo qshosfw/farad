@@ -131,6 +131,36 @@ def main() -> int:
         t_hold_idle = _wait_tile(emu, 0.55)
         assert t_hold_end == t_hold_idle, f"Repeat failed to stop after RELEASE ({t_hold_end} -> {t_hold_idle})!"
         print(f"  • Test 4 (Sustained HOLD auto-repeat across {sorted(seen_tiles)} + immediate stop at tile {t_hold_end}): PASS")
+
+        # 5. List View pixel layout & declarative package icons WITHOUT /sys/icons.icn:
+        #    Remove /sys/icons.icn, reboot, switch to List View (*), and verify every row
+        #    (Radio, Settings, Channels, Torch) renders its own 8x8 icon at x=5..13,
+        #    keeps a clean 3px air gap at x=13..16 (zero icon-text collision), and renders text at x>=16.
+        w.rm("/sys/icons.icn")
+        w.reboot(0)
+        time.sleep(1.4)
+        w = emu.wire()
+        w.hello()
+        w.inject_key(rigwire.KEY_CODES["star"], rigwire.KEY_STATES["press"])
+        time.sleep(0.03)
+        w.inject_key(rigwire.KEY_CODES["star"], rigwire.KEY_STATES["release"])
+        time.sleep(0.35)
+        fb = emu.framebuffer(direct=True)
+
+        def _px(x: int, y: int) -> int:
+            return (fb[(y >> 3) * 128 + x] >> (y & 7)) & 1
+
+        for row in range(4):
+            y0 = 9 + row * 13
+            is_sel = row == 0
+            fg = 0 if is_sel else 1
+            icon_fg = sum(_px(x, y) == fg for y in range(y0 + 2, y0 + 10) for x in range(5, 13))
+            gap_fg = sum(_px(x, y) == fg for y in range(y0 + 2, y0 + 10) for x in range(13, 16))
+            text_fg = sum(_px(x, y) == fg for y in range(y0 + 2, y0 + 11) for x in range(16, 60))
+            assert icon_fg > 0, f"Row {row} missing declarative 8x8 icon without /sys/icons.icn!"
+            assert gap_fg == 0, f"Row {row} icon/text collision in x=13..15 gutter ({gap_fg} px)!"
+            assert text_fg > 0, f"Row {row} missing title text at x>=16!"
+        print("  • Test 5 (List View without /sys/icons.icn: all 4 rows have declarative 8x8 icons + clean 3px gap): PASS")
     finally:
         emu.stop()
     print("All Home shell key & anti-runaway emulator stress tests PASSED.")

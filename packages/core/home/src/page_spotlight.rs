@@ -59,11 +59,11 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     );
 
     // 3. Live status tag (only when active — never noisy static labels)
-    let is_torch = st.sel + 1 == total;
+    let is_torch = st.sel == st.total_apps;
     if st.cfg.live_badges != 0 {
         let badge: &[u8] = if is_torch && torch_on {
             b"ON"
-        } else if st.sel == 0 && st.rf_active != 0 {
+        } else if is_radio_item(st, st.sel) && st.rf_active != 0 {
             b"RX"
         } else {
             b""

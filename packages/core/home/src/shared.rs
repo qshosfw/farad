@@ -61,17 +61,17 @@ pub const DENSITY_NAMES: &[u8] = b"3x2 Standard\04x2 Compact\02x2 Large\0";
 pub const ANIM_NAMES: &[u8] = b"Spring Glide\0Fast Snap\0Subtle Bounce\0Off\0";
 pub const TRANS_NAMES: &[u8] = b"Slide\0Bayer Dissolve\0Instant\0";
 
-pub const ICON_16_RADIO: [u8; 32] = [
-    0x30, 0x00, 0x30, 0x00, 0x30, 0x30, 0x30, 0x78, 0x7F, 0xFE, 0xFF, 0xFF, 0xC0, 0x03, 0xCF, 0xF3,
-    0xC0, 0x03, 0xFF, 0xFF, 0xEC, 0x37, 0xFF, 0xFF, 0xEC, 0x37, 0xFF, 0xFF, 0x7F, 0xFE, 0x00, 0x00,
-];
-pub const ICON_16_SETTINGS: [u8; 32] = [
-    0x00, 0x00, 0x03, 0xC0, 0x33, 0xCC, 0x7F, 0xFE, 0x3C, 0x3C, 0xF3, 0xCF, 0xF4, 0x2F, 0xF4, 0x2F,
-    0xF3, 0xCF, 0x3C, 0x3C, 0x7F, 0xFE, 0x33, 0xCC, 0x03, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+pub const ITEM_FLAG_RADIO: u8 = 1 << 0;
+
+pub const ICON_8_TORCH: [u8; 8] = [
+    0x7E, 0xFF, 0x7E, 0x3C, 0x18, 0x18, 0x18, 0x00,
 ];
 pub const ICON_16_TORCH: [u8; 32] = [
     0x00, 0x00, 0x31, 0x8C, 0x11, 0x88, 0x00, 0x00, 0x7F, 0xFE, 0xC0, 0x03, 0xFF, 0xFF, 0x7F, 0xFE,
     0x1F, 0xF8, 0x07, 0xE0, 0x06, 0x60, 0x07, 0xE0, 0x07, 0xE0, 0x07, 0xE0, 0x03, 0xC0, 0x00, 0x00,
+];
+pub const ICON_8_APPS: [u8; 8] = [
+    0x30, 0x30, 0xFC, 0x3F, 0x3F, 0xFC, 0xCC, 0x00,
 ];
 pub const ICON_16_APPS: [u8; 32] = [
     0x00, 0x00, 0x07, 0x80, 0x0F, 0xC0, 0x7F, 0xFC, 0x7F, 0xFC, 0x7F, 0xFF, 0x7F, 0xFF, 0x7F, 0xFF,
@@ -102,7 +102,7 @@ pub struct HomeItem {
     pub icon_id: u8,
     pub has_i8: u8,
     pub has_i16: u8,
-    pub _pad: u8,
+    pub flags: u8,
     pub icon_8: [u8; 8],
     pub icon_16: [u8; 32],
 }
@@ -114,8 +114,6 @@ pub struct State {
     pub top: u16,
     pub win_start: u16,
     pub total_apps: u16,
-    pub vfo_dir_off: u16,
-    pub settings_dir_off: u16,
     pub last_page: u16,
     pub win_len: u8,
     pub active_view: u8,
@@ -157,7 +155,24 @@ pub struct State {
 
 #[inline(always)]
 pub fn total_len(st: &State) -> u16 {
-    3u16.saturating_add(st.total_apps)
+    st.total_apps.saturating_add(1)
+}
+
+#[inline(always)]
+pub fn item_at<'a>(st: &'a State, idx: u16) -> Option<&'a HomeItem> {
+    if idx < st.total_apps
+        && idx >= st.win_start
+        && ((idx - st.win_start) as usize) < (st.win_len as usize)
+    {
+        Some(&st.items[(idx - st.win_start) as usize])
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+pub fn is_radio_item(st: &State, idx: u16) -> bool {
+    item_at(st, idx).is_some_and(|it| (it.flags & ITEM_FLAG_RADIO) != 0)
 }
 
 #[inline(always)]
@@ -242,40 +257,25 @@ pub fn ease_q4(cur: i16, tgt: i16, anim: u8) -> i16 {
 
 #[inline(always)]
 pub fn item_title<'a>(st: &'a State, idx: u16) -> &'a [u8] {
-    let total = total_len(st);
-    if idx == 0 {
-        b"Radio"
-    } else if idx == 1 {
-        b"Settings"
-    } else if idx + 1 == total {
+    if idx == st.total_apps {
         b"Torch"
+    } else if let Some(it) = item_at(st, idx) {
+        cstr(&it.title)
     } else {
-        let app_i = idx - 2;
-        if app_i >= st.win_start && ((app_i - st.win_start) as usize) < (st.win_len as usize) {
-            cstr(&st.items[(app_i - st.win_start) as usize].title)
-        } else {
-            b"App"
-        }
+        b"App"
     }
 }
 
 #[inline(always)]
 pub fn item_icon_16<'a>(st: &'a State, idx: u16) -> &'a [u8; 32] {
-    let total = total_len(st);
-    if idx == 0 {
-        &ICON_16_RADIO
-    } else if idx == 1 {
-        &ICON_16_SETTINGS
-    } else if idx + 1 == total {
+    if idx == st.total_apps {
         &ICON_16_TORCH
-    } else {
-        let app_i = idx - 2;
-        if app_i >= st.win_start && ((app_i - st.win_start) as usize) < (st.win_len as usize) {
-            let it = &st.items[(app_i - st.win_start) as usize];
-            if it.has_i16 != 0 {
-                return &it.icon_16;
-            }
+    } else if let Some(it) = item_at(st, idx) {
+        if it.has_i16 != 0 {
+            return &it.icon_16;
         }
+        &ICON_16_APPS
+    } else {
         &ICON_16_APPS
     }
 }

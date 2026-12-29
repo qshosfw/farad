@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::{COLOR_CLEAR, COLOR_FILL, KrxApiTable, icon, krx_entry, prop};
+use kern_sdk::{COLOR_CLEAR, COLOR_FILL, KrxApiTable, krx_entry, prop};
 use shared::*;
 
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
@@ -25,54 +25,33 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         if y > -12 && y < 64 {
             let is_sel = i == st.sel;
             let title = item_title(st, i);
-            let val: &[u8] = if i + 1 == total && torch_on {
+            let val: &[u8] = if i == st.total_apps && torch_on {
                 b"ON"
-            } else if i == 0 && st.rf_active != 0 {
+            } else if is_radio_item(st, i) && st.rf_active != 0 {
                 b"RX"
             } else {
                 b""
             };
-            let mut custom_i8: Option<&[u8; 8]> = None;
-            let ic = if i == 0 {
-                icon::APP_RADIO
-            } else if i == 1 {
-                icon::APP_SETTINGS
-            } else if i + 1 == total {
-                icon::APP_TORCH
-            } else {
-                let app_i = i - 2;
-                if app_i >= st.win_start
-                    && ((app_i - st.win_start) as usize) < (st.win_len as usize)
-                {
-                    let it = &st.items[(app_i - st.win_start) as usize];
-                    if it.has_i8 != 0 {
-                        custom_i8 = Some(&it.icon_8);
-                        // Pass a Tier-0 ROM icon ID so `draw_menu_item` always reserves the 11px icon
-                        // column (`tx = 16`) before we paint the custom 8x8 bitmap at `x = 5`.
-                        icon::APPS
-                    } else if it.icon_id != 0 {
-                        it.icon_id
-                    } else {
-                        icon::APPS
-                    }
+            let custom_i8: Option<&[u8; 8]> = if i == st.total_apps {
+                Some(&ICON_8_TORCH)
+            } else if let Some(it) = item_at(st, i) {
+                if it.has_i8 != 0 {
+                    Some(&it.icon_8)
                 } else {
-                    icon::APPS
+                    Some(&ICON_8_APPS)
                 }
+            } else {
+                Some(&ICON_8_APPS)
             };
+            // Always pass 0xFE placeholder so `draw_menu_item` reserves the 11px icon column
+            // (`tx = 16`, 3px padding after the 8x8 glyph at `x = 5`) with zero `/sys/icons.icn` dependency.
             let mut flags = if is_sel { 0x03u8 } else { 0u8 };
             if is_sel && st.pressed != 0 {
                 flags |= 0x04;
             }
-            api.draw_menu_item(y, title, val, ic, flags);
+            api.draw_menu_item(y, title, val, 0xFE, flags);
             if let Some(bmp) = custom_i8 {
                 let filled = is_sel && st.pressed == 0;
-                api.fill_rect(
-                    5,
-                    y + 2,
-                    8,
-                    8,
-                    if filled { COLOR_FILL } else { COLOR_CLEAR },
-                );
                 api.draw_bitmap_color(
                     5,
                     y + 2,

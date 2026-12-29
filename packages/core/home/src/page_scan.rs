@@ -37,7 +37,36 @@ fn is_pkg_file(name: &[u8]) -> bool {
     if !eq_ci(ext, b".pkg") && !eq_ci(ext, b".app") {
         return false;
     }
-    !eq_ci(name, b"home.pkg") && !eq_ci(name, b"vfo.pkg") && !eq_ci(name, b"settings.pkg")
+    !eq_ci(name, b"home.pkg")
+}
+
+#[inline(never)]
+fn hydrate_slot(
+    api: &KrxApiTable,
+    ino: u16,
+    dir_off: u16,
+    name: &[u8],
+    slot: &mut HomeItem,
+) -> bool {
+    unsafe {
+        core::ptr::write_bytes(
+            slot as *mut HomeItem as *mut u8,
+            0,
+            core::mem::size_of::<HomeItem>(),
+        );
+    }
+    slot.dir_off = dir_off;
+    copy_bytes(&mut slot.file, 0, name);
+    let stem = subslice(name, 0, name.len().saturating_sub(4).min(11));
+    copy_bytes(&mut slot.title, 0, stem);
+    slot.icon_id = icon::APPS;
+    if !parse_krx_meta(api, ino, Some(slot)) {
+        return false;
+    }
+    if slot.icon_id == icon::APP_RADIO || eq_ci(name, b"vfo.pkg") {
+        slot.flags |= ITEM_FLAG_RADIO;
+    }
+    true
 }
 
 #[inline(never)]
@@ -181,60 +210,98 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let mut ent_u = core::mem::MaybeUninit::<[KrxDirEntry; 1]>::uninit();
     let entries = unsafe { &mut *ent_u.as_mut_ptr() };
 
+    // Pass 1: discover all launchable `.pkg`/`.app` files, pinning `vfo.pkg` & `settings.pkg`
+    // first when installed while keeping their titles and icons 100% declarative from KRX assets.
     let mut dir_off = 0u16;
-    let mut seen = 0u16;
-    st.win_len = 0;
-    st.vfo_dir_off = u16::MAX;
-    st.settings_dir_off = u16::MAX;
+    let mut vfo_ino = 0u16;
+    let mut vfo_off = 0u16;
+    let mut set_ino = 0u16;
+    let mut set_off = 0u16;
+    let mut other_total = 0u16;
 
     loop {
         let got = api.list_dir_page(b"/apps", dir_off as u32, entries);
         if got == 0 {
             break;
         }
-        let mut i = 0;
-        while i < got {
-            let e = &entries[i];
+        let e = &entries[0];
+        let cur_off = dir_off;
+        dir_off = dir_off.saturating_add(1);
+        let name = cstr(&e.name);
+        if e.is_dir == 0 && e.size > 0 && is_pkg_file(name) {
+            if eq_ci(name, b"vfo.pkg") {
+                vfo_ino = e.ino;
+                vfo_off = cur_off;
+            } else if eq_ci(name, b"settings.pkg") {
+                set_ino = e.ino;
+                set_off = cur_off;
+            } else {
+                other_total = other_total.saturating_add(1);
+            }
+        }
+    }
+
+    st.win_len = 0;
+    let mut global_idx = 0u16;
+
+    if vfo_ino != 0 {
+        if global_idx >= st.win_start && (st.win_len as usize) < MAX_WIN {
+            if hydrate_slot(api, vfo_ino, vfo_off, b"vfo.pkg", &mut st.items[st.win_len as usize]) {
+                st.win_len += 1;
+                global_idx = global_idx.saturating_add(1);
+            }
+        } else {
+            global_idx = global_idx.saturating_add(1);
+        }
+    }
+
+    if set_ino != 0 {
+        if global_idx >= st.win_start && (st.win_len as usize) < MAX_WIN {
+            if hydrate_slot(
+                api,
+                set_ino,
+                set_off,
+                b"settings.pkg",
+                &mut st.items[st.win_len as usize],
+            ) {
+                st.win_len += 1;
+                global_idx = global_idx.saturating_add(1);
+            }
+        } else {
+            global_idx = global_idx.saturating_add(1);
+        }
+    }
+
+    if other_total > 0 {
+        let mut dir_off = 0u16;
+        loop {
+            let got = api.list_dir_page(b"/apps", dir_off as u32, entries);
+            if got == 0 {
+                break;
+            }
+            let e = &entries[0];
             let cur_off = dir_off;
             dir_off = dir_off.saturating_add(1);
             let name = cstr(&e.name);
-            if e.is_dir == 0 && e.size > 0 {
-                if eq_ci(name, b"vfo.pkg") {
-                    st.vfo_dir_off = cur_off;
-                } else if eq_ci(name, b"settings.pkg") {
-                    st.settings_dir_off = cur_off;
-                } else if is_pkg_file(name) {
-                    if seen >= st.win_start && (st.win_len as usize) < MAX_WIN {
-                        let slot = &mut st.items[st.win_len as usize];
-                        unsafe {
-                            core::ptr::write_bytes(
-                                slot as *mut HomeItem as *mut u8,
-                                0,
-                                core::mem::size_of::<HomeItem>(),
-                            );
-                        }
-                        slot.dir_off = cur_off;
-                        copy_bytes(&mut slot.file, 0, name);
-                        let stem = subslice(name, 0, name.len().saturating_sub(4).min(11));
-                        copy_bytes(&mut slot.title, 0, stem);
-                        slot.icon_id = icon::APPS;
-                        if parse_krx_meta(api, e.ino, Some(slot)) {
-                            st.win_len += 1;
-                            seen = seen.saturating_add(1);
-                        }
-                    } else {
-                        // `.pkg` / `.app` outside the visible window: count without SPI flash I/O.
-                        seen = seen.saturating_add(1);
+            if e.is_dir == 0
+                && e.size > 0
+                && is_pkg_file(name)
+                && !eq_ci(name, b"vfo.pkg")
+                && !eq_ci(name, b"settings.pkg")
+            {
+                if global_idx >= st.win_start && (st.win_len as usize) < MAX_WIN {
+                    if hydrate_slot(api, e.ino, cur_off, name, &mut st.items[st.win_len as usize]) {
+                        st.win_len += 1;
+                        global_idx = global_idx.saturating_add(1);
                     }
+                } else {
+                    global_idx = global_idx.saturating_add(1);
                 }
             }
-            i += 1;
-        }
-        if got < entries.len() {
-            break;
         }
     }
-    st.total_apps = seen;
+
+    st.total_apps = global_idx;
     st.dirty_scan = 0;
     0
 }

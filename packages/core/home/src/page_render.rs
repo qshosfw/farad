@@ -67,8 +67,8 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         let tx = gx + slide_x;
         let ty = gy + stagger;
         let is_sel = idx == st.sel;
-        let is_torch = idx + 1 == total;
-        let is_radio = idx == 0;
+        let is_torch = idx == st.total_apps;
+        let is_radio = is_radio_item(st, idx);
         let fg = tile_fg;
 
         if st.show_nums != 0 {
