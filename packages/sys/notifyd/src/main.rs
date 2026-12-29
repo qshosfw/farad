@@ -43,7 +43,9 @@ const H_PROG: i16 = 26;
 const H_LONG: i16 = 30;
 const ANIM_MAX: i16 = 32;
 const FRAME_MS: usize = 30;
+const IDLE_CHECK_MS: usize = 250;
 const DEFAULT_MS: u32 = 3500;
+const WAKE_STATIC: usize = (sub::wake::OVERLAY | sub::wake::OVERLAY_KEY) as usize;
 const WAKE_ACTIVE: usize = (sub::wake::TICK | sub::wake::OVERLAY | sub::wake::OVERLAY_KEY) as usize;
 
 /// Crisp 14×14 USB trident hero emblem as `(dx, dy, w, h)` rects (36 B total).
@@ -79,13 +81,18 @@ fn st() -> &'static mut State {
 }
 
 #[inline(never)]
-fn arm(api: &KrxApiTable, mask: usize) {
+fn arm_period(api: &KrxApiTable, mask: usize, period_ms: usize) {
     let _ = api.call_op(
         Op::ProcCtl,
         sub::proc_ctl::WAIT_MASK as usize | (mask << 8),
-        FRAME_MS,
+        period_ms,
         0,
     );
+}
+
+#[inline(always)]
+fn arm(api: &KrxApiTable, mask: usize) {
+    arm_period(api, mask, FRAME_MS);
 }
 
 #[inline(never)]
@@ -190,8 +197,10 @@ fn post(api: &KrxApiTable, n: *const u8) -> u32 {
         if f & NOTIFY_FLAG_CHIME != 0 {
             api.play_beep(3);
         }
-        arm(api, WAKE_ACTIVE);
     }
+    // Always re-arm 30 ms animation tick on post/update (e.g. progress bar or sticky->timed)
+    // so the toast eases smoothly, then parks itself at 0 Hz once stationary.
+    arm(api, WAKE_ACTIVE);
     0
 }
 
@@ -204,6 +213,7 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
             let tag = param as usize as u16;
             if tag == 0 || tag == s.cur.tag_id {
                 s.shown = false;
+                arm(api, WAKE_ACTIVE);
             }
             0
         }
@@ -224,13 +234,17 @@ fn banner_height(s: &State) -> i16 {
 
 #[inline(never)]
 fn tick(api: &KrxApiTable, s: &mut State) {
+    let mut animating = false;
     if s.cur.flags & NOTIFY_FLAG_PROGRESS != 0 {
         let tgt = byte_at(&s.cur.action_arg, 0).min(100);
-        s.disp_pct = if s.disp_pct < tgt {
-            (((s.disp_pct as u16) + (tgt as u16) + 1) >> 1) as u8
-        } else {
-            tgt
-        };
+        if s.disp_pct != tgt {
+            s.disp_pct = if s.disp_pct < tgt {
+                (((s.disp_pct as u16) + (tgt as u16) + 1) >> 1) as u8
+            } else {
+                tgt
+            };
+            animating = true;
+        }
     }
     let target = if s.shown { ANIM_MAX } else { 0 };
     let d = target - s.anim;
@@ -243,11 +257,22 @@ fn tick(api: &KrxApiTable, s: &mut State) {
         } else {
             -1
         };
+        animating = true;
     } else if s.shown {
         let sticky =
             s.expanded || s.cur.flags & NOTIFY_FLAG_STICKY != 0 || s.cur.timeout_ms == 0xFFFF;
         if !sticky && api.ticks_ms().wrapping_sub(s.deadline) as i32 >= 0 {
             s.shown = false;
+            arm(api, WAKE_ACTIVE);
+            return;
+        }
+        if !animating {
+            // Stationary toast: 0 Hz when sticky (0% CPU), 4 Hz expiry poll when timed.
+            if sticky {
+                arm_period(api, WAKE_STATIC, 0);
+            } else {
+                arm_period(api, WAKE_ACTIVE, IDLE_CHECK_MS);
+            }
         }
     } else {
         arm(api, 0);
@@ -281,9 +306,13 @@ fn on_key(api: &KrxApiTable, s: &mut State, k: u8, state: u32) -> u32 {
             let arg = byte_at(a, 0) as usize | (byte_at(a, 1) as usize) << 8;
             let _ = api.launch_pkg_arg(subslice(&s.path, 0, n), arg);
             s.shown = false;
+            arm(api, WAKE_ACTIVE);
         }
         key::DOWN => s.expanded = true,
-        key::UP | key::EXIT => s.shown = false,
+        key::UP | key::EXIT => {
+            s.shown = false;
+            arm(api, WAKE_ACTIVE);
+        }
         _ => return 0,
     }
     s.eat = k;

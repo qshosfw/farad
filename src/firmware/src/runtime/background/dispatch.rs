@@ -195,13 +195,10 @@ impl BgManager {
         let mut has_ov = false;
         for &idx in &Self::prio_order() {
             let idx = idx as usize;
-            let (reason, is_safety) = {
+            let (reason, is_safety, is_overlay) = {
                 let s = &mut slots_mut()[idx];
                 if !s.active || s.entry_point == 0 {
                     continue;
-                }
-                if (s.wake_mask & ::abi::sub::wake::OVERLAY) != 0 {
-                    has_ov = true;
                 }
                 let r = if events_only {
                     s.wake_pending & s.wake_mask
@@ -215,8 +212,15 @@ impl BgManager {
                 if (r & ::abi::sub::wake::TICK) != 0 {
                     s.last_tick_ms = now_ms;
                 }
-                (r, s.priority == Priority::Safety)
+                (
+                    r,
+                    s.priority == Priority::Safety,
+                    (s.wake_mask & ::abi::sub::wake::OVERLAY) != 0,
+                )
             };
+            if is_overlay {
+                has_ov = true;
+            }
             let min_margin = if is_safety { 256 } else { 320 };
             if kernel::sys::SystemDiagnostics::stack_margin_bytes() < min_margin {
                 continue;
@@ -247,9 +251,69 @@ impl BgManager {
     }
 
     /// Cooperative OS tick hook called from the orchestrator when background tasks are loaded.
-    /// Returns `true` if any active Zone A service has `wake::OVERLAY` armed (requests compositor redraw).
+    /// Returns `true` if any active Zone A service has `wake::OVERLAY` armed and actually ran
+    /// (requesting a compositor redraw without forcing 33 FPS redraws on idle/stationary overlays).
     #[inline(always)]
     pub fn tick_system(now_ms: u32) -> bool {
         Self::dispatch_due(now_ms, false)
+    }
+}
+
+#[cfg(test)]
+mod overlay_wake_tests {
+    use super::*;
+    use crate::runtime::background::tests::BgTestGuard;
+    use ::abi::CapabilitySet;
+    use ::abi::sub::wake;
+    use kernel::runtime::KrxExecType;
+
+    #[test]
+    fn stationary_overlay_daemon_never_spams_dirty_render_on_unrelated_wakes() {
+        let _guard = BgTestGuard::lock();
+        BgManager::reset();
+
+        // Slot 0: stationary overlay daemon (e.g. sticky notifyd toast: OVERLAY | OVERLAY_KEY, no TICK).
+        let (ov_slot, _) = BgManager::alloc_slot(
+            Pid(40),
+            KrxExecType::Daemon,
+            Priority::Ui,
+            CapabilitySet::NONE,
+            256,
+            0,
+        )
+        .unwrap();
+        assert!(BgManager::activate(ov_slot, 0x1001, 0x2000_0000));
+        assert!(BgManager::set_wait_mask(
+            Pid(40),
+            wake::OVERLAY | wake::OVERLAY_KEY,
+            0
+        ));
+
+        // Slot 1: event-driven USB daemon (no OVERLAY).
+        let (usb_slot, _) = BgManager::alloc_slot(
+            Pid(41),
+            KrxExecType::Driver,
+            Priority::Radio,
+            CapabilitySet::NONE,
+            256,
+            0,
+        )
+        .unwrap();
+        assert!(BgManager::activate(usb_slot, 0x1001, 0x2000_0000));
+        assert!(BgManager::set_wait_mask(Pid(41), wake::USB_EP, 0));
+
+        // 1. Periodic tick_system with stationary overlay must NOT request a redraw (0% idle CPU).
+        assert!(!BgManager::tick_system(100));
+        assert!(!BgManager::tick_system(1_000));
+
+        // 2. Unrelated USB_EP wake on slot 1 must NOT make dispatch_pending_wakes return true
+        //    just because slot 0 has wake::OVERLAY armed!
+        assert!(BgManager::notify_pid(41, wake::USB_EP));
+        // Clear slot 1 entry_point so host test doesn't jump to synthetic 0x1001, while still
+        // keeping ANY_WAKE_PENDING latched and slot 0 active with wake::OVERLAY.
+        slots_mut()[usb_slot].entry_point = 0;
+        assert!(!BgManager::dispatch_pending_wakes(1_050));
+
+        BgManager::reset();
     }
 }
