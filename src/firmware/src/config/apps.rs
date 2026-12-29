@@ -62,7 +62,7 @@ impl AppsConfig {
             startup_app: 0,    // Launcher by default
             runtime_flags: RUNTIME_FLAG_AUTO_QUARANTINE | RUNTIME_FLAG_HINT_NEXT,
             pager_policy: 0,
-            swap_policy: 0,
+            swap_policy: 1,
             startup_hash: 0,
             daemon_budget_ms: 4,
             hook_budget_ms: 8,

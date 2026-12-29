@@ -57,6 +57,52 @@ pub fn service_registry_mut() -> &'static mut ServiceRegistry<6> {
     unsafe { &mut *core::ptr::addr_of_mut!(SERVICE_REGISTRY) }
 }
 
+/// Re-entrancy guard preventing recursive `SVC_SWAP` demand-wake while `swap.dmn` is waking.
+static mut SWAP_WAKE_ACTIVE: bool = false;
+/// Tracks whether any `SWAP_OP_PUT` has stored state this boot (avoids pointless cold-boot
+/// demand-wakes of `swap.dmn` for `SWAP_OP_GET` before anything has been hibernated).
+static mut SWAP_EVER_PUT: bool = false;
+
+#[inline(always)]
+pub(crate) fn is_swap_wake_active() -> bool {
+    unsafe { *core::ptr::addr_of!(SWAP_WAKE_ACTIVE) }
+}
+
+/// Cold demand-wake path for parked Zone A services (kept out-of-line so `dispatch_kernel_hook`
+/// preserves a minimal stack frame on Cortex-M0+).
+#[cfg(all(feature = "krx_native", feature = "filesystem", not(test)))]
+#[inline(always)]
+fn wake_and_peek_hook(hook_id: u16, op: u32) -> Option<(kernel::proc::Pid, usize)> {
+    let is_swap = hook_id == ::abi::SVC_SWAP;
+    if super::super::loader::is_loader_active()
+        || (is_swap
+            && (is_swap_wake_active()
+                || (op == ::abi::SWAP_OP_GET
+                    && !unsafe { *core::ptr::addr_of!(SWAP_EVER_PUT) })))
+        || kernel::sys::SystemDiagnostics::stack_margin_bytes() < 960
+    {
+        return None;
+    }
+    let ino = super::super::background::BgManager::take_parked_hook(hook_id);
+    if ino == 0 {
+        return None;
+    }
+    if is_swap {
+        unsafe { *core::ptr::addr_of_mut!(SWAP_WAKE_ACTIVE) = true };
+    }
+    super::super::loader::wake_parked_ino(ino);
+    match service_registry_mut().peek_entry(hook_id) {
+        Some(e) => Some(e),
+        None => {
+            if is_swap {
+                unsafe { *core::ptr::addr_of_mut!(SWAP_WAKE_ACTIVE) = false };
+            }
+            super::super::background::BgManager::park_hook(hook_id, ino);
+            None
+        }
+    }
+}
+
 /// Zero-overhead kernel hook dispatch over the unified `ServiceRegistry`, with transparent
 /// demand-wake for parked Zone A services whose code was evicted while their state is in `SVC_SWAP`.
 /// Returns `None` immediately if no resident or parked driver/module registered `hook_id`.
@@ -69,30 +115,27 @@ pub fn dispatch_kernel_hook(hook_id: u16, op: u32, param: *const ()) -> Option<u
             None => {
                 #[cfg(all(feature = "filesystem", not(test)))]
                 {
-                    let ino = if hook_id != ::abi::SVC_SWAP
-                        && kernel::sys::SystemDiagnostics::stack_margin_bytes() >= 768
-                    {
-                        super::super::background::BgManager::take_parked_hook(hook_id)
-                    } else {
-                        0
-                    };
-                    if ino == 0 {
-                        return None;
-                    }
-                    super::super::loader::wake_parked_ino(ino);
-                    match service_registry_mut().peek_entry(hook_id) {
-                        Some(e) => e,
-                        None => {
-                            super::super::background::BgManager::park_hook(hook_id, ino);
-                            return None;
-                        }
-                    }
+                    wake_and_peek_hook(hook_id, op)?
                 }
                 #[cfg(not(all(feature = "filesystem", not(test))))]
                 return None;
             }
         };
-        super::super::background::BgManager::invoke_hook_pid(pid, cb, op, param)
+        let res = super::super::background::BgManager::invoke_hook_pid(pid, cb, op, param);
+        if hook_id == ::abi::SVC_SWAP {
+            if op == ::abi::SWAP_OP_PUT && res == Some(0) {
+                unsafe { *core::ptr::addr_of_mut!(SWAP_EVER_PUT) = true };
+            }
+            if is_swap_wake_active() {
+                if super::super::background::BgManager::has_borrowed_p1()
+                    && super::super::native_runner::slot_ref().is_loaded
+                {
+                    super::super::background::BgManager::release_borrowed_p1();
+                }
+                unsafe { *core::ptr::addr_of_mut!(SWAP_WAKE_ACTIVE) = false };
+            }
+        }
+        res
     }
     #[cfg(not(feature = "krx_native"))]
     {

@@ -27,7 +27,8 @@ struct GnssDaemon {
     line_len: u8,
     info_len: u8,
     sky_cnt: u8,
-    _pad: [u8; 3],
+    fix_swapped: u8,
+    _pad: [u8; 2],
     line_seq: u32,
     fix: KrxGnssFix,
     sats: KrxGnssSatSummary,
@@ -445,6 +446,7 @@ fn has_gnss_hw(api: &KrxApiTable) -> bool {
 }
 
 #[inline(never)]
+#[inline(never)]
 fn poll_rx(api: &KrxApiTable, s: &mut GnssDaemon) {
     let mut rx_raw = core::mem::MaybeUninit::<[u8; 16]>::uninit();
     let rx = rx_raw.as_mut_ptr() as *mut u8;
@@ -483,6 +485,12 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         KRX_OP_START => {
             s.fix.hdop_e2 = 9999;
             s.sats.hdop_e2 = 9999;
+            // Restore last known fix across daemon eviction/resume via `swap.dmn` (0 B cost if absent).
+            let fix_len = core::mem::size_of_val(&s.fix);
+            let fix_buf = unsafe {
+                core::slice::from_raw_parts_mut(&raw mut s.fix as *mut u8, fix_len)
+            };
+            let _ = kern_sdk::swap::get(api, 0x47, fix_buf);
             if has_gnss_hw(api)
                 && api.prop_set(
                     prop::EXT_PORT_MODE,
@@ -518,10 +526,26 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 && unsafe { (*(arg as *const KrxEvent)).kind } == KRX_EV_TICK
             {
                 poll_rx(api, s);
+                if s.fix.valid != 0 && s.fix_swapped == 0 {
+                    let fix_len = core::mem::size_of_val(&s.fix);
+                    let fix_buf = unsafe {
+                        core::slice::from_raw_parts(&raw const s.fix as *const u8, fix_len)
+                    };
+                    if kern_sdk::swap::put(api, 0x47, fix_buf) {
+                        s.fix_swapped = 1;
+                    }
+                }
             }
             0
         }
         KRX_OP_EXIT => {
+            if s.fix.valid != 0 || s.fix.sats != 0 {
+                let fix_len = core::mem::size_of_val(&s.fix);
+                let fix_buf = unsafe {
+                    core::slice::from_raw_parts(&raw const s.fix as *const u8, fix_len)
+                };
+                let _ = kern_sdk::swap::put(api, 0x47, fix_buf);
+            }
             if s.active != 0 {
                 let _ = api.prop_set(
                     prop::EXT_PORT_MODE,

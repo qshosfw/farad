@@ -121,6 +121,9 @@ class EmuHarness:
         self.ser_port = ser_port
         self.ctl_port = ctl_port
         self.artifacts_dir = artifacts_dir
+        self.flash_path = Path(f"/tmp/farad_eco_flash_{os.getpid()}_{ctl_port}.bin")
+        if self.flash_path.exists():
+            self.flash_path.unlink()
         self.proc: subprocess.Popen | None = None
         self.latencies_ms: list[dict] = []
         self.phases: list[dict] = []
@@ -136,7 +139,7 @@ class EmuHarness:
                 "--sim-level", "functional",
                 "--traffic", "repeater",
                 "--turbo",
-                "--ephemeral",
+                "--flash", str(self.flash_path),
                 "--serial-port", str(self.ser_port),
                 "--ctl-port", str(self.ctl_port),
                 "--firmware", str(self.elf),
@@ -165,6 +168,11 @@ class EmuHarness:
                 self.proc.wait(timeout=3)
             except Exception:
                 self.proc.kill()
+        if self.flash_path.exists():
+            try:
+                self.flash_path.unlink()
+            except Exception:
+                pass
 
     def ctl(self, payload: dict) -> dict:
         with socket.create_connection(("127.0.0.1", self.ctl_port), timeout=5) as s:
@@ -496,14 +504,17 @@ def run_suite(elf: Path, artifacts_dir: Path | None) -> dict:
         emu.key("menu", "dismiss_modald_ok", settle_ms=260)
         emu.record_phase("7. power.mod & modald.dmn Sheet OK")
 
-        # Phase 8: Simultaneous BLE + GNSS (`BK4829 GPIO5` + `GPIO6`) coexistence verification
+        # Phase 8: Simultaneous BLE + GNSS (`BK4829 GPIO5` + `GPIO6`) coexistence + live `swap.dmn` verification
         reg33 = emu.ctl({"cmd": "bk4829_reg", "reg": 0x33})["val"]
         assert (reg33 & 0x0002) != 0, f"BLE GPIO5 dropped unexpectedly (REG_33=0x{reg33:04x})"
         emu.ctl({"cmd": "bk4829_reg", "reg": 0x33, "val": reg33 | 0x0001})  # Enable GNSS alongside BLE!
         emu.wait_vms(250)
         astats = emu.ctl({"cmd": "audio_stats"})
         assert astats["ble"]["powered"] is True, "BLE lost power during GNSS coexistence"
-        emu.record_phase("8. Full BLE+GNSS+RF Coexistence OK")
+        # Verify `swap.dmn` actually demand-woke under full 16-pkg load and persisted Tier-2 `/sys/swap/a47.swp`!
+        flash_bytes = emu.flash_path.read_bytes()
+        assert b"a47.swp" in flash_bytes, "swap.dmn did not wake and persist GNSS fix (/sys/swap/a47.swp)!"
+        emu.record_phase("8. BLE+GNSS+RF Coexist & swap.dmn OK", {"swap_tier2_verified": True})
 
         ui_vals = [x["ui_ms"] for x in emu.latencies_ms if x["ui_ms"] > 0]
         max_lag = max(ui_vals) if ui_vals else 0

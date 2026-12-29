@@ -502,38 +502,38 @@ impl BgManager {
     /// without `SUSPENDED_INOS` ping-pong, `2` = hibernate + `SUSPENDED_INOS` + park hooks).
     #[inline(never)]
     fn evict_slot(idx: usize, park_mode: u8) {
-        let Some(s) = slots_ref().get(idx).copied() else {
-            return;
+        let (pid, pkg_ino, has_entry) = match slots_ref().get(idx) {
+            Some(s) if s.active => (s.pid, s.pkg_ino, s.entry_point != 0),
+            _ => return,
         };
-        if !s.active {
-            return;
-        }
-        if park_mode != 0 && s.pkg_ino != 0 {
-            Self::swap_slot_tail(&s, false);
+        if park_mode != 0 && pkg_ino != 0 {
+            if let Some(s) = slots_ref().get(idx) {
+                Self::swap_slot_tail(s, false);
+            }
             if park_mode >= 2 {
-                Self::record_suspended_ino(s.pkg_ino);
+                Self::record_suspended_ino(pkg_ino);
             }
             for entry in super::syscall::service::service_registry_mut()
                 .entries
                 .iter()
             {
-                if entry.is_active() && entry.provider_pid == s.pid {
-                    Self::park_hook(entry.interface_id, s.pkg_ino);
+                if entry.is_active() && entry.provider_pid == pid {
+                    Self::park_hook(entry.interface_id, pkg_ino);
                 }
             }
         }
-        if s.entry_point != 0 {
+        if has_entry {
             let _ = Self::invoke_slot_op(idx, kernel::proc::abi::KRX_OP_EXIT, core::ptr::null());
         }
-        Self::stop_pid(s.pid);
-        if s.pid.0 != 0 {
-            crate::orchestrator::reap_pid_only(s.pid);
+        Self::stop_pid(pid);
+        if pid.0 != 0 {
+            crate::orchestrator::reap_pid_only(pid);
         }
     }
 
     #[inline(never)]
     fn swap_slot_tail(s: &BgSlot, is_in: bool) {
-        if !s.active || s.pkg_ino == 0 {
+        if !s.active || s.pkg_ino == 0 || super::syscall::service::is_swap_wake_active() {
             return;
         }
         let arena_base = crate::data::arena::arena_base_ptr() as usize;
@@ -561,6 +561,14 @@ impl BgManager {
                 );
             }
         }
+    }
+
+    #[inline(always)]
+    pub fn slot_pid(slot_idx: usize) -> Option<Pid> {
+        slots_ref()
+            .get(slot_idx)
+            .filter(|s| s.active && s.pid.0 != 0)
+            .map(|s| s.pid)
     }
 
     /// Restore a previously hibernated Zone A daemon's mutable tail (zero-cost no-op if none).
@@ -678,40 +686,50 @@ impl BgManager {
                 Self::evict_slot(v, 1);
                 continue;
             }
-            // Step 4: while a blocking modal/sheet is active over a P1 v2 paged foreground app,
-            // borrow the foreground app's ephemeral read-only P1 page-cache tail
-            // `[fg.arena_off + cache_base_off .. TRANSIENT_ARENA_BYTES)` so `modald.dmn` runs
-            // natively over apps without touching a single byte of persistent app root/BSS.
+            // Step 4: transient tail borrow for blocking modal overlays (`modald.dmn`) or
+            // synchronous `SVC_SWAP` demand-wake (`swap.dmn`): borrow either a paged foreground
+            // app's ephemeral P1 page-cache tail OR the idle upper arena (`!fg.is_loaded`).
             #[cfg(feature = "krx_paged")]
             if let Some(idx) = free_idx
                 && !Self::has_borrowed_p1()
-                && crate::orchestrator::compositor::active_modal_mut().is_blocking_active()
+                && (crate::orchestrator::compositor::active_modal_mut().is_blocking_active()
+                    || super::syscall::service::is_swap_wake_active())
             {
                 let fg = super::native_runner::slot_ref();
-                if fg.is_loaded && fg.is_paged && fg.window.cache.cache_base_off > 0 {
-                    let tail_off =
+                let tail_off = if fg.is_loaded && fg.is_paged && fg.window.cache.cache_base_off > 0
+                {
+                    Some(
                         ((fg.arena_off as usize) + (fg.window.cache.cache_base_off as usize) + 7)
-                            & !7;
-                    if tail_off + aligned_len <= crate::data::arena::TRANSIENT_ARENA_BYTES {
+                            & !7,
+                    )
+                } else if !fg.is_loaded && super::syscall::service::is_swap_wake_active() {
+                    Some((crate::data::arena::zone_a_used_bytes() + 7) & !7)
+                } else {
+                    None
+                };
+                if let Some(tail_off) = tail_off
+                    && tail_off + aligned_len <= crate::data::arena::TRANSIENT_ARENA_BYTES
+                {
+                    if fg.is_loaded {
                         super::native_runner::invalidate_paged_cache();
-                        let slot = &mut slots_mut()[idx];
-                        slot.pid = pid;
-                        slot.exec_type = exec_type as u8;
-                        slot.priority = priority;
-                        slot.active = true;
-                        slot.arena_off = tail_off as u16;
-                        slot.arena_len = aligned_len as u16;
-                        slot.period_ms = period_ms;
-                        slot.pkg_ino = 0;
-                        slot.wake_mask = 0;
-                        slot.wake_pending = 0;
-                        slot.entry_point = 0;
-                        slot.got_base = 0;
-                        slot.caps = caps;
-                        slot.last_tick_ms = 0;
-                        unsafe { *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = idx as u8 };
-                        return Ok((idx, tail_off));
                     }
+                    let slot = &mut slots_mut()[idx];
+                    slot.pid = pid;
+                    slot.exec_type = exec_type as u8;
+                    slot.priority = priority;
+                    slot.active = true;
+                    slot.arena_off = tail_off as u16;
+                    slot.arena_len = aligned_len as u16;
+                    slot.period_ms = period_ms;
+                    slot.pkg_ino = 0;
+                    slot.wake_mask = 0;
+                    slot.wake_pending = 0;
+                    slot.entry_point = 0;
+                    slot.got_base = 0;
+                    slot.caps = caps;
+                    slot.last_tick_ms = 0;
+                    unsafe { *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = idx as u8 };
+                    return Ok((idx, tail_off));
                 }
             }
             return Err(if free_idx.is_none() {

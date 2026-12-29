@@ -27,7 +27,7 @@ use kern_sdk::types::{
     SWAP_OP_CFG, SWAP_OP_CLEAR, SWAP_OP_GET, SWAP_OP_PURGE, SWAP_OP_PUT, SWAP_OP_STATS,
 };
 use kern_sdk::util::subslice;
-use kern_sdk::{KRX_OP_EXIT, KRX_OP_START, KrxApiTable, Op, krx_entry, sub};
+use kern_sdk::{KRX_OP_EXIT, KRX_OP_START, KrxApiTable, Op, krx_entry, prop, sub};
 
 const MAX_SLOTS: usize = 4;
 const PAY_CAP: usize = 48;
@@ -58,7 +58,7 @@ struct State {
     dedup_hits: u8,
     mode: u8,
     busy: u8,
-    _pad: u16,
+    cleared_mask: u16,
     dedup_key: [u8; BUCKETS],
     dedup_crc: [u32; BUCKETS],
     slots: [Slot; MAX_SLOTS],
@@ -120,23 +120,22 @@ fn load_cfg(api: &KrxApiTable, s: &mut State) {
     if api.read_file(CFG_PATH, &mut buf) == 4 && buf[0] == CFG_TAG && buf[1] <= SWAP_MODE_DISABLED {
         s.mode = buf[1];
     } else {
-        s.mode = SWAP_MODE_AUTO;
+        // Respect Settings -> Swap Policy (`prop::SWAP_POLICY`: 0=Off, 1=RAM, 2=Flash/Auto).
+        s.mode = if api.prop_get(prop::SWAP_POLICY) == 0 {
+            SWAP_MODE_DISABLED
+        } else {
+            SWAP_MODE_AUTO
+        };
     }
 }
 
 #[inline(never)]
-fn pack_and_flush_tier2(
-    api: &KrxApiTable,
-    s: &mut State,
-    key: u16,
-    orig: u16,
-    src_ptr: *const u8,
-    plen: usize,
-) -> bool {
+fn flush_io_tier2(api: &KrxApiTable, s: &mut State, key_orig: u32, plen: usize) -> bool {
     if s.mode != SWAP_MODE_AUTO {
         return false;
     }
-    copy_bytes(unsafe { s.io.as_mut_ptr().add(HDR_LEN) }, src_ptr, plen);
+    let key = (key_orig & 0xFFFF) as u16;
+    let orig = (key_orig >> 16) as u16;
     let pay_crc = api.crc32(subslice(&s.io, HDR_LEN, HDR_LEN + plen));
     let io = &mut s.io;
     io[0] = key as u8;
@@ -162,7 +161,26 @@ fn pack_and_flush_tier2(
         return true;
     }
     let path = make_path(&mut s.path, key);
-    if !api.write_file(path, subslice(&s.io, 0, HDR_LEN + plen)) {
+    let frame = subslice(&s.io, 0, HDR_LEN + plen);
+    let mut ok = false;
+    let mut attempt = 0u8;
+    while attempt < 2 {
+        if api.write_file(path, frame) {
+            ok = true;
+            break;
+        }
+        if attempt == 0 {
+            let dir = b"/sys/swap";
+            let _ = api.call_op(
+                Op::FsMeta,
+                sub::fs_meta::MKDIR as usize,
+                dir.as_ptr() as usize,
+                dir.len(),
+            );
+        }
+        attempt += 1;
+    }
+    if !ok {
         return false;
     }
     s.dedup_valid |= bit;
@@ -171,6 +189,19 @@ fn pack_and_flush_tier2(
     s.tier2_writes = s.tier2_writes.wrapping_add(1);
     s.live_mask |= bit;
     true
+}
+
+#[inline(always)]
+fn pack_and_flush_tier2(
+    api: &KrxApiTable,
+    s: &mut State,
+    key: u16,
+    orig: u16,
+    src_ptr: *const u8,
+    plen: usize,
+) -> bool {
+    copy_bytes(unsafe { s.io.as_mut_ptr().add(HDR_LEN) }, src_ptr, plen);
+    flush_io_tier2(api, s, (key as u32) | ((orig as u32) << 16), plen)
 }
 
 #[inline(never)]
@@ -219,7 +250,9 @@ fn op_put(api: &KrxApiTable, s: &mut State, req: &KrxSwapReq) -> u32 {
         slot.pay_len = trimmed as u16;
         slot.stamp = s.clock;
         copy_bytes(slot.data.as_mut_ptr(), src.as_ptr(), trimmed);
-        s.live_mask &= !(1u16 << bucket(key));
+        let bit = 1u16 << bucket(key);
+        s.live_mask &= !bit;
+        s.cleared_mask &= !bit;
         return 0;
     }
 
@@ -229,6 +262,7 @@ fn op_put(api: &KrxApiTable, s: &mut State, req: &KrxSwapReq) -> u32 {
     if let Some(i) = find_slot(s, key) {
         s.slots[i].stamp = 0;
     }
+    s.cleared_mask &= !(1u16 << bucket(key));
     u32::from(!pack_and_flush_tier2(api, s, key, orig as u16, src.as_ptr(), trimmed))
 }
 
@@ -265,7 +299,12 @@ fn op_get(api: &KrxApiTable, s: &mut State, req: &KrxSwapReq) -> u32 {
     }
     let b = bucket(key);
     let bit = 1u16 << b;
-    if (s.live_mask & bit) == 0 || s.dedup_key[b] != key as u8 {
+    // Allow cold Tier-2 lookup after `swap.dmn` park/demand-wake (when `live_mask` was zeroed)
+    // as long as the key was not explicitly cleared in this session.
+    if (s.cleared_mask & bit) != 0 && s.dedup_key[b] == key as u8 {
+        return 0;
+    }
+    if (s.live_mask & bit) != 0 && s.dedup_key[b] != key as u8 {
         return 0;
     }
     let path = make_path(&mut s.path, key);
@@ -289,7 +328,11 @@ fn op_get(api: &KrxApiTable, s: &mut State, req: &KrxSwapReq) -> u32 {
         dst[i] = 0;
         i += 1;
     }
+    s.dedup_valid |= bit;
+    s.dedup_key[b] = key as u8;
+    s.dedup_crc[b] = rcrc;
     s.live_mask &= !bit;
+    s.cleared_mask |= bit;
     orig as u32
 }
 
@@ -307,9 +350,10 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
         SWAP_OP_CLEAR => {
             let key = (param as usize & 0xFF) as u16;
             let b = bucket(key);
-            if s.dedup_key[b] == key as u8 {
-                s.live_mask &= !(1u16 << b);
-            }
+            let bit = 1u16 << b;
+            s.live_mask &= !bit;
+            s.cleared_mask |= bit;
+            s.dedup_key[b] = key as u8;
             if let Some(i) = find_slot(s, key) {
                 s.slots[i].stamp = 0;
             }
@@ -320,6 +364,7 @@ unsafe extern "C" fn service(op: u32, api: *const KrxApiTable, param: *const ())
             let b = bucket(key);
             let bit = 1u16 << b;
             s.live_mask &= !bit;
+            s.cleared_mask |= bit;
             if s.dedup_key[b] == key as u8 {
                 s.dedup_valid &= !bit;
             }
@@ -371,6 +416,23 @@ fn entry(op: u32, api: &KrxApiTable, _arg: *const ()) -> u32 {
             u32::from(!api.register_hook(SVC_SWAP, 1, service))
         }
         KRX_OP_EXIT => {
+            // Spill any live Tier-1 RAM slots to Tier-2 flash before parking/unloading so
+            // zero hibernated state is lost when `swap.dmn` yields Zone A or releases a borrowed tail.
+            let s = st();
+            if s.mode == SWAP_MODE_AUTO {
+                let mut i = 0;
+                while i < MAX_SLOTS {
+                    if s.slots[i].stamp != 0 {
+                        let k = s.slots[i].key;
+                        let orig = s.slots[i].orig_len;
+                        let plen = s.slots[i].pay_len as usize;
+                        let ptr = s.slots[i].data.as_ptr();
+                        let _ = pack_and_flush_tier2(api, s, k, orig, ptr, plen);
+                        s.slots[i].stamp = 0;
+                    }
+                    i += 1;
+                }
+            }
             let _ = api.release_hook(SVC_SWAP);
             0
         }

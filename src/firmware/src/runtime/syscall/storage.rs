@@ -121,8 +121,10 @@ fn proc_remove(path: &str) -> Option<u8> {
 #[inline(never)]
 fn is_writable_non_sys_path(path: &str) -> bool {
     let b = path.as_bytes();
+    let sys_ok = utils::path::root_bit(b) != utils::path::ROOT_SYS
+        || (b.starts_with(b"/sys/swap") && super::has_cap(::abi::Cap::TaskControl));
     utils::path::is_clean_path(b)
-        && utils::path::root_bit(b) != utils::path::ROOT_SYS
+        && sys_ok
         && (super::has_cap(::abi::Cap::StorageWrite) || super::has_cap(::abi::Cap::StorageAdmin))
 }
 

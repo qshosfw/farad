@@ -31,7 +31,8 @@ fn store_dynamic_app_name(name: &str) -> &'static str {
 
 enum LoadedSlot {
     Foreground(::abi::CapabilitySet, &'static str, Option<(u16, u16)>),
-    Background(usize),
+    BackgroundAlreadyActive(usize),
+    BackgroundReady(usize),
 }
 
 #[cfg(feature = "krx_paged")]
@@ -55,30 +56,21 @@ fn reap_err(pid: kernel::proc::Pid, err: KrxLaunchError) -> KrxLaunchError {
 }
 
 #[inline(never)]
-fn activate_bg_slot(
-    bg_slot_idx: usize,
-    dst_cap: usize,
-    entry_thumb: usize,
-    got_base: u32,
-    pid: kernel::proc::Pid,
-    start_arg: u32,
-) -> Result<LoadedSlot, KrxLaunchError> {
+fn start_bg_slot(bg_slot_idx: usize, start_arg: u32) -> Result<usize, KrxLaunchError> {
     use super::background::BgManager;
-    BgManager::activate(bg_slot_idx, entry_thumb, got_base);
     BgManager::restore_slot_tail(bg_slot_idx);
-    if let Some(pcb) = crate::orchestrator::proc_table_mut().find_mut(pid) {
-        pcb.mem_bytes = dst_cap as u16;
-        pcb.set_state(kernel::proc::ProcState::ServiceIdle);
-    }
     let rc = BgManager::invoke_slot_op(
         bg_slot_idx,
         kernel::proc::abi::KRX_OP_START,
         start_arg as usize as *const (),
     );
     if rc == 0xFFFF_FFFF || rc == kernel::runtime::fault::KRX_FAULT_SENTINEL {
+        if let Some(pid) = BgManager::slot_pid(bg_slot_idx) {
+            return Err(reap_err(pid, KrxLaunchError::ExecutionFailed));
+        }
         return Err(KrxLaunchError::ExecutionFailed);
     }
-    Ok(LoadedSlot::Background(bg_slot_idx))
+    Ok(0xE0 + bg_slot_idx)
 }
 
 #[cfg(feature = "krx_paged")]
@@ -160,6 +152,13 @@ pub(crate) fn is_bg_pkg_path(path: &str) -> bool {
     b.len() >= 4 && b[b.len() - 4] == b'.' && matches!(&b[b.len() - 3..], b"dmn" | b"svc" | b"drv")
 }
 
+static mut LOADER_ACTIVE: bool = false;
+
+#[inline(always)]
+pub(crate) fn is_loader_active() -> bool {
+    unsafe { *core::ptr::addr_of!(LOADER_ACTIVE) }
+}
+
 /// Shared header validation, capability/RAM check, and 3-Zone package loader.
 #[inline(never)]
 fn load_krx_into_slot(
@@ -167,15 +166,14 @@ fn load_krx_into_slot(
     path: &str,
     enforce_caps: bool,
     spawn: bool,
-    start_arg: u32,
 ) -> Result<LoadedSlot, KrxLaunchError> {
     use super::background::BgManager;
     const HDR_RESERVE: usize = kernel::runtime::KrxPreamble::MAX_HEADER_SIZE;
     const SUMMARY_RESERVE: usize =
         (core::mem::size_of::<kernel::runtime::KrxSummary<'static>>() + 7) & !7;
     // Tear down any running foreground app ONLY when launching a foreground package, and BEFORE
-    // writing the new header into the arena's scratch tail (protecting >5 KiB apps during
-    // KRX_EV_EXIT) and BEFORE sampling `zone_a_off`.
+    // arming `LOADER_ACTIVE` or writing the new header into the arena's scratch tail (so exiting
+    // apps can hibernate state via `SVC_SWAP` cleanly and >5 KiB apps stay intact during KRX_EV_EXIT).
     let is_bg_path = is_bg_pkg_path(path);
     if spawn && !is_bg_path {
         if storage.file_size(path).is_err() {
@@ -190,6 +188,14 @@ fn load_krx_into_slot(
             }
         }
     }
+    struct LoaderGuard;
+    impl Drop for LoaderGuard {
+        fn drop(&mut self) {
+            unsafe { *core::ptr::addr_of_mut!(LOADER_ACTIVE) = false };
+        }
+    }
+    unsafe { *core::ptr::addr_of_mut!(LOADER_ACTIVE) = true };
+    let _loader_guard = LoaderGuard;
     let (hdr_buf, summary) = super::read_krx_summary_in_scratch(storage, path)?;
     if spawn && !is_bg_path {
         crate::hardware::busy_step(16);
@@ -201,7 +207,7 @@ fn load_krx_into_slot(
     let header_len = summary.preamble.header_len as usize;
     let is_bg = spawn && summary.exec_type.is_service_or_daemon();
     if is_bg && let Some(existing_idx) = BgManager::find_slot_by_ino(cached_ino) {
-        return Ok(LoadedSlot::Background(existing_idx));
+        return Ok(LoadedSlot::BackgroundAlreadyActive(existing_idx));
     }
     let (exec, profile, mut zone_a_off, required_caps) =
         validate_and_reclaim(storage, path, summary, enforce_caps, is_bg)?;
@@ -393,7 +399,12 @@ fn load_krx_into_slot(
         )?;
 
         if is_bg {
-            return activate_bg_slot(bg_slot_idx, dst_cap, entry_thumb, got_base, pid, start_arg);
+            BgManager::activate(bg_slot_idx, entry_thumb, got_base);
+            if let Some(pcb) = crate::orchestrator::proc_table_mut().find_mut(pid) {
+                pcb.mem_bytes = dst_cap as u16;
+                pcb.set_state(kernel::proc::ProcState::ServiceIdle);
+            }
+            return Ok(LoadedSlot::BackgroundReady(bg_slot_idx));
         }
 
         let slot = super::native_runner::slot_mut();
@@ -458,8 +469,12 @@ fn load_krx_into_slot(
 ///
 /// `start_arg` reaches the package's `on_start` (shortcut action ID; `0` for a plain launch).
 pub fn launch_krx_package(path: &str, start_arg: u32) -> Result<usize, KrxLaunchError> {
-    match load_krx_into_slot(crate::services::storage_mut(), path, true, true, start_arg)? {
-        LoadedSlot::Background(slot_idx) => Ok(0xE0 + slot_idx),
+    if !is_bg_pkg_path(path) && super::background::BgManager::has_borrowed_p1() {
+        super::background::BgManager::release_borrowed_p1();
+    }
+    match load_krx_into_slot(crate::services::storage_mut(), path, true, true)? {
+        LoadedSlot::BackgroundAlreadyActive(slot_idx) => Ok(0xE0 + slot_idx),
+        LoadedSlot::BackgroundReady(slot_idx) => start_bg_slot(slot_idx, start_arg),
         LoadedSlot::Foreground(required_caps, app_name, pending_entry) => {
             #[cfg(feature = "krx_paged")]
             resolve_initial_paged_entry(pending_entry)?;
@@ -487,7 +502,7 @@ pub fn try_launch_boot_module(
     param: usize,
 ) -> Result<u32, KrxLaunchError> {
     if let LoadedSlot::Foreground(_, _, pending_entry) =
-        load_krx_into_slot(storage, path, false, false, 0)?
+        load_krx_into_slot(storage, path, false, false)?
     {
         #[cfg(feature = "krx_paged")]
         resolve_initial_paged_entry(pending_entry)?;
@@ -601,7 +616,11 @@ pub fn resume_suspended_daemons() {
         return;
     }
     let inos = super::background::BgManager::take_suspended_inos();
-    spawn_apps_matching(Some(&inos));
+    for ino in inos {
+        if ino != 0 {
+            wake_parked_ino(ino);
+        }
+    }
 }
 
 /// Display a concise, actionable error popup for KRX package launch failures.
