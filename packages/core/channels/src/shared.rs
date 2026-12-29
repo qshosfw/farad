@@ -582,6 +582,18 @@ pub fn fmt_freq(api: &kern_sdk::KrxApiTable, hz: u32, out: &mut [u8; 7]) {
 }
 
 #[inline(always)]
+pub fn nav_step(api: &kern_sdk::KrxApiTable, k: u8) -> i8 {
+    let flip = api.prop_get(kern_sdk::prop::NAV_LAYOUT) != 0;
+    if k == kern_sdk::key::UP {
+        if flip { 1 } else { -1 }
+    } else if k == kern_sdk::key::DOWN {
+        if flip { -1 } else { 1 }
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
 pub fn name_len(name: &[u8]) -> usize {
     let mut n = 0usize;
     while n < name.len() && name[n] != 0 { n += 1; }

@@ -20,7 +20,7 @@ fn read_hit(api: &KrxApiTable, idx: u8, dst: &mut HitRec) -> bool {
 fn render_hits(api: &KrxApiTable, st: &mut ChState) {
     let mut hdr = [0u8; 16];
     st.hit_count = if api.read_file_at(HIT_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"HITS" {
-        u16::from_le_bytes([hdr[6], hdr[7]]).min(64) as u8
+        hdr_count(&hdr).min(64) as u8
     } else {
         0
     };
@@ -67,39 +67,49 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
     if state != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
-    match k {
-        key::UP | key::KEY2 if st.hit_count > 0 => {
-            st.hit_sel = if st.hit_sel == 0 { st.hit_count - 1 } else { st.hit_sel - 1 };
-        }
-        key::DOWN | key::KEY8 if st.hit_count > 0 => {
-            st.hit_sel = if st.hit_sel + 1 >= st.hit_count { 0 } else { st.hit_sel + 1 };
-        }
-        key::MENU if st.hit_count > 0 => {
-            let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
-            let rec = unsafe { &mut *rec_u.as_mut_ptr() };
-            if read_hit(api, st.hit_sel, rec) {
-                let mut ch_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
-                let ch = unsafe { &mut *ch_u.as_mut_ptr() };
-                let _ = api.call_op(Op::RfVfo, sub::rf_vfo::GET_CHANNEL as usize, 0, ch as *mut ChannelRec as usize);
-                ch.rx_frequency_hz = rec.freq_hz;
-                ch.tx_frequency_hz = rec.freq_hz;
-                ch.modulation = rec.modulation;
-                let _ = api.call_op(Op::RfVfo, sub::rf_vfo::SET_CHANNEL as usize, 0, ch as *const ChannelRec as usize);
-                let _ = api.launch_pkg(VFO_PKG);
+    let d = match k {
+        key::KEY2 => -1,
+        key::KEY8 => 1,
+        _ => nav_step(api, k),
+    };
+    if d != 0 && st.hit_count > 0 {
+        let wrap = st.hold_dir == 0;
+        st.hit_sel = if d < 0 {
+            if st.hit_sel == 0 { if wrap { st.hit_count - 1 } else { 0 } } else { st.hit_sel - 1 }
+        } else if st.hit_sel + 1 >= st.hit_count {
+            if wrap { 0 } else { st.hit_count - 1 }
+        } else {
+            st.hit_sel + 1
+        };
+    } else {
+        match k {
+            key::MENU if st.hit_count > 0 => {
+                let mut rec_u: core::mem::MaybeUninit<HitRec> = core::mem::MaybeUninit::uninit();
+                let rec = unsafe { &mut *rec_u.as_mut_ptr() };
+                if read_hit(api, st.hit_sel, rec) {
+                    let mut ch_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
+                    let ch = unsafe { &mut *ch_u.as_mut_ptr() };
+                    let _ = api.call_op(Op::RfVfo, sub::rf_vfo::GET_CHANNEL as usize, 0, ch as *mut ChannelRec as usize);
+                    ch.rx_frequency_hz = rec.freq_hz;
+                    ch.tx_frequency_hz = rec.freq_hz;
+                    ch.modulation = rec.modulation;
+                    let _ = api.call_op(Op::RfVfo, sub::rf_vfo::SET_CHANNEL as usize, 0, ch as *const ChannelRec as usize);
+                    let _ = api.launch_pkg(VFO_PKG);
+                }
             }
+            key::KEY5 if st.hit_count > 0 => queue_blk(st, PAGE_STORE, CMD_STO_PROMOTE_HIT, st.hit_sel),
+            key::KEY7 if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 0),
+            key::HASH | key::F if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
+            key::EXIT => {
+                st.view = VIEW_HUB;
+                st.cur_y = (st.hub_top as i16) * 13;
+                st.target_y = st.cur_y;
+                st.slide_q4 = -16;
+                st.exit_swallow = 1;
+                api.set_status_title(b"Memories");
+            }
+            _ => {}
         }
-        key::KEY5 if st.hit_count > 0 => queue_blk(st, PAGE_STORE, CMD_STO_PROMOTE_HIT, st.hit_sel),
-        key::KEY7 if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 0),
-        key::HASH | key::F if st.hit_count > 0 => queue_blk(st, PAGE_ACTIONS, CMD_KEY, 1),
-        key::EXIT => {
-            st.view = VIEW_HUB;
-            st.cur_y = (st.hub_top as i16) * 13;
-            st.target_y = st.cur_y;
-            st.slide_q4 = -16;
-            st.exit_swallow = 1;
-            api.set_status_title(b"Memories");
-        }
-        _ => {}
     }
     if st.hit_sel < st.hit_top { st.hit_top = st.hit_sel; }
     else if st.hit_sel >= st.hit_top + 4 { st.hit_top = st.hit_sel - 3; }

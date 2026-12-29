@@ -65,10 +65,11 @@ fn step_dir(api: &KrxApiTable, st: &mut SharedState, dir: i8) {
     }
     let anim = api.prop_get(prop::UI_ANIMATIONS) != 0;
     let s = if st.view == VIEW_BANDPLANS { &mut st.bp_sel } else { &mut st.sel };
+    let wrap = st.repeat_steps == 0;
     let next = if dir < 0 {
-        if *s == 0 { total - 1 } else { *s - 1 }
+        if *s == 0 { if wrap { total - 1 } else { 0 } } else { *s - 1 }
     } else if *s + 1 >= total {
-        0
+        if wrap { 0 } else { total - 1 }
     } else {
         *s + 1
     };
@@ -107,9 +108,9 @@ fn on_event(api: &KrxApiTable, st: &mut SharedState, ev: &KrxEvent) -> u32 {
                         redraw = true;
                     }
                     let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
-                    let mut ms = unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16;
-                    if api.prop_get(prop::FAST_SCROLL) != 0 && st.repeat_steps >= 4 {
-                        ms = (ms >> 1).max(20);
+                    let mut ms = (unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16).max(70);
+                    if api.prop_get(prop::FAST_SCROLL) != 0 && st.repeat_steps >= 5 {
+                        ms = (ms >> 1).max(50);
                     }
                     st.repeat_steps = st.repeat_steps.saturating_add(1);
                     st.repeat_ms = ms;

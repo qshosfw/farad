@@ -34,10 +34,11 @@ fn start_wizard(api: &KrxApiTable, st: &mut ChState) {
 #[inline(never)]
 fn step_sel(st: &mut ChState, dir: i8) {
     if st.view_total == 0 { return; }
+    let wrap = st.hold_dir == 0;
     st.sel = if dir < 0 {
-        if st.sel == 0 { st.view_total - 1 } else { st.sel - 1 }
+        if st.sel == 0 { if wrap { st.view_total - 1 } else { 0 } } else { st.sel - 1 }
     } else if st.sel + 1 >= st.view_total {
-        0
+        if wrap { 0 } else { st.view_total - 1 }
     } else {
         st.sel + 1
     };
@@ -122,46 +123,51 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
 
-    match k {
-        key::UP => step_sel(st, -1),
-        key::DOWN => step_sel(st, 1),
-        key::MENU => {
-            // Latch MENU on press: short release tunes VFO; sustained hold opens Actions sheet!
-            st.menu_latch = 1;
-        }
-        key::STAR => {
-            api.show_sheet(MODAL_FILTER, b"Filter Memories", FILTER_SHEET, filter_sheet_sel(st.filter), true);
-        }
-        key::HASH | key::F => {
-            api.show_sheet(MODAL_ACTIONS, b"Actions", ACTIONS_SHEET, 0, false);
-        }
-        key::EXIT => {
-            st.menu_latch = 0;
-            if st.search_len > 0 {
-                st.search_len -= 1;
-                st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
-                st.exit_swallow = 1;
-                queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
-                queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
-                return 1;
+    let d = nav_step(api, k);
+    if d != 0 {
+        step_sel(st, d);
+    } else {
+        match k {
+            key::MENU => {
+                // Latch MENU on press: short release tunes VFO; sustained hold opens Actions sheet!
+                st.menu_latch = 1;
             }
-            if st.filter != FILTER_ALL {
+            key::STAR => {
+                api.show_sheet(MODAL_FILTER, b"Filter Memories", FILTER_SHEET, filter_sheet_sel(st.filter), true);
+            }
+            key::HASH | key::F => {
+                api.show_sheet(MODAL_ACTIONS, b"Actions", ACTIONS_SHEET, 0, false);
+            }
+            key::EXIT => {
+                st.menu_latch = 0;
+                if st.search_len > 0 {
+                    st.search_len -= 1;
+                    st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
+                    st.exit_swallow = 1;
+                    queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+                    queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
+                    return 1;
+                }
+                if st.filter >= FILTER_ZONE_BASE {
+                    st.view = VIEW_ZONES;
+                    st.cur_y = (st.zone_top as i16) * 13;
+                    st.target_y = st.cur_y;
+                    st.slide_q4 = -16;
+                    st.exit_swallow = 1;
+                    api.set_status_title(b"Zones");
+                    return 1;
+                }
                 st.filter = FILTER_ALL;
-                st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
+                st.view = VIEW_HUB;
+                st.cur_y = (st.hub_top as i16) * 13;
+                st.target_y = st.cur_y;
+                st.slide_q4 = -16;
                 st.exit_swallow = 1;
-                queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
-                queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
+                api.set_status_title(b"Memories");
                 return 1;
             }
-            st.view = VIEW_HUB;
-            st.cur_y = (st.hub_top as i16) * 13;
-            st.target_y = st.cur_y;
-            st.slide_q4 = -16;
-            st.exit_swallow = 1;
-            api.set_status_title(b"Memories");
-            return 1;
+            _ => {}
         }
-        _ => {}
     }
     if st.sel < st.top { st.top = st.sel; }
     else if st.sel >= st.top + 4 { st.top = st.sel - 3; }

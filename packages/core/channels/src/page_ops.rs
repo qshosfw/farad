@@ -12,12 +12,27 @@ const TOASTS: &[u8] =
     b"Saved\0Deleted\0Duplicated\0Starred\0Unstarred\0Skip ON\0Skip OFF\0Icon Set\0Moved\0Use ALL\0Save Fail\0Batch Applied\0";
 
 #[inline(never)]
-fn append_crc(api: &KrxApiTable, rec: &mut ChannelRec) -> bool {
+fn seal_rec(rec: &mut ChannelRec) {
     let raw = unsafe { core::slice::from_raw_parts_mut(rec as *mut ChannelRec as *mut u8, 64) };
     let rc = crc16_ccitt(&raw[0..62]).to_le_bytes();
     raw[62] = rc[0];
     raw[63] = rc[1];
-    api.append_file(CH_TMP_PATH, raw)
+}
+
+#[inline(never)]
+fn push_out(api: &KrxApiTable, out: &mut [u8; 128], out_n: &mut usize, rec: &mut ChannelRec) -> bool {
+    seal_rec(rec);
+    let raw = unsafe { core::slice::from_raw_parts(rec as *const ChannelRec as *const u8, 64) };
+    let off = *out_n;
+    let mut k = 0usize;
+    while k < 64 { out[off + k] = raw[k]; k += 1; }
+    *out_n = off + 64;
+    if *out_n >= 128 {
+        let ok = api.append_file(CH_TMP_PATH, out);
+        *out_n = 0;
+        return ok;
+    }
+    true
 }
 
 #[inline(never)]
@@ -49,13 +64,16 @@ fn rewrite_op(api: &KrxApiTable, st: &mut ChState, mode: u8, arg16: u16) -> bool
     hdr[12] = c[0]; hdr[13] = c[1]; hdr[14] = c[2]; hdr[15] = c[3];
     if !api.write_file(CH_TMP_PATH, &hdr) { return false; }
 
+    let mut out_u: core::mem::MaybeUninit<[u8; 128]> = core::mem::MaybeUninit::uninit();
+    let out = unsafe { &mut *out_u.as_mut_ptr() };
+    let mut out_n = 0usize;
     let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
     let mut i = 0u16;
     while i < st.ch_total {
         if mode == 1 && i == st.cur_phys { i += 1; continue; }
         let use_cur = (mode == 0 && i == st.cur_phys) || (mode == 3 && i == arg16);
         if use_cur {
-            if !append_crc(api, &mut st.cur) { return false; }
+            if !push_out(api, out, &mut out_n, &mut st.cur) { return false; }
         } else {
             let src = if mode == 3 && i == st.cur_phys { arg16 } else { i };
             let raw = unsafe { core::slice::from_raw_parts_mut(rec_u.as_mut_ptr() as *mut u8, 64) };
@@ -64,14 +82,17 @@ fn rewrite_op(api: &KrxApiTable, st: &mut ChState, mode: u8, arg16: u16) -> bool
                 if mode == 4 && rec_matches_filter(rec, st.filter) {
                     apply_batch(rec, arg16 as u8);
                 }
-                if !append_crc(api, rec) { return false; }
+                if !push_out(api, out, &mut out_n, rec) { return false; }
             }
         }
         if mode == 2 && i == st.cur_phys {
             st.cur.uid = new_count;
-            if !append_crc(api, &mut st.cur) { return false; }
+            if !push_out(api, out, &mut out_n, &mut st.cur) { return false; }
         }
         i += 1;
+    }
+    if out_n > 0 && !api.append_file(CH_TMP_PATH, &out[..out_n]) {
+        return false;
     }
     let req = KrxFsReq {
         path: CH_TMP_PATH.as_ptr(),

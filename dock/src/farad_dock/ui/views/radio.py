@@ -27,10 +27,12 @@ STEP_OPTIONS_HZ: tuple[tuple[str, int], ...] = (
     ("1 MHz", 1_000_000),
 )
 BAND_PRESETS: tuple[tuple[str, int, str], ...] = (
-    ("2m Calling", 146_520_000, "FM"),
+    ("2m Calling (EU)", 145_500_000, "FM"),
+    ("2m Calling (US)", 146_520_000, "FM"),
     ("ISS Voice", 145_800_000, "FM"),
+    ("LPD433 Ch 1", 433_075_000, "FM"),
     ("PMR446 Ch 1", 446_006_250, "FM"),
-    ("70cm Calling", 446_000_000, "FM"),
+    ("70cm Calling", 433_500_000, "FM"),
     ("NOAA Weather", 162_550_000, "FM"),
     ("Airband Guard", 121_500_000, "AM"),
     ("CB Channel 19", 27_185_000, "AM"),

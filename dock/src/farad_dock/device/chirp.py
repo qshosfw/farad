@@ -303,7 +303,9 @@ def decode_channels_table(data: bytes) -> list[ChannelEntry]:
         raise ValueError("TableHeader CRC-32 mismatch")
     out: list[ChannelEntry] = []
     max_records = (len(data) - TABLE_HEADER_SIZE) // CHANNEL_RECORD_SIZE
-    for i in range(min(count, max_records)):
+    # Include trailing records appended on-radio even if header.count was not rewritten yet
+    total_records = max_records if max_records > count else min(count, max_records)
+    for i in range(total_records):
         off = TABLE_HEADER_SIZE + (i << CHANNEL_STRIDE_SHIFT)
         rec = data[off : off + CHANNEL_RECORD_SIZE]
         if any(rec):
@@ -322,8 +324,12 @@ def _parse_power_mw(raw: str) -> int:
     if s.endswith("w"):
         try:
             watts = float(s[:-1].strip())
+            if watts <= 0.75:
+                return 500
             if watts <= 1.5:
                 return 1000
+            if watts <= 2.2:
+                return 2000
             if watts <= 3.5:
                 return 2500
             return 5000
@@ -406,9 +412,9 @@ def import_chirp_csv(csv_text: str) -> ChirpImportResult:
     skipped = 0
 
     for row_num, raw_row in enumerate(reader, start=2):
-        # Normalize keys in case of whitespace
+        # Normalize keys in case of whitespace; support both CHIRP and raw RepeaterBook CSV headers
         row = {(k or "").strip(): (v or "").strip() for k, v in raw_row.items()}
-        freq_s = row.get("Frequency") or ""
+        freq_s = row.get("Frequency") or row.get("Output Freq") or ""
         if not freq_s:
             skipped += 1
             continue
@@ -424,8 +430,19 @@ def import_chirp_csv(csv_text: str) -> ChirpImportResult:
             continue
 
         duplex = row.get("Duplex", "")
+        offset_raw = row.get("Offset") or ""
+        if not duplex and not offset_raw and row.get("Input Freq"):
+            try:
+                in_hz = int(round(float(row["Input Freq"]) * 1_000_000.0))
+                diff = in_hz - rx_hz
+                if diff > 0:
+                    duplex, offset_raw = "+", f"{diff / 1e6:.6f}"
+                elif diff < 0:
+                    duplex, offset_raw = "-", f"{abs(diff) / 1e6:.6f}"
+            except ValueError:
+                pass
         try:
-            offset_hz = int(round(float(row.get("Offset") or "0") * 1_000_000.0))
+            offset_hz = int(round(float(offset_raw or "0") * 1_000_000.0))
         except ValueError:
             offset_hz = 0
 
@@ -452,12 +469,24 @@ def import_chirp_csv(csv_text: str) -> ChirpImportResult:
         except ValueError:
             step_hz = 12_500
 
-        rx_sub, tx_sub = _parse_tones(row)
+        if not row.get("Tone") and (row.get("Uplink Tone") or row.get("Downlink Tone")):
+            up_t = row.get("Uplink Tone") or ""
+            dn_t = row.get("Downlink Tone") or ""
+            try:
+                tx_sub = encode_ctcss(float(up_t)) if up_t else 0
+            except ValueError:
+                tx_sub = 0
+            try:
+                rx_sub = encode_ctcss(float(dn_t)) if dn_t else 0
+            except ValueError:
+                rx_sub = 0
+        else:
+            rx_sub, tx_sub = _parse_tones(row)
         try:
             loc = int(row.get("Location") or len(channels))
         except ValueError:
             loc = len(channels)
-        name = (row.get("Name") or f"CH {loc}")[:16]
+        name = (row.get("Name") or row.get("Callsign") or row.get("Nearest City") or f"CH {loc}")[:16]
 
         channels.append(
             ChannelEntry(

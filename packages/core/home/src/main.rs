@@ -118,7 +118,7 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
             sync_window(api, st);
             update_status_bar(api, st);
             let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
-            st.repeat_ms = unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16;
+            st.repeat_ms = (unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16).max(80);
         }
         animating = true;
     }
@@ -138,18 +138,22 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
     if st.active_view == VIEW_SETTINGS {
         let d = st.set_target_y - st.set_scroll_y;
         if d != 0 {
-            st.set_scroll_y += if d > 0 { (d + 1) >> 1 } else { (d - 1) >> 1 };
+            if d.abs() > 52 {
+                st.set_scroll_y = st.set_target_y;
+            } else {
+                st.set_scroll_y += if d > 0 { (d + 3) >> 2 } else { (d - 3) >> 2 };
+            }
             animating = true;
         }
     } else if st.active_view == VIEW_LIST {
         let ld = st.list_target_y - st.list_scroll_y;
         if ld != 0 {
-            if anim == 0 {
+            if anim == 0 || ld.abs() > 52 {
                 st.list_scroll_y = st.list_target_y;
             } else {
-                st.list_scroll_y += if ld > 0 { (ld + 1) >> 1 } else { (ld - 1) >> 1 };
-                animating = true;
+                st.list_scroll_y += if ld > 0 { (ld + 3) >> 2 } else { (ld - 3) >> 2 };
             }
+            animating = true;
         }
     } else {
         let (tx, ty, tw) = target_sel_rect(st);

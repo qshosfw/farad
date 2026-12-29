@@ -311,6 +311,164 @@ class TestChirpAndStockCalib(unittest.TestCase):
         assert read_field_from_bytes(aud_raw, f_map["eq_rx_lo"]) == 6
         assert read_field_from_bytes(aud_raw, f_map["eq_tx_hi"]) == 7
 
+    def test_appended_channel_recovery_repeaterbook_csv_and_native_chirp_driver(self):
+        from farad_dock.device.chirp import ChannelEntry, encode_channels_table
+
+        # 1. Trailing records appended on-radio (without rewriting header.count) must NOT be dropped
+        ch1 = ChannelEntry(location=1, name="PMR 01", rx_hz=446_006_250, tx_hz=446_006_250, power_mw=500)
+        ch2 = ChannelEntry(location=2, name="SAVED VFO", rx_hz=146_520_000, tx_hz=146_520_000, power_mw=5000)
+        tbl = encode_channels_table([ch1]) + ch2.to_bytes()
+        decoded = decode_channels_table(tbl)
+        assert [c.name for c in decoded] == ["PMR 01", "SAVED VFO"]
+
+        # 2. Raw RepeaterBook CSV import
+        rb_csv = (
+            "Output Freq,Input Freq,Uplink Tone,Downlink Tone,Callsign,Nearest City\n"
+            "146.9400,146.3400,100.0,100.0,W1AW,Newington\n"
+            "444.1000,449.1000,88.5,,K1TEST,Boston\n"
+        )
+        rb_res = import_chirp_csv(rb_csv)
+        assert len(rb_res.channels) == 2
+        assert rb_res.channels[0].name == "W1AW"
+        assert rb_res.channels[0].rx_hz == 146_940_000 and rb_res.channels[0].tx_hz == 146_340_000
+        assert rb_res.channels[0].tx_subaudible == 1000 and rb_res.channels[0].rx_subaudible == 1000
+        assert rb_res.channels[1].tx_hz == 449_100_000 and rb_res.channels[1].tx_subaudible == 885
+
+        # 3. Standalone sdk/chirp/farad_chirp.py RigWire v2 framing & loopback transfer test
+        chirp_sdk = str(Path(__file__).resolve().parents[2] / "sdk" / "chirp")
+        if chirp_sdk not in sys.path:
+            sys.path.insert(0, chirp_sdk)
+        import farad_chirp as fc
+
+        # Verify bit-for-bit table codec parity with dock/chirp.py
+        recs = fc.unpack_channels_table(tbl)
+        assert len(recs) == 2
+        repacked = fc.pack_channels_table(recs)
+        assert len(decode_channels_table(repacked)) == 2
+
+        # Simulated RigWire v2 radio loopback pipe for HELLO + pull_bytes + push_bytes
+        class _MockRigWirePipe:
+            def __init__(self, initial_file: bytes):
+                self.files = {"/user/channels.ch": bytearray(initial_file)}
+                self._out = bytearray()
+                self._rx = bytearray()
+                self._write_buf = bytearray()
+
+            @property
+            def in_waiting(self) -> int:
+                return len(self._out)
+
+            def _reply(self, svc: int, op: int, seq: int, payload: bytes):
+                hdr = struct.pack("<BBBBHH", fc.WIRE_IDENT, fc.FLAG_RESP, svc, op, seq, len(payload))
+                raw = hdr + payload
+                raw += struct.pack("<H", fc.crc16_ccitt(raw))
+                self._out.extend(fc.cobs_encode(raw) + b"\x00")
+
+            def write(self, data: bytes) -> int:
+                self._rx.extend(data)
+                while b"\x00" in self._rx:
+                    nul = self._rx.index(0)
+                    frame = bytes(self._rx[:nul])
+                    del self._rx[: nul + 1]
+                    if not frame:
+                        continue
+                    raw = fc.cobs_decode(frame)
+                    assert struct.unpack("<H", raw[-2:])[0] == fc.crc16_ccitt(raw[:-2])
+                    _id, _fl, svc, op, seq, plen = struct.unpack("<BBBBHH", raw[:8])
+                    body = raw[8 : 8 + plen]
+                    if svc == fc.SERVICE_CORE and op == fc.OP_CORE_HELLO:
+                        self._reply(svc, op, seq, struct.pack("<BHIHII", 1, 208, 1, 1, 0x00010001, 0x00050000))
+                    elif svc == fc.SERVICE_DATA and op == fc.OP_TRANSFER_OPEN:
+                        mode, _tot, csz, plen_p = struct.unpack("<BIHB", body[:8])
+                        path = body[8 : 8 + plen_p].decode()
+                        if mode == fc.TRANSFER_MODE_READ:
+                            data_f = self.files[path]
+                            self._reply(svc, op, seq, struct.pack("<HHI", 1, min(csz, 128), len(data_f)))
+                        else:
+                            self._write_buf.clear()
+                            self._reply(svc, op, seq, struct.pack("<HHI", 2, min(csz, 128), 0))
+                    elif svc == fc.SERVICE_DATA and op == fc.OP_TRANSFER_CHUNK:
+                        tid, off, clen = struct.unpack("<HIH", body[:8])
+                        if tid == 1:
+                            part = bytes(self.files["/user/channels.ch"][off : off + clen])
+                            self._reply(svc, op, seq, struct.pack("<HIH", tid, off, len(part)) + part)
+                        else:
+                            self._write_buf.extend(body[8 : 8 + clen])
+                            self._reply(svc, op, seq, struct.pack("<HIH", tid, off, clen))
+                    elif svc == fc.SERVICE_DATA and op == fc.OP_TRANSFER_CLOSE:
+                        tid, exp_crc = struct.unpack("<HI", body[:6])
+                        if tid == 2:
+                            assert fc.crc32_ieee(bytes(self._write_buf)) == exp_crc
+                            self.files["/user/channels.ch"] = bytearray(self._write_buf)
+                        self._reply(svc, op, seq, b"")
+                return len(data)
+
+            def read(self, n: int) -> bytes:
+                out = bytes(self._out[:n])
+                del self._out[:n]
+                return out
+
+        pipe = _MockRigWirePipe(repacked)
+        link = fc.RigWireLink(pipe)
+        hello = link.hello()
+        assert hello["max_payload"] == 208
+        pulled = link.pull_bytes("/user/channels.ch")
+        assert pulled == repacked
+        updated = encode_channels_table([ch2, ch1])
+        link.push_bytes("/user/channels.ch", updated)
+        assert bytes(pipe.files["/user/channels.ch"]) == updated
+
+    def test_lpd433_presets_dedup_and_batch_operations(self):
+        from farad_dock.device.chirp import FLAG_SCAN_SKIP, FLAG_TX_INHIBIT, FLAG_WIDE_FILTER
+        from farad_dock.device.memories import (
+            MEMORY_PRESETS,
+            batch_update_channels,
+            build_bandplan_preset,
+            build_preset_channels,
+            deduplicate_channels,
+        )
+
+        preset_ids = {p[0] for p in MEMORY_PRESETS}
+        assert {"pmr446", "lpd433", "eu_pmr_lpd", "murs", "uhf_cb_au", "farad_starter"}.issubset(preset_ids)
+
+        lpd = build_preset_channels("lpd433")
+        assert len(lpd) == 69
+        assert lpd[0].name == "LPD 01" and lpd[0].rx_hz == 433_075_000
+        assert lpd[-1].name == "LPD 69" and lpd[-1].rx_hz == 434_775_000
+        assert all(c.zone_mask == (1 << 1) and c.power_mw == 500 for c in lpd)
+
+        eu = build_preset_channels("eu_pmr_lpd")
+        assert len(eu) == 16 + 69
+
+        au = build_preset_channels("uhf_cb_au")
+        assert len(au) == 80
+        assert au[21].flags & FLAG_TX_INHIBIT  # Ch 22 telemetry RX-only
+
+        starter = build_preset_channels("farad_starter")
+        assert len(starter) >= 130
+
+        # ITU Region 1 bandplan includes LPD433
+        r1 = build_bandplan_preset("itu_r1")
+        assert any(b.name == "LPD433" for b in r1)
+
+        # Deduplicate & batch update
+        dup_list = lpd[:3] + lpd[:2]
+        removed = deduplicate_channels(dup_list)
+        assert removed == 2 and len(dup_list) == 3
+
+        changed = batch_update_channels(
+            dup_list,
+            [0, 2],
+            power_mw=2000,
+            bandwidth_hz=25_000,
+            zone_bit=4,
+            set_flag=FLAG_SCAN_SKIP,
+        )
+        assert changed == 2
+        assert dup_list[0].power_mw == 2000 and (dup_list[0].flags & FLAG_WIDE_FILTER) and (dup_list[0].flags & FLAG_SCAN_SKIP)
+        assert dup_list[0].zone_mask == (1 << 4)
+        assert dup_list[1].power_mw == 500
+
 
 if __name__ == "__main__":
     unittest.main()

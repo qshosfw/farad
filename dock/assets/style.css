@@ -241,20 +241,73 @@ progressbar.slim-op-bar progress {
     color: @error_fg_color;
 }
 
-/* Antenna-style GTK4 ColumnView Memories Spreadsheet */
+/* Spreadsheet-grade GTK4 ColumnView Memories Table (zero clipping, crisp cells) */
 columnview.memories-table {
     font-feature-settings: "tnum";
+    font-size: 13px;
+}
+
+columnview.memories-table > listview > row {
+    min-height: 36px;
+}
+
+columnview.memories-table > listview > row:nth-child(even) {
+    background: alpha(currentColor, 0.02);
+}
+
+columnview.memories-table > listview > row:hover {
+    background: alpha(@accent_bg_color, 0.08);
+}
+
+columnview.memories-table > listview > row:selected {
+    background: alpha(@accent_bg_color, 0.20);
+}
+
+columnview.memories-table > listview > row > cell {
+    padding: 2px 4px;
 }
 
 columnview.memories-table entry {
     min-height: 28px;
     padding: 2px 6px;
+    border-radius: 5px;
     background: transparent;
 }
 
+columnview.memories-table entry:focus-within {
+    background: alpha(@accent_bg_color, 0.10);
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, 0.55);
+}
+
 columnview.memories-table dropdown > button {
-    min-height: 26px;
-    padding: 1px 6px;
+    min-height: 28px;
+    padding: 2px 8px;
+    border-radius: 5px;
+    background: transparent;
+    box-shadow: none;
+}
+
+columnview.memories-table dropdown > button:hover {
+    background: alpha(currentColor, 0.06);
+}
+
+.mem-subbar {
+    padding: 4px 10px;
+    background: alpha(currentColor, 0.025);
+    border-top: 1px solid alpha(currentColor, 0.06);
+}
+
+.mem-filter-pill {
+    min-height: 24px;
+    padding: 1px 9px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border-radius: 99px;
+}
+
+.mem-filter-pill:checked {
+    background: alpha(@accent_bg_color, 0.24);
+    color: @accent_color;
 }
 
 .file-size {

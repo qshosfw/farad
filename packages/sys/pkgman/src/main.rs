@@ -66,19 +66,26 @@ fn sync_scroll(api: &KrxApiTable, st: &mut State, anim: bool) {
     }
 }
 
-fn step_list(api: &KrxApiTable, st: &mut State, dir: i8) {
+fn step_list(api: &KrxApiTable, st: &mut State, dir: i8, allow_wrap: bool) {
     let total = filtered_lookup(st, u16::MAX).0;
     if total == 0 {
         return;
     }
-    st.sel = if dir < 0 {
-        if st.sel == 0 { total - 1 } else { st.sel - 1 }
+    let next = if dir < 0 {
+        if st.sel == 0 {
+            if allow_wrap { total - 1 } else { 0 }
+        } else {
+            st.sel - 1
+        }
     } else if st.sel + 1 >= total {
-        0
+        if allow_wrap { 0 } else { total - 1 }
     } else {
         st.sel + 1
     };
-    sync_scroll(api, st, true);
+    if next != st.sel {
+        st.sel = next;
+        sync_scroll(api, st, true);
+    }
 }
 
 #[inline(never)]
@@ -101,12 +108,16 @@ fn enter_detail(api: &KrxApiTable, st: &mut State, dir_off: u16) {
     set_title(api, cstr(&st.detail.name));
 }
 
-fn step_detail_focus(st: &mut State, dir: i8) {
+fn step_detail_focus(st: &mut State, dir: i8, allow_wrap: bool) {
     let max_idx = (2 + CAP_COUNT - 1) as u8;
     st.btn = if dir < 0 {
-        if st.btn == 0 { max_idx } else { st.btn - 1 }
+        if st.btn == 0 {
+            if allow_wrap { max_idx } else { 0 }
+        } else {
+            st.btn - 1
+        }
     } else if st.btn >= max_idx {
-        0
+        if allow_wrap { 0 } else { max_idx }
     } else {
         st.btn + 1
     };
@@ -138,18 +149,29 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
     if ev.kind == KRX_EV_TICK {
         let mut redraw = false;
         if st.scan_done == 0 {
+            let prev_total = st.dir_total;
             call_block(api, 2, CMD_SCAN_STEP, st as *const State);
-            sync_scroll(api, st, false);
-            redraw = true;
+            if st.dir_total != prev_total || st.scan_done != 0 {
+                sync_scroll(api, st, false);
+                redraw = true;
+            }
         }
         let d0 = st.target_y - st.cur_y;
         if d0 != 0 {
-            st.cur_y += if d0 > 0 { (d0 + 1) >> 1 } else { (d0 - 1) >> 1 };
+            if d0.abs() > 52 {
+                st.cur_y = st.target_y;
+            } else {
+                st.cur_y += if d0 > 0 { (d0 + 3) >> 2 } else { (d0 - 3) >> 2 };
+            }
             redraw = true;
         }
         let d1 = st.det_target_y - st.det_cur_y;
         if d1 != 0 {
-            st.det_cur_y += if d1 > 0 { (d1 + 1) >> 1 } else { (d1 - 1) >> 1 };
+            if d1.abs() > 64 {
+                st.det_cur_y = st.det_target_y;
+            } else {
+                st.det_cur_y += if d1 > 0 { (d1 + 3) >> 2 } else { (d1 - 3) >> 2 };
+            }
             redraw = true;
         }
         if st.held_key != 0 {
@@ -160,15 +182,19 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
                 let d = nav_dir(st.held_key - 1, api.prop_get(prop::NAV_LAYOUT) != 0);
                 if d != 0 {
                     if st.view == 0 {
-                        step_list(api, st, d);
+                        step_list(api, st, d, false);
                     } else {
-                        step_detail_focus(st, d);
+                        step_detail_focus(st, d, false);
                     }
                     redraw = true;
                 }
-                let ms = 30u16 + (api.prop_get(prop::REPEAT_RATE).min(3) as u16) * 28;
+                let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
+                let mut ms = (unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16).max(75);
+                if api.prop_get(prop::FAST_SCROLL) != 0 && st.repeat_steps >= 5 {
+                    ms = (ms >> 1).max(55);
+                }
                 st.repeat_steps = st.repeat_steps.saturating_add(1);
-                st.repeat_ms = if st.repeat_steps >= 4 { (ms >> 1).max(20) } else { ms };
+                st.repeat_ms = ms;
             }
         }
         return u32::from(redraw);
@@ -176,9 +202,9 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
     if ev.kind == KRX_EV_ENCODER {
         let d = if (ev.payload as i32) < 0 { -1 } else { 1 };
         if st.view == 0 {
-            step_list(api, st, d);
+            step_list(api, st, d, false);
         } else {
-            step_detail_focus(st, d);
+            step_detail_focus(st, d, false);
         }
         return 1;
     }
@@ -225,9 +251,9 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
             st.repeat_steps = 0;
             st.repeat_ms = 250 + (api.prop_get(prop::HOLD_DELAY).min(3) as u16) * 125;
             if st.view == 0 {
-                step_list(api, st, d);
+                step_list(api, st, d, true);
             } else {
-                step_detail_focus(st, d);
+                step_detail_focus(st, d, true);
             }
             return 1;
         }
@@ -253,7 +279,7 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
             }
         } else {
             if k == key::KEY4 || k == key::KEY6 {
-                step_detail_focus(st, if k == key::KEY4 { -1 } else { 1 });
+                step_detail_focus(st, if k == key::KEY4 { -1 } else { 1 }, true);
                 return 1;
             }
             if k == key::MENU || k == key::KEY5 {

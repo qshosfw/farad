@@ -133,8 +133,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 let a = ((st.menu_sel - BASE_ITEMS) as usize) | ((u8::from(d > 0) as usize) << 16);
                 let _ = SVC_MENU.call(api, VFO_MENU_OP_ADJUST, a as *const ());
             }
-        } else {
+        } else if st.rep.steps == 0 {
             st.menu_sel = wrap(st.menu_sel, d, total);
+        } else if d < 0 {
+            st.menu_sel = st.menu_sel.saturating_sub(1);
+        } else if st.menu_sel + 1 < total {
+            st.menu_sel += 1;
         }
     } else {
         match k {

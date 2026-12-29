@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, Op, krx_entry, sub};
+use kern_sdk::{KrxApiTable, KrxFsReq, Op, krx_entry, sub};
 use shared::*;
 
 #[inline(never)]
@@ -42,13 +42,19 @@ fn scan_tables(api: &KrxApiTable, st: &mut ChState) {
     let mut z = 0usize;
     while z < 16 { st.zone_counts[z] = 0; z += 1; }
     if api.read_file_at(CH_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"CHAN" {
-        st.ch_total = hdr_count(&hdr);
-        let mut probe = [0u8; 4];
-        while st.ch_total < 2048
-            && api.read_file_at(CH_PATH, 16u32 + ((st.ch_total as u32) << 6), &mut probe) == 4
-        {
-            st.ch_total += 1;
-        }
+        let hcnt = hdr_count(&hdr);
+        let req = KrxFsReq {
+            path: CH_PATH.as_ptr(),
+            buf: core::ptr::null_mut(),
+            offset: 0,
+            len: 0,
+            path_len: CH_PATH.len() as u8,
+            extra: 0,
+        };
+        let sz = api.call_op(Op::FsMeta, sub::fs_meta::SIZE as usize, &req as *const KrxFsReq as usize, 0);
+        let fcnt = if sz >= 16 { ((sz - 16) >> 6).min(2048) as u16 } else { 0 };
+        st.ch_total = if fcnt > 0 { fcnt } else { hcnt };
+
         let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
         let mut i = 0u16;
         while i < st.ch_total {

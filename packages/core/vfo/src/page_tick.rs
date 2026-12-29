@@ -61,9 +61,9 @@ fn tick_rep(api: &KrxApiTable, st: &mut VfoState) -> u8 {
         st.rep.rem_ms -= dt;
         return 0;
     }
-    let mut ms = 40u16 + (api.prop_get(prop::REPEAT_RATE).min(3) as u16) * 28;
-    if st.rep.steps >= 4 && api.prop_get(prop::FAST_SCROLL) != 0 {
-        ms = (ms >> 1).max(20);
+    let mut ms = 60u16 + ((api.prop_get(prop::REPEAT_RATE).min(3) as u16) << 5);
+    if st.rep.steps >= 5 && api.prop_get(prop::FAST_SCROLL) != 0 {
+        ms = (ms >> 1).max(35);
     }
     st.rep.steps = st.rep.steps.saturating_add(1);
     st.rep.rem_ms = ms;

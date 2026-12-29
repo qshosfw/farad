@@ -84,13 +84,13 @@ fn cpy(dst: &mut [u8], off: usize, src: &[u8]) -> usize {
     copy_bytes(dst, off, src)
 }
 
-// mode: bit 0 = ZONE_PATH (else CH_PATH); bits 2..1 = 0:READ, 1:WRITE, 2:APPEND
+// mode: bit 0 = ZONE_PATH (else CH_PATH); bits 2..1 = 0:READ, 1:WRITE, 2:APPEND, 3:SIZE
 #[inline(never)]
 fn fs_io(api: &KrxApiTable, mode: u8, buf: *mut u8, len: usize) -> usize {
     let path: &[u8] = if (mode & 1) != 0 { ZONE_PATH } else { CH_PATH };
     let m = mode >> 1;
-    let op = if m == 0 { Op::FsRead } else { Op::FsWrite };
-    let sub_op = if m == 2 { sub::fs_write::APPEND } else if m == 1 { sub::fs_write::FILE } else { 0 };
+    let op = if m == 0 { Op::FsRead } else if m == 3 { Op::FsMeta } else { Op::FsWrite };
+    let sub_op = if m == 2 { sub::fs_write::APPEND } else { 0 };
     let req = KrxFsReq {
         path: path.as_ptr(),
         path_len: path.len() as u8,
@@ -135,7 +135,7 @@ fn emit(api: &KrxApiTable, st: &mut VfoState, hz: u32, meta: u16) {
     rec.zone_mask = 1u16 << (meta & 7);
     rec.flags = if (meta & M_WIDE) != 0 { CH_FLAG_WIDE } else { 0 }
         | if (meta & M_RXONLY) != 0 { CH_FLAG_TX_INHIBIT } else { 0 }
-        | if (meta & M_FAV) != 0 { 1u16 << 14 } else { 0 };
+        | if (meta & M_FAV) != 0 { CH_FLAG_FAVORITE } else { 0 };
     rec.power_mw = if (meta & M_2W) != 0 { 2000 } else { 500 };
     rec.uid = uid;
     let mut k = 0usize;
@@ -221,12 +221,9 @@ fn seed_all(api: &KrxApiTable, st: &mut VfoState) {
 fn save_ch(api: &KrxApiTable, st: &mut VfoState) {
     let has_hdr = fs_io(api, 0, st.io_buf.as_mut_ptr(), 16) == 16 && &st.io_buf[0..4] == b"CHAN";
     let count = if has_hdr {
-        let hc = if st.io_buf[4] == 1 {
-            u16::from_le_bytes([st.io_buf[10], st.io_buf[11]])
-        } else {
-            u16::from_le_bytes([st.io_buf[6], st.io_buf[7]])
-        };
-        hc.max(st.ch_total)
+        let sz = fs_io(api, 6, core::ptr::null_mut(), 0);
+        let fcnt = if sz >= 16 { ((sz - 16) >> 6).min(2048) as u16 } else { 0 };
+        fcnt.max(st.ch_total)
     } else {
         let _ = write_hdr(api, st, false, 0);
         0
@@ -237,6 +234,9 @@ fn save_ch(api: &KrxApiTable, st: &mut VfoState) {
     };
     let _ = cpy(&mut st.io_buf, 0, ch_raw);
     let rec = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut ChannelRec) };
+    if rec.tx_frequency_hz < MIN_FREQ_HZ {
+        rec.tx_frequency_hz = rec.rx_frequency_hz;
+    }
     let uid = count.saturating_add(1);
     rec.uid = uid;
     if rec.zone_mask == 0 {

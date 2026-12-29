@@ -101,14 +101,24 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
         queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
         return 1;
     }
-    match k {
-        key::UP => st.hub_sel = if st.hub_sel == 0 { ROOT_COUNT - 1 } else { st.hub_sel - 1 },
-        key::DOWN => st.hub_sel = if st.hub_sel + 1 >= ROOT_COUNT { 0 } else { st.hub_sel + 1 },
-        key::MENU => open_root_item(api, st),
-        key::STAR => queue_blk(st, PAGE_LIST_CTRL, CMD_KEY, key::STAR | ((key::STATE_PRESSED as u8) << 6)),
-        key::HASH | key::F => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
-        key::EXIT => return 0,
-        _ => {}
+    let d = nav_step(api, k);
+    if d != 0 {
+        let wrap = st.hold_dir == 0;
+        st.hub_sel = if d < 0 {
+            if st.hub_sel == 0 { if wrap { ROOT_COUNT - 1 } else { 0 } } else { st.hub_sel - 1 }
+        } else if st.hub_sel + 1 >= ROOT_COUNT {
+            if wrap { 0 } else { ROOT_COUNT - 1 }
+        } else {
+            st.hub_sel + 1
+        };
+    } else {
+        match k {
+            key::MENU => open_root_item(api, st),
+            key::STAR => queue_blk(st, PAGE_LIST_CTRL, CMD_KEY, key::STAR | ((key::STATE_PRESSED as u8) << 6)),
+            key::HASH | key::F => queue_blk(st, PAGE_STORE, CMD_STO_ADD_VFO, 0),
+            key::EXIT => return 0,
+            _ => {}
+        }
     }
     if st.hub_sel < st.hub_top { st.hub_top = st.hub_sel; }
     else if st.hub_sel >= st.hub_top + 4 { st.hub_top = st.hub_sel - 3; }

@@ -2315,6 +2315,14 @@ def _build_parser() -> argparse.ArgumentParser:
     rm_p = subparsers.add_parser("rm", help="Delete file from radio filesystem")
     rm_p.add_argument("path", help="Path of file to delete on radio")
 
+    ch_p = subparsers.add_parser("channels", help="List, import, or export /user/channels.ch (CHIRP & RepeaterBook CSV)")
+    ch_sub = ch_p.add_subparsers(dest="ch_action", required=True)
+    ch_sub.add_parser("list", help="List all channels stored in /user/channels.ch")
+    ch_imp = ch_sub.add_parser("import", help="Import CHIRP or RepeaterBook CSV and upload to /user/channels.ch")
+    ch_imp.add_argument("csv_path", help="Local CHIRP or RepeaterBook .csv file")
+    ch_exp = ch_sub.add_parser("export", help="Download /user/channels.ch and export standard CHIRP .csv")
+    ch_exp.add_argument("csv_path", help="Destination .csv file path")
+
     sync_p = subparsers.add_parser("sync", help="Synchronize microsecond clock via NTP handshake")
     sync_p.add_argument("--rounds", type=int, default=5, help="Number of NTP handshake rounds (default: 5)")
 
@@ -2872,6 +2880,75 @@ def _dispatch_command(client: RigWireClient, args: argparse.Namespace) -> None:
 
     elif args.command == "panic-test":
         client.panic_test(hardfault=args.hardfault)
+
+    elif args.command == "channels":
+        dock_src = str(_TOOLS_DIR.parent / "dock" / "src")
+        if dock_src not in sys.path:
+            sys.path.insert(0, dock_src)
+        from farad_dock.device.chirp import (
+            FLAG_FAVORITE,
+            FLAG_SCAN_SKIP,
+            FLAG_TX_INHIBIT,
+            decode_channels_table,
+            decode_subaudible,
+            export_chirp_csv,
+            import_chirp_csv,
+        )
+
+        if args.ch_action == "list":
+            raw = client.pull_bytes("/user/channels.ch", quiet=as_json)
+            chs = decode_channels_table(raw)
+            if as_json:
+                print(json.dumps([
+                    {
+                        "index": i + 1,
+                        "name": c.name,
+                        "rx_hz": c.rx_hz,
+                        "tx_hz": c.tx_hz,
+                        "mode": MOD_NAMES.get(c.modulation, "FM"),
+                        "bw_hz": c.bandwidth_hz,
+                        "power_mw": c.power_mw,
+                    }
+                    for i, c in enumerate(chs)
+                ], indent=2))
+                return
+            rows = []
+            for i, c in enumerate(chs):
+                tx_k, tx_v, tx_inv = decode_subaudible(c.tx_subaudible)
+                tone = f"{tx_v:.1f}" if tx_k == "ctcss" else (f"D{int(tx_v):03d}{'I' if tx_inv else 'N'}" if tx_k == "dcs" else "-")
+                dup = "RX" if (c.flags & FLAG_TX_INHIBIT) else ("+" if c.tx_hz > c.rx_hz else ("-" if c.tx_hz < c.rx_hz else ""))
+                fl = ("*" if c.flags & FLAG_FAVORITE else "") + ("S" if c.flags & FLAG_SCAN_SKIP else "")
+                rows.append((
+                    str(i + 1),
+                    c.name or "-",
+                    f"{c.rx_hz / 1e6:.5f}{dup}",
+                    MOD_NAMES.get(c.modulation, "FM"),
+                    f"{c.bandwidth_hz / 1000:.2g}k",
+                    tone,
+                    f"{c.power_mw / 1000:.1f}W",
+                    fl,
+                ))
+            cli_ui.section(f"Radio Channels ({len(chs)})")
+            cli_ui.table(("#", "Name", "RX MHz", "Mode", "BW", "Tone", "Pwr", "Flg"), rows, right_align=(0, 2, 4, 6))
+        elif args.ch_action == "import":
+            csv_text = Path(args.csv_path).read_text(encoding="utf-8")
+            res = import_chirp_csv(csv_text)
+            client.push_bytes(res.table_bytes, "/user/channels.ch", quiet=as_json)
+            if as_json:
+                print(json.dumps({"imported": len(res.channels), "skipped": res.skipped, "warnings": res.warnings}, indent=2))
+            else:
+                cli_ui.ok(f"Uploaded {len(res.channels)} channels to /user/channels.ch ({len(res.table_bytes)} B, skipped={res.skipped})")
+                for w in res.warnings[:10]:
+                    cli_ui.warn(w)
+        elif args.ch_action == "export":
+            raw = client.pull_bytes("/user/channels.ch", quiet=as_json)
+            csv_text = export_chirp_csv(raw)
+            Path(args.csv_path).write_text(csv_text, encoding="utf-8")
+            chs = decode_channels_table(raw)
+            if as_json:
+                print(json.dumps({"exported": len(chs), "path": args.csv_path}, indent=2))
+            else:
+                cli_ui.ok(f"Exported {len(chs)} channels to {args.csv_path}")
 
     elif args.command == "sync":
         if not as_json:

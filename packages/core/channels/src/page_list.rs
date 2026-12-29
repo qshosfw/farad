@@ -64,16 +64,17 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
 
     let first_row = api.udivmod(st.cur_y.max(0) as u32, 13) as u16;
+    let direct = st.filter == FILTER_ALL && st.search_len == 0;
     let mut rec_u: core::mem::MaybeUninit<ChannelRec> = core::mem::MaybeUninit::uninit();
-    let mut matched = 0u16;
-    let mut phys = 0u16;
+    let mut matched = if direct { first_row } else { 0u16 };
+    let mut phys = if direct { first_row } else { 0u16 };
     let mut drawn = 0u16;
 
     while phys < st.ch_total && drawn < 5 {
         let raw = unsafe { core::slice::from_raw_parts_mut(rec_u.as_mut_ptr() as *mut u8, 64) };
         if api.read_file_at(CH_PATH, 16u32 + ((phys as u32) << 6), raw) == 64 {
             let rec = unsafe { &*rec_u.as_ptr() };
-            if rec_matches(api, rec, st) {
+            if direct || rec_matches(api, rec, st) {
                 if matched >= first_row {
                     let y = 10 + (matched as i16) * 13 - st.cur_y;
                     let is_sel = matched == st.sel;
@@ -82,6 +83,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         let src = rec_u.as_ptr() as *const u32;
                         let mut w = 0usize;
                         while w < 16 { unsafe { *dst.add(w) = *src.add(w); } w += 1; }
+                        st.cur_phys = phys;
                     }
                     if y >= -2 && y < 64 {
                         let nl = name_len(&rec.name);

@@ -23,6 +23,11 @@ const DECADES: [u32; 8] = [
 fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
     let s = (st.active_slot & 3).min(2) as usize;
     let cur = st.channels[s].rx_frequency_hz;
+    let tx_off = if st.channels[s].tx_frequency_hz != 0 {
+        st.channels[s].tx_frequency_hz.wrapping_sub(cur)
+    } else {
+        0
+    };
     if cur != next_hz { st.last_freq_hz = cur; }
     st.channels[s].rx_frequency_hz = next_hz;
     st.dirty_vfo_ticks = 60;
@@ -47,6 +52,7 @@ fn apply_freq(api: &KrxApiTable, st: &mut VfoState, next_hz: u32, dir: i8) {
             }
         }
         st.channels[s].rx_frequency_hz = hz;
+        st.channels[s].tx_frequency_hz = hz.wrapping_add(tx_off);
         if (st.cfg.flags & CFG_FLAG_AUTO_DX) != 0 && dir == 0 {
             if hz >= 108_000_000 && hz <= 137_000_000 {
                 st.channels[s].modulation = 1; // AM Airband
@@ -172,6 +178,7 @@ fn fast_scan_step(api: &KrxApiTable, st: &mut VfoState) {
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
+    let s = (st.active_slot & 3).min(2) as usize;
     match cmd as u8 {
         CMD_TUN_STEP => step_freq(api, st, st.op_arg != 0),
         CMD_TUN_DIGIT => {
@@ -188,11 +195,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         CMD_TUN_COMMIT_DIG => {
             if st.op_arg != 0 {
-                let s = (st.active_slot & 3).min(2) as usize;
                 let step = step_hz_for(st.step_idx[s]);
                 let f = st.channels[s].rx_frequency_hz;
                 let snapped = api.udivmod(f + (step >> 1), step).saturating_mul(step);
                 apply_freq(api, st, snapped, 0);
+            } else if st.op_modes[s] != 0 {
+                return chain_page(PAGE_MEMORY, CMD_STO_JUMP_CH, 0);
             } else {
                 commit_digits(api, st);
             }

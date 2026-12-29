@@ -34,7 +34,9 @@ fn handle_f_chord(api: &KrxApiTable, st: &mut VfoState, k: u8) -> u32 {
         key::KEY3 => queue_blk(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
         key::KEY4 => { st.sniffing_tone ^= 1; st.sniffed_ctcss = 0; }
         key::KEY5 => {
-            active_ch_mut(st).rx_frequency_hz = 162_400_000;
+            let ch = active_ch_mut(st);
+            ch.rx_frequency_hz = 162_400_000;
+            ch.tx_frequency_hz = 162_400_000;
             push_channel_to_radio(api, st, st.active_slot);
             st.dirty_vfo_ticks = 60;
         }

@@ -552,10 +552,16 @@ def _ch(
     power_mw: int = 5000,
     tx_tone: str = "",
     rx_only: bool = False,
+    zone_mask: int = 0x0001,
+    favorite: bool = False,
 ) -> ChannelEntry:
     rx_hz = int(round(rx_mhz * 1_000_000))
-    tx_hz = rx_hz if tx_mhz is None else int(round(tx_mhz * 1_000_000))
-    flags = (FLAG_WIDE_FILTER if bw_hz >= 20_000 else 0) | (FLAG_TX_INHIBIT if rx_only else 0)
+    tx_hz = int(round(tx_mhz * 1_000_000)) if tx_mhz is not None else rx_hz
+    flags = FLAG_TX_INHIBIT if rx_only else 0
+    if bw_hz >= 20_000:
+        flags |= FLAG_WIDE_FILTER
+    if favorite:
+        flags |= FLAG_FAVORITE
     return ChannelEntry(
         location=0,
         name=name[:16],
@@ -566,6 +572,7 @@ def _ch(
         modulation=MODE_TO_ID.get(mode.upper(), MOD_FM),
         squelch_level=4,
         tx_subaudible=parse_tone_string(tx_tone),
+        zone_mask=zone_mask,
         flags=flags,
         power_mw=power_mw,
     )
@@ -575,65 +582,173 @@ def build_preset_channels(preset_id: str) -> list[ChannelEntry]:
     """Return a fresh list of `ChannelEntry` objects for a named regional/service preset."""
     if preset_id == "pmr446":
         return [
-            _ch(f"PMR {i + 1}", 446.00625 + i * 0.0125, mode="FM", bw_hz=12_500, step_hz=12_500, power_mw=500)
+            _ch(f"PMR {i + 1}", 446.00625 + i * 0.0125, mode="FM", bw_hz=12_500, step_hz=12_500, power_mw=500, zone_mask=1 << 0)
             for i in range(16)
         ]
+    if preset_id == "lpd433":
+        return [
+            _ch(f"LPD {i + 1:02d}", 433.075 + i * 0.025, mode="FM", bw_hz=12_500, step_hz=25_000, power_mw=500, zone_mask=1 << 1)
+            for i in range(69)
+        ]
+    if preset_id == "eu_pmr_lpd":
+        return build_preset_channels("pmr446") + build_preset_channels("lpd433")
     if preset_id == "frs_gmrs":
         freqs = [
-            (462.5625, "FRS 1", 500), (462.5875, "FRS 2", 500), (462.6125, "FRS 3", 500),
-            (462.6375, "FRS 4", 500), (462.6625, "FRS 5", 500), (462.6875, "FRS 6", 500),
-            (462.7125, "FRS 7", 500), (467.5625, "FRS 8", 500), (467.5875, "FRS 9", 500),
+            (462.5625, "FRS 01", 2000), (462.5875, "FRS 02", 2000), (462.6125, "FRS 03", 2000),
+            (462.6375, "FRS 04", 2000), (462.6625, "FRS 05", 2000), (462.6875, "FRS 06", 2000),
+            (462.7125, "FRS 07", 2000), (467.5625, "FRS 08", 500), (467.5875, "FRS 09", 500),
             (467.6125, "FRS 10", 500), (467.6375, "FRS 11", 500), (467.6625, "FRS 12", 500),
             (467.6875, "FRS 13", 500), (467.7125, "FRS 14", 500), (462.5500, "GMRS 15", 5000),
             (462.5750, "GMRS 16", 5000), (462.6000, "GMRS 17", 5000), (462.6250, "GMRS 18", 5000),
             (462.6500, "GMRS 19", 5000), (462.6750, "GMRS 20", 5000), (462.7000, "GMRS 21", 5000),
             (462.7250, "GMRS 22", 5000),
         ]
-        return [_ch(nm, f, mode="FM", bw_hz=(25_000 if pwr >= 5000 else 12_500), power_mw=pwr) for f, nm, pwr in freqs]
+        return [
+            _ch(nm, f, mode="FM", bw_hz=(25_000 if pwr >= 5000 else 12_500), power_mw=pwr, zone_mask=1 << 2)
+            for f, nm, pwr in freqs
+        ]
+    if preset_id == "murs":
+        return [
+            _ch("MURS 1", 151.820, bw_hz=12_500, step_hz=12_500, power_mw=2000, zone_mask=1 << 2),
+            _ch("MURS 2", 151.880, bw_hz=12_500, step_hz=12_500, power_mw=2000, zone_mask=1 << 2),
+            _ch("MURS 3", 151.940, bw_hz=12_500, step_hz=12_500, power_mw=2000, zone_mask=1 << 2),
+            _ch("MURS 4", 154.570, bw_hz=25_000, step_hz=12_500, power_mw=2000, zone_mask=1 << 2),
+            _ch("MURS 5", 154.600, bw_hz=25_000, step_hz=12_500, power_mw=2000, zone_mask=1 << 2),
+        ]
+    if preset_id == "uhf_cb_au":
+        return [
+            _ch(
+                f"UHF CB {i + 1:02d}",
+                476.425 + i * 0.0125,
+                mode="FM",
+                bw_hz=12_500,
+                step_hz=12_500,
+                power_mw=5000,
+                rx_only=(i + 1 in (22, 23, 61, 62, 63)),
+                zone_mask=1 << 2,
+            )
+            for i in range(80)
+        ]
     if preset_id == "marine":
         return [
-            _ch("Marine Ch 01", 156.050, tx_mhz=160.650, bw_hz=25_000, step_hz=25_000),
-            _ch("Marine Ch 06", 156.300, bw_hz=25_000, step_hz=25_000),
-            _ch("Marine Ch 09", 156.450, bw_hz=25_000, step_hz=25_000),
-            _ch("Marine Ch 13", 156.650, bw_hz=25_000, step_hz=25_000, power_mw=1000),
-            _ch("Marine Ch 16", 156.800, bw_hz=25_000, step_hz=25_000),
-            _ch("Marine Ch 68", 156.425, bw_hz=25_000, step_hz=25_000),
-            _ch("Marine Ch 69", 156.475, bw_hz=25_000, step_hz=25_000),
-            _ch("Marine Ch 72", 156.625, bw_hz=25_000, step_hz=25_000),
+            _ch("Marine Ch 01", 156.050, tx_mhz=160.650, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 5),
+            _ch("Marine Ch 06", 156.300, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 5),
+            _ch("Marine Ch 09", 156.450, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 5),
+            _ch("Marine Ch 13", 156.650, bw_hz=25_000, step_hz=25_000, power_mw=1000, zone_mask=1 << 5),
+            _ch("Marine Ch 16", 156.800, bw_hz=25_000, step_hz=25_000, favorite=True, zone_mask=1 << 5),
+            _ch("Marine Ch 68", 156.425, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 5),
+            _ch("Marine Ch 69", 156.475, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 5),
+            _ch("Marine Ch 72", 156.625, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 5),
         ]
     if preset_id == "noaa":
         return [
-            _ch(f"NOAA {i + 1}", f, bw_hz=25_000, step_hz=25_000, rx_only=True)
-            for i, f in enumerate((162.550, 162.400, 162.475, 162.425, 162.450, 162.500, 162.525))
+            _ch(f"NOAA WX{i + 1}", f, bw_hz=25_000, step_hz=25_000, rx_only=True, zone_mask=1 << 4)
+            for i, f in enumerate((162.400, 162.425, 162.450, 162.475, 162.500, 162.525, 162.550))
         ]
     if preset_id == "amateur":
         return [
-            _ch("2m Call (US)", 146.520, bw_hz=25_000, step_hz=5_000),
-            _ch("2m Call (EU)", 145.500, bw_hz=12_500, step_hz=12_500),
-            _ch("70cm Call (EU)", 433.500, bw_hz=12_500, step_hz=12_500),
-            _ch("70cm Call (US)", 446.000, bw_hz=25_000, step_hz=25_000),
-            _ch("ISS Voice", 145.800, bw_hz=25_000, step_hz=5_000, rx_only=True),
-            _ch("APRS (EU)", 144.800, mode="PKT", bw_hz=12_500, step_hz=12_500),
-            _ch("APRS (US)", 144.390, mode="PKT", bw_hz=25_000, step_hz=5_000),
+            _ch("2m Call (EU)", 145.500, bw_hz=25_000, step_hz=12_500, favorite=True, zone_mask=1 << 3),
+            _ch("2m Call (US)", 146.520, bw_hz=25_000, step_hz=5_000, favorite=True, zone_mask=1 << 3),
+            _ch("70cm Call (EU)", 433.500, bw_hz=25_000, step_hz=12_500, favorite=True, zone_mask=1 << 3),
+            _ch("70cm Call (US)", 446.000, bw_hz=25_000, step_hz=25_000, zone_mask=1 << 3),
+            _ch("6m Call", 51.500, bw_hz=25_000, step_hz=12_500, zone_mask=1 << 3),
+            _ch("ISS Voice", 145.800, bw_hz=25_000, step_hz=5_000, rx_only=True, zone_mask=1 << 3),
+            _ch("ISS APRS", 145.825, mode="PKT", bw_hz=12_500, step_hz=12_500, zone_mask=1 << 3),
+            _ch("APRS (EU)", 144.800, mode="PKT", bw_hz=12_500, step_hz=12_500, zone_mask=1 << 3),
+            _ch("APRS (US)", 144.390, mode="PKT", bw_hz=25_000, step_hz=5_000, zone_mask=1 << 3),
         ]
     if preset_id == "airband_cb":
         return [
-            _ch("Airband Guard", 121.500, mode="AM", bw_hz=12_500, step_hz=25_000, rx_only=True),
-            _ch("Airband ATIS", 127.850, mode="AM", bw_hz=12_500, step_hz=25_000, rx_only=True),
-            _ch("CB Ch 09 Emg", 27.065, mode="AM", bw_hz=12_500, step_hz=5_000, rx_only=True),
-            _ch("CB Ch 19 Hwy", 27.185, mode="AM", bw_hz=12_500, step_hz=5_000, rx_only=True),
+            _ch("Air Guard", 121.500, mode="AM", bw_hz=8_350, step_hz=8_330, rx_only=True, zone_mask=1 << 6),
+            _ch("Air FSS", 122.200, mode="AM", bw_hz=8_350, step_hz=8_330, rx_only=True, zone_mask=1 << 6),
+            _ch("Air CTAF", 122.800, mode="AM", bw_hz=8_350, step_hz=8_330, rx_only=True, zone_mask=1 << 6),
+            _ch("Air Unicom", 123.000, mode="AM", bw_hz=8_350, step_hz=8_330, rx_only=True, zone_mask=1 << 6),
+            _ch("Air ATIS", 127.850, mode="AM", bw_hz=8_350, step_hz=8_330, rx_only=True, zone_mask=1 << 6),
+            _ch("CB Ch 09 Emg", 27.065, mode="AM", bw_hz=12_500, step_hz=5_000, rx_only=True, zone_mask=1 << 6),
+            _ch("CB Ch 19 Hwy", 27.185, mode="AM", bw_hz=12_500, step_hz=5_000, rx_only=True, zone_mask=1 << 6),
         ]
+    if preset_id == "farad_starter":
+        return (
+            build_preset_channels("pmr446")
+            + build_preset_channels("lpd433")
+            + build_preset_channels("frs_gmrs")
+            + build_preset_channels("amateur")
+            + build_preset_channels("noaa")
+            + build_preset_channels("marine")
+            + build_preset_channels("airband_cb")
+        )
     return []
 
 
 MEMORY_PRESETS: tuple[tuple[str, str, str], ...] = (
     ("pmr446", "PMR446 (EU)", "16 license-free UHF channels"),
+    ("lpd433", "LPD433 (EU)", "69 channels (433.075–434.775 MHz)"),
+    ("eu_pmr_lpd", "EU PMR446 + LPD433", "85 European license-free channels"),
     ("frs_gmrs", "FRS / GMRS (US)", "22 channels"),
-    ("amateur", "Amateur 2m / 70cm", "Calling, ISS Voice & APRS"),
+    ("murs", "MURS (US)", "5 VHF license-free channels"),
+    ("uhf_cb_au", "UHF CB (AU / NZ)", "80 channels (476.425–477.4125 MHz)"),
+    ("amateur", "Amateur 2m / 70cm / 6m", "Calling, ISS Voice & APRS"),
     ("marine", "Marine VHF", "8 international maritime channels"),
     ("noaa", "NOAA Weather", "7 weather broadcast channels (RX)"),
-    ("airband_cb", "Airband & CB", "AM Guard, ATIS & CB Ch 9/19"),
+    ("airband_cb", "Airband & CB", "AM Guard, CTAF, Unicom, ATIS & CB 9/19"),
+    ("farad_starter", "Farad Complete Starter", "All 7 bands (PMR, LPD, FRS, Ham, WX, Marine, Air)"),
 )
+
+
+def deduplicate_channels(channels: list[ChannelEntry]) -> int:
+    """Remove duplicate channels (same RX, TX, modulation, RX/TX tones) in place. Returns removed count."""
+    seen: set[tuple[int, int, int, int, int]] = set()
+    kept: list[ChannelEntry] = []
+    removed = 0
+    for ch in channels:
+        key = (ch.rx_hz, ch.tx_hz, ch.modulation, ch.rx_subaudible, ch.tx_subaudible)
+        if key in seen:
+            removed += 1
+        else:
+            seen.add(key)
+            kept.append(ch)
+    if removed:
+        channels[:] = kept
+        for i, ch in enumerate(channels):
+            ch.location = i
+    return removed
+
+
+def batch_update_channels(
+    channels: list[ChannelEntry],
+    indices: list[int],
+    *,
+    power_mw: int | None = None,
+    bandwidth_hz: int | None = None,
+    modulation: int | None = None,
+    zone_bit: int | None = None,
+    set_flag: int | None = None,
+    clear_flag: int | None = None,
+) -> int:
+    """Apply a batch mutation to `channels[i]` for each valid index in `indices`. Returns modified count."""
+    changed = 0
+    for i in indices:
+        if not (0 <= i < len(channels)):
+            continue
+        ch = channels[i]
+        if power_mw is not None:
+            ch.power_mw = power_mw
+        if bandwidth_hz is not None:
+            ch.bandwidth_hz = bandwidth_hz
+            if bandwidth_hz >= 20_000:
+                ch.flags |= FLAG_WIDE_FILTER
+            else:
+                ch.flags &= ~FLAG_WIDE_FILTER
+        if modulation is not None:
+            ch.modulation = modulation
+        if zone_bit is not None and 0 <= zone_bit < 16:
+            ch.zone_mask = 1 << zone_bit
+        if set_flag is not None:
+            ch.flags |= set_flag
+        if clear_flag is not None:
+            ch.flags &= ~clear_flag
+        changed += 1
+    return changed
 
 
 # ---------------------------------------------------------------------------
@@ -781,6 +896,7 @@ def build_bandplan_preset(preset_id: str) -> list[BandPlanEntry]:
             _bp("2m Ham", 144.0, 146.0, tx=True, power_mw=5000, mode="FM", step_hz=12_500, offset_khz=-600, extra_flags=BP_FLAG_AMATEUR),
             _bp("Marine", 156.0, 162.025, tx=False, mode="FM", step_hz=25_000, extra_flags=BP_FLAG_MARINE),
             _bp("70cm Ham", 430.0, 440.0, tx=True, power_mw=5000, mode="FM", step_hz=12_500, offset_khz=-7600, extra_flags=BP_FLAG_AMATEUR),
+            _bp("LPD433", 433.075, 434.775, tx=True, power_mw=500, mode="FM", step_hz=25_000, extra_flags=BP_FLAG_LICENSE_FREE),
             _bp("PMR446", 446.0, 446.2, tx=True, power_mw=500, mode="FM", step_hz=12_500, extra_flags=BP_FLAG_LICENSE_FREE),
         ]
     if preset_id == "itu_r2":

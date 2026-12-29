@@ -20,7 +20,7 @@ fn read_rng(api: &KrxApiTable, idx: u8, dst: &mut RangeRec) -> bool {
 fn render_bands(api: &KrxApiTable, st: &mut ChState) {
     let mut hdr = [0u8; 16];
     st.band_count = if api.read_file_at(RNG_PATH, 0, &mut hdr) == 16 && &hdr[0..4] == b"RFSC" {
-        u16::from_le_bytes([hdr[6], hdr[7]]).min(24) as u8
+        hdr_count(&hdr).min(24) as u8
     } else {
         0
     };
@@ -82,24 +82,34 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let state = (packed >> 6) as u32;
     if state != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
     let cnt = st.band_count;
-    match k {
-        key::UP | key::KEY2 if cnt > 0 => {
-            st.band_sel = if st.band_sel == 0 { cnt - 1 } else { st.band_sel - 1 };
+    let d = match k {
+        key::KEY2 => -1,
+        key::KEY8 => 1,
+        _ => nav_step(api, k),
+    };
+    if d != 0 && cnt > 0 {
+        let wrap = st.hold_dir == 0;
+        st.band_sel = if d < 0 {
+            if st.band_sel == 0 { if wrap { cnt - 1 } else { 0 } } else { st.band_sel - 1 }
+        } else if st.band_sel + 1 >= cnt {
+            if wrap { 0 } else { cnt - 1 }
+        } else {
+            st.band_sel + 1
+        };
+    } else {
+        match k {
+            key::MENU if cnt > 0 => recall_selected(api, st),
+            key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_STORE, CMD_STO_ADD_BAND_VFO, 0),
+            key::EXIT => {
+                st.view = VIEW_HUB;
+                st.cur_y = (st.hub_top as i16) * 13;
+                st.target_y = st.cur_y;
+                st.slide_q4 = -16;
+                st.exit_swallow = 1;
+                api.set_status_title(b"Memories");
+            }
+            _ => {}
         }
-        key::DOWN | key::KEY8 if cnt > 0 => {
-            st.band_sel = if st.band_sel + 1 >= cnt { 0 } else { st.band_sel + 1 };
-        }
-        key::MENU if cnt > 0 => recall_selected(api, st),
-        key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_STORE, CMD_STO_ADD_BAND_VFO, 0),
-        key::EXIT => {
-            st.view = VIEW_HUB;
-            st.cur_y = (st.hub_top as i16) * 13;
-            st.target_y = st.cur_y;
-            st.slide_q4 = -16;
-            st.exit_swallow = 1;
-            api.set_status_title(b"Memories");
-        }
-        _ => {}
     }
     if st.band_sel < st.band_top { st.band_top = st.band_sel; }
     else if st.band_sel >= st.band_top + 4 { st.band_top = st.band_sel - 3; }

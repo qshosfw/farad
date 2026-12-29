@@ -72,29 +72,43 @@ fn on_key(api: &KrxApiTable, st: &mut ChState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     if ((packed >> 6) as u32) != key::STATE_PRESSED { return u32::from(k != key::EXIT); }
     let total = 2u8 + st.zone_count;
-    match k {
-        key::UP | key::KEY2 => st.zone_sel = if st.zone_sel == 0 { total - 1 } else { st.zone_sel - 1 },
-        key::DOWN | key::KEY8 => st.zone_sel = if st.zone_sel + 1 >= total { 0 } else { st.zone_sel + 1 },
-        key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_ADD_ZONE),
-        key::KEY7 if st.zone_sel >= 2 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_ZONE),
-        key::MENU => {
-            st.filter = if st.zone_sel < 2 { st.zone_sel } else { FILTER_ZONE_BASE + (st.zone_sel - 2) };
-            st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
-            st.search_len = 0;
-            st.slide_q4 = 12;
-            st.view = VIEW_LIST;
-            queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
-            queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
+    let d = match k {
+        key::KEY2 => -1,
+        key::KEY8 => 1,
+        _ => nav_step(api, k),
+    };
+    if d != 0 {
+        let wrap = st.hold_dir == 0;
+        st.zone_sel = if d < 0 {
+            if st.zone_sel == 0 { if wrap { total - 1 } else { 0 } } else { st.zone_sel - 1 }
+        } else if st.zone_sel + 1 >= total {
+            if wrap { 0 } else { total - 1 }
+        } else {
+            st.zone_sel + 1
+        };
+    } else {
+        match k {
+            key::KEY5 | key::HASH | key::F => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_ADD_ZONE),
+            key::KEY7 if st.zone_sel >= 2 => queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_ZONE),
+            key::MENU => {
+                st.filter = if st.zone_sel < 2 { st.zone_sel } else { FILTER_ZONE_BASE + (st.zone_sel - 2) };
+                st.sel = 0; st.top = 0; st.cur_y = 0; st.target_y = 0;
+                st.search_len = 0;
+                st.slide_q4 = 12;
+                st.view = VIEW_LIST;
+                queue_blk(st, PAGE_IO, CMD_IO_SCAN, 0);
+                queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
+            }
+            key::EXIT => {
+                st.view = VIEW_HUB;
+                st.cur_y = (st.hub_top as i16) * 13;
+                st.target_y = st.cur_y;
+                st.slide_q4 = -16;
+                st.exit_swallow = 1;
+                api.set_status_title(b"Memories");
+            }
+            _ => {}
         }
-        key::EXIT => {
-            st.view = VIEW_HUB;
-            st.cur_y = (st.hub_top as i16) * 13;
-            st.target_y = st.cur_y;
-            st.slide_q4 = -16;
-            st.exit_swallow = 1;
-            api.set_status_title(b"Memories");
-        }
-        _ => {}
     }
     if st.zone_sel < st.zone_top { st.zone_top = st.zone_sel; }
     else if st.zone_sel >= st.zone_top + 4 { st.zone_top = st.zone_sel - 3; }

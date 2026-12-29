@@ -227,7 +227,7 @@ fn page_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if (op & 0xFF) == CMD_SCAN_DETAIL {
         scan_detail(api, st, (op >> 8) as u16);
     } else {
-        scan_step(api, st, if st.dir_total == 0 { 4 } else { 6 });
+        scan_step(api, st, if st.dir_total == 0 { 8 } else { 10 });
     }
     0
 }

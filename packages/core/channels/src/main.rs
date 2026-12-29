@@ -131,9 +131,9 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             st.tick_div -= dt;
                         } else {
                             let ri = api.prop_get(prop::REPEAT_RATE).min(3) as usize;
-                            let mut ms = unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16;
-                            if api.prop_get(prop::FAST_SCROLL) != 0 && st.hold_dir >= 4 {
-                                ms = (ms >> 1).max(24);
+                            let mut ms = (unsafe { *prop::options::REPEAT_RATE_MS.get_unchecked(ri) } as u16).max(70);
+                            if api.prop_get(prop::FAST_SCROLL) != 0 && st.hold_dir >= 5 {
+                                ms = (ms >> 1).max(50);
                             }
                             st.tick_div = ms;
                             if st.hold_dir < 8 { st.hold_dir += 1; }
@@ -146,12 +146,12 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 KRX_EV_ENCODER => {
                     let d = ev.payload as i32;
                     if d == 0 { return 0; }
-                    let k = if d > 0 { key::DOWN } else { key::UP };
-                    let mut n = d.unsigned_abs().min(2);
-                    while n > 0 {
-                        let _ = run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F);
-                        n -= 1;
-                    }
+                    let flip = api.prop_get(prop::NAV_LAYOUT) != 0;
+                    let k = if (d > 0) ^ flip { key::DOWN } else { key::UP };
+                    let prev_hold = st.hold_dir;
+                    st.hold_dir = 1;
+                    let _ = run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F);
+                    st.hold_dir = prev_hold;
                     1
                 }
                 KRX_EV_KEY => {
@@ -178,7 +178,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     {
                         st.hold_key = k;
                         st.hold_dir = 1;
-                        st.tick_div = 0;
+                        st.tick_div = 90;
                         return run_root(api, st, view_page(st, CMD_KEY), CMD_KEY, k & 0x3F);
                     }
                     let packed = (k & 0x3F) | ((state as u8) << 6);

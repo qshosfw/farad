@@ -29,6 +29,7 @@ from ...device.chirp import (
     FLAG_FAVORITE,
     FLAG_REVERSE,
     FLAG_SCAN_SKIP,
+    FLAG_TALKAROUND,
     FLAG_TX_INHIBIT,
     FLAG_WIDE_FILTER,
     ROGER_CHANNEL_CHOICES,
@@ -52,11 +53,13 @@ from ...device.memories import (
     FmPresetEntry,
     MemoryFormatSpec,
     ZoneEntry,
+    batch_update_channels,
     build_bandplan_preset,
     build_preset_channels,
     decode_bandplans_table,
     decode_fm_table,
     decode_zones_table,
+    deduplicate_channels,
     encode_bandplans_table,
     encode_fm_table,
     encode_zones_table,
@@ -465,6 +468,17 @@ class TableInspectorPlugin:
         self._io_menu: Any = None
         self._io_actions: Any = None
         self._root_widget: Any = None
+        self._subbar: Any = None
+        self._batch_btn: Any = None
+        self._undo_btn: Any = None
+        self._zone_dd: Any = None
+        self._search_bar: Any = None
+        self._ctx_popover: Any = None
+        self._undo_stack: list[list[bytes]] = []
+        self._clipboard_channel: bytes | None = None
+        self._filter_mode: str = "all"
+        self._zone_filter: int = 0
+        self._visible_indices: list[int] = []
 
     def activate(self, ctx: PluginContext) -> None:
         self._ctx = ctx
@@ -578,6 +592,12 @@ class TableInspectorPlugin:
         if self._sort_btn is not None:
             self._sort_btn.set_visible(is_ch)
             self._sort_btn.set_sensitive(len(self._channels) > 1)
+        if self._subbar is not None:
+            self._subbar.set_visible(is_ch)
+        if self._batch_btn is not None:
+            self._batch_btn.set_sensitive(bool(self._channels))
+        if self._undo_btn is not None:
+            self._undo_btn.set_sensitive(bool(self._undo_stack))
         if self._dup_btn is not None:
             self._dup_btn.set_visible(is_ch)
         if self._del_btn is not None:
@@ -596,8 +616,10 @@ class TableInspectorPlugin:
         if self._meta_lbl is not None:
             if is_ch:
                 n = len(self._channels)
+                vis = len(self._visible_indices)
+                cnt_s = f"{vis} of {n} channels" if vis != n else f"{n} channel{'s' if n != 1 else ''}"
                 tail = " · Unsaved changes" if self._dirty else (" · Connected" if online else " · Offline editor")
-                self._meta_lbl.set_text(f"{n} channel{'s' if n != 1 else ''}{tail}")
+                self._meta_lbl.set_text(f"{cnt_s}{tail}")
             elif is_bp:
                 n = len(self._bandplans)
                 tail = " · Unsaved changes" if self._bp_dirty else (" · Connected" if online else " · Offline editor")
@@ -852,32 +874,79 @@ class TableInspectorPlugin:
         if self._ctx:
             self._ctx.toast(f"Added {ch.name} ({hz / 1e6:.4f} MHz) to Channels")
 
-    # ------------------------------------------------------------------ Channel Spreadsheet Store
-    def _refresh_channel_store(self) -> None:
+    # ------------------------------------------------------------------ Channel Spreadsheet Store & Sheet Ops
+    def _push_undo(self) -> None:
+        snap = [ch.to_bytes() for ch in self._channels]
+        self._undo_stack.append(snap)
+        if len(self._undo_stack) > 20:
+            self._undo_stack.pop(0)
+        if self._undo_btn is not None:
+            self._undo_btn.set_sensitive(True)
+
+    def _undo(self) -> None:
+        if not self._undo_stack:
+            return
+        snap = self._undo_stack.pop()
+        self._channels = [ChannelEntry.from_bytes(b, index=i) for i, b in enumerate(snap)]
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+        if self._ctx:
+            self._ctx.toast("Undid last channel change")
+
+    def _channel_matches_filters(self, ch: ChannelEntry) -> bool:
+        if self._zone_filter > 0:
+            zbit = 1 << (self._zone_filter - 1)
+            if not (ch.zone_mask & zbit):
+                return False
+        fm = self._filter_mode
+        if fm == "fav":
+            return bool(ch.flags & FLAG_FAVORITE)
+        if fm == "rpt":
+            return ch.tx_hz != 0 and ch.tx_hz != ch.rx_hz
+        if fm == "simplex":
+            return ch.tx_hz == 0 or ch.tx_hz == ch.rx_hz
+        if fm == "vhf":
+            return 136_000_000 <= ch.rx_hz < 174_000_000
+        if fm == "uhf":
+            return 400_000_000 <= ch.rx_hz < 480_000_000
+        if fm == "air":
+            return ch.modulation == 1 or (108_000_000 <= ch.rx_hz < 137_000_000)
+        return True
+
+    def _refresh_channel_store(self, select_phys: int | None = None) -> None:
         if self._list_store is None or self._stack is None:
             return
         RowCls = _get_channel_row_cls()
         q = self._search_entry.get_text().strip().lower() if self._search_entry is not None else ""
         self._list_store.remove_all()
-        shown = 0
+        self._visible_indices = []
+        target_row = -1
         for idx, ch in enumerate(self._channels):
+            if not self._channel_matches_filters(ch):
+                continue
             if q:
                 hay = f"{idx + 1} {ch.name} {ch.rx_hz / 1e6:.5f} {ID_TO_MODE.get(ch.modulation, '')}".lower()
                 if q not in hay:
                     continue
+            if select_phys is not None and idx == select_phys:
+                target_row = len(self._visible_indices)
+            self._visible_indices.append(idx)
             self._list_store.append(RowCls(idx, ch))
-            shown += 1
 
+        shown = len(self._visible_indices)
         if shown == 0:
-            self._empty.set_title("No Matching Channels" if q else "No Channels")
+            filtered = bool(q or self._filter_mode != "all" or self._zone_filter > 0)
+            self._empty.set_title("No Matching Channels" if filtered else "No Channels")
             self._empty.set_description(
-                f'No channels match "{q}".'
-                if q
+                "No channels match the active filter or search query."
+                if filtered
                 else "Click Read to load from radio, Add to create a channel, or use Presets / Import."
             )
             self._stack.set_visible_child_name("empty")
         else:
             self._stack.set_visible_child_name("channels")
+            if target_row >= 0 and self._selection is not None:
+                self._selection.set_selected(target_row)
         self._sync_toolbar_state()
 
     def _selected_channel_index(self) -> int | None:
@@ -886,9 +955,11 @@ class TableInspectorPlugin:
         item = self._selection.get_selected_item()
         return int(item.index) if item is not None else None
 
-    def _add_channel(self) -> None:
+    def _add_channel(self, at_index: int | None = None) -> None:
+        self._push_undo()
+        pos = len(self._channels) if at_index is None else max(0, min(len(self._channels), at_index))
         ch = ChannelEntry(
-            location=len(self._channels),
+            location=pos,
             name=f"CH-{len(self._channels) + 1:03d}",
             rx_hz=145_500_000,
             tx_hz=145_500_000,
@@ -896,45 +967,131 @@ class TableInspectorPlugin:
             bandwidth_hz=12_500,
             modulation=0,
             power_mw=5000,
+            zone_mask=(1 << (self._zone_filter - 1)) if self._zone_filter > 0 else 1,
         )
-        self._channels.append(ch)
+        self._channels.insert(pos, ch)
+        for i, c in enumerate(self._channels):
+            c.location = i
         self._mark_dirty(True)
-        self._refresh_channel_store()
+        self._refresh_channel_store(select_phys=pos)
 
-    def _duplicate_selected(self) -> None:
-        idx = self._selected_channel_index()
+    def _duplicate_selected(self, idx: int | None = None) -> None:
+        idx = self._selected_channel_index() if idx is None else idx
         if idx is None or not (0 <= idx < len(self._channels)):
             return
+        self._push_undo()
         src = self._channels[idx]
         clone = ChannelEntry.from_bytes(src.to_bytes(), index=idx + 1)
         clone.location = idx + 1
         self._channels.insert(idx + 1, clone)
+        for i, c in enumerate(self._channels):
+            c.location = i
         self._mark_dirty(True)
-        self._refresh_channel_store()
-        if self._selection is not None:
-            self._selection.set_selected(idx + 1)
+        self._refresh_channel_store(select_phys=idx + 1)
 
-    def _move_selected(self, delta: int) -> None:
-        idx = self._selected_channel_index()
+    def _copy_selected_channel(self, idx: int | None = None) -> None:
+        idx = self._selected_channel_index() if idx is None else idx
         if idx is None or not (0 <= idx < len(self._channels)):
             return
-        dst = move_channel(self._channels, idx, idx + delta)
-        if dst != idx:
-            self._mark_dirty(True)
-            self._refresh_channel_store()
-            if self._selection is not None:
-                self._selection.set_selected(dst)
+        self._clipboard_channel = self._channels[idx].to_bytes()
+        if self._ctx:
+            self._ctx.toast(f"Copied {self._channels[idx].name or f'CH-{idx + 1}'}")
+
+    def _paste_channel(self, after_idx: int | None = None) -> None:
+        if not self._clipboard_channel:
+            return
+        self._push_undo()
+        idx = self._selected_channel_index() if after_idx is None else after_idx
+        pos = (idx + 1) if (idx is not None and 0 <= idx < len(self._channels)) else len(self._channels)
+        clone = ChannelEntry.from_bytes(self._clipboard_channel, index=pos)
+        self._channels.insert(pos, clone)
+        for i, c in enumerate(self._channels):
+            c.location = i
+        self._mark_dirty(True)
+        self._refresh_channel_store(select_phys=pos)
+
+    def _move_selected(self, delta: int, idx: int | None = None) -> None:
+        idx = self._selected_channel_index() if idx is None else idx
+        if idx is None or not (0 <= idx < len(self._channels)):
+            return
+        target = max(0, min(len(self._channels) - 1, idx + delta))
+        if target == idx:
+            return
+        self._push_undo()
+        dst = move_channel(self._channels, idx, target)
+        self._mark_dirty(True)
+        self._refresh_channel_store(select_phys=dst)
+
+    def _move_to_slot(self, idx: int, dst_slot: int) -> None:
+        if not (0 <= idx < len(self._channels)):
+            return
+        target = max(0, min(len(self._channels) - 1, dst_slot))
+        if target == idx:
+            return
+        self._push_undo()
+        dst = move_channel(self._channels, idx, target)
+        self._mark_dirty(True)
+        self._refresh_channel_store(select_phys=dst)
+
+    def _toggle_channel_flag(self, idx: int, flag_bit: int, label: str) -> None:
+        if not (0 <= idx < len(self._channels)):
+            return
+        self._push_undo()
+        ch = self._channels[idx]
+        ch.flags ^= flag_bit
+        state = "ON" if (ch.flags & flag_bit) else "OFF"
+        self._mark_dirty(True)
+        self._refresh_channel_store(select_phys=idx)
+        if self._ctx:
+            self._ctx.toast(f"{ch.name or f'CH-{idx + 1}'}: {label} {state}")
 
     def _sort_channels(self, key: str) -> None:
         if len(self._channels) < 2:
             return
+        self._push_undo()
         sort_channels(self._channels, key=key)
         self._mark_dirty(True)
         self._refresh_channel_store()
         if self._ctx:
             self._ctx.toast(f"Sorted {len(self._channels)} channels by {key}")
 
-    def _delete_selected(self) -> None:
+    def _batch_apply(self, **kwargs: Any) -> None:
+        indices = list(self._visible_indices) if self._visible_indices else list(range(len(self._channels)))
+        if not indices:
+            return
+        self._push_undo()
+        n = batch_update_channels(self._channels, indices, **kwargs)
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+        if self._ctx:
+            self._ctx.toast(f"Updated {n} channel{'s' if n != 1 else ''}")
+
+    def _deduplicate_channels(self) -> None:
+        if len(self._channels) < 2:
+            return
+        self._push_undo()
+        removed = deduplicate_channels(self._channels)
+        if removed:
+            self._mark_dirty(True)
+            self._refresh_channel_store()
+            if self._ctx:
+                self._ctx.toast(f"Removed {removed} duplicate channel{'s' if removed != 1 else ''}")
+        else:
+            self._undo_stack.pop()
+            if self._ctx:
+                self._ctx.toast("No duplicate channels found")
+
+    def _clear_all_channels(self) -> None:
+        if not self._channels:
+            return
+        self._push_undo()
+        self._channels.clear()
+        self._mark_dirty(True)
+        self._refresh_channel_store()
+        if self._ctx:
+            self._ctx.toast("Cleared all channels (Ctrl+Z to undo)")
+
+    def _delete_selected(self, idx: int | None = None) -> None:
         if self._is_bandplans_bank():
             if self._bp_selection is None:
                 return
@@ -944,12 +1101,266 @@ class TableInspectorPlugin:
                 self._bp_dirty = True
                 self._refresh_bp_store()
             return
-        idx = self._selected_channel_index()
+        idx = self._selected_channel_index() if idx is None else idx
         if idx is None or not (0 <= idx < len(self._channels)):
             return
+        self._push_undo()
         self._channels.pop(idx)
+        for i, c in enumerate(self._channels):
+            c.location = i
         self._mark_dirty(True)
-        self._refresh_channel_store()
+        next_sel = min(idx, len(self._channels) - 1) if self._channels else None
+        self._refresh_channel_store(select_phys=next_sel)
+
+    def _popup_context_menu(self, widget: Any, x: float, y: float, menu: Any, group_name: str, actions: Any) -> None:
+        import gi
+
+        gi.require_version("Gdk", "4.0")
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gdk, Gtk
+
+        if self._ctx_popover is not None:
+            try:
+                self._ctx_popover.popdown()
+                self._ctx_popover.unparent()
+            except Exception:
+                pass
+            self._ctx_popover = None
+
+        widget.insert_action_group(group_name, actions)
+        pop = Gtk.PopoverMenu.new_from_model_full(menu, Gtk.PopoverMenuFlags.NESTED)
+        pop.set_parent(widget)
+        pop.set_has_arrow(False)
+        pop.set_halign(Gtk.Align.START)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        pop.set_pointing_to(rect)
+
+        def _cleanup(p: Any) -> None:
+            try:
+                p.unparent()
+            except Exception:
+                pass
+            if self._ctx_popover is p:
+                self._ctx_popover = None
+
+        pop.connect("closed", _cleanup)
+        self._ctx_popover = pop
+        pop.popup()
+
+    def _open_move_to_slot_dialog(self, idx: int) -> None:
+        if self._root_widget is None or not (0 <= idx < len(self._channels)):
+            return
+        import gi
+
+        gi.require_version("Adw", "1")
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Adw, Gtk
+
+        dlg = Adw.AlertDialog(
+            heading=f"Move Channel #{idx + 1}",
+            body=f"Choose a new slot position (1–{len(self._channels)}) for {self._channels[idx].name or f'CH-{idx + 1}'}:",
+        )
+        spin = Gtk.SpinButton.new_with_range(1, max(1, len(self._channels)), 1)
+        spin.set_value(idx + 1)
+        spin.set_halign(Gtk.Align.CENTER)
+        dlg.set_extra_child(spin)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("move", "Move")
+        dlg.set_response_appearance("move", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("move")
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda _d, r: self._move_to_slot(idx, int(spin.get_value()) - 1) if r == "move" else None)
+        dlg.present(self._root_widget.get_root())
+
+    def _open_channel_editor(self, idx: int) -> None:
+        """Full Adwaita sheet dialog editing all 64-byte ChannelRecord fields cleanly."""
+        if self._root_widget is None or not (0 <= idx < len(self._channels)):
+            return
+        import gi
+
+        gi.require_version("Adw", "1")
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Adw, Gtk
+
+        ch = self._channels[idx]
+        dlg = Adw.Dialog(title=f"Edit Channel #{idx + 1}", content_width=520, content_height=620)
+        tb = Adw.ToolbarView()
+        hdr = Adw.HeaderBar()
+        save_btn = Gtk.Button(label="Apply")
+        save_btn.add_css_class("suggested-action")
+        hdr.pack_end(save_btn)
+        tb.add_top_bar(hdr)
+
+        page = Adw.PreferencesPage()
+
+        # Identity & RF
+        g_rf = Adw.PreferencesGroup(title="Frequency &amp; Modulation")
+        name_row = Adw.EntryRow(title="Channel Name (max 16 chars)", text=ch.name)
+        g_rf.add(name_row)
+
+        rx_row = Adw.EntryRow(title="RX Frequency (MHz)", text=f"{ch.rx_hz / 1e6:.5f}")
+        g_rf.add(rx_row)
+
+        dup_i, off_m = _duplex_of(ch)
+        dup_row = Adw.ComboRow(title="Duplex", model=Gtk.StringList.new(list(_DUPLEX_CHOICES)), selected=dup_i)
+        g_rf.add(dup_row)
+
+        off_row = Adw.EntryRow(title="Offset / Split TX (MHz)", text=f"{off_m:.4f}" if dup_i in (1, 2, 3) else "0.0000")
+        g_rf.add(off_row)
+
+        mname = ID_TO_MODE.get(ch.modulation, "FM")
+        mode_row = Adw.ComboRow(title="Modulation", model=Gtk.StringList.new(list(ALL_MODES)), selected=(ALL_MODES.index(mname) if mname in ALL_MODES else 0))
+        g_rf.add(mode_row)
+
+        bw_i = min(range(len(_BW_CHOICES)), key=lambda i: abs(_BW_CHOICES[i][1] - ch.bandwidth_hz))
+        bw_row = Adw.ComboRow(title="IF Bandwidth", model=Gtk.StringList.new([b[0] for b in _BW_CHOICES]), selected=bw_i)
+        g_rf.add(bw_row)
+
+        pwr_i = min(range(len(_POWER_CHOICES)), key=lambda i: abs(_POWER_CHOICES[i][1] - ch.power_mw))
+        pwr_row = Adw.ComboRow(title="TX Power", model=Gtk.StringList.new([p[0] for p in _POWER_CHOICES]), selected=pwr_i)
+        g_rf.add(pwr_row)
+
+        step_i = min(range(len(_STEP_CHOICES)), key=lambda i: abs(_STEP_CHOICES[i][1] - ch.step_hz))
+        step_row = Adw.ComboRow(title="Tuning Step", model=Gtk.StringList.new([s[0] for s in _STEP_CHOICES]), selected=step_i)
+        g_rf.add(step_row)
+        page.add(g_rf)
+
+        # Tones & Signaling
+        g_tone = Adw.PreferencesGroup(title="Tones, Audio &amp; DSP")
+        tx_tone_row = Adw.EntryRow(title="TX Tone (e.g. 88.5, D023N, D023I)", text=format_tone_string(ch.tx_subaudible))
+        rx_tone_row = Adw.EntryRow(title="RX Tone (blank = carrier squelch)", text=format_tone_string(ch.rx_subaudible))
+        g_tone.add(tx_tone_row)
+        g_tone.add(rx_tone_row)
+
+        sc_sel = 0 if ch.scram_mode == 0 else max(1, min(len(SCRAMBLER_CHOICES) - 1, ch.scram_param + 1))
+        scram_row = Adw.ComboRow(title="Scrambler", model=Gtk.StringList.new(list(SCRAMBLER_CHOICES)), selected=sc_sel)
+        comp_row = Adw.ComboRow(title="Compander", model=Gtk.StringList.new(list(COMPANDER_CHOICES)), selected=max(0, min(len(COMPANDER_CHOICES) - 1, ch.compand)))
+        roger_row = Adw.ComboRow(title="Roger Beep", model=Gtk.StringList.new(list(ROGER_CHANNEL_CHOICES)), selected=max(0, min(len(ROGER_CHANNEL_CHOICES) - 1, ch.roger)))
+        ste_row = Adw.ComboRow(title="Squelch Tail Elimination", model=Gtk.StringList.new(list(STE_CHOICES)), selected=max(0, min(len(STE_CHOICES) - 1, ch.ste)))
+        for r in (scram_row, comp_row, roger_row, ste_row):
+            g_tone.add(r)
+        page.add(g_tone)
+
+        # Flags & Zones
+        g_fl = Adw.PreferencesGroup(title="Flags &amp; Zones")
+        zones_txt = ",".join(str(z + 1) for z in range(16) if ch.zone_mask & (1 << z)) or "1"
+        zone_row = Adw.EntryRow(title="Zones (1–16, comma separated)", text=zones_txt)
+        g_fl.add(zone_row)
+        flag_rows: list[tuple[int, Any]] = []
+        for bit, title in (
+            (FLAG_FAVORITE, "Favorite ★"),
+            (FLAG_SCAN_SKIP, "Scan Skip"),
+            (FLAG_TX_INHIBIT, "TX Lock (RX Only)"),
+            (FLAG_BUSY_LOCKOUT, "Busy Channel Lockout (BCLO)"),
+            (FLAG_REVERSE, "Reverse Repeater"),
+            (FLAG_TALKAROUND, "Talkaround"),
+        ):
+            sw = Adw.SwitchRow(title=title, active=bool(ch.flags & bit))
+            g_fl.add(sw)
+            flag_rows.append((bit, sw))
+        page.add(g_fl)
+
+        def _apply(_b: Any) -> None:
+            self._push_undo()
+            ch.name = name_row.get_text().strip()[:16]
+            try:
+                val = float(rx_row.get_text().strip().replace(",", "."))
+                hz = int(round(val * 1_000_000)) if val < 10_000 else int(round(val))
+                if 18_000_000 <= hz <= 1_300_000_000:
+                    ch.rx_hz = hz
+            except ValueError:
+                pass
+            try:
+                om = float(off_row.get_text().strip().replace(",", ".") or "0")
+            except ValueError:
+                om = 0.0
+            _apply_duplex(ch, int(dup_row.get_selected()), om)
+            ch.modulation = MODE_TO_ID.get(ALL_MODES[int(mode_row.get_selected())], 0)
+            ch.bandwidth_hz = _BW_CHOICES[int(bw_row.get_selected())][1]
+            if ch.bandwidth_hz >= 20_000:
+                ch.flags |= FLAG_WIDE_FILTER
+            else:
+                ch.flags &= ~FLAG_WIDE_FILTER
+            ch.power_mw = _POWER_CHOICES[int(pwr_row.get_selected())][1]
+            ch.step_hz = _STEP_CHOICES[int(step_row.get_selected())][1]
+            ch.tx_subaudible = parse_tone_string(tx_tone_row.get_text())
+            ch.rx_subaudible = parse_tone_string(rx_tone_row.get_text())
+            si = int(scram_row.get_selected())
+            ch.scram_mode = 1 if si > 0 else 0
+            ch.scram_param = max(0, si - 1) if si > 0 else 0
+            ch.compand = int(comp_row.get_selected())
+            ch.roger = int(roger_row.get_selected())
+            ch.ste = int(ste_row.get_selected())
+            zmask = 0
+            for tok in zone_row.get_text().replace(";", ",").split(","):
+                tok = tok.strip()
+                if tok.isdigit() and 1 <= int(tok) <= 16:
+                    zmask |= 1 << (int(tok) - 1)
+            ch.zone_mask = zmask or 1
+            for bit, sw in flag_rows:
+                if sw.get_active():
+                    ch.flags |= bit
+                else:
+                    ch.flags &= ~bit
+            self._mark_dirty(True)
+            self._refresh_channel_store(select_phys=idx)
+            dlg.close()
+
+        save_btn.connect("clicked", _apply)
+        tb.set_content(page)
+        dlg.set_child(tb)
+        dlg.present(self._root_widget.get_root())
+
+    def _open_rename_list_item(self, bank_idx: int, item_idx: int) -> None:
+        if self._root_widget is None:
+            return
+        import gi
+
+        gi.require_version("Adw", "1")
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Adw, Gtk
+
+        if bank_idx == 1 and 0 <= item_idx < len(self._zones):
+            cur = self._zones[item_idx].name
+            max_len = 16
+            title = f"Rename Zone #{item_idx + 1}"
+        elif bank_idx == 5 and 0 <= item_idx < len(self._fm_presets):
+            cur = self._fm_presets[item_idx].name
+            max_len = 8
+            title = f"Rename FM Preset #{item_idx + 1}"
+        else:
+            return
+        dlg = Adw.AlertDialog(heading=title, body="Enter new name:")
+        ent = Gtk.Entry(text=cur, max_length=max_len)
+        dlg.set_extra_child(ent)
+        dlg.add_response("cancel", "Cancel")
+        dlg.add_response("ok", "Rename")
+        dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
+        dlg.set_default_response("ok")
+        dlg.set_close_response("cancel")
+
+        def _resp(_d: Any, r: str) -> None:
+            if r != "ok":
+                return
+            nm = ent.get_text().strip()[:max_len]
+            if not nm:
+                return
+            if bank_idx == 1:
+                self._zones[item_idx].name = nm
+                self._zones_dirty = True
+                self._raw_bytes = encode_zones_table(self._zones)
+                self._parsed = parse_binary_table(self._raw_bytes, b"ZONE", 32)
+            elif bank_idx == 5:
+                self._fm_presets[item_idx].name = nm
+                self._fm_dirty = True
+                self._raw_bytes = encode_fm_table(self._fm_presets)
+                self._parsed = parse_binary_table(self._raw_bytes, b"FMBC", 16)
+            self._render_records()
+            self._sync_toolbar_state()
+
+        dlg.connect("response", _resp)
+        dlg.present(self._root_widget.get_root())
 
     def _tune_selected_channel(self) -> None:
         idx = self._selected_channel_index()
@@ -1191,7 +1602,59 @@ class TableInspectorPlugin:
             hex_b.add_css_class("flat")
             hex_b.connect("clicked", lambda _b, d=rec["raw"], t=rec["name"]: self._show_hex(d, t))
             row.add_suffix(hex_b)
+
+            # Right-click context menu on every list row (Zones, Contacts, Hits, FM Presets)
+            click_r = Gtk.GestureClick(button=3)
+
+            def _on_row_rclick(_g: Any, _n: int, rx: float, ry: float, r_w: Any = row, r_d: dict[str, Any] = rec) -> None:
+                from gi.repository import Gio
+
+                ag = Gio.SimpleActionGroup()
+                menu = Gio.Menu()
+                sec1 = Gio.Menu()
+                idx_r = int(r_d["index"])
+
+                def _add(aid: str, lbl: str, fn: Any, target_sec: Any) -> None:
+                    a = Gio.SimpleAction.new(aid, None)
+                    a.connect("activate", lambda _a, _p, f=fn: f())
+                    ag.add_action(a)
+                    target_sec.append(lbl, f"rowctx.{aid}")
+
+                if r_d.get("rx_hz"):
+                    _add("tune", "Tune Radio Here", lambda: self._tune_memory_dict(r_d), sec1)
+                if self._is_hits_bank() and r_d.get("rx_hz"):
+                    _add("save_ch", "Save Hit to Channels", lambda: self._save_hit_to_channels(r_d), sec1)
+                if self._is_zones_bank():
+                    _add("rename", "Rename Zone…", lambda: self._open_rename_list_item(1, idx_r), sec1)
+                    _add("del", "Delete Zone", lambda: self._delete_zone(idx_r), sec1)
+                elif self._is_fm_bank():
+                    _add("rename", "Rename Preset…", lambda: self._open_rename_list_item(5, idx_r), sec1)
+                    _add("del", "Delete FM Preset", lambda: self._delete_fm(idx_r), sec1)
+                _add("hex", "Inspect Raw Hex", lambda: self._show_hex(r_d["raw"], r_d["name"]), sec1)
+                menu.append_section(None, sec1)
+                self._popup_context_menu(r_w, rx, ry, menu, "rowctx", ag)
+
+            click_r.connect("pressed", _on_row_rclick)
+            row.add_controller(click_r)
             self._list_box.append(row)
+
+    def _delete_zone(self, idx: int) -> None:
+        if 0 <= idx < len(self._zones):
+            self._zones.pop(idx)
+            self._zones_dirty = True
+            self._raw_bytes = encode_zones_table(self._zones)
+            self._parsed = parse_binary_table(self._raw_bytes, b"ZONE", 32)
+            self._render_records()
+            self._sync_toolbar_state()
+
+    def _delete_fm(self, idx: int) -> None:
+        if 0 <= idx < len(self._fm_presets):
+            self._fm_presets.pop(idx)
+            self._fm_dirty = True
+            self._raw_bytes = encode_fm_table(self._fm_presets)
+            self._parsed = parse_binary_table(self._raw_bytes, b"FMBC", 16)
+            self._render_records()
+            self._sync_toolbar_state()
 
     def _show_hex(self, data: bytes, title: str) -> None:
         if self._root_widget is None:
@@ -1230,11 +1693,12 @@ class TableInspectorPlugin:
             *,
             width: int = -1,
             visible: bool = True,
+            expand: bool = False,
         ) -> None:
             fac = Gtk.SignalListItemFactory()
             fac.connect("setup", setup_fn)
             fac.connect("bind", bind_fn)
-            col = Gtk.ColumnViewColumn(title=title, factory=fac, resizable=True, visible=visible)
+            col = Gtk.ColumnViewColumn(title=title, factory=fac, resizable=True, visible=visible, expand=expand)
             if width > 0:
                 col.set_fixed_width(width)
             cv.append_column(col)
@@ -1253,9 +1717,9 @@ class TableInspectorPlugin:
         # 1. #
         _add_col(
             "idx", "#",
-            lambda _f, li: li.set_child(Gtk.Label(xalign=1.0, margin_end=4)),
+            lambda _f, li: li.set_child(Gtk.Label(xalign=1.0, margin_end=6)),
             lambda _f, li: li.get_child().set_text(str(li.get_item().index + 1)),
-            width=44,
+            width=50,
         )
 
         # 2. Name
@@ -1274,9 +1738,10 @@ class TableInspectorPlugin:
 
         _add_col(
             "name", "Name",
-            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, max_length=16, hexpand=True)),
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, max_length=16, hexpand=True, width_chars=14)),
             _bind_name,
-            width=126,
+            width=165,
+            expand=True,
         )
 
         # 3. RX Frequency (MHz)
@@ -1302,10 +1767,10 @@ class TableInspectorPlugin:
             e._sig = e.connect("changed", _commit)
 
         _add_col(
-            "freq", "Frequency",
-            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=12)),
+            "freq", "Frequency (MHz)",
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=12, width_chars=11)),
             _bind_freq,
-            width=108,
+            width=132,
         )
 
         # 4. Duplex
@@ -1327,7 +1792,7 @@ class TableInspectorPlugin:
             "duplex", "Duplex",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(_DUPLEX_CHOICES))),
             _bind_dup,
-            width=84,
+            width=106,
         )
 
         # 5. Offset / TX
@@ -1354,9 +1819,9 @@ class TableInspectorPlugin:
 
         _add_col(
             "offset", "Offset / TX",
-            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=11)),
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=11, width_chars=9)),
             _bind_off,
-            width=96,
+            width=116,
         )
 
         # 6. Mode (all 11 Farad firmware modes!)
@@ -1379,7 +1844,7 @@ class TableInspectorPlugin:
             "mode", "Mode",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(ALL_MODES))),
             _bind_mode,
-            width=76,
+            width=92,
         )
 
         # 7. Granular Bandwidth (all 13 bench-calibrated BK4829 IF/AF filter steps)
@@ -1403,10 +1868,10 @@ class TableInspectorPlugin:
             dd._sig = dd.connect("notify::selected", _chg)
 
         _add_col(
-            "bw", "BW",
+            "bw", "Bandwidth",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([b[0] for b in _BW_CHOICES])),
             _bind_bw,
-            width=96,
+            width=124,
         )
 
         # 8. Power
@@ -1428,7 +1893,7 @@ class TableInspectorPlugin:
             "power", "Power",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([p[0] for p in _POWER_CHOICES])),
             _bind_pwr,
-            width=74,
+            width=96,
         )
 
         # 9. TX Tone
@@ -1447,12 +1912,12 @@ class TableInspectorPlugin:
 
         _add_col(
             "tx_tone", "TX Tone",
-            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="None", max_length=8)),
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="None", max_length=8, width_chars=7)),
             _bind_tx_tone,
-            width=82,
+            width=98,
         )
 
-        # 10. RX Tone (hidden by default to keep table clean, toggleable in Columns menu)
+        # 10. RX Tone (toggleable in Columns menu)
         def _bind_rx_tone(_f: Any, li: Any) -> None:
             e = li.get_child()
             ch = li.get_item().entry
@@ -1468,9 +1933,9 @@ class TableInspectorPlugin:
 
         _add_col(
             "rx_tone", "RX Tone",
-            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="None", max_length=8)),
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="None", max_length=8, width_chars=7)),
             _bind_rx_tone,
-            width=82,
+            width=98,
             visible=False,
         )
 
@@ -1493,7 +1958,7 @@ class TableInspectorPlugin:
             "step", "Step",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([s[0] for s in _STEP_CHOICES])),
             _bind_step,
-            width=86,
+            width=104,
             visible=False,
         )
 
@@ -1518,7 +1983,7 @@ class TableInspectorPlugin:
             "skip", "Skip",
             lambda _f, li: li.set_child(Gtk.CheckButton(halign=Gtk.Align.CENTER)),
             _bind_skip,
-            width=50,
+            width=60,
             visible=False,
         )
 
@@ -1547,7 +2012,7 @@ class TableInspectorPlugin:
             "scrambler", "Scrambler",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(SCRAMBLER_CHOICES))),
             _bind_scram,
-            width=96,
+            width=118,
             visible=False,
         )
 
@@ -1564,7 +2029,7 @@ class TableInspectorPlugin:
             "compander", "Compander",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(COMPANDER_CHOICES))),
             _bind_comp,
-            width=92,
+            width=114,
             visible=False,
         )
 
@@ -1581,7 +2046,7 @@ class TableInspectorPlugin:
             "roger", "Roger",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(ROGER_CHANNEL_CHOICES))),
             _bind_roger,
-            width=92,
+            width=114,
             visible=False,
         )
 
@@ -1598,7 +2063,7 @@ class TableInspectorPlugin:
             "ste", "STE",
             lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(STE_CHOICES))),
             _bind_ste,
-            width=78,
+            width=96,
             visible=False,
         )
 
@@ -1627,15 +2092,15 @@ class TableInspectorPlugin:
 
         _add_col(
             "zone", "Zone",
-            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="1", max_length=12)),
+            lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, placeholder_text="1", max_length=12, width_chars=6)),
             _bind_zone,
-            width=66,
+            width=86,
             visible=False,
         )
 
         # 18. Per-channel Flag checkboxes (Favorite, BCLO, TX Lock, Reverse)
         for cid, title, bit in (
-            ("fav", "Fav", FLAG_FAVORITE),
+            ("fav", "Fav ★", FLAG_FAVORITE),
             ("bclo", "BCLO", FLAG_BUSY_LOCKOUT),
             ("txlock", "TX Lock", FLAG_TX_INHIBIT),
             ("rev", "Rev", FLAG_REVERSE),
@@ -1662,9 +2127,72 @@ class TableInspectorPlugin:
                 cid, title,
                 lambda _f, li: li.set_child(Gtk.CheckButton(halign=Gtk.Align.CENTER)),
                 _make_flag_binder(bit),
-                width=54,
+                width=68,
                 visible=False,
             )
+
+        # Double-click row opens full Channel Details editor
+        cv.connect("activate", lambda _cv, pos: self._open_channel_editor(self._visible_indices[pos]) if pos < len(self._visible_indices) else None)
+
+        # Full Right-Click Context Menu on Channels Spreadsheet
+        rclick = Gtk.GestureClick(button=3)
+
+        def _on_ch_rclick(_g: Any, _n: int, rx: float, ry: float) -> None:
+            idx = self._selected_channel_index()
+            if idx is None or not (0 <= idx < len(self._channels)):
+                if not self._channels:
+                    return
+                idx = self._visible_indices[0] if self._visible_indices else 0
+            ch = self._channels[idx]
+            ag = Gio.SimpleActionGroup()
+            menu = Gio.Menu()
+
+            def _add(sec: Any, aid: str, lbl: str, fn: Any, enabled: bool = True) -> None:
+                a = Gio.SimpleAction.new(aid, None)
+                a.set_enabled(enabled)
+                a.connect("activate", lambda _a, _p, f=fn: f())
+                ag.add_action(a)
+                sec.append(lbl, f"chctx.{aid}")
+
+            lk = self._ctx.link if self._ctx else None
+            online = bool(lk and lk.connected and lk.link_mode == "rigwire")
+
+            s_main = Gio.Menu()
+            _add(s_main, "tune", "Tune Radio to Channel", lambda: self._tune_selected_channel(), online)
+            _add(s_main, "edit", "Edit Channel Details…", lambda: self._open_channel_editor(idx))
+            menu.append_section(None, s_main)
+
+            s_move = Gio.Menu()
+            _add(s_move, "mv_up", "Move Up", lambda: self._move_selected(-1, idx), idx > 0)
+            _add(s_move, "mv_dn", "Move Down", lambda: self._move_selected(1, idx), idx + 1 < len(self._channels))
+            _add(s_move, "mv_top", "Move to Top", lambda: self._move_to_slot(idx, 0), idx > 0)
+            _add(s_move, "mv_bot", "Move to Bottom", lambda: self._move_to_slot(idx, len(self._channels) - 1), idx + 1 < len(self._channels))
+            _add(s_move, "mv_slot", "Move to Slot #…", lambda: self._open_move_to_slot_dialog(idx), len(self._channels) > 1)
+            menu.append_submenu("Move", s_move)
+
+            s_edit = Gio.Menu()
+            _add(s_edit, "ins_above", "Insert Channel Above", lambda: self._add_channel(idx))
+            _add(s_edit, "ins_below", "Insert Channel Below", lambda: self._add_channel(idx + 1))
+            _add(s_edit, "dup", "Duplicate Channel", lambda: self._duplicate_selected(idx))
+            _add(s_edit, "copy", "Copy Channel", lambda: self._copy_selected_channel(idx))
+            _add(s_edit, "paste", "Paste Channel Below", lambda: self._paste_channel(idx), bool(self._clipboard_channel))
+            menu.append_section(None, s_edit)
+
+            s_fl = Gio.Menu()
+            _add(s_fl, "fav", "Remove Favorite" if (ch.flags & FLAG_FAVORITE) else "Mark Favorite ★", lambda: self._toggle_channel_flag(idx, FLAG_FAVORITE, "Favorite"))
+            _add(s_fl, "skip", "Clear Scan Skip" if (ch.flags & FLAG_SCAN_SKIP) else "Set Scan Skip", lambda: self._toggle_channel_flag(idx, FLAG_SCAN_SKIP, "Scan Skip"))
+            _add(s_fl, "txlock", "Allow TX" if (ch.flags & FLAG_TX_INHIBIT) else "Lock TX (RX Only)", lambda: self._toggle_channel_flag(idx, FLAG_TX_INHIBIT, "TX Lock"))
+            menu.append_section(None, s_fl)
+
+            s_end = Gio.Menu()
+            _add(s_end, "hex", "Inspect Raw 64 B Hex", lambda: self._show_hex(ch.to_bytes(), ch.name or f"CH-{idx + 1}"))
+            _add(s_end, "del", "Delete Channel", lambda: self._delete_selected(idx))
+            menu.append_section(None, s_end)
+
+            self._popup_context_menu(cv, rx, ry, menu, "chctx", ag)
+
+        rclick.connect("pressed", _on_ch_rclick)
+        cv.add_controller(rclick)
 
         return cv
 
@@ -1685,11 +2213,11 @@ class TableInspectorPlugin:
         cv.add_css_class("data-table")
         cv.add_css_class("memories-table")
 
-        def _col(title: str, setup_fn: Any, bind_fn: Any, width: int = -1) -> None:
+        def _col(title: str, setup_fn: Any, bind_fn: Any, width: int = -1, expand: bool = False) -> None:
             fac = Gtk.SignalListItemFactory()
             fac.connect("setup", setup_fn)
             fac.connect("bind", bind_fn)
-            c = Gtk.ColumnViewColumn(title=title, factory=fac, resizable=True)
+            c = Gtk.ColumnViewColumn(title=title, factory=fac, resizable=True, expand=expand)
             if width > 0:
                 c.set_fixed_width(width)
             cv.append_column(c)
@@ -1701,7 +2229,7 @@ class TableInspectorPlugin:
             e.set_text(bp.name)
             e._sig = e.connect("changed", lambda w: (setattr(bp, "name", w.get_text()[:8]), self._mark_dirty(True)))
 
-        _col("Band", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, max_length=8)), _bind_name, 94)
+        _col("Band", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, max_length=8, width_chars=9)), _bind_name, 118, expand=True)
 
         def _bind_mhz(attr: str):
             def _b(_f: Any, li: Any) -> None:
@@ -1723,8 +2251,8 @@ class TableInspectorPlugin:
 
             return _b
 
-        _col("Start MHz", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=10)), _bind_mhz("start_hz"), 98)
-        _col("End MHz", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=10)), _bind_mhz("end_hz"), 98)
+        _col("Start MHz", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=10, width_chars=9)), _bind_mhz("start_hz"), 118)
+        _col("End MHz", lambda _f, li: li.set_child(Gtk.Entry(has_frame=False, xalign=1.0, max_length=10, width_chars=9)), _bind_mhz("end_hz"), 118)
 
         def _bind_mode(_f: Any, li: Any) -> None:
             dd, bp = li.get_child(), li.get_item().entry
@@ -1737,7 +2265,7 @@ class TableInspectorPlugin:
                 lambda w, _p: (setattr(bp, "modulation", MODE_TO_ID.get(ALL_MODES[int(w.get_selected())], 0)), self._mark_dirty(True)),
             )
 
-        _col("Mode", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(ALL_MODES))), _bind_mode, 76)
+        _col("Mode", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings(list(ALL_MODES))), _bind_mode, 92)
 
         def _bind_tx(_f: Any, li: Any) -> None:
             cb, bp = li.get_child(), li.get_item().entry
@@ -1757,7 +2285,7 @@ class TableInspectorPlugin:
 
             cb._sig = cb.connect("toggled", _tog)
 
-        _col("TX", lambda _f, li: li.set_child(Gtk.CheckButton(halign=Gtk.Align.CENTER)), _bind_tx, 46)
+        _col("TX", lambda _f, li: li.set_child(Gtk.CheckButton(halign=Gtk.Align.CENTER)), _bind_tx, 58)
 
         def _bind_pwr(_f: Any, li: Any) -> None:
             dd, bp = li.get_child(), li.get_item().entry
@@ -1770,7 +2298,7 @@ class TableInspectorPlugin:
                 lambda w, _p: (setattr(bp, "max_power_mw", _POWER_CHOICES[int(w.get_selected())][1]), self._mark_dirty(True)),
             )
 
-        _col("Max Power", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([p[0] for p in _POWER_CHOICES])), _bind_pwr, 82)
+        _col("Max Power", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([p[0] for p in _POWER_CHOICES])), _bind_pwr, 104)
 
         def _bind_step(_f: Any, li: Any) -> None:
             dd, bp = li.get_child(), li.get_item().entry
@@ -1783,7 +2311,51 @@ class TableInspectorPlugin:
                 lambda w, _p: (setattr(bp, "step_hz", _STEP_CHOICES[int(w.get_selected())][1]), self._mark_dirty(True)),
             )
 
-        _col("Step", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([s[0] for s in _STEP_CHOICES])), _bind_step, 86)
+        _col("Step", lambda _f, li: li.set_child(Gtk.DropDown.new_from_strings([s[0] for s in _STEP_CHOICES])), _bind_step, 104)
+
+        # Right-click context menu on Band Plans spreadsheet
+        bp_rc = Gtk.GestureClick(button=3)
+
+        def _on_bp_rclick(_g: Any, _n: int, rx: float, ry: float) -> None:
+            item = self._bp_selection.get_selected_item() if self._bp_selection is not None else None
+            if item is None or not (0 <= item.index < len(self._bandplans)):
+                return
+            idx = int(item.index)
+            ag = Gio.SimpleActionGroup()
+            menu = Gio.Menu()
+            sec = Gio.Menu()
+
+            def _add(aid: str, lbl: str, fn: Any, enabled: bool = True) -> None:
+                a = Gio.SimpleAction.new(aid, None)
+                a.set_enabled(enabled)
+                a.connect("activate", lambda _a, _p, f=fn: f())
+                ag.add_action(a)
+                sec.append(lbl, f"bpctx.{aid}")
+
+            def _mv(d: int) -> None:
+                dst = max(0, min(len(self._bandplans) - 1, idx + d))
+                if dst != idx:
+                    self._bandplans.insert(dst, self._bandplans.pop(idx))
+                    self._bp_dirty = True
+                    self._refresh_bp_store()
+                    if self._bp_selection is not None:
+                        self._bp_selection.set_selected(dst)
+
+            def _dup() -> None:
+                bp = self._bandplans[idx]
+                self._bandplans.insert(idx + 1, BandPlanEntry.from_bytes(bp.to_bytes()))
+                self._bp_dirty = True
+                self._refresh_bp_store()
+
+            _add("up", "Move Up", lambda: _mv(-1), idx > 0)
+            _add("dn", "Move Down", lambda: _mv(1), idx + 1 < len(self._bandplans))
+            _add("dup", "Duplicate Band", _dup)
+            _add("del", "Delete Band", lambda: self._delete_selected())
+            menu.append_section(None, sec)
+            self._popup_context_menu(cv, rx, ry, menu, "bpctx", ag)
+
+        bp_rc.connect("pressed", _on_bp_rclick)
+        cv.add_controller(bp_rc)
         return cv
 
     # ------------------------------------------------------------------ Page Assembly
@@ -1816,48 +2388,15 @@ class TableInspectorPlugin:
         rw_box.append(self._write_btn)
         bar.append(rw_box)
 
-        edit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        self._add_btn = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add Entry")
+        # ── Primary Toolbar (clean, zero-cropping at all widths) ──
+        self._add_btn = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Add Channel / Entry")
         self._add_btn.add_css_class("flat")
         self._add_btn.connect("clicked", lambda _b: self._add_current_item())
-        self._dup_btn = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Duplicate Selected Channel")
-        self._dup_btn.add_css_class("flat")
-        self._dup_btn.connect("clicked", lambda _b: self._duplicate_selected())
-        self._del_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete Selected Channel")
-        self._del_btn.add_css_class("flat")
-        self._del_btn.connect("clicked", lambda _b: self._delete_selected())
-        self._move_up_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Move Channel Up")
-        self._move_up_btn.add_css_class("flat")
-        self._move_up_btn.connect("clicked", lambda _b: self._move_selected(-1))
-        self._move_dn_btn = Gtk.Button(icon_name="go-down-symbolic", tooltip_text="Move Channel Down")
-        self._move_dn_btn.add_css_class("flat")
-        self._move_dn_btn.connect("clicked", lambda _b: self._move_selected(1))
-        sort_actions = Gio.SimpleActionGroup()
-        sort_menu = Gio.Menu()
-        for skey, slbl in (
-            ("freq", "Sort by Frequency"),
-            ("name", "Sort by Name"),
-            ("zone", "Sort by Zone"),
-            ("mode", "Sort by Mode"),
-            ("bw", "Sort by Bandwidth"),
-        ):
-            sa = Gio.SimpleAction.new(f"sort_{skey}", None)
-            sa.connect("activate", lambda _a, _p, k=skey: self._sort_channels(k))
-            sort_actions.add_action(sa)
-            sort_menu.append(slbl, f"memsort.sort_{skey}")
-        view.insert_action_group("memsort", sort_actions)
-        self._sort_btn = Gtk.MenuButton(icon_name="view-sort-ascending-symbolic", tooltip_text="Sort Channels", menu_model=sort_menu)
-        self._sort_btn.add_css_class("flat")
-        self._tune_btn = Gtk.Button(icon_name="radio-symbolic", tooltip_text="Tune Radio to Selected Channel")
-        self._tune_btn.add_css_class("flat")
-        self._tune_btn.connect("clicked", lambda _b: self._tune_selected_channel())
-        for b in (self._add_btn, self._dup_btn, self._del_btn, self._move_up_btn, self._move_dn_btn, self._sort_btn, self._tune_btn):
-            edit_box.append(b)
-        bar.append(edit_box)
+        bar.append(self._add_btn)
 
         bar.append(Gtk.Box(hexpand=True))
 
-        # Presets Menu (Append / Replace)
+        # Presets Menu (Append / Replace — includes LPD433, PMR446, AU UHF CB, MURS, 132-ch Starter)
         preset_actions = Gio.SimpleActionGroup()
         preset_menu = Gio.Menu()
         app_sec = Gio.Menu()
@@ -1875,7 +2414,7 @@ class TableInspectorPlugin:
         preset_menu.append_section("Append Preset", app_sec)
         preset_menu.append_section("Replace with Preset", rep_sec)
         view.insert_action_group("mempre", preset_actions)
-        self._presets_btn = Gtk.MenuButton(label="Presets", tooltip_text="Load regional & service channel presets", menu_model=preset_menu)
+        self._presets_btn = Gtk.MenuButton(label="Presets", tooltip_text="Load regional & service channel presets (PMR446, LPD433, FRS, Amateur, Starter)", menu_model=preset_menu)
         self._presets_btn.add_css_class("flat")
         bar.append(self._presets_btn)
 
@@ -1897,7 +2436,7 @@ class TableInspectorPlugin:
         self._io_menu = Gio.Menu()
         view.insert_action_group("memio", self._io_actions)
         self._rebuild_io_menu()
-        self._io_btn = Gtk.MenuButton(icon_name="document-open-symbolic", tooltip_text="Import / Export (CHIRP, Quansheng EEPROM, Farad, Plugins)", menu_model=self._io_menu)
+        self._io_btn = Gtk.MenuButton(icon_name="document-open-symbolic", tooltip_text="Import / Export (CHIRP CSV, Quansheng EEPROM, Farad Codeplug)", menu_model=self._io_menu)
         self._io_btn.add_css_class("flat")
         bar.append(self._io_btn)
 
@@ -1909,7 +2448,7 @@ class TableInspectorPlugin:
         self._cols_btn.add_css_class("flat")
         bar.append(self._cols_btn)
 
-        srch_t = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Filter memories")
+        srch_t = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search & Filter (Ctrl+F)")
         srch_t.add_css_class("flat")
         bar.append(srch_t)
 
@@ -1920,14 +2459,182 @@ class TableInspectorPlugin:
 
         top_wrap.append(bar)
 
+        # ── Secondary Sheet Filter & Action Sub-Bar (Channels only, zero toolbar crowding) ──
+        subbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        subbar.add_css_class("mem-subbar")
+        self._subbar = subbar
+
+        flt_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+        first_flt: Any = None
+        for fid, flbl in (
+            ("all", "All"),
+            ("fav", "★ Favs"),
+            ("rpt", "Repeaters"),
+            ("vhf", "VHF"),
+            ("uhf", "UHF"),
+            ("air", "Air"),
+        ):
+            tb = Gtk.ToggleButton(label=flbl, active=(fid == "all"))
+            if first_flt is None:
+                first_flt = tb
+            else:
+                tb.set_group(first_flt)
+            tb.add_css_class("flat")
+            tb.add_css_class("mem-filter-pill")
+            tb.connect("toggled", lambda b, k=fid: (setattr(self, "_filter_mode", k), self._refresh_channel_store()) if b.get_active() else None)
+            flt_box.append(tb)
+        subbar.append(flt_box)
+
+        self._zone_dd = Gtk.DropDown.new_from_strings(["All Zones"] + [f"Zone {i}" for i in range(1, 17)])
+        self._zone_dd.set_tooltip_text("Filter by Zone")
+        self._zone_dd.connect("notify::selected", lambda d, _p: (setattr(self, "_zone_filter", int(d.get_selected())), self._refresh_channel_store()))
+        subbar.append(self._zone_dd)
+
+        subbar.append(Gtk.Box(hexpand=True))
+
+        edit_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self._dup_btn = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Duplicate Channel (Ctrl+D)")
+        self._dup_btn.add_css_class("flat")
+        self._dup_btn.connect("clicked", lambda _b: self._duplicate_selected())
+        self._del_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete Selected (Del)")
+        self._del_btn.add_css_class("flat")
+        self._del_btn.connect("clicked", lambda _b: self._delete_selected())
+        self._move_up_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Move Up (Alt+↑)")
+        self._move_up_btn.add_css_class("flat")
+        self._move_up_btn.connect("clicked", lambda _b: self._move_selected(-1))
+        self._move_dn_btn = Gtk.Button(icon_name="go-down-symbolic", tooltip_text="Move Down (Alt+↓)")
+        self._move_dn_btn.add_css_class("flat")
+        self._move_dn_btn.connect("clicked", lambda _b: self._move_selected(1))
+
+        sort_actions = Gio.SimpleActionGroup()
+        sort_menu = Gio.Menu()
+        for skey, slbl in (
+            ("freq", "Sort by Frequency"),
+            ("name", "Sort by Name"),
+            ("zone", "Sort by Zone"),
+            ("mode", "Sort by Mode"),
+            ("bw", "Sort by Bandwidth"),
+        ):
+            sa = Gio.SimpleAction.new(f"sort_{skey}", None)
+            sa.connect("activate", lambda _a, _p, k=skey: self._sort_channels(k))
+            sort_actions.add_action(sa)
+            sort_menu.append(slbl, f"memsort.sort_{skey}")
+        view.insert_action_group("memsort", sort_actions)
+        self._sort_btn = Gtk.MenuButton(icon_name="view-sort-ascending-symbolic", tooltip_text="Sort Channels", menu_model=sort_menu)
+        self._sort_btn.add_css_class("flat")
+
+        # Batch Operations Menu (acts on currently visible/filtered channels)
+        batch_actions = Gio.SimpleActionGroup()
+        batch_menu = Gio.Menu()
+        b_pwr = Gio.Menu()
+        for plbl, pmw in (("Set Power: 0.5 W", 500), ("Set Power: 2 W", 2000), ("Set Power: 5 W", 5000)):
+            aid = f"pwr_{pmw}"
+            a = Gio.SimpleAction.new(aid, None)
+            a.connect("activate", lambda _a, _p, w=pmw: self._batch_apply(power_mw=w))
+            batch_actions.add_action(a)
+            b_pwr.append(plbl, f"membatch.{aid}")
+        batch_menu.append_section("Visible Channels — Power", b_pwr)
+
+        b_rf = Gio.Menu()
+        for aid, lbl, kw in (
+            ("bw_125", "Set Bandwidth: 12.5 kHz (Narrow)", {"bandwidth_hz": 12_500}),
+            ("bw_250", "Set Bandwidth: 25 kHz (Wide)", {"bandwidth_hz": 25_000}),
+            ("mod_fm", "Set Mode: FM", {"modulation": 0}),
+            ("mod_am", "Set Mode: AM", {"modulation": 1}),
+            ("skip_on", "Set Scan Skip ON", {"set_flag": FLAG_SCAN_SKIP}),
+            ("skip_off", "Set Scan Skip OFF", {"clear_flag": FLAG_SCAN_SKIP}),
+            ("tx_lock", "Lock TX (RX Only)", {"set_flag": FLAG_TX_INHIBIT}),
+            ("tx_unlock", "Allow TX", {"clear_flag": FLAG_TX_INHIBIT}),
+        ):
+            a = Gio.SimpleAction.new(aid, None)
+            a.connect("activate", lambda _a, _p, k=kw: self._batch_apply(**k))
+            batch_actions.add_action(a)
+            b_rf.append(lbl, f"membatch.{aid}")
+        batch_menu.append_section("Visible Channels — RF & Flags", b_rf)
+
+        b_clean = Gio.Menu()
+        a_dedup = Gio.SimpleAction.new("dedup", None)
+        a_dedup.connect("activate", lambda _a, _p: self._deduplicate_channels())
+        batch_actions.add_action(a_dedup)
+        b_clean.append("Remove Duplicate Channels", "membatch.dedup")
+        a_clr = Gio.SimpleAction.new("clear_all", None)
+        a_clr.connect("activate", lambda _a, _p: self._clear_all_channels())
+        batch_actions.add_action(a_clr)
+        b_clean.append("Clear All Channels", "membatch.clear_all")
+        batch_menu.append_section("Cleanup", b_clean)
+        view.insert_action_group("membatch", batch_actions)
+        self._batch_btn = Gtk.MenuButton(label="Batch", tooltip_text="Batch-edit visible channels or deduplicate", menu_model=batch_menu)
+        self._batch_btn.add_css_class("flat")
+
+        self._tune_btn = Gtk.Button(icon_name="radio-symbolic", tooltip_text="Tune Radio to Selected Channel")
+        self._tune_btn.add_css_class("flat")
+        self._tune_btn.connect("clicked", lambda _b: self._tune_selected_channel())
+
+        self._undo_btn = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text="Undo (Ctrl+Z)", sensitive=False)
+        self._undo_btn.add_css_class("flat")
+        self._undo_btn.connect("clicked", lambda _b: self._undo())
+
+        for b in (self._move_up_btn, self._move_dn_btn, self._dup_btn, self._del_btn, self._sort_btn, self._batch_btn, self._tune_btn, self._undo_btn):
+            edit_box.append(b)
+        subbar.append(edit_box)
+        top_wrap.append(subbar)
+
         self._search_entry = Gtk.SearchEntry(placeholder_text="Search by name, frequency, or mode…", hexpand=True)
         self._search_entry.connect("search-changed", self._on_search_changed)
         sbar = Gtk.SearchBar(child=self._search_entry, show_close_button=True)
         sbar.connect_entry(self._search_entry)
         srch_t.bind_property("active", sbar, "search-mode-enabled", 2)
+        self._search_bar = sbar
         top_wrap.append(sbar)
         top_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         view.add_top_bar(top_wrap)
+
+        # Keyboard shortcuts for sheet-like workflow
+        key_ctl = Gtk.EventControllerKey()
+
+        def _on_key(_c: Any, keyval: int, _keycode: int, state: Any) -> bool:
+            from gi.repository import Gdk
+
+            ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            alt = bool(state & Gdk.ModifierType.ALT_MASK)
+            if ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
+                srch_t.set_active(True)
+                self._search_entry.grab_focus()
+                return True
+            if ctrl and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+                self._write_current_bank()
+                return True
+            if not self._is_channels_bank():
+                return False
+            if ctrl and keyval in (Gdk.KEY_z, Gdk.KEY_Z):
+                self._undo()
+                return True
+            if ctrl and keyval in (Gdk.KEY_d, Gdk.KEY_D):
+                self._duplicate_selected()
+                return True
+            if alt and keyval == Gdk.KEY_Up:
+                self._move_selected(-1)
+                return True
+            if alt and keyval == Gdk.KEY_Down:
+                self._move_selected(1)
+                return True
+            # Don't steal Delete/Ctrl+C/Ctrl+V when user is typing inside an Entry cell
+            focus_w = view.get_root().get_focus() if view.get_root() else None
+            in_text = isinstance(focus_w, (Gtk.Text, Gtk.Entry, Gtk.SearchEntry))
+            if not in_text:
+                if ctrl and keyval in (Gdk.KEY_c, Gdk.KEY_C):
+                    self._copy_selected_channel()
+                    return True
+                if ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+                    self._paste_channel()
+                    return True
+                if keyval == Gdk.KEY_Delete:
+                    self._delete_selected()
+                    return True
+            return False
+
+        key_ctl.connect("key-pressed", _on_key)
+        view.add_controller(key_ctl)
 
         self._stack = Gtk.Stack(
             vexpand=True,
@@ -1936,14 +2643,16 @@ class TableInspectorPlugin:
             transition_duration=140,
         )
 
-        # Page 1: Antenna-style Gtk.ColumnView Channel Spreadsheet
+        # Page 1: Spreadsheet-grade Gtk.ColumnView Channel Sheet (explicit H+V scrolling, zero clipping)
         ch_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        ch_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self._col_view = self._build_channel_column_view(cols_menu, col_actions)
         ch_scroll.set_child(self._col_view)
         self._stack.add_named(ch_scroll, "channels")
 
         # Page 1b: Editable Band Plans Spreadsheet
         bp_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        bp_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         self._bp_col_view = self._build_bandplan_column_view()
         bp_scroll.set_child(self._bp_col_view)
         self._stack.add_named(bp_scroll, "bandplans")
