@@ -30,7 +30,7 @@ fn store_dynamic_app_name(name: &str) -> &'static str {
 }
 
 enum LoadedSlot {
-    Foreground(::abi::CapabilitySet, &'static str, Option<(u16, u16)>),
+    Foreground(Option<(u16, u16)>),
     BackgroundAlreadyActive(usize),
     BackgroundReady(usize),
 }
@@ -154,6 +154,7 @@ pub(crate) fn is_bg_pkg_path(path: &str) -> bool {
 
 static mut LOADER_ACTIVE: bool = false;
 
+#[cfg(all(feature = "krx_native", not(test)))]
 #[inline(always)]
 pub(crate) fn is_loader_active() -> bool {
     unsafe { *core::ptr::addr_of!(LOADER_ACTIVE) }
@@ -171,23 +172,7 @@ fn load_krx_into_slot(
     const HDR_RESERVE: usize = kernel::runtime::KrxPreamble::MAX_HEADER_SIZE;
     const SUMMARY_RESERVE: usize =
         (core::mem::size_of::<kernel::runtime::KrxSummary<'static>>() + 7) & !7;
-    // Tear down any running foreground app ONLY when launching a foreground package, and BEFORE
-    // arming `LOADER_ACTIVE` or writing the new header into the arena's scratch tail (so exiting
-    // apps can hibernate state via `SVC_SWAP` cleanly and >5 KiB apps stay intact during KRX_EV_EXIT).
     let is_bg_path = is_bg_pkg_path(path);
-    if spawn && !is_bg_path {
-        if storage.file_size(path).is_err() {
-            return Err(KrxLaunchError::FileNotFound);
-        }
-        crate::hardware::busy_begin();
-        if super::native_runner::slot_ref().is_loaded {
-            let old_pid = super::native_runner::slot_ref().pid;
-            unsafe { super::native_runner::native_on_exit_inner(false) };
-            if old_pid.0 != 0 {
-                crate::orchestrator::reap_pid_only(old_pid);
-            }
-        }
-    }
     struct LoaderGuard;
     impl Drop for LoaderGuard {
         fn drop(&mut self) {
@@ -283,7 +268,6 @@ fn load_krx_into_slot(
                     slot_bytes,
                     100,
                 );
-                #[cfg(feature = "filesystem")]
                 if attempt == 0
                     && alloc == Err(super::background::BgError::OutOfArena)
                     && BgManager::is_fragmented()
@@ -456,11 +440,7 @@ fn load_krx_into_slot(
         super::fault::note_loaded_pkg(pid, path);
         crate::hardware::busy_step(54);
 
-        Ok(LoadedSlot::Foreground(
-            required_caps,
-            app_name,
-            pending_entry_fault,
-        ))
+        Ok(LoadedSlot::Foreground(pending_entry_fault))
     })()
     .map_err(|e| reap_err(pid, e))
 }
@@ -469,23 +449,38 @@ fn load_krx_into_slot(
 ///
 /// `start_arg` reaches the package's `on_start` (shortcut action ID; `0` for a plain launch).
 pub fn launch_krx_package(path: &str, start_arg: u32) -> Result<usize, KrxLaunchError> {
-    if !is_bg_pkg_path(path) && super::background::BgManager::has_borrowed_p1() {
-        super::background::BgManager::release_borrowed_p1();
+    let storage = crate::services::storage_mut();
+    if !is_bg_pkg_path(path) {
+        if super::background::BgManager::has_borrowed_p1() {
+            super::background::BgManager::release_borrowed_p1();
+        }
+        if storage.file_size(path).is_err() {
+            return Err(KrxLaunchError::FileNotFound);
+        }
+        crate::hardware::busy_begin();
+        if super::native_runner::slot_ref().is_loaded {
+            let old_pid = super::native_runner::slot_ref().pid;
+            unsafe { super::native_runner::native_on_exit_inner(false) };
+            if old_pid.0 != 0 {
+                crate::orchestrator::reap_pid_only(old_pid);
+            }
+        }
     }
-    match load_krx_into_slot(crate::services::storage_mut(), path, true, true)? {
+    match load_krx_into_slot(storage, path, true, true)? {
         LoadedSlot::BackgroundAlreadyActive(slot_idx) => Ok(0xE0 + slot_idx),
         LoadedSlot::BackgroundReady(slot_idx) => start_bg_slot(slot_idx, start_arg),
-        LoadedSlot::Foreground(required_caps, app_name, pending_entry) => {
+        LoadedSlot::Foreground(pending_entry) => {
             #[cfg(feature = "krx_paged")]
             resolve_initial_paged_entry(pending_entry)?;
             #[cfg(not(feature = "krx_paged"))]
             let _ = pending_entry;
-            #[cfg(feature = "filesystem")]
             crate::services::lang::bind_app(crate::services::storage_mut(), path);
             super::native_runner::set_pending_start_arg(start_arg);
             let dyn_id = AppRegistry::register_dynamic(DynamicAppRecord {
-                metadata: AppMetadata { name: app_name },
-                required_capabilities: required_caps,
+                metadata: AppMetadata {
+                    name: dynamic_app_name(),
+                },
+                required_capabilities: super::native_runner::slot_ref().caps,
             });
             let _ =
                 crate::services::post_event(crate::apps::Shortcut::LaunchApp(dyn_id as u8).into());
@@ -501,7 +496,7 @@ pub fn try_launch_boot_module(
     path: &str,
     param: usize,
 ) -> Result<u32, KrxLaunchError> {
-    if let LoadedSlot::Foreground(_, _, pending_entry) =
+    if let LoadedSlot::Foreground(pending_entry) =
         load_krx_into_slot(storage, path, false, false)?
     {
         #[cfg(feature = "krx_paged")]
@@ -518,40 +513,52 @@ pub fn try_launch_boot_module(
     Ok(res)
 }
 
-#[cfg(feature = "filesystem")]
 fn spawn_apps_matching(inos: Option<&[u16; super::background::MAX_BG_SLOTS]>) {
-    // Store bare <= 16 B filenames (`96 B` instead of `144 B` full paths) to keep boot/resume stack lean.
-    // When `inos` is provided, place each filename at its matching index so reloading preserves
-    // descending priority order (`Safety` at offset `0`, `Radio` next, `Idle` at top).
-    let mut names = [[0u8; 16]; super::background::MAX_BG_SLOTS];
-    let mut n = 0usize;
-    let _ =
-        crate::services::storage_mut().list_dir("/apps", 0, &mut |name, size, _, is_dir, ino| {
-            let b = name.as_bytes();
-            if !is_dir && size != 0 && b.len() <= 16 {
-                if let Some(filter) = inos {
-                    if ino != 0
-                        && let Some(pos) = filter.iter().position(|&v| v == ino)
-                    {
-                        names[pos][..b.len()].copy_from_slice(b);
-                        n += 1;
-                    }
-                } else if b.ends_with(b".dmn") {
-                    names[n][..b.len()].copy_from_slice(b);
+    // Collect <= 6 `u16` inodes (`12 B` on stack, zero `KERNEL_IO_SCRATCH` aliasing across
+    // `load_krx_into_slot`), then resolve and launch each background daemon one at a time.
+    let mut targets = [0u16; super::background::MAX_BG_SLOTS];
+    if let Some(filter) = inos {
+        targets = *filter;
+    } else {
+        let mut n = 0usize;
+        let _ = crate::services::storage_mut().list_dir(
+            "/apps",
+            0,
+            &mut |name, size, _, is_dir, ino| {
+                let b = name.as_bytes();
+                if !is_dir && size != 0 && ino != 0 && b.len() <= 16 && b.ends_with(b".dmn") {
+                    targets[n] = ino;
                     n += 1;
                 }
-            }
-            n < names.len()
-        });
-    for name in &names {
-        let len = name.iter().position(|&b| b == 0).unwrap_or(16);
-        if len == 0 {
+                n < targets.len()
+            },
+        );
+    }
+    for &target_ino in &targets {
+        if target_ino == 0 {
             continue;
         }
         let mut path_buf = *b"/apps/\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-        path_buf[6..6 + len].copy_from_slice(&name[..len]);
-        if let Some(path) = utils::format::ascii_str(&path_buf[..6 + len]) {
-            let _ = launch_krx_package(path, 0);
+        let mut plen = 0usize;
+        let _ = crate::services::storage_mut().list_dir(
+            "/apps",
+            target_ino,
+            &mut |name, _, _, is_dir, ino| {
+                let b = name.as_bytes();
+                if ino == target_ino && !is_dir && b.len() <= 16 {
+                    path_buf[6..6 + b.len()].copy_from_slice(b);
+                    plen = 6 + b.len();
+                    return false;
+                }
+                ino <= target_ino
+            },
+        );
+        if plen > 6
+            && let Some(path) = utils::format::ascii_str(&path_buf[..plen])
+            && let Ok(LoadedSlot::BackgroundReady(slot_idx)) =
+                load_krx_into_slot(crate::services::storage_mut(), path, true, true)
+        {
+            let _ = start_bg_slot(slot_idx, 0);
         }
     }
 }
@@ -559,7 +566,6 @@ fn spawn_apps_matching(inos: Option<&[u16; super::background::MAX_BG_SLOTS]>) {
 /// Compact fragmented Zone A slots down to offset `0` in descending priority order (`Safety`,
 /// `Radio`, `Ui`, `Idle`) by cleanly reloading KernFS-backed packages with fresh relocations.
 /// Zero-cost no-op when Zone A is contiguous, a foreground app is loaded, or a BG callback runs.
-#[cfg(feature = "filesystem")]
 pub fn compact_zone_a() {
     #[cfg(not(test))]
     {
@@ -579,48 +585,43 @@ pub fn compact_zone_a() {
 /// Daemons are opt-in by installation: no registry, no config, `0 B` resident cost when none are
 /// installed. Names are collected first (the walk borrows KernFS), then each is launched; a daemon
 /// that fails to load (caps, arena) is skipped so one bad image never blocks boot.
-#[cfg(feature = "filesystem")]
 pub fn autostart_daemons() {
     spawn_apps_matching(None);
 }
 
 /// Demand-wake a single parked Zone A service/driver inode into SRAM (restoring its hibernated
-/// mutable state via `SVC_SWAP` inside `activate_bg_slot`), using a lean 22 B path buffer.
-#[cfg(feature = "filesystem")]
-#[inline(never)]
+/// mutable state via `SVC_SWAP` inside `activate_bg_slot`).
 pub fn wake_parked_ino(target_ino: u16) {
-    let mut path_buf = *b"/apps/\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-    let mut found = 0usize;
-    let _ = crate::services::storage_mut().list_dir("/apps", 0, &mut |name, size, _, is_dir, ino| {
-        let b = name.as_bytes();
-        if !is_dir && size != 0 && ino == target_ino && b.len() <= 16 {
-            path_buf[6..6 + b.len()].copy_from_slice(b);
-            found = 6 + b.len();
-            return false;
-        }
-        true
-    });
-    if found > 6
-        && let Some(path) = utils::format::ascii_str(&path_buf[..found])
-    {
-        let _ = launch_krx_package(path, 0);
+    let mut inos = [0u16; super::background::MAX_BG_SLOTS];
+    inos[0] = target_ino;
+    spawn_apps_matching(Some(&inos));
+}
+
+static mut RESUME_DAEMONS_PENDING: bool = false;
+
+/// Defer `resume_suspended_daemons()` to top-level loop stack depth (safe after guest faults).
+pub fn request_resume_daemons() {
+    unsafe { *core::ptr::addr_of_mut!(RESUME_DAEMONS_PENDING) = true };
+}
+
+/// Service any deferred daemon resume requested during fault containment.
+#[inline(always)]
+pub fn service_deferred_resume() {
+    if unsafe { *core::ptr::addr_of!(RESUME_DAEMONS_PENDING) } {
+        unsafe { *core::ptr::addr_of_mut!(RESUME_DAEMONS_PENDING) = false };
+        resume_suspended_daemons();
     }
 }
 
 /// Automatically respawn Zone A daemons that were temporarily suspended to satisfy a heavy
-/// foreground app's RAM demand once Zone B returns to idle.
-#[cfg(feature = "filesystem")]
+/// foreground app's RAM demand once Zone B returns to idle (single `/apps` directory walk).
 pub fn resume_suspended_daemons() {
     let fg = super::native_runner::slot_ref();
     if !super::background::BgManager::has_suspended() || (fg.is_loaded && fg.arena_off < 512) {
         return;
     }
     let inos = super::background::BgManager::take_suspended_inos();
-    for ino in inos {
-        if ino != 0 {
-            wake_parked_ino(ino);
-        }
-    }
+    spawn_apps_matching(Some(&inos));
 }
 
 /// Display a concise, actionable error popup for KRX package launch failures.

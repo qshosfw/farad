@@ -17,14 +17,13 @@ calib = { path = "../calib" }
 embedded-hal = { workspace = true }
 
 [features]
-default = ["radio", "filesystem", "uart", "display", "usb", "usb_cdc"]
-target_k10pro = ["gnss", "rgb_backlight", "si4732", "fm_radio"]
+default = ["radio", "uart", "display", "usb", "usb_cdc"]
+target_k10pro = ["gnss", "rgb_backlight", "si4732"]
 si4732 = []
 swd_debug = []
 gnss = []
 rgb_backlight = []
 radio = ["kernel/radio"]
-filesystem = []
 uart = []
 display = []
 fm_radio = []

@@ -78,7 +78,6 @@ impl<B: 'static> Driver for crate::st7565::St7565<B> {
     }
 }
 
-#[cfg(feature = "filesystem")]
 impl<B: 'static> Driver for crate::py25q16::Py25q16FlashDriver<B> {
     fn descriptor(&self) -> DeviceDescriptor {
         DeviceDescriptor::new(

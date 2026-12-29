@@ -41,22 +41,17 @@ const HW_GPIO_PINS: [py32_hal::gpio::Pin; 6] = [
 #[inline(never)]
 fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
     let is_flash = cs_pin == 0;
-    let cs = if is_flash {
-        bsp::pins::FLASH_CS
+    let (cs, spi) = if is_flash {
+        (bsp::pins::FLASH_CS, py32_pac::spi::SPI2)
     } else {
-        bsp::pins::LCD_CS
+        (bsp::pins::LCD_CS, py32_pac::spi::SPI1)
     };
     cs.set_low();
     let count = tx.len().max(rx.len());
     let mut ok = true;
     for i in 0..count {
         let out_b = tx.get(i).copied().unwrap_or(0);
-        let res = if is_flash {
-            py32_hal::spi::spi2_transfer(out_b)
-        } else {
-            py32_hal::spi::transfer_byte(out_b)
-        };
-        match res {
+        match py32_hal::spi::transfer_byte_instance(spi, out_b) {
             Ok(in_b) => {
                 if let Some(d) = rx.get_mut(i) {
                     *d = in_b;
@@ -68,11 +63,7 @@ fn hw_spi_transfer(cs_pin: u8, tx: &[u8], rx: &mut [u8]) -> Result<(), ()> {
             }
         }
     }
-    let _ = if is_flash {
-        py32_hal::spi::spi2_wait_idle()
-    } else {
-        py32_hal::spi::wait_idle()
-    };
+    let _ = py32_hal::spi::wait_idle_instance(spi);
     cs.set_high();
     if ok { Ok(()) } else { Err(()) }
 }

@@ -43,12 +43,14 @@ pub fn set_icon_hook(hook: Option<IconHookFn>) {
     }
 }
 
-/// Resolve an 8x8 glyph from status ROM icons (`0..22`), the Tier-0 ROM core, or the external
-/// `/sys/icons.icn` hook (`ICN1`, `base_id = 22`).
+/// Resolve an 8x8 glyph from status ROM icons (`0..22`), the external `/sys/icons.icn`
+/// hook (`ICN1`, `base_id = 22` — full 106-glyph ecosystem pack on KernFS, `0 B` SRAM),
+/// or the minimal 2-glyph ROM UI arrow fallback.
 pub fn resolve_icon_8<'a>(id: u8, scratch: &'a mut [u8; 8]) -> Option<&'a [u8; 8]> {
     if let Some(st) = Icon::from_u8(id) {
         return Some(&status::ICONS_8[st as usize]);
     }
+    #[cfg(not(target_arch = "arm"))]
     if let Some(bits) = system_icon(id) {
         return Some(bits);
     }
@@ -57,86 +59,31 @@ pub fn resolve_icon_8<'a>(id: u8, scratch: &'a mut [u8; 8]) -> Option<&'a [u8; 8
     {
         return Some(scratch);
     }
+    #[cfg(target_arch = "arm")]
+    if let Some(bits) = system_icon(id) {
+        return Some(bits);
+    }
     None
 }
 
-/// Compact Tier-0 ROM core glyph IDs (32 glyphs = 256 B `.rodata`, saving ~590 B vs full
-/// 106-glyph `SYSTEM_ICONS_8` table). All remaining `abi::icon` glyphs stream from `/sys/icons.icn`.
-#[cfg(not(test))]
-const TIER0_IDS: [u8; 32] = [
-    icon::FOLDER,
-    icon::CH,
-    icon::VFO,
-    icon::APP_RADIO,
-    icon::APP_SETTINGS,
-    icon::APP_EXPLORER,
-    icon::APP_TORCH,
-    icon::APP_DIAG,
-    icon::APP_ABOUT,
-    icon::CHECKBOX_OFF,
-    icon::CHECKBOX_ON,
-    icon::RADIO_OFF,
-    icon::RADIO_ON,
-    icon::ARROW_RIGHT,
-    icon::ARROW_LEFT,
-    icon::GEAR,
-    icon::FILE_DOC,
-    icon::FILE_FOLDER,
-    icon::DISPLAY,
-    icon::BUTTONS,
-    icon::AUDIO,
-    icon::BATTERY,
-    icon::DEVICE,
-    icon::APPS,
-    icon::SECURITY,
-    icon::SYSTEM,
-    icon::HOME,
-    icon::SLEEP,
-    icon::MISSING,
-    icon::BLUETOOTH,
-    icon::USB,
-    icon::CLOCK,
+#[cfg(target_arch = "arm")]
+static ROM_ARROWS: [[u8; 8]; 2] = [
+    SYSTEM_ICONS_8[icon::ARROW_RIGHT.wrapping_sub(icon::SYSTEM_BASE) as usize],
+    SYSTEM_ICONS_8[icon::ARROW_LEFT.wrapping_sub(icon::SYSTEM_BASE) as usize],
 ];
 
-#[cfg(not(test))]
-const fn tier0_idx(id: u8) -> Option<usize> {
-    let mut i = 0;
-    while i < TIER0_IDS.len() {
-        if TIER0_IDS[i] == id {
-            return Some(i);
-        }
-        i += 1;
-    }
-    None
-}
-
-#[cfg(not(test))]
-static TIER0_BITMAPS: [[u8; 8]; TIER0_IDS.len()] = {
-    let mut out = [[0u8; 8]; TIER0_IDS.len()];
-    let mut i = 0;
-    while i < TIER0_IDS.len() {
-        let slot = TIER0_IDS[i].wrapping_sub(icon::SYSTEM_BASE) as usize;
-        out[i] = SYSTEM_ICONS_8[slot];
-        i += 1;
-    }
-    out
-};
-
-/// 8x8 system glyph for an `abi::icon` identifier in `SYSTEM_BASE..`.
-///
-/// On hardware builds (`#[cfg(not(test))]`), only the Tier-0 core set (~25 glyphs) stays
-/// in internal Flash ROM; all other glyphs stream on demand from `/sys/icons.icn` via
-/// [`resolve_icon_8`].
+/// Minimal ROM fallback glyphs (`ARROW_RIGHT` / `ARROW_LEFT` = `16 B`) for list rows when
+/// `/sys/icons.icn` is not yet provisioned; all 106 `abi::icon` glyphs stream from KernFS.
 #[inline(always)]
 pub const fn system_icon(id: u8) -> Option<&'static [u8; 8]> {
-    if id == icon::GLOBE {
-        return Some(ICON_GLOBE);
-    }
-    if id == icon::DATABASE {
-        return Some(ICON_DATABASE);
-    }
-    #[cfg(test)]
+    #[cfg(not(target_arch = "arm"))]
     {
+        if id == icon::GLOBE {
+            return Some(ICON_GLOBE);
+        }
+        if id == icon::DATABASE {
+            return Some(ICON_DATABASE);
+        }
         let slot = id.wrapping_sub(icon::SYSTEM_BASE) as usize;
         if slot < icon::SYSTEM_COUNT {
             Some(&SYSTEM_ICONS_8[slot])
@@ -144,21 +91,29 @@ pub const fn system_icon(id: u8) -> Option<&'static [u8; 8]> {
             None
         }
     }
-    #[cfg(not(test))]
+    #[cfg(target_arch = "arm")]
     {
-        match tier0_idx(id) {
-            Some(i) => Some(&TIER0_BITMAPS[i]),
-            None => None,
+        match id {
+            icon::ARROW_RIGHT => Some(&ROM_ARROWS[0]),
+            icon::ARROW_LEFT => Some(&ROM_ARROWS[1]),
+            _ => None,
         }
     }
 }
 
 /// Compile-time lookup of a named system glyph; an out-of-range id fails the build.
 const fn sys(id: u8) -> &'static [u8; 8] {
-    match system_icon(id) {
-        Some(bits) => bits,
-        None => panic!("identifier is not an 8x8 system glyph"),
+    #[cfg(target_arch = "arm")]
+    {
+        if id == icon::ARROW_RIGHT {
+            return &ROM_ARROWS[0];
+        }
+        if id == icon::ARROW_LEFT {
+            return &ROM_ARROWS[1];
+        }
     }
+    let slot = id.wrapping_sub(icon::SYSTEM_BASE) as usize;
+    &SYSTEM_ICONS_8[slot]
 }
 
 /// Launcher slot that gives an `abi::icon` identifier its 16x16 artwork.

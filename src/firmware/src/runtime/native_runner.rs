@@ -14,7 +14,9 @@ pub(crate) use pager::{invalidate_paged_cache, reset_way_tags};
 pub use pager::{
     krx_call_paged, krx_call_vfp, krx_page_fault, krx_paged_hit_fast, krx_return_thunk,
 };
-pub(crate) use status_bar::{apply_slot_status_icons, decode_status_glyph};
+pub(crate) use status_bar::{
+    apply_slot_status_icons, decode_status_glyph, slot_preserves_bg, take_bg_dim_needed,
+};
 pub use status_bar::{get_slot_status_bar, set_slot_status_bar};
 
 use super::syscall::NATIVE_API_TABLE;
@@ -53,6 +55,7 @@ pub(crate) struct NativeExecSlot {
     pub(crate) current_slot: u8,
     pub(crate) status_bar_has_custom: bool,
     pub(crate) inline_bmap_len: u8,
+    pub(crate) bg_dimmed: bool,
     pub(crate) current_page: u16,
     pub(crate) code_size: u16,
     pub(crate) pkg_ino: u16,
@@ -516,7 +519,6 @@ pub(crate) fn teardown_slot_and_hw(pid: kernel::proc::Pid, persist_tray: bool) {
     let cfg = crate::master_config();
     cfg.release_controls();
     if pid.0 != 0 {
-        super::syscall::ipc_channel_mut().purge_pid(pid.0);
         super::syscall::service_registry_mut().unbind_provider(pid);
         if !persist_tray {
             crate::orchestrator::status_tray_mut().clear_icon(pid);
@@ -537,7 +539,6 @@ pub(crate) fn teardown_slot_and_hw(pid: kernel::proc::Pid, persist_tray: bool) {
     #[cfg(feature = "krx_paged")]
     reset_way_tags(0, 512);
     set_live_api_caps(0);
-    #[cfg(feature = "filesystem")]
     crate::services::lang::unbind_app();
     super::fault::clear_loaded_pkg();
 }
@@ -551,19 +552,16 @@ pub(crate) unsafe fn native_on_exit_inner(resume_bg: bool) {
     let persist_tray = slot.status_bar_has_custom
         && (slot.status_bar.custom_flags & kernel::proc::abi::KRX_CUSTOM_TRAY_PERSIST) != 0;
     teardown_slot_and_hw(pid, persist_tray);
-    #[cfg(all(feature = "filesystem", not(test)))]
+    #[cfg(not(test))]
     {
         let cfg = crate::master_config();
         if cfg.is_dirty() {
             let _ = cfg.flush_dirty(crate::services::storage_mut());
         }
     }
-    #[cfg(feature = "filesystem")]
     if resume_bg {
         super::loader::resume_suspended_daemons();
     }
-    #[cfg(not(feature = "filesystem"))]
-    let _ = resume_bg;
 }
 
 pub unsafe fn native_on_exit() {

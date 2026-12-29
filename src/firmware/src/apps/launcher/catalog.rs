@@ -5,7 +5,7 @@
 //! and caches entries for the OS launcher and Settings manager.
 
 use kernel::runtime::KrxExecType;
-#[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
+#[cfg(any(test, not(feature = "krx_native")))]
 use kernel::runtime::KrxPreamble;
 use utils::format::InlineStr;
 
@@ -82,10 +82,10 @@ impl PackageCatalogEntry {
 // Launchable user-facing package extensions. Services (`.svc`), daemons (`.dmn`), drivers
 // (`.drv`) and system modules (`.mod`) are never Home entries, so they are rejected by name
 // before any header I/O.
-#[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
+#[cfg(any(test, not(feature = "krx_native")))]
 utils::static_bytes!(static PKG_EXTS = b"apppkg";);
 
-#[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
+#[cfg(any(test, not(feature = "krx_native")))]
 fn is_package_ext(bytes: &[u8]) -> bool {
     let n = bytes.len();
     if n <= 4 {
@@ -214,7 +214,7 @@ impl PackageCatalog {
     }
 
     /// Perform a cached zero-allocation discovery pass across `/apps/` in storage.
-    #[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
+    #[cfg(any(test, not(feature = "krx_native")))]
     #[inline(never)]
     pub fn scan<D: kernfs::BlockDevice>(&mut self, filesystem: &mut kernfs::KernFS<'_, D>) {
         if !self.scanned {
@@ -225,7 +225,7 @@ impl PackageCatalog {
 
     /// Lean `krx_native` boot/reload probe: `/apps/home.pkg` owns full `/apps/` discovery,
     /// so resident ROM only checks core package presence (`0` directory walk, `0 B` entry cache).
-    #[cfg(all(feature = "filesystem", feature = "krx_native", not(test)))]
+    #[cfg(all(feature = "krx_native", not(test)))]
     #[inline(never)]
     pub fn scan<D: kernfs::BlockDevice>(&mut self, filesystem: &mut kernfs::KernFS<'_, D>) {
         if !self.scanned {
@@ -238,7 +238,7 @@ impl PackageCatalog {
     /// Fast 0-header directory pass: counts all user apps and captures up to 12 paths starting
     /// at `start`, pre-populating filename stems so the UI renders immediately with zero lag.
     /// Call `hydrate_one()` on idle UI ticks to lazily load KRX headers and icons.
-    #[cfg(all(feature = "filesystem", any(test, not(feature = "krx_native"))))]
+    #[cfg(any(test, not(feature = "krx_native")))]
     #[inline(never)]
     pub fn begin_window<D: kernfs::BlockDevice>(
         &mut self,
@@ -302,7 +302,6 @@ impl PackageCatalog {
 
     /// Lazily reads and parses the KRX header for at most ONE unhydrated entry in the window.
     /// Returns `true` if work was performed (caller should redraw / schedule next idle tick).
-    #[cfg(feature = "filesystem")]
     #[cfg(any(test, not(feature = "krx_native")))]
     #[inline(never)]
     pub fn hydrate_one<D: kernfs::BlockDevice>(
@@ -373,18 +372,7 @@ impl PackageCatalog {
         true
     }
 
-    #[cfg(not(feature = "filesystem"))]
-    pub fn scan<D: kernfs::BlockDevice>(&mut self, _filesystem: &mut kernfs::KernFS<'_, D>) {}
-
-    #[cfg(not(feature = "filesystem"))]
-    pub fn begin_window<D: kernfs::BlockDevice>(
-        &mut self,
-        _filesystem: &mut kernfs::KernFS<'_, D>,
-        _start: u16,
-    ) {
-    }
-
-    #[cfg(any(not(feature = "filesystem"), all(feature = "krx_native", not(test))))]
+    #[cfg(all(feature = "krx_native", not(test)))]
     pub fn hydrate_one<D: kernfs::BlockDevice>(
         &mut self,
         _filesystem: &mut kernfs::KernFS<'_, D>,

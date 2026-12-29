@@ -202,15 +202,9 @@ fn on_handle_get(
             }
             FACET_SYS_CALIBRATION => {
                 let calib = crate::calibration_mut();
-                let xl = (calib.xtal_freq_low() as u16).to_le_bytes();
-                let bc = calib.battery_calib_const().to_le_bytes();
-                c.put(&[
-                    (calib.is_valid() && calib.is_device_bound()) as u8,
-                    xl[0],
-                    xl[1],
-                    bc[0],
-                    bc[1],
-                ]);
+                c.wr_u8((calib.is_valid() && calib.is_device_bound()) as u8);
+                c.wr_u16(calib.xtal_freq_low() as u16);
+                c.wr_u16(calib.battery_calib_const());
             }
             FACET_SYS_AUDIO => {
                 let dst = c.out_slice_mut(64);
@@ -238,13 +232,14 @@ fn on_handle_get(
                     c.put(unsafe { core::slice::from_raw_parts((&raw const out).cast::<u8>(), 9) });
                 }
                 FACET_RADIO_MODULATION => {
-                    let bw = ch.bandwidth().in_hz().to_le_bytes();
-                    c.put(&[ch.modulation, bw[0], bw[1], bw[2], bw[3]]);
+                    c.wr_u8(ch.modulation);
+                    c.wr_u32(ch.bandwidth().in_hz());
                 }
                 FACET_RADIO_SQUELCH => {
                     let rv = crate::services::radio::radio_view();
-                    let r = rv.raw_rssi.to_le_bytes();
-                    c.put(&[ch.squelch_level, r[0], r[1], rv.is_rx_open() as u8]);
+                    c.wr_u8(ch.squelch_level);
+                    c.wr_u16(rv.raw_rssi);
+                    c.wr_u8(rv.is_rx_open() as u8);
                 }
                 FACET_RADIO_TRANSMIT => {
                     c.put(&[hw.radio.is_slot_tx(slot) as u8, ch.power_level() as u8]);
@@ -275,25 +270,8 @@ fn on_handle_get(
             c.put(crate::master_config_ref().config_bytes(handle.instance as usize));
         }
         DOMAIN_STORAGE => {
-            #[repr(C)]
-            struct StorageStatsWire {
-                active_files: u16,
-                used_sectors: u16,
-                free_sectors: u16,
-                deleted_sectors: u16,
-                wear_cycles: u32,
-                total_sectors: u16,
-            }
             let s = hw.filesystem.stats();
-            let out = StorageStatsWire {
-                active_files: s.active_files,
-                used_sectors: s.used_sectors,
-                free_sectors: s.free_sectors,
-                deleted_sectors: s.deleted_sectors,
-                wear_cycles: s.wear_cycles,
-                total_sectors: s.total_sectors,
-            };
-            c.put(unsafe { core::slice::from_raw_parts((&raw const out).cast::<u8>(), 14) });
+            c.put(unsafe { core::slice::from_raw_parts((&raw const s).cast::<u8>(), 14) });
         }
         _ => return Err(Status::Unsupported),
     }
@@ -330,8 +308,8 @@ fn handle_resource_set(
     {
         if handle.domain == DOMAIN_INPUT || !c.inp.is_empty() {
             let locked = c.rd_u8()? != 0;
-            let _ = crate::runtime::syscall::service::live_prop_set(
-                ::abi::prop::KEY_LOCKED,
+            crate::runtime::syscall::service::set_keypad_locked(
+                &mut hw.orchestrator,
                 locked as usize,
             );
         }
@@ -365,11 +343,7 @@ fn handle_resource_set(
                 }
                 FACET_RADIO_TRANSMIT => {
                     let tx = c.rd_u8()? != 0;
-                    if crate::runtime::syscall::radio::radio_prop_set(
-                        ::abi::prop::RF_TX,
-                        usize::from(tx),
-                    ) != 0
-                    {
+                    if crate::runtime::syscall::radio::set_rf_tx(usize::from(tx)) != 0 {
                         return Err(Status::SafetyBlocked);
                     }
                     crate::system::set_wire_tx(hw.radio.is_tx());
@@ -452,13 +426,11 @@ fn handle_resource_invoke(
             hw.wire.port.flush();
             kernel::power::PowerControl::reboot_with(kernel::power::RebootMode::from_u8(arg));
         }
-        (DOMAIN_SYSTEM, ACTION_SYS_FLASHLIGHT) | (DOMAIN_INPUT, ACTION_INPUT_LOCK_TOGGLE) => {
-            let (prop_id, mode) = if handle.domain == DOMAIN_SYSTEM {
-                (::abi::prop::FLASHLIGHT, toggle_mode)
-            } else {
-                (::abi::prop::KEY_LOCKED, 2)
-            };
-            let _ = crate::runtime::syscall::service::live_prop_set(prop_id, mode as usize);
+        (DOMAIN_SYSTEM, ACTION_SYS_FLASHLIGHT) => {
+            let _ = crate::runtime::syscall::service::set_flashlight(toggle_mode as usize);
+        }
+        (DOMAIN_INPUT, ACTION_INPUT_LOCK_TOGGLE) => {
+            crate::runtime::syscall::service::set_keypad_locked(&mut hw.orchestrator, 2);
         }
         (DOMAIN_SYSTEM, ACTION_SYS_HEADLESS) => {
             let enable = match toggle_mode {

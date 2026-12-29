@@ -488,10 +488,11 @@ impl MelodyEngine {
     }
 
     /// Return the const note slice for a boot jingle fallback (custom jingles play via `/apps/splash.mod`).
+    #[cfg(test)]
     pub fn boot_jingle_notes(jingle: BootJingleType) -> &'static [ToneNote] {
         match jingle {
             BootJingleType::Off => &[],
-            _ => pool_slice(RANGE_JINGLE_CHIME),
+            _ => pool_slice(RANGE_ROGER_CLASSIC),
         }
     }
 }
@@ -877,7 +878,8 @@ mod tests {
         for now in 1001..=1600u32 {
             if seq.is_due(now) {
                 seq.tick(&mut hw, now);
-                if hw.last_freq != prev_freq || hw.prepared != prev_prep || hw.finished != prev_fin {
+                if hw.last_freq != prev_freq || hw.prepared != prev_prep || hw.finished != prev_fin
+                {
                     events[ev_idx] = now;
                     ev_idx += 1;
                     prev_freq = hw.last_freq;
@@ -947,14 +949,26 @@ mod tests {
                     let busy = (r & 0x80) != 0;
                     voice.capture_busy = busy;
                     let was_active = dac.is_active();
-                    dac.play(&mut voice, 400 + ((r >> 12) as u16 % 2400), 10 + ((r >> 20) as u16 % 80), now);
+                    dac.play(
+                        &mut voice,
+                        400 + ((r >> 12) as u16 % 2400),
+                        10 + ((r >> 20) as u16 % 80),
+                        now,
+                    );
                     if busy && !was_active {
-                        assert!(!dac.is_active(), "DAC started while capture_busy at step {step}");
+                        assert!(
+                            !dac.is_active(),
+                            "DAC started while capture_busy at step {step}"
+                        );
                         assert!(!voice.pa.is_held_by(pa_owner::DAC));
                     }
                 }
                 7 => {
-                    let bit = if (r & 0x100) != 0 { pa_owner::RX } else { pa_owner::EXT };
+                    let bit = if (r & 0x100) != 0 {
+                        pa_owner::RX
+                    } else {
+                        pa_owner::EXT
+                    };
                     if (ext_claims & bit) != 0 {
                         ext_claims &= !bit;
                         voice.pa.release(bit);
@@ -989,7 +1003,13 @@ mod tests {
         }
         assert!(!tone.is_active(), "ToneSequencer failed to drain");
         assert!(!dac.is_active(), "DacTonePlayer failed to drain");
-        assert!(!voice.pa.is_held_by(pa_owner::DAC), "DAC PA claim leaked after drain");
-        assert_eq!(voice.pa.claims() & (pa_owner::RX | pa_owner::EXT), ext_claims);
+        assert!(
+            !voice.pa.is_held_by(pa_owner::DAC),
+            "DAC PA claim leaked after drain"
+        );
+        assert_eq!(
+            voice.pa.claims() & (pa_owner::RX | pa_owner::EXT),
+            ext_claims
+        );
     }
 }

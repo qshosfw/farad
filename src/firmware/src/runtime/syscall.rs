@@ -16,8 +16,7 @@ pub mod storage;
 pub mod ui;
 
 pub use service::{
-    ServiceRegistry, active_caller_pid, ipc_channel_mut, live_prop_get, live_prop_set,
-    service_registry_mut,
+    ServiceRegistry, active_caller_pid, live_prop_get, live_prop_set, service_registry_mut,
 };
 pub use ui::set_tray_icon;
 
@@ -486,9 +485,6 @@ mod tests {
             unsafe { api.invoke(Op::SysQuery, sub::sys_query::INFO as usize, 0, 0) },
             0
         );
-
-        ipc_channel_mut().purge_pid(aprs_pid);
-        ipc_channel_mut().purge_pid(1);
     }
 
     #[test]

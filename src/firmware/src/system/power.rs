@@ -44,7 +44,6 @@ fn next_stop_sleep_ticks(exit_held: bool, hold_steps: &mut u8) -> Option<u16> {
 /// Latched `EXTI4_15` pending mask captured inside ISR for STOP wakeup dispatch.
 pub static WAKE_EXTI_FLAGS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-#[cfg(feature = "filesystem")]
 fn flush_pending_config_safe(hw: &mut SystemHardware) {
     #[cfg(feature = "wire")]
     if crate::services::wire::is_write_transfer_active() {
@@ -144,7 +143,6 @@ fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
         if turn_off_lcd { 2 } else { 0 },
         core::ptr::null(),
     );
-    #[cfg(feature = "filesystem")]
     flush_pending_config_safe(hw);
     hw.backlight.turn_off();
     if turn_off_lcd {
@@ -162,7 +160,6 @@ fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
     hw.radio.sleep();
     bsp::set_status_led(bsp::StatusLed::Off);
     bsp::pins::FLASHLIGHT.set_low();
-    #[cfg(feature = "filesystem")]
     hw.filesystem.dev.deep_power_down();
     #[cfg(feature = "usb")]
     hw.usb.disconnect_for_sleep();
@@ -170,7 +167,6 @@ fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
 
 fn resume_peripherals(hw: &mut SystemHardware) {
     bsp::set_status_led(bsp::StatusLed::Off);
-    #[cfg(feature = "filesystem")]
     hw.filesystem.dev.release_power_down();
     crate::master_config().hw_dirty = 0x1F;
     hw.apply_dirty_configs();
@@ -447,7 +443,6 @@ pub(super) fn handle_one_second_tick(hw: &mut SystemHardware, low_batt_warning_t
         panic!("stack guard breached");
     }
 
-    #[cfg(feature = "filesystem")]
     {
         static mut CFG_DIRTY_SECS: u8 = 0;
         let is_dirty = crate::master_config_ref().dirty != 0;

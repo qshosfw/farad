@@ -6,19 +6,14 @@
 //! fault can be inspected and repaired over RigWire.
 
 use drivers::keyboard::KeypadScanner;
-#[cfg(feature = "filesystem")]
 use drivers::py25q16::Py25q16FlashDriver;
 use drivers::st7565::St7565;
-#[cfg(feature = "filesystem")]
 use kernel::event::KeyCode;
-#[cfg(feature = "filesystem")]
 use kernfs::KernFS;
 
-#[cfg(feature = "filesystem")]
 use super::backup;
 
 /// Append a valid crash `BootSlot` (128 B) into the `/log/crash.bin` 1 KB ring (`8 x 128 B`).
-#[cfg(feature = "filesystem")]
 pub fn flush_crash_log_if_pending(fs: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>) {
     let mut tag = backup::read();
     if (tag.flags & kernel::boot::BackupCrashTag::FLAG_DIRTY_CRASH) == 0 {
@@ -52,28 +47,25 @@ pub fn flush_crash_log_if_pending(fs: &mut KernFS<'_, Py25q16FlashDriver<bsp::Fl
     backup::write(tag);
 }
 
-#[cfg(feature = "filesystem")]
 utils::static_bytes!(
     static BOOT_STRS = b"\
 Storage Corrupt\0Calib OK\0No Calib\0Restoring\0Calib...\0\
 First Setup\0Format\0Init...\0Safe Mode\0\
-Storage unmounted.\nUse Farad Dock.\0No Calib\0\
-Factory calib missing.\nUse Farad Dock.\0";
+Storage unmounted.\nUse Farad Dock.\0\
+Factory calib missing.\nUse Farad Dock.\0\
+FARAD OS\0\0";
 );
 
-#[cfg(feature = "filesystem")]
 #[inline(never)]
 fn bstr(idx: u8) -> &'static str {
     utils::format::nth_cstr(&BOOT_STRS, idx)
 }
 
-#[cfg(feature = "filesystem")]
 #[inline(never)]
-fn show_boot_screen(
+pub(super) fn show_boot_screen(
     lcd: &mut St7565<bsp::LcdBus>,
     title_idx: u8,
     sub_idx: u8,
-    _progress_percent: u8,
     flags: u8, // bit 0: hold_prompt, bit 1: init_dialog
 ) {
     let canvas = crate::system_canvas();
@@ -109,17 +101,12 @@ fn show_boot_screen(
     }
     lcd.blit(canvas);
     if (flags & 2) != 0 {
-        drivers::backlight::BACKLIGHT_DUTY.store(
-            drivers::backlight::DUTY_MAX,
-            core::sync::atomic::Ordering::Relaxed,
-        );
-        bsp::BspBacklight::force_on();
+        super::force_backlight_full();
         lcd.turn_on();
         bsp::set_status_led(bsp::StatusLed::Orange);
     }
 }
 
-#[cfg(feature = "filesystem")]
 fn is_superblocks_blank(fs: &mut KernFS<Py25q16FlashDriver<bsp::FlashBus>>) -> bool {
     let buf = &mut crate::services::staging_buf()[..64];
     for addr in [0x0000u32, 0x1000u32] {
@@ -130,7 +117,6 @@ fn is_superblocks_blank(fs: &mut KernFS<Py25q16FlashDriver<bsp::FlashBus>>) -> b
     true
 }
 
-#[cfg(feature = "filesystem")]
 fn rescue_raw_calibration(
     fs: &mut KernFS<Py25q16FlashDriver<bsp::FlashBus>>,
     raw_calib: &mut [u8; 512],
@@ -145,12 +131,10 @@ fn rescue_raw_calibration(
     false
 }
 
-#[cfg(feature = "filesystem")]
 fn has_valid_calib_file(vfs: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>) -> bool {
     crate::services::calibration::read_valid_calib_any(vfs, crate::services::staging_buf())
 }
 
-#[cfg(feature = "filesystem")]
 fn finish_calib_or_warn(
     vfs: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>,
     raw_calib: &[u8; 512],
@@ -159,7 +143,7 @@ fn finish_calib_or_warn(
     if has_hw_calib {
         let _ = crate::services::calibration::persist_calib_bundle(vfs, raw_calib);
     } else {
-        crate::orchestrator::compositor::queue_system_alert(bstr(10), bstr(11));
+        crate::orchestrator::compositor::queue_system_alert(bstr(2), bstr(10));
     }
     bsp::set_status_led(bsp::StatusLed::Off);
 }
@@ -173,14 +157,13 @@ pub(crate) fn wait_keys_released(key_scanner: &mut KeypadScanner<bsp::BspKeyMatr
     key_scanner.clear();
 }
 
-#[cfg(feature = "filesystem")]
 fn confirm_corrupt_format(
     lcd: &mut St7565<bsp::LcdBus>,
     key_scanner: &mut KeypadScanner<bsp::BspKeyMatrix>,
     has_hw_calib: bool,
 ) -> bool {
     let sub_idx = if has_hw_calib { 1 } else { 2 };
-    show_boot_screen(lcd, 0, sub_idx, 0, 3);
+    show_boot_screen(lcd, 0, sub_idx, 3);
     wait_keys_released(key_scanner);
 
     let mut hold_ticks = 0u8;
@@ -204,7 +187,6 @@ fn confirm_corrupt_format(
     }
 }
 
-#[cfg(feature = "filesystem")]
 fn recover_calibration_to_fs(
     lcd: &mut St7565<bsp::LcdBus>,
     vfs: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>,
@@ -214,12 +196,11 @@ fn recover_calibration_to_fs(
         crate::services::calibration::read_valid_calib(vfs, "/prov/calib.dat", raw_calib);
     let has_hw_calib = from_prov || rescue_raw_calibration(vfs, raw_calib);
     if has_hw_calib && crate::system::admits_physical_input() {
-        show_boot_screen(lcd, 3, 4, 80, 2);
+        show_boot_screen(lcd, 3, 4, 2);
     }
     finish_calib_or_warn(vfs, raw_calib, has_hw_calib);
 }
 
-#[cfg(feature = "filesystem")]
 #[inline(never)]
 pub fn mount_or_format<'a>(
     lcd: &mut St7565<bsp::LcdBus>,
@@ -240,7 +221,7 @@ pub fn mount_or_format<'a>(
 
         if do_format {
             if crate::system::admits_physical_input() {
-                show_boot_screen(lcd, if blank { 5 } else { 6 }, 7, 50, 2);
+                show_boot_screen(lcd, if blank { 5 } else { 6 }, 7, 2);
             }
             bsp::Board::wdt_feed();
             if filesystem.format(None).is_ok() {
@@ -256,10 +237,8 @@ pub fn mount_or_format<'a>(
     }
 }
 
-#[cfg(feature = "filesystem")]
 const INIT_MARK_BASE: u8 = 1 << 0;
 
-#[cfg(feature = "filesystem")]
 pub fn ensure_default_files(filesystem: &mut KernFS<'_, Py25q16FlashDriver<bsp::FlashBus>>) {
     let mut init_buf = [0u8; 8];
     let done_mask = match filesystem.read_file("/sys/init.done", &mut init_buf) {
@@ -270,9 +249,9 @@ pub fn ensure_default_files(filesystem: &mut KernFS<'_, Py25q16FlashDriver<bsp::
 
     if (done_mask & INIT_MARK_BASE) == 0 {
         crate::security::ensure_keychain(filesystem);
-        let _ = filesystem.create_dir("/apps");
-        let _ = filesystem.create_dir("/user");
-        let _ = filesystem.create_dir("/user/rogers");
+        for dir in ["/apps", "/user", "/user/rogers"] {
+            let _ = filesystem.create_dir(dir);
+        }
         let updated = [b'I', b'N', b'I', b'T', done_mask | INIT_MARK_BASE];
         let _ = filesystem.write_file("/sys/init.done", &updated);
     }

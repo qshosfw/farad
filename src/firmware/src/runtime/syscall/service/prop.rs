@@ -116,17 +116,31 @@ fn sample_ext_port_state() -> usize {
         | ((k1_state & 0x0F) << ext_port::K1_SHIFT)
         | ((uart_mode & 3) << ext_port::UART_MODE_SHIFT)
         | ((usb_mode & 3) << ext_port::USB_MODE_SHIFT)
-        | (if (paddle & 1) != 0 {
-            ext_port::PADDLE_DIT
-        } else {
-            0
-        })
-        | (if (paddle & 2) != 0 {
-            ext_port::PADDLE_DAH
-        } else {
-            0
-        });
+        | (((paddle as u32) & 3) << 8);
     bits as usize
+}
+
+pub fn set_flashlight(val: usize) -> usize {
+    if !bsp::pins::HAS_FLASHLIGHT {
+        return ::abi::Status::Unsupported.to_raw();
+    }
+    let high = if val >= 2 {
+        !bsp::pins::FLASHLIGHT.is_high()
+    } else {
+        val != 0
+    };
+    if high {
+        bsp::pins::FLASHLIGHT.set_high();
+    } else {
+        bsp::pins::FLASHLIGHT.set_low();
+    }
+    0
+}
+
+pub fn set_keypad_locked(orch: &mut crate::orchestrator::Orchestrator, val: usize) {
+    if val >= 2 || (val != 0) != orch.is_keypad_locked() {
+        orch.toggle_keypad_lock();
+    }
 }
 
 /// Write any live control (`0xC0..=0xFE`); returns `0` on success (or status value where specified).
@@ -142,27 +156,9 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
             unsafe { core::ptr::addr_of_mut!(HOME_NAV_STATE).write(val as u32) };
             0
         }
-        prop::FLASHLIGHT => {
-            if !bsp::pins::HAS_FLASHLIGHT {
-                return ::abi::Status::Unsupported.to_raw();
-            }
-            let high = if val >= 2 {
-                !bsp::pins::FLASHLIGHT.is_high()
-            } else {
-                val != 0
-            };
-            if high {
-                bsp::pins::FLASHLIGHT.set_high();
-            } else {
-                bsp::pins::FLASHLIGHT.set_low();
-            }
-            0
-        }
+        prop::FLASHLIGHT => set_flashlight(val),
         prop::KEY_LOCKED => {
-            let orch = &mut crate::kern_hw().orchestrator;
-            if val >= 2 || (val != 0) != orch.is_keypad_locked() {
-                orch.toggle_keypad_lock();
-            }
+            set_keypad_locked(&mut crate::kern_hw().orchestrator, val);
             0
         }
         prop::AUD_PATH => {
@@ -182,64 +178,35 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
         }
         prop::TRAY_ICON => super::super::ui::set_tray_icon(val as u8) as usize,
         prop::EXT_PORT_MODE => {
-            use kernel::service::PortMode;
             let ext_p = (val >> 4) & 3;
             let port = if ext_p <= 1 { ext_p ^ 1 } else { ext_p };
-            let mode = val & 3;
+            let mode = (val & 3) as u8;
             let pid = active_caller_pid();
             let router = crate::hardware::serial_router_mut();
-            let Some(slot) = router.ports.get_mut(port) else {
-                return ::abi::Status::InvalidArg.to_raw();
-            };
-            if mode == 1 {
-                let res = router.acquire_raw(port, pid).to_raw();
-                #[cfg(feature = "target_k10pro")]
-                if res == 0 && ext_p == ::abi::ext_port::PORT_K1 {
-                    bsp::Board::set_bk_gpio(&mut bsp::RadioBus, bsp::pins::BK_GPIO_GPS_EN, false);
-                    py32_hal::uart::set_baud(38_400);
-                }
-                return res;
-            }
-            if mode == 0 {
-                return if slot.owner_pid == pid || pid == 0 {
+            match router.set_mode(port, mode, pid) {
+                Ok(_prev_gnss) => {
                     #[cfg(feature = "target_k10pro")]
-                    if ext_p == ::abi::ext_port::PORT_K1 && slot.mode == PortMode::GnssFeed {
-                        bsp::Board::set_bk_gpio(
-                            &mut bsp::RadioBus,
-                            bsp::pins::BK_GPIO_GPS_EN,
-                            false,
-                        );
-                        py32_hal::uart::set_baud(38_400);
+                    if ext_p == ::abi::ext_port::PORT_K1 {
+                        if mode == 2 {
+                            py32_hal::uart::set_baud(9_600);
+                            bsp::Board::set_bk_gpio(
+                                &mut bsp::RadioBus,
+                                bsp::pins::BK_GPIO_GPS_EN,
+                                true,
+                            );
+                        } else if mode == 1 || _prev_gnss {
+                            bsp::Board::set_bk_gpio(
+                                &mut bsp::RadioBus,
+                                bsp::pins::BK_GPIO_GPS_EN,
+                                false,
+                            );
+                            py32_hal::uart::set_baud(38_400);
+                        }
                     }
-                    *slot = kernel::service::PortLeaseState::rigwire();
                     0
-                } else {
-                    ::abi::Status::Busy.to_raw()
-                };
-            }
-            if (slot.mode == PortMode::RawLease || slot.mode == PortMode::GnssFeed)
-                && slot.owner_pid != pid
-            {
-                return ::abi::Status::Busy.to_raw();
-            }
-            slot.mode = if mode == 2 {
-                #[cfg(feature = "target_k10pro")]
-                if ext_p == ::abi::ext_port::PORT_K1 {
-                    py32_hal::uart::set_baud(9_600);
-                    bsp::Board::set_bk_gpio(&mut bsp::RadioBus, bsp::pins::BK_GPIO_GPS_EN, true);
                 }
-                PortMode::GnssFeed
-            } else {
-                #[cfg(feature = "target_k10pro")]
-                if ext_p == ::abi::ext_port::PORT_K1 && slot.mode == PortMode::GnssFeed {
-                    bsp::Board::set_bk_gpio(&mut bsp::RadioBus, bsp::pins::BK_GPIO_GPS_EN, false);
-                    py32_hal::uart::set_baud(38_400);
-                }
-                slot.peer_port = (port ^ 1) as u8;
-                PortMode::Bridge
-            };
-            slot.owner_pid = pid;
-            0
+                Err(st) => st.to_raw(),
+            }
         }
         prop::RF_FREQ..=0xFE => super::super::radio::radio_prop_set(id, val),
         _ => ::abi::Status::Unsupported.to_raw(),

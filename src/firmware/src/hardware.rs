@@ -294,7 +294,7 @@ impl<'a> SystemHardware<'a> {
 
             bsp::Board::uart_set_baud(config.system.baud_rate());
             crate::services::rtc::set_tz_offset_min(config.system.tz_offset_min());
-            #[cfg(all(not(test), feature = "filesystem"))]
+            #[cfg(not(test))]
             crate::services::lang::reload_os(crate::kern_fs(), &config.system);
             #[cfg(feature = "usb")]
             self.usb
@@ -334,7 +334,7 @@ impl<'a> SystemHardware<'a> {
         consumed
     }
 
-    #[cfg(all(feature = "radio", feature = "filesystem"))]
+    #[cfg(feature = "radio")]
     #[inline(never)]
     pub fn sync_radio_calibration(&mut self) {
         let target = if self.radio.is_tx() {
@@ -358,7 +358,6 @@ impl<'a> SystemHardware<'a> {
         #[cfg(feature = "radio")]
         {
             let _g = crate::services::AudioIrqGuard::lock();
-            #[cfg(feature = "filesystem")]
             self.sync_radio_calibration();
             let env = crate::services::radio::radio_env();
             let (radio_ev, view) = self.radio.tick_10ms(&env);

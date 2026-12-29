@@ -119,6 +119,12 @@ impl KeypadLockManager {
         self.f_drawer_anim.slide_offset(height)
     }
 
+    #[inline(always)]
+    fn clear_toast(&mut self) {
+        self.toast = LockToast::None;
+        self.toast_remaining_ms = 0;
+    }
+
     pub fn clear_f_active(&mut self) {
         self.is_f_active = false;
         self.f_key_remaining_ms = 0;
@@ -142,8 +148,7 @@ impl KeypadLockManager {
     pub fn toggle_lock(&mut self) {
         self.is_locked = !self.is_locked;
         if self.is_locked {
-            self.is_f_active = false;
-            self.f_key_remaining_ms = 0;
+            self.clear_f_active();
             self.f_drawer_anim.reset_closed();
             self.show_toast(LockToast::Locked);
         } else {
@@ -293,8 +298,7 @@ impl KeypadLockManager {
                         self.hold_ui_open = true;
                         self.hold.active = true;
                         self.hold.elapsed_ms = 0;
-                        self.toast = LockToast::None;
-                        self.toast_remaining_ms = 0;
+                        self.clear_toast();
                         self.sheet_anim.open();
                     }
                 }
@@ -374,8 +378,7 @@ impl KeypadLockManager {
                         };
                         self.begin_hold(*code, threshold, kind);
                         if is_hash_f && !self.is_locked {
-                            self.toast = LockToast::None;
-                            self.toast_remaining_ms = 0;
+                            self.clear_toast();
                         }
                         if is_hash_f {
                             return true;
@@ -403,8 +406,7 @@ impl KeypadLockManager {
                                     self.f_key_remaining_ms = f_timeout_ms.min(10000) as u16;
                                     self.f_drawer_anim.open();
                                 } else {
-                                    self.f_key_remaining_ms = 0;
-                                    self.f_drawer_anim.close();
+                                    self.clear_f_active();
                                 }
                             }
                             return true;
@@ -423,8 +425,7 @@ impl KeypadLockManager {
             } else if *state == KeyState::Pressed {
                 self.reset_hold_tracking();
                 if self.toast != LockToast::None {
-                    self.toast = LockToast::None;
-                    self.toast_remaining_ms = 0;
+                    self.clear_toast();
                     self.sheet_anim.reset_closed();
                 }
             }
@@ -502,17 +503,10 @@ impl KeypadLockManager {
             {
                 return;
             }
-            gfx::views::dialog::draw_lock_sheet(
-                canvas,
-                title,
-                msg,
-                icon,
-                SHEET_H,
-                show_bar.then(|| self.hold.percent()),
-                show_hint,
-                y_offset,
-                self.sheet_anim.progress() >= 8,
-            );
+            let top = (28 + y_offset.max(0)) as u8;
+            if top < 64 {
+                super::compositor::draw_modal_frame(canvas, top, 64 - top, title, msg);
+            }
         }
     }
 }

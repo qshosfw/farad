@@ -133,7 +133,6 @@ fn parse_non_sys_user_path<'a>(path: *const u8, path_len: u8) -> Option<&'a str>
     is_writable_non_sys_path(p_str).then_some(p_str)
 }
 
-#[cfg(feature = "filesystem")]
 unsafe fn fs_read_extents(
     st: &mut kernfs::KernFS<'static, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     path: *const u8,
@@ -175,7 +174,6 @@ unsafe fn fs_read_extents(
     0
 }
 
-#[cfg(feature = "filesystem")]
 fn fs_read_stats(
     st: &kernfs::KernFS<'static, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     dst: &mut [u8],
@@ -183,28 +181,16 @@ fn fs_read_stats(
     if dst.len() < 16 {
         return 0;
     }
-    #[repr(C)]
-    struct FsStatsOut {
-        total_sectors: u16,
-        used_sectors: u16,
-        free_sectors: u16,
-        deleted_sectors: u16,
-        active_files: u16,
-        pad: u16,
-        wear_cycles: u32,
-    }
     let s = st.stats();
-    let out = FsStatsOut {
-        total_sectors: s.total_sectors,
-        used_sectors: s.used_sectors,
-        free_sectors: s.free_sectors,
-        deleted_sectors: s.deleted_sectors,
-        active_files: s.active_files,
-        pad: 0,
-        wear_cycles: s.wear_cycles,
-    };
     unsafe {
-        core::ptr::copy_nonoverlapping(&raw const out as *const u8, dst.as_mut_ptr(), 16);
+        core::ptr::copy_nonoverlapping((&raw const s).cast::<u8>(), dst.as_mut_ptr(), 10);
+        dst[10] = 0;
+        dst[11] = 0;
+        core::ptr::copy_nonoverlapping(
+            s.wear_cycles.to_le_bytes().as_ptr(),
+            dst.as_mut_ptr().add(12),
+            4,
+        );
     }
     16
 }
@@ -260,28 +246,8 @@ unsafe fn dispatch_fs_read(
         fs_read::FILE_INO_AT => st
             .read_ino_at(ino as u16, r.offset as usize, dst)
             .unwrap_or(0),
-        fs_read::EXTENTS => {
-            #[cfg(feature = "filesystem")]
-            {
-                unsafe { fs_read_extents(st, r.path, r.path_len, dst) }
-            }
-            #[cfg(not(feature = "filesystem"))]
-            {
-                let _ = dst;
-                0
-            }
-        }
-        fs_read::STATS => {
-            #[cfg(feature = "filesystem")]
-            {
-                fs_read_stats(st, dst)
-            }
-            #[cfg(not(feature = "filesystem"))]
-            {
-                let _ = dst;
-                0
-            }
-        }
+        fs_read::EXTENTS => unsafe { fs_read_extents(st, r.path, r.path_len, dst) },
+        fs_read::STATS => fs_read_stats(st, dst),
         _ => 0,
     }
 }
@@ -393,17 +359,12 @@ pub unsafe fn op_fs_meta(a0: usize, a1: usize, a2: usize) -> usize {
             {
                 return 1;
             }
-            #[cfg(feature = "filesystem")]
-            {
-                let res = match mode {
-                    0 | 1 => crate::services::calibration::reformat_storage(st, mode == 0),
-                    2 => st.wipe_raw().map_err(|_| ()),
-                    _ => Err(()),
-                };
-                usize::from(res.is_err())
-            }
-            #[cfg(not(feature = "filesystem"))]
-            1
+            let res = match mode {
+                0 | 1 => crate::services::calibration::reformat_storage(st, mode == 0),
+                2 => st.wipe_raw().map_err(|_| ()),
+                _ => Err(()),
+            };
+            usize::from(res.is_err())
         }
         fs_meta::RENAME => {
             let Some(r) = (unsafe { ptr_ref(a1 as *const KrxFsReq) }) else {

@@ -1,5 +1,8 @@
 # Farad build configuration — read by `./farad build` (tools/builder.py).
 # Feature gates map 1:1 onto Cargo features; disabled features cost 0 bytes of Flash.
+# Hardware drivers (BK1080 FM, Si4732 HF/SSB, USB MSC/HID/CAT/MIDI) and UI assets
+# (splash, jingles, rogers, home, modals, textinput) are modular packages (.drv/.mod/.dmn/.pkg)
+# on KernFS — never compiled into resident ROM.
 
 [project]
 name = "farad"
@@ -17,43 +20,32 @@ cpu_clock = 48          # Options: 48, 72 (MHz)
 nav_layout = "k1"       # Options: "k1", "k5"
 
 # =============================================================================
-# ⚙️  Granular Feature Gates (Core Framework Profile)
+# ⚙️  Granular Microkernel Feature Gates
 # =============================================================================
 # Set any feature to false to completely eliminate its code and RAM footprint.
 
 [features.hardware]
-radio = true            # 📡 BK4819 RF transceiver driver and radio services
-fm_radio = false        # 📻 BK1080 broadcast FM receiver (64-108 MHz)
-uart = true             # 🔌 USART serial debug console and telemetry
-usb = true              # 💻 Native USB 2.0 Full-Speed core controller
-usb_cdc = true          # 🔌 USB CDC ACM Virtual COM Port (Serial console)
-wire = true             # ⚡ RigWire binary serial protocol engine
-
-# ── USB Mass Storage (MSC) & Virtual FAT: DISABLED BY DEFAULT ────────────────
-usb_msc = false         # 💾 USB Mass Storage Class (Disabled - prefer CDC protocol)
-usb_msc_fat = false     # 📁 Virtual FAT16 filesystem (Disabled - prefer CDC protocol)
+radio = true            # 📡 BK4829 RF transceiver core and TX safety gate
+audio_dma = true        # 🎙️ TIM15/TIM7 + DMA1 bidirectional circular audio streaming
+rf_fsk = false          # 📶 BK4829 hardware FSK packet modem syscalls (KChat/APRS/packet)
+uart = true             # 🔌 USART serial transport (DMA1 circular RX ring)
+usb = true              # 💻 Native USB 2.0 Full-Speed core + dynamic class extension API
+usb_cdc = true          # 🔌 USB CDC ACM virtual serial port
+wire = true             # ⚡ RigWire v2 binary protocol engine
 
 [features.storage_security]
-filesystem = true       # 📂 KernFS flash filesystem
-secure_fs = false       # 🔒 Ascon-128 encrypted storage
+secure_fs = false       # 🔒 Ascon-128 AEAD encrypted storage
 passcode = false        # 🔑 Security enclave boot PIN lock & KDF stretching
 
 [features.runtime]
-krx_native = true       # 🚀 Class N0/N1/P0 Thumb-1 Native & Structured-Leaf Execution
-krx_paged = true        # 📄 Class P1 v2 Unlimited-Size Streamed Virtual Code Cache (up to 384 KiB)
-
-[features.provisioning]
-provision_apps = false        # 📱 Mode B: Embed & provision built-in KRX packages (delivered via RigWire / kern flash --assets)
-provision_rogers = false     # 🎵 Embed & provision built-in roger beep tones to /user/rogers/
-extra_rogers = false         # 📢 Mode B: Extended roger beep collection (Apollo 11, etc. loaded from flash)
-boot_assets = false          # 🎨 Mode B: Embedded ROM splash screens (splash loaded from flash)
-boot_jingle = false          # 🎵 Mode B: Polyphonic boot jingles & melody previews (loaded from flash)
+krx_native = true       # 🚀 Zone A daemons/drivers + Zone B Thumb-1 native execution
+krx_paged = true        # 📄 Class P1 v2 demand-paged virtual code cache (up to 384 KiB)
 
 [features.display]
-animations = true       # ✨ Smooth kinetic scrolling, slide transitions & adaptive 60-90 Hz animation refresh
-# Note: TextInput is modularized as /apps/textinput.mod (hook = "os.textinput", 0 B resident Flash).
-i18n = false            # 🌐 Live external .lng/.fnt localization engine (enable for non-ASCII language packs)
-grayscale = false       # 🌓 True 2-bit 4-level grayscale with 500 Hz temporal FRC (1-bit spatial dither when false)
+animations = true       # ✨ Smooth kinetic scrolling & adaptive 60-90 Hz refresh
+i18n = false            # 🌐 Live external .lng/.fnt localization engine
+grayscale = false       # 🌓 True 2-bit 4-level grayscale with 500 Hz temporal FRC
 
 [features.diagnostics]
-overclock_72mhz = true     # ⚡ Dynamic 72 MHz CPU overclocking menu option
+overclock_72mhz = true  # ⚡ Dynamic 72 MHz CPU clock profile
+headless = false        # 🖥️ Unattended wire-only node mode (panel-off + escape chord)

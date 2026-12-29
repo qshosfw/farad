@@ -27,11 +27,6 @@ pub(super) fn validate_krx_layout<'a>(
         return Err(KrxLaunchError::CapabilityDenied(None));
     }
     let exec = summary.exec().ok_or(KrxLaunchError::MissingExecution)?;
-    // Explicitly reject deprecated P0 LeafOverlay profile (0x11) so stale images cannot be
-    // silently misclassified as P1 transparent paging.
-    if exec.reserved[0] == 0x11 {
-        return Err(KrxLaunchError::UnsupportedProfile);
-    }
     let priv_needed = required_caps.raw() & kernel::runtime::PRIVILEGED_CAP_MASK;
     if enforce_caps
         && !user_priv_granted
@@ -109,7 +104,6 @@ pub(super) fn validate_krx_layout<'a>(
     Ok((exec, profile))
 }
 
-#[cfg(feature = "filesystem")]
 #[inline(never)]
 fn read_app_cap_grant(
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
@@ -131,17 +125,13 @@ fn read_app_cap_grant(
 
 #[inline(never)]
 fn validate_with_seal<'a>(
-    storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     summary: &'a KrxSummary<'a>,
     vflags: u8,
     zone_a_off: usize,
     need_seal: bool,
 ) -> Result<(&'a SectionExecution, KrxProfile), KrxLaunchError> {
     let device_seal_key = if need_seal {
-        Some(crate::security::derive_device_domain_key(
-            Some(storage),
-            b"KERN-KRX-DEVSEAL",
-        ))
+        crate::security::cached_device_seal_key()
     } else {
         None
     };
@@ -167,7 +157,6 @@ pub(super) fn validate_and_reclaim<'a>(
     let mut zone_a_off = crate::data::arena::zone_a_used_bytes();
     let mut user_grant = 0u32;
     let mut cap_mask = u32::MAX;
-    #[cfg(feature = "filesystem")]
     if enforce_caps && let Some(g) = read_app_cap_grant(storage, path) {
         user_grant = g;
         cap_mask = g;
@@ -176,7 +165,6 @@ pub(super) fn validate_and_reclaim<'a>(
     let vflags =
         u8::from(enforce_caps) | (u8::from(is_bg) << 1) | (u8::from(priv_missing == 0) << 2);
     let (exec, profile) = match validate_with_seal(
-        storage,
         summary,
         vflags,
         zone_a_off,
@@ -213,7 +201,6 @@ pub(super) fn validate_and_reclaim<'a>(
                 }
             }
             validate_with_seal(
-                storage,
                 summary,
                 vflags,
                 zone_a_off,

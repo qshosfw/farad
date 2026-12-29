@@ -12,11 +12,7 @@ fn font_from_u8(font_id: u8) -> &'static gfx::GfxFont {
     }
 }
 
-pub fn system_icon_8(icon_id: u8) -> Option<&'static [u8; 8]> {
-    gfx::icons::system_icon(icon_id)
-}
-
-#[cfg(all(feature = "filesystem", not(test)))]
+#[cfg(not(test))]
 #[repr(C)]
 struct IconPack {
     ino: u16,
@@ -24,14 +20,14 @@ struct IconPack {
     count: u8,
 }
 
-#[cfg(all(feature = "filesystem", not(test)))]
+#[cfg(not(test))]
 static mut ICON_PACK: IconPack = IconPack {
     ino: 0,
     base: 0,
     count: 0,
 };
 
-#[cfg(all(feature = "filesystem", not(test)))]
+#[cfg(not(test))]
 fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
     let pack = unsafe { &mut *core::ptr::addr_of_mut!(ICON_PACK) };
     if pack.ino < 2 {
@@ -67,7 +63,7 @@ fn stream_external_icon(id: u8, out: &mut [u8; 8]) -> bool {
 
 /// Bind `/sys/icons.icn` (`ICN1`, 8x8 stride=8) for zero-allocation external glyph streaming.
 /// Lazy-loads the inode & header on first external icon lookup via `stream_external_icon`.
-#[cfg(all(feature = "filesystem", not(test)))]
+#[cfg(not(test))]
 pub fn bind_external_icon_pack<D: kernfs::BlockDevice>(_storage: &mut kernfs::KernFS<'_, D>) {
     unsafe {
         *core::ptr::addr_of_mut!(ICON_PACK) = IconPack {
@@ -79,7 +75,7 @@ pub fn bind_external_icon_pack<D: kernfs::BlockDevice>(_storage: &mut kernfs::Ke
     gfx::icons::set_icon_hook(Some(stream_external_icon));
 }
 
-#[cfg(any(test, not(feature = "filesystem")))]
+#[cfg(test)]
 #[inline(always)]
 pub fn bind_external_icon_pack<D: kernfs::BlockDevice>(_storage: &mut kernfs::KernFS<'_, D>) {}
 

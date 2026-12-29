@@ -13,7 +13,6 @@ pub mod bk1080;
 #[cfg(feature = "si4732")]
 pub mod si4732;
 
-#[cfg(feature = "filesystem")]
 pub mod py25q16;
 
 pub mod keyboard;

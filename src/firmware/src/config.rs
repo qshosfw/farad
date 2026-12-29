@@ -612,11 +612,12 @@ impl MasterConfig {
     }
 
     /// Arena-safe reload of all valid `/pref/*.cfg` blocks into live RAM (callable from KRX apps).
+    #[inline(never)]
     pub fn reload_from_storage(
         &mut self,
         storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     ) {
-        let mut tmp = [0u8; 96];
+        let tmp = &mut crate::data::arena::staging_buf()[..96];
         let mut changed = 0u8;
         for (i, meta) in CONFIG_METAS.iter().enumerate() {
             let n = (meta.size as usize).min(tmp.len());

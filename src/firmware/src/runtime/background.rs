@@ -161,7 +161,6 @@ impl BgManager {
         }
         *suspended_mut() = [0; MAX_BG_SLOTS];
         *parked_hooks_mut() = [ParkedHook::EMPTY; MAX_BG_SLOTS];
-        #[cfg(feature = "filesystem")]
         crate::services::lang::reset_arena_cache();
     }
 
@@ -317,36 +316,37 @@ impl BgManager {
     }
 
     /// Byte watermark of Zone A currently reserved by active background tasks (`0` when idle,
-    /// always 8-byte aligned and `<= ZONE_A_MAX_BYTES`). Excludes any P1-tail borrowed slot.
-    pub fn zone_a_used_bytes() -> usize {
+    /// Compute `(used_end, live_sum)` in a single scan over active Zone A slots (excluding any
+    /// P1-tail borrowed slot), both 8-byte aligned.
+    #[inline(never)]
+    fn zone_a_stats() -> (usize, usize) {
         let borrowed = unsafe { *core::ptr::addr_of!(BORROWED_P1_SLOT) } as usize;
         let mut max_end = 0usize;
+        let mut sum = 0usize;
         for (i, s) in slots_ref().iter().enumerate() {
             if s.active && i != borrowed {
                 max_end = max_end.max(s.end_off());
+                sum += s.arena_len as usize;
             }
         }
-        (max_end + 7) & !7
+        ((max_end + 7) & !7, (sum + 7) & !7)
+    }
+
+    /// always 8-byte aligned and `<= ZONE_A_MAX_BYTES`). Excludes any P1-tail borrowed slot.
+    pub fn zone_a_used_bytes() -> usize {
+        Self::zone_a_stats().0
     }
 
     /// Total live bytes actually occupied by active Zone A slots (excluding fragmented holes
     /// and any P1-tail borrowed slot).
     pub fn live_bytes() -> usize {
-        let borrowed = unsafe { *core::ptr::addr_of!(BORROWED_P1_SLOT) } as usize;
-        let mut sum = 0usize;
-        for (i, s) in slots_ref().iter().enumerate() {
-            if s.active && i != borrowed {
-                sum += s.arena_len as usize;
-            }
-        }
-        (sum + 7) & !7
+        Self::zone_a_stats().1
     }
 
     /// Returns `true` when Zone A contains reclaimable hole bytes below a live slot and at least
     /// one active slot is backed by a KernFS inode (`pkg_ino != 0`) so compaction can reload it.
     pub fn is_fragmented() -> bool {
-        let used = Self::zone_a_used_bytes();
-        let live = Self::live_bytes();
+        let (used, live) = Self::zone_a_stats();
         used > live && slots_ref().iter().any(|s| s.active && s.pkg_ino != 0)
     }
 
@@ -373,19 +373,16 @@ impl BgManager {
         {
             return (out, 0);
         }
-        #[cfg(feature = "filesystem")]
         crate::services::lang::reset_arena_cache();
 
         let mut n = 0usize;
-        for idx in Self::prio_order() {
+        for &idx in &Self::prio_order() {
             let idx = idx as usize;
-            let s = slots_ref()[idx];
+            let s = &slots_ref()[idx];
             if s.active && s.pkg_ino != 0 {
                 out[n] = s.pkg_ino;
                 n += 1;
-                // Evict cleanly (hibernating mutable tail), without adding to `SUSPENDED_INOS`
-                // because we reload immediately.
-                Self::swap_slot_tail(&s, false);
+                Self::swap_slot_tail(s, false);
                 Self::evict_slot(idx, 0);
             }
         }
@@ -437,14 +434,11 @@ impl BgManager {
         }
         let slots = slots_ref();
         let ignore_lang = min_prio != 0 || evict_dormant_eq;
-        #[cfg(feature = "filesystem")]
         let lang_end = if ignore_lang {
             0
         } else {
             (crate::services::lang::zone_a_end_bytes() + 7) & !7
         };
-        #[cfg(not(feature = "filesystem"))]
-        let lang_end = 0usize;
         let lang_start = lang_end.saturating_sub(LANG_CACHE_MAX_BYTES) & !7;
 
         let keep = |s: &BgSlot| {
@@ -666,7 +660,6 @@ impl BgManager {
                 return Ok((idx, base_off));
             }
             // Step 1: evict rebuildable `.lng` arena cache before touching any live service.
-            #[cfg(feature = "filesystem")]
             if free_idx.is_some() && crate::services::lang::zone_a_end_bytes() > 0 {
                 crate::services::lang::reset_arena_cache();
                 continue;
@@ -848,7 +841,6 @@ impl BgManager {
 
     /// Reap any active Zone A background slot whose backing KernFS inode was deleted or replaced
     /// (e.g. live RigWire overwrite or uninstall of `/apps/notifyd.dmn` or `/apps/bk1080.drv`).
-    #[cfg(feature = "filesystem")]
     pub fn reap_stale_inos<D: kernfs::BlockDevice>(storage: &mut kernfs::KernFS<'_, D>) -> usize {
         let mut reaped = 0usize;
         for i in 0..MAX_BG_SLOTS {
@@ -877,7 +869,6 @@ impl BgManager {
     #[inline(never)]
     pub fn reclaim_for_foreground(needed_zone_b: usize) -> usize {
         // 1. Always evict the rebuildable `.lng` cache before touching any live service.
-        #[cfg(feature = "filesystem")]
         if crate::data::arena::TRANSIENT_ARENA_BYTES
             .saturating_sub(crate::data::arena::zone_a_used_bytes())
             < needed_zone_b
@@ -892,7 +883,6 @@ impl BgManager {
                 return used;
             }
             // If surviving live bytes ALREADY fit once holes are compacted, compact now!
-            #[cfg(feature = "filesystem")]
             if crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(Self::live_bytes())
                 >= needed_zone_b
                 && Self::is_fragmented()

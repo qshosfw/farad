@@ -165,13 +165,18 @@ pub fn draw_list_row(canvas: &mut Canvas, s: &ListRowSpec<'_>) -> u8 {
     let right_edge = (s.x as i16) + (s.w as i16);
     let mut tx = (s.x as i16) + 3;
 
-    for opt in [s.prefix_icon, s.icon] {
-        if let Some(bmp) = opt {
-            if !core::ptr::eq(bmp, &icons::ICON_NONE) {
-                icons::draw_icon_8(canvas, tx, s.y + icon_dy, bmp, tc);
-            }
-            tx += 11;
+    #[cfg(not(target_arch = "arm"))]
+    if let Some(bmp) = s.prefix_icon {
+        if !core::ptr::eq(bmp, &icons::ICON_NONE) {
+            icons::draw_icon_8(canvas, tx, s.y + icon_dy, bmp, tc);
         }
+        tx += 11;
+    }
+    if let Some(bmp) = s.icon {
+        if !core::ptr::eq(bmp, &icons::ICON_NONE) {
+            icons::draw_icon_8(canvas, tx, s.y + icon_dy, bmp, tc);
+        }
+        tx += 11;
     }
 
     let val_str = if s.value.is_empty() {

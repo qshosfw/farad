@@ -8,7 +8,7 @@ mod ipc;
 mod prop;
 
 pub use ipc::{op_ipc, restore_ipc_nav, take_ipc_nav_slice};
-pub use prop::{live_prop_get, live_prop_set, op_sys_prop};
+pub use prop::{live_prop_get, live_prop_set, op_sys_prop, set_flashlight, set_keypad_locked};
 
 #[cfg(feature = "passcode")]
 use super::slice_or_empty;
@@ -19,14 +19,7 @@ use kernel::proc::abi::{
 };
 pub use kernel::proc::service_registry::ServiceRegistry;
 
-pub struct IpcStub;
-impl IpcStub {
-    #[inline(always)]
-    pub fn purge_pid(&mut self, _pid: u8) {}
-}
-
 pub static mut SERVICE_REGISTRY: ServiceRegistry<6> = ServiceRegistry::new();
-static mut KERNEL_IPC_STUB: IpcStub = IpcStub;
 
 static mut PENDING_LAUNCH: utils::format::InlineStr<31> = utils::format::InlineStr::new();
 static mut PENDING_LAUNCH_ARG: u32 = 0;
@@ -48,11 +41,6 @@ pub fn take_pending_launch() -> Option<(&'static str, u32)> {
     }
 }
 
-#[inline(always)]
-pub fn ipc_channel_mut() -> &'static mut IpcStub {
-    unsafe { &mut *core::ptr::addr_of_mut!(KERNEL_IPC_STUB) }
-}
-
 pub fn service_registry_mut() -> &'static mut ServiceRegistry<6> {
     unsafe { &mut *core::ptr::addr_of_mut!(SERVICE_REGISTRY) }
 }
@@ -70,7 +58,7 @@ pub(crate) fn is_swap_wake_active() -> bool {
 
 /// Cold demand-wake path for parked Zone A services (kept out-of-line so `dispatch_kernel_hook`
 /// preserves a minimal stack frame on Cortex-M0+).
-#[cfg(all(feature = "krx_native", feature = "filesystem", not(test)))]
+#[cfg(all(feature = "krx_native", not(test)))]
 #[inline(always)]
 fn wake_and_peek_hook(hook_id: u16, op: u32) -> Option<(kernel::proc::Pid, usize)> {
     let is_swap = hook_id == ::abi::SVC_SWAP;
@@ -113,11 +101,11 @@ pub fn dispatch_kernel_hook(hook_id: u16, op: u32, param: *const ()) -> Option<u
         let (pid, cb) = match service_registry_mut().peek_entry(hook_id) {
             Some(e) => e,
             None => {
-                #[cfg(all(feature = "filesystem", not(test)))]
+                #[cfg(not(test))]
                 {
                     wake_and_peek_hook(hook_id, op)?
                 }
-                #[cfg(not(all(feature = "filesystem", not(test))))]
+                #[cfg(test)]
                 return None;
             }
         };
@@ -352,6 +340,12 @@ unsafe fn dispatch_sys_sec(sub: u8, a1: usize, a2: usize) -> usize {
                         next.failed_attempts = 0;
                         let _ = commit_next(next);
                     }
+                    let ps = unsafe { &mut *core::ptr::addr_of_mut!(crate::PASSCODE_STATE) };
+                    ps.unlock();
+                    let _ = crate::security::sync_filesystem_security(
+                        crate::services::storage_mut(),
+                        ps,
+                    );
                     0
                 } else {
                     let mut next = cur;
@@ -386,15 +380,12 @@ unsafe fn dispatch_sys_sec(sub: u8, a1: usize, a2: usize) -> usize {
                 next.failed_attempts = 0;
                 if len >= 3 {
                     let uid = bsp::uid::read_mcu_uid();
-                    #[cfg(feature = "filesystem")]
                     let Some(mac) = crate::security::vault::compute_fs_mod_mac(
                         crate::services::storage_mut(),
                         &uid,
                     ) else {
                         return 1;
                     };
-                    #[cfg(not(feature = "filesystem"))]
-                    let mac = [0u8; 16];
                     let t = py32_hal::delay::micros().to_le_bytes();
                     for i in 0..16 {
                         next.salt[i] = uid[i % 12] ^ t[i & 3] ^ (next.mono_counter as u8);
@@ -456,7 +447,7 @@ pub unsafe fn op_sys_query(a0: usize, a1: usize, a2: usize) -> usize {
                 sys_query::FLUSH => usize::from(cfg.flush_dirty(st).is_err()),
                 sys_query::RELOAD => {
                     cfg.reload_from_storage(st);
-                    #[cfg(all(not(test), feature = "filesystem"))]
+                    #[cfg(not(test))]
                     crate::services::lang::reload_os(st, &cfg.system);
                     0
                 }

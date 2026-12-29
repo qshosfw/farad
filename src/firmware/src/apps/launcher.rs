@@ -101,6 +101,7 @@ impl LauncherTarget {
 }
 
 /// Mark package catalog dirty and refresh the active Home Launcher view.
+#[cfg(any(test, not(feature = "krx_native")))]
 pub fn reload_launcher<D: kernfs::BlockDevice>(storage: &mut kernfs::KernFS<'_, D>) {
     let cat = catalog::get_catalog();
     cat.mark_dirty();
@@ -333,7 +334,6 @@ impl LauncherApp {
 
     #[inline(never)]
     fn sync_window_and_icons(&mut self) {
-        #[cfg(feature = "filesystem")]
         {
             let cat = catalog::get_catalog();
             if cat.total_apps as usize > catalog::MAX_CATALOG_PACKAGES {
@@ -554,7 +554,6 @@ impl LauncherApp {
                 let _ = crate::services::post_event(sc.into());
             }
             LauncherTarget::Package(_pkg_idx) => {
-                #[cfg(feature = "filesystem")]
                 {
                     self.sync_window_and_icons();
                     if let Some(pkg) = catalog::get_catalog().entry_at_global(_pkg_idx) {
@@ -570,7 +569,6 @@ impl LauncherApp {
     }
 
     pub fn on_start(&mut self) {
-        #[cfg(feature = "filesystem")]
         catalog::get_catalog().scan(crate::services::storage_mut());
         self.sync_config();
         self.is_pressed = false;
@@ -919,25 +917,17 @@ impl LauncherApp {
         let cat = catalog::get_catalog();
         let rel = global_idx.checked_sub(cat.win_start)? as usize;
         let target_name = cat.entries.get(rel)?.filename();
-        #[cfg(feature = "filesystem")]
-        {
-            let mut dir_off = 0u16;
-            let mut found = None;
-            let _ = crate::services::storage_mut().list_dir("/apps", 0, &mut |name, _, _, _, _| {
-                if catalog::extract_filename(name) == target_name {
-                    found = Some(dir_off);
-                    return false;
-                }
-                dir_off = dir_off.saturating_add(1);
-                true
-            });
-            found
-        }
-        #[cfg(not(feature = "filesystem"))]
-        {
-            let _ = target_name;
-            None
-        }
+        let mut dir_off = 0u16;
+        let mut found = None;
+        let _ = crate::services::storage_mut().list_dir("/apps", 0, &mut |name, _, _, _, _| {
+            if catalog::extract_filename(name) == target_name {
+                found = Some(dir_off);
+                return false;
+            }
+            dir_off = dir_off.saturating_add(1);
+            true
+        });
+        found
     }
 
     fn open_action_sheet(&mut self) {

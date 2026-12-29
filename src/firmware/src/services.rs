@@ -424,17 +424,14 @@ pub fn handle_system_ptt_slot(
             if refusal == TxRefusal::TxLocked && !crate::system::is_headless() {
                 crate::orchestrator::compositor::active_modal_mut().show_toast("TX Lock", 900);
             }
-            if matches!(
-                refusal,
-                TxRefusal::BusyChannel
-                    | TxRefusal::TotPenalty
-                    | TxRefusal::BatteryCritical
-                    | TxRefusal::TxInhibited
-                    | TxRefusal::TxLocked
-                    | TxRefusal::ThermalCutoff
-                    | TxRefusal::ModeRxOnly
-            ) && key_beep != 0
-            {
+            const WARN_MASK: u16 = (1 << TxRefusal::BusyChannel as u8)
+                | (1 << TxRefusal::TotPenalty as u8)
+                | (1 << TxRefusal::BatteryCritical as u8)
+                | (1 << TxRefusal::TxInhibited as u8)
+                | (1 << TxRefusal::TxLocked as u8)
+                | (1 << TxRefusal::ThermalCutoff as u8)
+                | (1 << TxRefusal::ModeRxOnly as u8);
+            if key_beep != 0 && (WARN_MASK & (1u16 << (refusal as u8))) != 0 {
                 play_dialog_sound(melody::DialogSoundType::Warning);
             }
         }

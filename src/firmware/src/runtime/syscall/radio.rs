@@ -1,9 +1,13 @@
 //! Radio & Broadcast FM System Call Handlers (`Op::RfTune`, `Op::RfVfo`, `Op::RfBulk`)
 //! and Shared Radio Property Accessors (`0xE0..=0xF8`).
 
-use super::{ptr_ref, ptr_ref_mut, ptr_slice, ptr_slice_mut};
+#[cfg(feature = "rf_fsk")]
+use super::ptr_slice;
+use super::{ptr_ref, ptr_ref_mut, ptr_slice_mut};
 use crate::data::ChannelRecord;
-use kernel::proc::abi::{KrxRadioState, KrxSweepReq, KrxSymbol};
+#[cfg(feature = "rf_fsk")]
+use kernel::proc::abi::KrxSymbol;
+use kernel::proc::abi::{KrxRadioState, KrxSweepReq};
 use kernel::service::radio::{
     Actor, ClaimIntent, CssTailMode, ModulationMode, RfPowerLevel, RfRes, SubaudibleTone,
     TxPayload, VfoSlot, claim_flags, tier,
@@ -128,6 +132,24 @@ pub fn radio_prop_get(id: u8) -> usize {
     }
 }
 
+pub fn set_rf_tx(val: usize) -> usize {
+    let r = crate::services::radio_mut();
+    if val != 0 {
+        crate::services::abort_tones_on(r);
+        crate::services::abort_dac_tone();
+        let (actor, env) = tx_begin();
+        let perm = r.request_tx_start(actor, tier::FG, TxPayload::Voice, &env);
+        tx_end(if perm.is_granted() {
+            0
+        } else {
+            (perm as usize) + 1
+        })
+    } else {
+        r.request_tx_stop();
+        tx_end(0)
+    }
+}
+
 /// Write any live radio scalar (`0xE4..=0xF8`) through `Radio`.
 pub fn radio_prop_set(id: u8, val: usize) -> usize {
     use ::abi::prop;
@@ -158,22 +180,7 @@ pub fn radio_prop_set(id: u8, val: usize) -> usize {
             r.set_agc_enabled(val != 0);
             0
         }
-        prop::RF_TX => {
-            if val != 0 {
-                crate::services::abort_tones_on(r);
-                crate::services::abort_dac_tone();
-                let (actor, env) = tx_begin();
-                let perm = r.request_tx_start(actor, tier::FG, TxPayload::Voice, &env);
-                tx_end(if perm.is_granted() {
-                    0
-                } else {
-                    (perm as usize) + 1
-                })
-            } else {
-                r.request_tx_stop();
-                tx_end(0)
-            }
-        }
+        prop::RF_TX => set_rf_tx(val),
         prop::RF_MONITOR => {
             let target = if val >= 2 { !r.monitor } else { val != 0 };
             r.set_monitor(target);
@@ -346,7 +353,7 @@ pub unsafe fn op_rf_vfo(a0: usize, a1: usize, a2: usize) -> usize {
     }
 }
 
-pub unsafe fn op_rf_bulk(a0: usize, a1: usize, a2: usize) -> usize {
+pub unsafe fn op_rf_bulk(a0: usize, a1: usize, #[cfg_attr(not(feature = "rf_fsk"), allow(unused_variables))] a2: usize) -> usize {
     use ::abi::sub::rf_bulk;
     let sub = a0 as u8;
     if sub == rf_bulk::FSK_SEND && !has_tx_cap() {
@@ -400,6 +407,7 @@ pub unsafe fn op_rf_bulk(a0: usize, a1: usize, a2: usize) -> usize {
             }
             done
         }
+        #[cfg(feature = "rf_fsk")]
         rf_bulk::SYMBOLS => {
             if !has_tx_cap() || !r.is_tx() {
                 return RF_TX_DENIED;

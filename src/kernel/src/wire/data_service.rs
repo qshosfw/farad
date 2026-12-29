@@ -179,6 +179,18 @@ fn put_packed<T>(c: &mut WireCursor<'_>, v: &T) {
 }
 
 #[inline(never)]
+fn require_staging_idle<H: WireDataHost>(
+    t: &mut ActiveTransfer,
+    now: u32,
+    host: &H,
+) -> Result<(), Status> {
+    if host.is_staging_busy() {
+        return Err(Status::Busy);
+    }
+    require_no_write_transfer(t, now)
+}
+
+#[inline(never)]
 fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
     c: &mut WireCursor<'_>,
     fs: &mut kernfs::KernFS<'_, D>,
@@ -505,10 +517,7 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             };
             let sz = if is_dir { 0 } else { sz };
             let crc = if sz > 0 {
-                if host.is_staging_busy() {
-                    return Err(Status::Busy);
-                }
-                require_no_write_transfer(t, now)?;
+                require_staging_idle(t, now, host)?;
                 stream_file_crc32(fs, path, sz, host.staging_buf())
             } else {
                 0
@@ -528,10 +537,7 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
         OP_TRANSFER_SECTOR_HASH => {
             let start_page = c.rd_u16()? as usize;
             let path = c.rd_path()?;
-            if host.is_staging_busy() {
-                return Err(Status::Busy);
-            }
-            require_no_write_transfer(t, now)?;
+            require_staging_idle(t, now, host)?;
             let sz = validate_regular_file(fs, path, false, false)? as usize;
             let fd = fs.open(path, false).map_err(map_fs_err)?;
             let total_pages = (sz + 255) >> 8;

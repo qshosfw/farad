@@ -155,10 +155,14 @@ fn zone_a_daemon_loads_with_own_pid_and_caps_and_coexists_with_zone_b() {
         exec,
     )
     .expect("Zone A daemon must bind");
-    let loaded = activate_bg_slot(slot_idx, dst_cap, entry_thumb, got_base, pid, 41)
-        .expect("Zone A daemon must run KRX_OP_START");
+    BgManager::activate(slot_idx, entry_thumb, got_base);
+    if let Some(pcb) = crate::orchestrator::proc_table_mut().find_mut(pid) {
+        pcb.mem_bytes = dst_cap as u16;
+        pcb.set_state(kernel::proc::ProcState::ServiceIdle);
+    }
+    let app_id = start_bg_slot(slot_idx, 41).expect("Zone A daemon must run KRX_OP_START");
 
-    assert!(matches!(loaded, LoadedSlot::Background(idx) if idx == slot_idx));
+    assert_eq!(app_id, 0xE0 + slot_idx);
     assert_eq!(BgManager::active_count(), 1);
     let zone_a_bytes = crate::data::arena::zone_a_used_bytes();
     assert!(zone_a_bytes > 0);
@@ -405,7 +409,9 @@ fn monkey_test_krx2_header_and_layout_adversarial_fuzzer() {
 
         if let Ok(summary) = kernel::runtime::KrxPreamble::summarize(&buf[..len]) {
             let zone_a_used = (next_u32() as usize) % (crate::data::arena::ZONE_A_MAX_BYTES + 256);
-            if let Ok((exec, _)) = validate_krx_layout(&summary, (step % 4) as u8, zone_a_used, None) {
+            if let Ok((exec, _)) =
+                validate_krx_layout(&summary, (step % 4) as u8, zone_a_used, None)
+            {
                 assert!(
                     (exec.payload_size as usize) <= crate::data::arena::TRANSIENT_ARENA_BYTES,
                     "validated KRX layout exceeded TRANSIENT_ARENA_BYTES at step {step}"

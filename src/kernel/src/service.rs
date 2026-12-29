@@ -223,6 +223,39 @@ impl<const N: usize> SerialRouter<N> {
         abi::Status::Ok
     }
 
+    /// Unified port-mode arbitration (`0=RigWire, 1=RawLease, 2=GnssFeed, 3=Bridge`).
+    /// Returns `Ok(prev_was_gnss)` on success so board-specific UART baud/mux hooks can react.
+    pub fn set_mode(&mut self, port: usize, mode: u8, pid: u8) -> Result<bool, abi::Status> {
+        let Some(slot) = self.ports.get_mut(port) else {
+            return Err(abi::Status::InvalidArg);
+        };
+        let prev_gnss = slot.mode == PortMode::GnssFeed;
+        if mode == 1 {
+            return match self.acquire_raw(port, pid) {
+                abi::Status::Ok => Ok(prev_gnss),
+                e => Err(e),
+            };
+        }
+        if mode == 0 {
+            if slot.owner_pid == pid || pid == 0 {
+                *slot = PortLeaseState::rigwire();
+                return Ok(prev_gnss);
+            }
+            return Err(abi::Status::Busy);
+        }
+        if matches!(slot.mode, PortMode::RawLease | PortMode::GnssFeed) && slot.owner_pid != pid {
+            return Err(abi::Status::Busy);
+        }
+        slot.mode = if mode == 2 {
+            PortMode::GnssFeed
+        } else {
+            slot.peer_port = (port ^ 1) as u8;
+            PortMode::Bridge
+        };
+        slot.owner_pid = pid;
+        Ok(prev_gnss)
+    }
+
     pub fn release_owner(&mut self, pid: u8) {
         for slot in &mut self.ports {
             if slot.mode == PortMode::RawLease && slot.owner_pid == pid {

@@ -147,7 +147,7 @@ pub(crate) fn launch_krx_shortcut_arg(path: &str, action_id: u32) -> bool {
     let plen = pb.len().min(32);
     let safe_path = unsafe {
         let dst = (*core::ptr::addr_of_mut!(LAUNCH_PATH_SCRATCH)).as_mut_ptr();
-        core::ptr::copy_nonoverlapping(pb.as_ptr(), dst, plen);
+        core::ptr::copy(pb.as_ptr(), dst, plen);
         core::str::from_utf8_unchecked(core::slice::from_raw_parts(dst, plen))
     };
     if let Err(err) = crate::runtime::launch_krx_package(safe_path, action_id) {
@@ -159,7 +159,6 @@ pub(crate) fn launch_krx_shortcut_arg(path: &str, action_id: u32) -> bool {
     true
 }
 
-#[cfg(feature = "filesystem")]
 #[inline(always)]
 pub(crate) fn launch_krx_shortcut(path: &str) -> bool {
     launch_krx_shortcut_arg(path, 0)
@@ -332,7 +331,7 @@ impl Orchestrator {
     }
 
     fn return_to_home(&mut self) {
-        #[cfg(all(not(test), feature = "filesystem", feature = "krx_native"))]
+        #[cfg(all(not(test), feature = "krx_native"))]
         {
             if crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg") {
                 return;
@@ -432,7 +431,6 @@ impl Orchestrator {
         #[cfg(any(test, not(feature = "krx_native")))]
         let base_resolved = {
             let cat = crate::apps::launcher::catalog::get_catalog();
-            #[cfg(feature = "filesystem")]
             if (target_id & 0x8000) != 0 && !cat.scanned {
                 cat.scan(crate::services::storage_mut());
             }
@@ -440,28 +438,22 @@ impl Orchestrator {
         };
         #[cfg(all(feature = "krx_native", not(test)))]
         let base_resolved = crate::apps::shortcut::resolve_builtin(target_id);
-        let mut flash_path = [0u8; 32];
+        let flash_path = unsafe { &mut *core::ptr::addr_of_mut!(LAUNCH_PATH_SCRATCH) };
         let resolved = match base_resolved {
             crate::apps::shortcut::ResolvedShortcut::None if (target_id & 0x8000) != 0 => {
-                #[cfg(feature = "filesystem")]
-                {
-                    if let Some((plen, action_id)) = crate::apps::shortcut::resolve_dynamic_on_flash(
-                        crate::services::storage_mut(),
-                        target_id,
-                        &mut flash_path,
-                    ) {
-                        let path = unsafe { core::str::from_utf8_unchecked(&flash_path[..plen]) };
-                        crate::apps::shortcut::ResolvedShortcut::App { path, action_id }
-                    } else {
-                        crate::apps::shortcut::ResolvedShortcut::None
-                    }
+                if let Some((plen, action_id)) = crate::apps::shortcut::resolve_dynamic_on_flash(
+                    crate::services::storage_mut(),
+                    target_id,
+                    flash_path,
+                ) {
+                    let path = unsafe { core::str::from_utf8_unchecked(&flash_path[..plen]) };
+                    crate::apps::shortcut::ResolvedShortcut::App { path, action_id }
+                } else {
+                    crate::apps::shortcut::ResolvedShortcut::None
                 }
-                #[cfg(not(feature = "filesystem"))]
-                crate::apps::shortcut::ResolvedShortcut::None
             }
             other => other,
         };
-        let _ = &flash_path;
         match resolved {
             crate::apps::shortcut::ResolvedShortcut::Builtin(cmd) => {
                 self.process_ipc_command(cmd);
@@ -801,7 +793,7 @@ impl Orchestrator {
         }
         sink_modal_keys();
         self.lock_mgr.reset_input_tracking();
-        #[cfg(all(feature = "filesystem", feature = "krx_native"))]
+        #[cfg(feature = "krx_native")]
         if let Some((caller, nav)) = pop_krx_return() {
             if !nav.is_empty() {
                 crate::runtime::syscall::service::restore_ipc_nav(nav);
@@ -1093,7 +1085,7 @@ impl Orchestrator {
         match cmd {
             Shortcut::None => {}
             Shortcut::LaunchApp(id) => {
-                #[cfg(all(not(test), feature = "filesystem", feature = "krx_native"))]
+                #[cfg(all(not(test), feature = "krx_native"))]
                 {
                     if id as usize == APP_ID_LAUNCHER {
                         self.return_to_home();
@@ -1113,7 +1105,7 @@ impl Orchestrator {
             }
             Shortcut::CloseApp => self.pop_active_app(),
             Shortcut::LaunchPendingPkg => {
-                #[cfg(all(feature = "filesystem", feature = "krx_native"))]
+                #[cfg(feature = "krx_native")]
                 if let Some((path, arg)) = crate::runtime::syscall::service::take_pending_launch() {
                     if launch_krx_shortcut_arg(path, arg) {
                         crate::runtime::resume_suspended_daemons();

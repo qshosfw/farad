@@ -330,27 +330,31 @@ fn show_fault_dialog(fault: &AppFault, app_name: &str) {
         let n = name.len().min(16);
         msg_buf[p..p + n].copy_from_slice(&name[..n]);
         p += n;
-        if matches!(fault.kind, Exception::Fault) && fault.pc_off != 0 {
-            msg_buf[p..p + 4].copy_from_slice(b" +0x");
-            p += 4;
-            let mut sh = 12i8;
-            while sh >= 0 {
-                msg_buf[p] = hex[((fault.pc_off >> sh) & 0xF) as usize];
-                p += 1;
-                sh -= 4;
-            }
-        } else if fault.op >= 0x10 {
-            msg_buf[p..p + 6].copy_from_slice(b" OP:0x");
-            p += 6;
-            msg_buf[p] = hex[((fault.op >> 4) & 0xF) as usize];
-            msg_buf[p + 1] = hex[(fault.op & 0xF) as usize];
-            p += 2;
+        let (pfx, val, mut sh): (&[u8], u16, i8) =
+            if matches!(fault.kind, Exception::Fault) && fault.pc_off != 0 {
+                (b" +0x", fault.pc_off, 12)
+            } else if fault.op >= 0x10 {
+                (b" OP:0x", fault.op as u16, 4)
+            } else {
+                (b"", 0, -1)
+            };
+        for &b in pfx {
+            msg_buf[p] = b;
+            p += 1;
+        }
+        while sh >= 0 {
+            msg_buf[p] = hex[((val >> sh) & 0xF) as usize];
+            p += 1;
+            sh -= 4;
         }
         let s = unsafe { core::str::from_utf8_unchecked(&msg_buf[..p]) };
         ("FAULT", s)
     };
     #[cfg(any(test, not(feature = "krx_native")))]
-    let (title, msg) = (fault.kind.dialog_title(), fault.format_message(app_name, msg_buf));
+    let (title, msg) = (
+        fault.kind.dialog_title(),
+        fault.format_message(app_name, msg_buf),
+    );
 
     #[cfg(not(test))]
     crate::services::play_dialog_sound(crate::services::melody::DialogSoundType::Error);
@@ -403,7 +407,9 @@ pub fn finish_fault_cleanup() {
         );
     }
     super::native_runner::teardown_slot_and_hw(pid, false);
-    #[cfg(feature = "filesystem")]
+    #[cfg(not(test))]
+    super::loader::request_resume_daemons();
+    #[cfg(test)]
     super::loader::resume_suspended_daemons();
     #[cfg(not(test))]
     crate::system_canvas().clear();

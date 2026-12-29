@@ -62,16 +62,10 @@ impl CalibSignature {
 fn compute_sig(calib: &[u8; 512], mcu_uid: &[u8; 12]) -> CalibSignature {
     static NONCE: [u8; 16] = [0x5Au8; 16];
     let hw_serial = bsp::uid::get_hardware_serial64();
-    #[cfg(feature = "secure_fs")]
-    let auth_tag =
-        crate::security::keychain::compute_hw_mac(mcu_uid, &NONCE, CALIB_SIG_IDENT, calib);
-    #[cfg(not(feature = "secure_fs"))]
-    let auth_tag = {
-        let mut key16 = [0u8; 16];
-        key16[..4].copy_from_slice(CALIB_SIG_IDENT);
-        key16[4..16].copy_from_slice(mcu_uid);
-        crypto::ascon::Ascon128::new(key16).compute_mac(&NONCE, CALIB_SIG_IDENT, calib)
-    };
+    let mut key16 = [0u8; 16];
+    key16[..4].copy_from_slice(CALIB_SIG_IDENT);
+    key16[4..16].copy_from_slice(mcu_uid);
+    let auth_tag = crypto::ascon::Ascon128::new(key16).compute_mac(&NONCE, CALIB_SIG_IDENT, calib);
     CalibSignature {
         ident: *CALIB_SIG_IDENT,
         version: 1,
@@ -151,7 +145,6 @@ pub(crate) fn persist_calib_bundle<D: BlockDevice>(
     Ok(())
 }
 
-#[cfg(feature = "filesystem")]
 #[inline(never)]
 pub fn reformat_storage<D: BlockDevice>(
     vfs: &mut KernFS<'_, D>,

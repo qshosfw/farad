@@ -9,20 +9,8 @@ use py32_hal::adc::Adc;
 
 use super::backup;
 
-fn init_system_services(
-    hw: &mut SystemHardware,
-    master_cfg: &MasterConfig,
-    passcode_state: &crate::security::PasscodeState,
-    adc: &Adc,
-) {
+fn init_system_services(hw: &mut SystemHardware, master_cfg: &MasterConfig, adc: &Adc) {
     super::storage::ensure_default_files(hw.filesystem);
-    #[cfg(feature = "passcode")]
-    if !passcode_state.is_locked && !passcode_state.master_key.as_slice().iter().any(|&b| b != 0) {
-        let ps = unsafe { &mut *core::ptr::addr_of_mut!(PASSCODE_STATE) };
-        crate::security::passcode::init_passcode_state(hw.filesystem, ps);
-    }
-    #[cfg(not(feature = "passcode"))]
-    let _ = passcode_state;
     let mcu_uid = bsp::uid::read_mcu_uid();
     let calibration = unsafe { &mut *core::ptr::addr_of_mut!(CALIBRATION) };
     crate::services::calibration::load_active_calib(calibration, hw.filesystem, &mcu_uid);
@@ -36,6 +24,8 @@ fn init_system_services(
     hw.key_scanner.configure(master_cfg.keys.hold_delay_ms());
     crate::services::telemetry::sample_battery_and_system(adc, false);
     bsp::pins::FLASHLIGHT.set_low();
+    #[cfg(feature = "i18n")]
+    crate::services::lang::reload_os(hw.filesystem, &master_cfg.system);
     crate::apps::init_all_apps();
 
     #[cfg(feature = "usb")]
@@ -54,7 +44,7 @@ pub fn run_boot_splash(hw: &mut SystemHardware, master_cfg: &MasterConfig) {
 
     // Delegate boot splash (raw/RLE/ANIM, transitions, callsign/model banner) AND boot jingle
     // playback to `/apps/splash.mod` (0 B resident ROM).
-    #[cfg(all(feature = "filesystem", feature = "krx_native"))]
+    #[cfg(feature = "krx_native")]
     {
         if show_visual {
             hw.lcd.turn_on();
@@ -76,16 +66,13 @@ pub fn run_boot_splash(hw: &mut SystemHardware, master_cfg: &MasterConfig) {
     }
 
     // Minimal static ROM fallback when `/apps/splash.mod` is not provisioned.
-    let canvas = crate::system_canvas();
-    super::splash::render_default_banner(canvas);
-    canvas.mark_all_dirty();
-    hw.lcd.blit(canvas);
+    super::storage::show_boot_screen(&mut hw.lcd, 11, 12, 0);
     hw.lcd.turn_on();
     hw.backlight.wake();
     py32_hal::delay::delay_ms(300);
 }
 
-#[cfg(all(feature = "filesystem", feature = "krx_native"))]
+#[cfg(feature = "krx_native")]
 #[inline(never)]
 fn launch_crash_module(hw: &mut SystemHardware, mode: usize) -> bool {
     // The crash report UI is interactive; an unattended node skips it and keeps booting
@@ -111,7 +98,6 @@ fn boot_stage_security_check(
     adc: &Adc,
 ) -> bool {
     let _ = (&hw, &master_cfg, &passcode_state, adc);
-    #[cfg(feature = "filesystem")]
     super::storage::flush_crash_log_if_pending(hw.filesystem);
 
     let backup_strikes = backup::read().strikes;
@@ -126,12 +112,10 @@ fn boot_stage_security_check(
         0usize
     };
     if panic_mode != 0 {
-        #[cfg(all(feature = "filesystem", feature = "krx_native"))]
+        #[cfg(feature = "krx_native")]
         {
             if panic_mode == 2 {
                 hw.lcd.set_contrast(50);
-            } else {
-                hw.key_scanner.clear();
             }
             if launch_crash_module(hw, panic_mode) && panic_mode == 2 {
                 master_cfg.load_into(hw.filesystem);
@@ -145,12 +129,40 @@ fn boot_stage_security_check(
     }
 
     #[cfg(feature = "passcode")]
-    super::security::run_boot_unlock_prompt(hw, passcode_state, master_cfg, adc);
-
-    #[cfg(not(feature = "passcode"))]
+    if let Some((vault, _)) = crate::security::vault::read_active()
+        && vault.is_armed()
+        && (vault.flags & crate::security::vault::VAULT_FLAG_LOCK_BOOT) != 0
     {
-        let _ = crate::security::sync_filesystem_security(hw.filesystem, passcode_state);
+        passcode_state.lock();
+        hw.filesystem.lock_session();
+        #[cfg(feature = "krx_native")]
+        if crate::system::admits_physical_input() {
+            let uid = bsp::uid::read_mcu_uid();
+            let mac_ok = crate::security::vault::compute_fs_mod_mac(hw.filesystem, &uid)
+                .is_some_and(|got| {
+                    let mut diff = 0u8;
+                    for i in 0..16 {
+                        diff |= got[i] ^ vault.mod_mac[i];
+                    }
+                    diff == 0
+                });
+            if mac_ok {
+                crate::hardware::apply_lcd_hardware(&master_cfg.display, &mut hw.lcd);
+                hw.lcd.turn_on();
+                if (vault.flags & crate::security::vault::VAULT_FLAG_STEALTH) == 0 {
+                    master_cfg.display.apply_to_backlight(&mut hw.backlight);
+                    hw.backlight.wake();
+                }
+                let _ = crate::runtime::try_launch_boot_module(
+                    &mut hw.lcd,
+                    hw.filesystem,
+                    "/apps/passcode.mod",
+                    1,
+                );
+            }
+        }
     }
+    let _ = crate::security::sync_filesystem_security(hw.filesystem, passcode_state);
     false
 }
 
@@ -175,6 +187,7 @@ pub fn boot_orchestration(hw: &mut SystemHardware) -> Adc {
 
     crate::hardware::init_radio_and_audio(&mut hw.radio, &mut hw.audio, &master_cfg.audio);
 
+    #[cfg(feature = "passcode")]
     if !passcode_state.is_locked {
         crate::hardware::apply_display_hardware(
             &master_cfg.display,
@@ -182,9 +195,11 @@ pub fn boot_orchestration(hw: &mut SystemHardware) -> Adc {
             &mut hw.backlight,
         );
     }
+    #[cfg(not(feature = "passcode"))]
+    crate::hardware::apply_display_hardware(&master_cfg.display, &mut hw.lcd, &mut hw.backlight);
 
     // ── STAGE 3: System Services & Optional Boot Splash ─────────────
-    init_system_services(hw, master_cfg, passcode_state, &adc);
+    init_system_services(hw, master_cfg, &adc);
     if !showed_panic {
         run_boot_splash(hw, master_cfg);
     }

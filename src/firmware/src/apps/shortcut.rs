@@ -299,7 +299,6 @@ fn find_dynamic<'a>(
 /// - Plain app launches (`hash_app_action(path, 0) == id`) match in 0 file reads.
 /// - Declared `SECTION_ACTIONS` (`0x000B`) entries with `scope::SHORTCUT` are streamed
 ///   in 16 B chunks with no entry-count limit.
-#[cfg(feature = "filesystem")]
 #[inline(never)]
 pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
     fs: &mut kernfs::KernFS<'_, D>,
@@ -347,16 +346,13 @@ pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
             return Some((plen, 0));
         }
         let mut hdr = [0u8; 24];
-        if fs.read_ino_at(found_ino, 0, &mut hdr).unwrap_or(0) >= 24
-            && rd16(&hdr, 0) == 0xDEC0
-            && rd16(&hdr, 2) == 0xFE01
-        {
+        let mut rd = |off: usize, dst: &mut [u8]| -> bool {
+            fs.read_ino_at(found_ino, off, dst).unwrap_or(0) >= dst.len()
+        };
+        if rd(0, &mut hdr) && rd16(&hdr, 0) == 0xDEC0 && rd16(&hdr, 2) == 0xFE01 {
             let hdr_len = (rd16(&hdr, 8) as usize).min(2048);
             let mut off = 24usize;
-            while off + 4 <= hdr_len {
-                if fs.read_ino_at(found_ino, off, &mut hdr[..4]).unwrap_or(0) < 4 {
-                    break;
-                }
+            while off + 4 <= hdr_len && rd(off, &mut hdr[..4]) {
                 let sid = rd16(&hdr, 0);
                 let slen = rd16(&hdr, 2) as usize;
                 if slen < 4 || off + slen > hdr_len {
@@ -365,10 +361,7 @@ pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
                 if sid == 0x000B && slen >= 20 {
                     let mut pos = off + 4;
                     let end = off + slen;
-                    while pos + 16 <= end {
-                        if fs.read_ino_at(found_ino, pos, &mut hdr[..16]).unwrap_or(0) < 16 {
-                            break;
-                        }
+                    while pos + 16 <= end && rd(pos, &mut hdr[..16]) {
                         let aid = rd16(&hdr, 0);
                         if aid != 0
                             && (hdr[2] & ::abi::scope::SHORTCUT) != 0
@@ -389,14 +382,19 @@ pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
     }
 }
 
-pub fn resolve<'a>(id: u16, cat: &'a PackageCatalog) -> ResolvedShortcut<'a> {
-    if id == TARGET_NONE {
+#[inline]
+pub fn resolve_builtin(id: u16) -> ResolvedShortcut<'static> {
+    if id == TARGET_NONE || (id & 0x8000) != 0 {
         return ResolvedShortcut::None;
     }
+    BUILTIN_TARGETS
+        .get((id as usize).wrapping_sub(1))
+        .map_or(ResolvedShortcut::None, |b| ResolvedShortcut::Builtin(b.cmd))
+}
+
+pub fn resolve<'a>(id: u16, cat: &'a PackageCatalog) -> ResolvedShortcut<'a> {
     if (id & 0x8000) == 0 {
-        return BUILTIN_TARGETS
-            .get((id as usize).wrapping_sub(1))
-            .map_or(ResolvedShortcut::None, |b| ResolvedShortcut::Builtin(b.cmd));
+        return resolve_builtin(id);
     }
     match find_dynamic(id, cat) {
         Some((e, act, _)) => ResolvedShortcut::App {
@@ -730,7 +728,6 @@ mod tests {
         assert_eq!(active_context(dyn_id), CTX_APP);
     }
 
-    #[cfg(feature = "filesystem")]
     fn make_krx_with_actions(actions: &[(u16, u8, &[u8])]) -> heapless::Vec<u8, 512> {
         let mut img = heapless::Vec::<u8, 512>::new();
         let sec_len = 4 + actions.len() * 16;
@@ -753,7 +750,6 @@ mod tests {
         img
     }
 
-    #[cfg(feature = "filesystem")]
     #[test]
     fn resolve_dynamic_on_flash_matches_apps_and_unbounded_actions() {
         use kernfs::{BlockDevice, FsError, KernFS};

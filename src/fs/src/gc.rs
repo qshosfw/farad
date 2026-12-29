@@ -559,8 +559,8 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             return Ok(());
         }
         self.lookup_inode(src)?;
-        let src_inode = self.cur_inode;
-        if (src_inode.perm & (ATTR_SYSTEM | ATTR_READ_ONLY)) != 0
+        let src_is_dir = self.cur_inode.is_dir();
+        if (self.cur_inode.perm & (ATTR_SYSTEM | ATTR_READ_ONLY)) != 0
             || src.starts_with("/sys/calib.")
             || dst.starts_with("/sys/calib.")
         {
@@ -568,7 +568,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         }
         let src_t = trim_slashes(src);
         let dst_t = trim_slashes(dst);
-        if src_inode.is_dir()
+        if src_is_dir
             && !src_t.is_empty()
             && dst_t.starts_with(src_t)
             && (dst_t.len() == src_t.len() || dst_t[src_t.len()] == b'/')
@@ -583,15 +583,13 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
             if (self.cur_inode.perm & (ATTR_SYSTEM | ATTR_READ_ONLY)) != 0 {
                 return Err(FsError::AccessDenied);
             }
-            if self.cur_inode.is_dir() || src_inode.is_dir() {
+            if self.cur_inode.is_dir() || src_is_dir {
                 return Err(FsError::InvalidPath);
             }
             self.remove(dst)?;
-            // `remove()` may trigger GC and relocate `src`'s data/L1 pages; reload the fresh inode.
-            self.lookup_inode(src)?;
-        } else {
-            self.cur_inode = src_inode;
         }
+        // Reload fresh `src` inode in-place (avoids 64 B `Inode` stack copy and stays coherent after GC).
+        self.lookup_inode(src)?;
 
         self.cur_inode.parent_ino = dst_parent;
         self.cur_inode.name = dst_name;

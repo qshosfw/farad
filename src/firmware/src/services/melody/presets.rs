@@ -40,11 +40,9 @@ static NOTE_POOL: &[ToneNote] = &[
     n(1046, 22), n(0, 10), n(1568, 38),
     // 29..32: CHIME_USB_DISCONNECT (gentle G6 -> C6)
     n(1568, 22), n(0, 10), n(1046, 38),
-    // 32..36: JINGLE_CHIME (bright C6-E6-G6-C7 arpeggio)
-    n(1046, 75), n(1318, 75), n(1568, 75), n(2093, 220),
-    // 36..38: ROGER_CLASSIC (crisp E6 -> A6)
+    // 32..34: ROGER_CLASSIC (crisp E6 -> A6)
     n(1318, 40), n(1760, 50),
-    // 38..41: ROGER_TINY (tight G6 -> C7 pip)
+    // 34..37: ROGER_TINY (tight G6 -> C7 pip)
     n(1568, 16), n(0, 8), n(2093, 18),
 ];
 
@@ -55,12 +53,6 @@ pub fn pool_slice(range: (u8, u8)) -> &'static [ToneNote] {
     let end = start + range.1 as usize;
     // SAFETY: All `(offset, len)` constants in this module are strictly within `NOTE_POOL`.
     unsafe { NOTE_POOL.get_unchecked(start..end) }
-}
-
-/// Compile-time `NOTE_POOL[start..end]` for static tables (range `Index` is not `const`).
-#[cfg(feature = "boot_jingle")]
-const fn pool_const(start: usize, end: usize) -> &'static [ToneNote] {
-    NOTE_POOL.split_at(end).0.split_at(start).1
 }
 
 // ── Compact 2-Byte (offset, len) Lookup Tables ──────────────────────────────
@@ -90,90 +82,5 @@ pub const DIALOG_RANGES: [(u8, u8); 10] = [
     (29, 3), // UsbDisconnect
 ];
 
-pub const RANGE_JINGLE_CHIME: (u8, u8) = (32, 4);
-pub const RANGE_ROGER_CLASSIC: (u8, u8) = (36, 2);
-pub const RANGE_ROGER_TINY: (u8, u8) = (38, 3);
-
-// ── Optional Feature-Gated Boot Jingles ─────────────────────────────────────
-
-#[cfg(feature = "boot_jingle")]
-pub const JINGLE_NOKIA: &[ToneNote] = &[
-    n(1318, 140),
-    n(1175, 140),
-    n(740, 160),
-    n(830, 180),
-    n(1109, 140),
-    n(988, 140),
-    n(587, 160),
-    n(659, 180),
-    n(988, 140),
-    n(880, 140),
-    n(554, 160),
-    n(659, 160),
-    n(880, 360),
-];
-
-#[cfg(feature = "boot_jingle")]
-pub const JINGLE_CHIRP: &[ToneNote] = &[n(900, 45), n(0, 25), n(1500, 70)];
-
-#[cfg(feature = "boot_jingle")]
-pub const JINGLE_GAMEBOY: &[ToneNote] = &[n(1046, 25), n(0, 15), n(2093, 380)];
-
-#[cfg(feature = "boot_jingle")]
-pub struct JingleDef {
-    pub file_name: &'static str,
-    pub name: &'static str,
-    pub notes: &'static [ToneNote],
-}
-
-#[cfg(feature = "boot_jingle")]
-pub static JINGLE_DEFS: &[JingleDef] = &[
-    JingleDef {
-        file_name: "01_chime.ton",
-        name: "Chime",
-        notes: pool_const(32, 36),
-    },
-    JingleDef {
-        file_name: "02_nokia.ton",
-        name: "Nokia",
-        notes: JINGLE_NOKIA,
-    },
-    JingleDef {
-        file_name: "03_chirp.ton",
-        name: "Chirp",
-        notes: JINGLE_CHIRP,
-    },
-    JingleDef {
-        file_name: "04_gameboy.ton",
-        name: "GameBoy",
-        notes: JINGLE_GAMEBOY,
-    },
-];
-
-// ── Optional Feature-Gated Extra Rogers & Provisioning Metadata ─────────────
-
-#[cfg(feature = "extra_rogers")]
-pub const EXTRA_ROGER_NOTES: &[&[ToneNote]] = &[
-    &[n(1540, 60), n(1310, 60)],
-    &[n(910, 40), n(0, 20), n(910, 40), n(0, 20), n(910, 60)],
-    &[
-        n(2000, 60),
-        n(2200, 60),
-        n(2000, 60),
-        n(2200, 60),
-        n(2000, 60),
-        n(2200, 60),
-    ],
-    &[
-        n(1190, 60),
-        n(990, 60),
-        n(510, 60),
-        n(1190, 60),
-        n(990, 60),
-        n(510, 60),
-        n(1190, 60),
-        n(990, 60),
-        n(510, 80),
-    ],
-    &[n(430, 60), n(870, 60), n(1740, 60)],
-];
+pub const RANGE_ROGER_CLASSIC: (u8, u8) = (32, 2);
+pub const RANGE_ROGER_TINY: (u8, u8) = (34, 3);

@@ -42,10 +42,7 @@ pub fn zone_a_used_bytes() -> usize {
     let bg = crate::runtime::background::BgManager::zone_a_used_bytes();
     #[cfg(not(feature = "krx_native"))]
     let bg = 0;
-    #[cfg(feature = "filesystem")]
     let lang = crate::services::lang::zone_a_end_bytes();
-    #[cfg(not(feature = "filesystem"))]
-    let lang = 0;
     bg.max(lang)
 }
 
@@ -82,11 +79,15 @@ pub fn scratch_tail_bytes_mut()
 }
 
 /// Safe fallible staging buffer accessor backed by dedicated `KERNEL_IO_SCRATCH` (`512 B`).
-/// Returns `None` while an active RigWire `CH_DATA` write transfer owns the staging buffer.
+/// Returns `None` while an active RigWire `CH_DATA` write transfer or `audio_dma` stream owns it.
 #[inline(always)]
 pub fn try_staging_buf() -> Option<&'static mut [u8; 512]> {
     #[cfg(feature = "wire")]
     if crate::services::wire::is_write_transfer_active() {
+        return None;
+    }
+    #[cfg(all(feature = "krx_native", feature = "audio_dma"))]
+    if crate::runtime::syscall::audio::uses_kernel_scratch() {
         return None;
     }
     Some(staging_buf())

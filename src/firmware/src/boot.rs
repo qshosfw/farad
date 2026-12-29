@@ -21,12 +21,19 @@ pub mod orchestration;
 #[cfg(feature = "krx_native")]
 pub mod recovery;
 pub mod reset;
-#[cfg(feature = "passcode")]
-pub mod security;
-pub mod splash;
 pub mod storage;
 
 pub use reset::clear_crash_strikes;
+
+/// Force the LCD panel and full-duty backlight on for early boot / recovery / error screens.
+#[inline(never)]
+pub(crate) fn force_backlight_full() {
+    drivers::backlight::BACKLIGHT_DUTY.store(
+        drivers::backlight::DUTY_MAX,
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    bsp::BspBacklight::force_on();
+}
 
 /// Stages 2–6. Returns the ADC handle owned by the steady-state system loop.
 #[cfg(not(test))]
@@ -67,7 +74,6 @@ pub fn run(hw: &mut crate::hardware::SystemHardware) -> py32_hal::adc::Adc {
     py32_hal::wdt::Watchdog::start(WATCHDOG_TIMEOUT_MS);
 
     // ── Stage 5: storage ────────────────────────────────────────────────────────────────
-    #[cfg(feature = "filesystem")]
     storage::mount_or_format(&mut hw.lcd, &mut hw.key_scanner, hw.filesystem);
     bsp::Board::wdt_feed();
 

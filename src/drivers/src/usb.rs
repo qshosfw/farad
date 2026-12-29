@@ -51,6 +51,7 @@ const SOF_DISCONNECT_IDLE_MS: u32 = 300;
 const SOF_DISCONNECT_TX_GRACE_MS: u32 = 1_500;
 
 /// Bounded wall-clock wait (ms) for an IN FIFO slot in `cdc_write()` before aborting cleanly.
+#[cfg(feature = "usb_cdc")]
 const CDC_WRITE_TIMEOUT_MS: u32 = 12;
 
 #[inline(always)]
@@ -260,12 +261,11 @@ impl<B: UsbBus> UsbDriver<B> {
                 core::ptr::copy_nonoverlapping(t_bytes.as_ptr(), dst.add(pos), t_len);
                 pos += t_len;
             } else {
+                let hex = utils::format::HEX_CHARS;
                 for &b in &self.mac_addr[4..6] {
-                    for sh in [4u8, 0] {
-                        let n = (b >> sh) & 0xF;
-                        *dst.add(pos) = if n < 10 { b'0' + n } else { b'A' + n - 10 };
-                        pos += 1;
-                    }
+                    *dst.add(pos) = hex[(b >> 4) as usize];
+                    *dst.add(pos + 1) = hex[(b & 0xF) as usize];
+                    pos += 2;
                 }
             }
             self.product_len = pos as u8;

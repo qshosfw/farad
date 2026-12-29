@@ -266,12 +266,6 @@ fn early_init() -> Board {
     let warm_dfu_tools = false;
     let warm_crash =
         (boot::backup::read().flags & kernel::boot::BackupCrashTag::FLAG_DIRTY_CRASH) != 0;
-    if warm_dfu_tools || warm_crash {
-        drivers::backlight::BACKLIGHT_DUTY.store(
-            drivers::backlight::DUTY_MAX,
-            core::sync::atomic::Ordering::Relaxed,
-        );
-    }
 
     let board = Board::init();
     // Initialize 32.768 kHz LSE hardware RTC on UV-K10 Pro BEFORE `check_reset_cause()` can write
@@ -288,7 +282,7 @@ fn early_init() -> Board {
     }
     boot::reset::check_reset_cause();
     if warm_dfu_tools || warm_crash {
-        bsp::BspBacklight::force_on();
+        boot::force_backlight_full();
         if warm_crash {
             bsp::set_status_led(bsp::StatusLed::Red);
         }
@@ -306,21 +300,17 @@ fn early_init() -> Board {
 fn handoff(hw: &mut SystemHardware) {
     hardware::apply_active_calibration(&mut hw.radio);
     system::restore_from_config(hw);
-    #[cfg(all(feature = "radio", feature = "filesystem"))]
+    #[cfg(feature = "radio")]
     hw.sync_radio_calibration();
     hw.radio.reconcile();
 
+    crate::security::init_device_seal_key(hw.filesystem);
+
     #[cfg(any(feature = "uart", feature = "usb_cdc"))]
     {
-        #[cfg(feature = "filesystem")]
         let wire_key =
             crate::security::derive_device_domain_key(Some(hw.filesystem), b"RIGWIRE-V2-UID-K");
-        #[cfg(not(feature = "filesystem"))]
-        let wire_key = crate::security::derive_device_domain_key(None, b"RIGWIRE-V2-UID-K");
-        #[cfg(feature = "filesystem")]
-        let require_writes = crate::security::passcode::is_passcode_set(hw.filesystem);
-        #[cfg(not(feature = "filesystem"))]
-        let require_writes = false;
+        let require_writes = crate::security::is_passcode_set();
         hw.wire.session.set_auth_key(wire_key, require_writes);
     }
 
@@ -330,32 +320,38 @@ fn handoff(hw: &mut SystemHardware) {
     #[cfg(feature = "uart")]
     bsp::Board::uart_set_baud(master_config_ref().system.baud_rate());
 
-    #[cfg(feature = "filesystem")]
-    let launch_vfo = {
+    let (launch_vfo, has_home) = {
         crate::runtime::syscall::display::bind_external_icon_pack(hw.filesystem);
-        let cat = crate::apps::launcher::catalog::get_catalog();
-        cat.scan(hw.filesystem);
         #[cfg(feature = "krx_native")]
-        crate::runtime::autostart_daemons();
-        if !cat.has_any_apps() {
+        let (has_vfo, has_home, has_any) = {
+            crate::runtime::autostart_daemons();
+            let vfo = hw.filesystem.file_size("/apps/vfo.pkg").is_ok();
+            let home = hw.filesystem.file_size("/apps/home.pkg").is_ok();
+            (vfo, home, vfo || home)
+        };
+        #[cfg(not(feature = "krx_native"))]
+        let (has_vfo, has_home, has_any) = {
+            let cat = crate::apps::launcher::catalog::get_catalog();
+            cat.scan(hw.filesystem);
+            (cat.has_vfo_krx, false, cat.has_any_apps())
+        };
+        if !has_any {
             crate::orchestrator::compositor::queue_system_alert_if_empty(
                 "Welcome to Farad",
                 "Sync apps in Farad Dock.",
             );
         }
-        master_config_ref().apps.startup_app == 1 && cat.has_vfo_krx
+        (master_config_ref().apps.startup_app == 1 && has_vfo, has_home)
     };
-    #[cfg(not(feature = "filesystem"))]
-    let launch_vfo = false;
 
     hw.init_startup_app();
     if launch_vfo {
         crate::system::enqueue_event(kernel::event::Event::Sys(
             crate::apps::Shortcut::LaunchApp(crate::apps::APP_ID_VFO as u8).into(),
         ));
-    } else {
-        #[cfg(all(feature = "filesystem", feature = "krx_native"))]
-        if hw.filesystem.file_size("/apps/home.pkg").is_ok() {
+    } else if has_home {
+        #[cfg(feature = "krx_native")]
+        {
             crate::system::enqueue_event(kernel::event::Event::Sys(
                 crate::apps::Shortcut::LaunchApp(crate::apps::APP_ID_LAUNCHER as u8).into(),
             ));
@@ -372,7 +368,7 @@ fn handoff(hw: &mut SystemHardware) {
 #[unsafe(link_section = ".uninit")]
 static mut KERN_BOARD: core::mem::MaybeUninit<Board> = core::mem::MaybeUninit::uninit();
 
-#[cfg(all(not(test), feature = "filesystem"))]
+#[cfg(not(test))]
 #[unsafe(link_section = ".uninit")]
 static mut KERN_FLASH: core::mem::MaybeUninit<drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>> =
     core::mem::MaybeUninit::uninit();

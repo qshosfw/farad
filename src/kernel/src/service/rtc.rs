@@ -335,7 +335,7 @@ impl KernelClock {
         {
             let elapsed_ms = uptime_ms.wrapping_sub(self.base_uptime_ms);
             if (300_000..=2_000_000_000).contains(&elapsed_ms) && unix_secs > self.base_unix {
-                let raw_s = (elapsed_ms / 1000) as i32;
+                let raw_s = utils::math::div1000_u32(elapsed_ms) as i32;
                 let actual_s = unix_secs.wrapping_sub(self.base_unix) as i32;
                 let err_s = actual_s.saturating_sub(raw_s);
                 if raw_s >= 300 && err_s.unsigned_abs() * 20 <= raw_s as u32 {
@@ -417,13 +417,14 @@ impl KernelClock {
     #[inline]
     pub const fn now_unix(&self, uptime_ms: u32) -> u32 {
         self.base_unix
-            .wrapping_add(self.adjusted_elapsed_ms(uptime_ms) / 1000)
+            .wrapping_add(utils::math::div1000_u32(self.adjusted_elapsed_ms(uptime_ms)))
     }
 
     /// Current sub-second milliseconds (`0..=999`).
     #[inline]
     pub const fn subsec_ms(&self, uptime_ms: u32) -> u16 {
-        (self.adjusted_elapsed_ms(uptime_ms) % 1000) as u16
+        let ms = self.adjusted_elapsed_ms(uptime_ms);
+        (ms - utils::math::div1000_u32(ms) * 1000) as u16
     }
 
     /// Current local Gregorian civil date/time.

@@ -6,28 +6,13 @@ pub use drivers::audio::ToneNote;
 pub const MAX_MELODY_NOTES: usize = 32;
 
 /// Roger Beep (end-of-transmission) Melody Types.
+/// Extended roger melodies live as `.ton` files in `/user/rogers/` (`0 B` resident ROM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum RogerType {
     Off = 0,
     Classic = 1,
     Tiny = 2,
-    #[cfg(feature = "extra_rogers")]
-    MotoTRBO = 3,
-    #[cfg(feature = "extra_rogers")]
-    Apx6000 = 4,
-    #[cfg(feature = "extra_rogers")]
-    T40 = 5,
-    #[cfg(feature = "extra_rogers")]
-    Tlkrt80 = 6,
-    #[cfg(feature = "extra_rogers")]
-    Cobra = 7,
-    #[cfg(feature = "extra_rogers")]
-    Police = 8,
-    #[cfg(feature = "extra_rogers")]
-    Uv5rc = 9,
-    #[cfg(feature = "extra_rogers")]
-    Quindar = 10,
     CustomFile = 12,
 }
 
@@ -37,25 +22,7 @@ impl RogerType {
             0 => RogerType::Off,
             1 => RogerType::Classic,
             2 => RogerType::Tiny,
-            #[cfg(feature = "extra_rogers")]
-            3 => RogerType::MotoTRBO,
-            #[cfg(feature = "extra_rogers")]
-            4 => RogerType::Apx6000,
-            #[cfg(feature = "extra_rogers")]
-            5 => RogerType::T40,
-            #[cfg(feature = "extra_rogers")]
-            6 => RogerType::Tlkrt80,
-            #[cfg(feature = "extra_rogers")]
-            7 => RogerType::Cobra,
-            #[cfg(feature = "extra_rogers")]
-            8 => RogerType::Police,
-            #[cfg(feature = "extra_rogers")]
-            9 => RogerType::Uv5rc,
-            #[cfg(feature = "extra_rogers")]
-            10 => RogerType::Quindar,
-            12 => RogerType::CustomFile,
-            #[cfg(not(feature = "extra_rogers"))]
-            10 => RogerType::CustomFile, // Backward compatibility
+            10 | 12 => RogerType::CustomFile,
             _ => RogerType::Off,
         }
     }

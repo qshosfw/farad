@@ -4,16 +4,14 @@ mod io;
 
 use crate::device::{BlockDevice, BlockTableBuf, FsError};
 use crate::format::*;
-#[cfg(feature = "secure_fs")]
-use crypto::ascon::Ascon128;
 use crypto::crc::CrcEngine;
 
 #[cfg(feature = "secure_fs")]
-const SECURE_NONCE_LEN: usize = 16;
+pub(super) const SECURE_NONCE_LEN: usize = 16;
 #[cfg(feature = "secure_fs")]
-const SECURE_TAG_LEN: usize = 16;
+pub(super) const SECURE_TAG_LEN: usize = 16;
 #[cfg(feature = "secure_fs")]
-const SECURE_HDR_LEN: usize = SECURE_NONCE_LEN + SECURE_TAG_LEN;
+pub(super) const SECURE_HDR_LEN: usize = SECURE_NONCE_LEN + SECURE_TAG_LEN;
 
 /// 8-byte open file descriptor handle for zero-path-walk positional I/O.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

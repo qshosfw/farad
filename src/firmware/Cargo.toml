@@ -25,7 +25,7 @@ calib = { path = "../calib" }
 [features]
 default = [
     "radio",
-    "filesystem",
+    "audio_dma",
     "uart",
     "usb",
     "usb_cdc",
@@ -39,35 +39,29 @@ default = [
 # ⚙️ Optional Tuning
 overclock_72mhz = []
 debug_wire = []
+headless = []
 
 # ⚙️ Execution Runtime Engines
-krx_native = ["filesystem"]
+krx_native = []
 krx_paged = ["krx_native"]
 
 # 📡 Hardware Peripheral & RF Subsystems
+# Note: External tuners (BK1080 FM, Si4732 HF) and USB classes (MSC/HID/CAT/MIDI) are
+# loadable packages (.drv/.mod) via RF_EXT_TUNER and USB_ATTACH — never compiled into ROM.
 radio = ["drivers/radio"]
+audio_dma = []
 rf_fsk = []
-fm_radio = ["drivers/fm_radio"]
 uart = ["drivers/uart"]
 usb = ["drivers/usb", "kernel/usb"]
 usb_cdc = ["usb", "drivers/usb_cdc"]
 wire = []
-# USB MSC & Virtual FAT are preserved in framework for modularity but left disabled:
-# Costs ~5KB Flash + 512B RAM buffers, risks host FAT cache desynchronization,
-# and causes OS metadata pollution. Filesystem is accessed directly via CDC serial protocol instead.
-usb_msc = ["usb", "drivers/usb_msc"]
-usb_msc_fat = ["usb_msc", "drivers/usb_msc_fat"]
 
 # 💾 Storage & Cryptographic Security
-filesystem = ["drivers/filesystem"]
 secure_fs = ["kernfs/secure_fs", "kernel/secure_fs"]
-passcode = ["secure_fs", "gfx/passcode"]
-i18n = ["filesystem", "gfx/i18n"]
+passcode = []
+i18n = ["gfx/i18n"]
 
-# 🎨 Display, Sound & Asset Bundles
-boot_assets = []
-boot_jingle = []
-extra_rogers = []
+# 🎨 Display
 animations = []
 grayscale = ["drivers/grayscale", "gfx/grayscale"]
 
@@ -83,5 +77,5 @@ swd_debug = ["bsp/swd_debug", "drivers/swd_debug"]
 
 # 📦 Feature Bundles & Group Configurations
 full = ["default", "passcode"]
-security = ["filesystem", "secure_fs", "passcode"]
+security = ["secure_fs", "passcode"]
 lean = ["radio"]

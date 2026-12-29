@@ -79,9 +79,10 @@ pub(crate) fn reap_pid_only(pid: kernel::proc::Pid) {
     status_tray_mut().clear_icon(pid);
     #[cfg(feature = "krx_native")]
     {
+        crate::runtime::syscall::audio::release_for_pid(pid.0);
+        crate::runtime::syscall::io::release_usb_for_pid(pid.0);
         crate::runtime::background::BgManager::stop_pid(pid);
         crate::runtime::syscall::service::service_registry_mut().unbind_provider(pid);
-        crate::runtime::syscall::ipc_channel_mut().purge_pid(pid.0);
     }
     let _ = proc_table_mut().terminate(pid);
 }

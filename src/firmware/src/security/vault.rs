@@ -153,7 +153,6 @@ impl SecVault {
 }
 
 /// Stream-MAC `/apps/passcode.mod` directly from KernFS in 256 B chunks (zero heap, full-file MAC).
-#[cfg(feature = "filesystem")]
 #[inline(never)]
 pub fn compute_fs_mod_mac<D: kernfs::BlockDevice>(
     fs: &mut kernfs::KernFS<'_, D>,

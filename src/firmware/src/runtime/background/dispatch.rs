@@ -193,7 +193,7 @@ impl BgManager {
         let apps_cfg = &crate::master_config_ref().apps;
         let (budget_ms, max_strikes) = (apps_cfg.daemon_budget_ms.max(2), apps_cfg.max_strikes);
         let mut has_ov = false;
-        for idx in Self::prio_order() {
+        for &idx in &Self::prio_order() {
             let idx = idx as usize;
             let (reason, is_safety) = {
                 let s = &mut slots_mut()[idx];

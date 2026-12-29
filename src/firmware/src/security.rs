@@ -1,26 +1,53 @@
 //! Farad Firmware Security Subsystem
 
 pub mod attributes;
-#[cfg(feature = "secure_fs")]
-pub mod constants;
-pub mod kdf;
-#[cfg(feature = "secure_fs")]
-pub mod keychain;
-#[cfg(feature = "passcode")]
-pub mod passcode;
 pub mod port_lock;
 pub mod vault;
 
 pub use attributes::FileSecurityLevel;
-pub use kdf::ProgressHook;
-#[cfg(feature = "secure_fs")]
-pub use keychain::{
-    PackedDeviceKey, PackedPasscodeKey, PackedStorageKey, derive_fs_key, derive_passcode_kek,
-    ensure_keychain,
-};
-#[cfg(feature = "passcode")]
-pub use passcode::PasscodeState;
 pub use port_lock::set_swd_enabled;
+
+/// Lightweight session lock state backed by the on-die MCU Monotonic Security Vault (`SecVault`).
+pub struct PasscodeState {
+    pub is_locked: bool,
+}
+
+impl PasscodeState {
+    pub const fn empty() -> Self {
+        Self { is_locked: false }
+    }
+
+    pub const fn new() -> Self {
+        Self { is_locked: false }
+    }
+
+    #[inline(always)]
+    pub fn lock(&mut self) {
+        self.is_locked = true;
+        #[cfg(feature = "passcode")]
+        port_lock::set_swd_enabled(false);
+    }
+
+    #[inline(always)]
+    pub fn unlock(&mut self) {
+        self.is_locked = false;
+        #[cfg(feature = "passcode")]
+        port_lock::set_swd_enabled(true);
+    }
+}
+
+/// Returns `true` when the on-die `SecVault` has an armed boot passcode.
+#[inline(always)]
+pub fn is_passcode_set() -> bool {
+    #[cfg(feature = "passcode")]
+    {
+        vault::read_active().is_some_and(|(v, _)| v.is_armed())
+    }
+    #[cfg(not(feature = "passcode"))]
+    {
+        false
+    }
+}
 
 /// Effective storage encryption status after reconciling firmware capabilities with on-flash state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +89,32 @@ pub fn derive_device_domain_key(
     crypto::ascon::Ascon128::new(key).compute_mac(domain, &uid, &salt[..salt_len])
 }
 
+static mut CACHED_SEAL_KEY: [u8; 16] = [0u8; 16];
+static mut CACHED_SEAL_VALID: bool = false;
+
+/// Pre-compute and cache the 16-byte KRX device seal key once during boot handoff so
+/// package validation never re-reads `/sys/device.key` or nests `KernFS` under the loader.
+pub fn init_device_seal_key(
+    filesystem: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
+) {
+    let key = derive_device_domain_key(Some(filesystem), b"KERN-KRX-DEVSEAL");
+    unsafe {
+        *core::ptr::addr_of_mut!(CACHED_SEAL_KEY) = key;
+        *core::ptr::addr_of_mut!(CACHED_SEAL_VALID) = true;
+    }
+}
+
+#[inline(always)]
+pub fn cached_device_seal_key() -> Option<[u8; 16]> {
+    unsafe {
+        if *core::ptr::addr_of!(CACHED_SEAL_VALID) {
+            Some(*core::ptr::addr_of!(CACHED_SEAL_KEY))
+        } else {
+            None
+        }
+    }
+}
+
 /// Counts files marked `ATTR_ENCRYPTED` across mounted storage metadata in a single pass.
 #[inline(always)]
 pub fn count_encrypted_files<D: kernfs::BlockDevice>(
@@ -71,58 +124,34 @@ pub fn count_encrypted_files<D: kernfs::BlockDevice>(
 }
 
 /// Synchronizes `KernFS` session key/lock state with the active security tier.
-pub fn sync_filesystem_security<D: kernfs::BlockDevice>(
-    filesystem: &mut kernfs::KernFS<'_, D>,
+pub fn sync_filesystem_security(
+    filesystem: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     state: &PasscodeState,
 ) -> StorageSecurityStatus {
-    #[cfg(not(feature = "filesystem"))]
-    {
-        let _ = (filesystem, state);
-        StorageSecurityStatus::Plaintext
+    if state.is_locked {
+        filesystem.lock_session();
+        return StorageSecurityStatus::LockedByPasscode {
+            encrypted_files: count_encrypted_files(filesystem),
+        };
     }
 
-    #[cfg(all(feature = "filesystem", feature = "passcode"))]
+    #[cfg(feature = "secure_fs")]
     {
-        if state.is_locked {
-            filesystem.lock_session();
-            StorageSecurityStatus::LockedByPasscode { encrypted_files: 0 }
-        } else {
-            let uid = bsp::uid::read_mcu_uid();
-            let mut fs_key = keychain::derive_fs_key(state.master_key.as_slice(), &uid);
-            filesystem.set_encryption_key(fs_key);
-            fs_key.fill(0);
+        ensure_keychain(filesystem);
+        let mut fs_key = derive_device_domain_key(Some(filesystem), b"KERN-FS-AEAD-KEY");
+        filesystem.set_encryption_key(fs_key);
+        fs_key.fill(0);
+        if is_passcode_set() {
             StorageSecurityStatus::UnlockedByPasscode
-        }
-    }
-
-    #[cfg(all(
-        feature = "filesystem",
-        feature = "secure_fs",
-        not(feature = "passcode")
-    ))]
-    {
-        let _ = state;
-        if passcode::is_passcode_set(filesystem) {
-            filesystem.lock_session();
-            let encrypted_files = count_encrypted_files(filesystem);
-            StorageSecurityStatus::LockedByPasscode { encrypted_files }
-        } else if keychain::unlock_device_storage(filesystem) {
-            StorageSecurityStatus::DeviceBoundActive
         } else {
-            filesystem.lock_session();
-            let encrypted_files = count_encrypted_files(filesystem);
-            StorageSecurityStatus::LockedByPasscode { encrypted_files }
+            StorageSecurityStatus::DeviceBoundActive
         }
     }
 
-    #[cfg(all(feature = "filesystem", not(feature = "secure_fs")))]
+    #[cfg(not(feature = "secure_fs"))]
     {
-        let _ = state;
         let encrypted_files = count_encrypted_files(filesystem);
-        if passcode::is_passcode_set(filesystem) {
-            filesystem.lock_session();
-            StorageSecurityStatus::LockedByPasscode { encrypted_files }
-        } else if encrypted_files > 0 {
+        if encrypted_files > 0 {
             filesystem.lock_session();
             StorageSecurityStatus::EncryptedWithoutEngine { encrypted_files }
         } else {
@@ -186,61 +215,26 @@ pub fn format_storage_alert_message(
     Some(title)
 }
 
-#[cfg(not(feature = "passcode"))]
-pub mod passcode {
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum PasscodeError {
-        InvalidLength,
-        WrongPasscode,
-        LockedOut,
-        StorageError,
+/// Ensures `/sys/device.key` (40 B hardware TRNG salt bound to `MCU_UID`) exists on KernFS.
+#[cfg(feature = "secure_fs")]
+pub fn ensure_keychain<D: kernfs::BlockDevice>(filesystem: &mut kernfs::KernFS<'_, D>) {
+    if filesystem.file_size("/sys/device.key") == Ok(40) {
+        return;
     }
-
-    pub struct PasscodeState {
-        pub is_locked: bool,
-    }
-
-    impl PasscodeState {
-        pub const fn empty() -> Self {
-            Self { is_locked: false }
-        }
-
-        pub const fn new() -> Self {
-            Self { is_locked: false }
-        }
-
-        #[inline(always)]
-        pub fn lock(&mut self) {
-            self.is_locked = true;
-        }
-
-        #[inline(always)]
-        pub fn unlock(&mut self) {
-            self.is_locked = false;
-        }
-    }
-
-    #[inline(always)]
-    pub fn is_passcode_set<D: kernfs::BlockDevice>(filesystem: &mut kernfs::KernFS<'_, D>) -> bool {
-        let mut hdr = [0u8; 6];
-        if let Ok(n) = filesystem.read_file("/sys/passcode.key", &mut hdr) {
-            return n >= 6 && &hdr[..4] == b"PIN1" && (hdr[4] & 1) != 0;
-        }
-        false
-    }
-
-    #[inline(always)]
-    pub fn init_passcode_state<D: kernfs::BlockDevice>(
-        filesystem: &mut kernfs::KernFS<'_, D>,
-        state: &mut PasscodeState,
-    ) {
-        state.unlock();
-        let _ = super::sync_filesystem_security(filesystem, state);
-    }
+    let uid = bsp::uid::read_mcu_uid();
+    let mut raw = [0u8; 40];
+    raw[..4].copy_from_slice(b"DKY1");
+    raw[4] = 2;
+    crate::services::trng::fill_bytes(&mut raw[8..24]);
+    let mut key16 = [0u8; 16];
+    key16[..4].copy_from_slice(b"DKY1");
+    key16[4..16].copy_from_slice(&uid);
+    let mut nonce = [0u8; 16];
+    nonce.copy_from_slice(&raw[8..24]);
+    let sig = crypto::ascon::Ascon128::new(key16).compute_mac(&nonce, b"DKY1", &uid);
+    raw[24..40].copy_from_slice(&sig);
+    let _ = filesystem.write_file("/sys/device.key", &raw);
 }
-
-#[cfg(not(feature = "passcode"))]
-pub use passcode::PasscodeState;
 
 #[cfg(not(feature = "secure_fs"))]
 #[inline(always)]
@@ -283,24 +277,5 @@ mod tests {
         );
         assert_eq!(title, Some("Encrypted Storage"));
         assert!(msg.as_str().contains("2 encrypted;"));
-    }
-
-    #[cfg(feature = "secure_fs")]
-    #[test]
-    fn derive_fs_key_is_uid_and_master_key_bound() {
-        let mk_a = [0x11u8; 32];
-        let mut mk_b = [0x11u8; 32];
-        mk_b[31] ^= 0x01;
-        let uid_a = [0xAAu8; 12];
-        let mut uid_b = [0xAAu8; 12];
-        uid_b[0] ^= 0x80;
-
-        let k1 = keychain::derive_fs_key(&mk_a, &uid_a);
-        let k2 = keychain::derive_fs_key(&mk_a, &uid_b);
-        let k3 = keychain::derive_fs_key(&mk_b, &uid_a);
-
-        assert_ne!(k1, k2);
-        assert_ne!(k1, k3);
-        assert_ne!(k1, mk_a[..16]);
     }
 }
