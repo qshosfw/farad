@@ -2,7 +2,6 @@
 
 pub mod af;
 pub mod agc;
-pub mod birdie;
 pub mod channel;
 pub mod claims;
 pub mod engine;
@@ -12,7 +11,6 @@ pub mod modulation;
 pub mod power_seq;
 pub mod record;
 pub mod router;
-pub mod scan;
 #[cfg(test)]
 mod sil;
 pub mod squelch;
@@ -22,12 +20,10 @@ pub mod tuner;
 pub mod tx;
 pub mod vernier;
 pub mod view;
-pub mod vox;
 pub mod watch;
 
 pub use af::*;
 pub use agc::*;
-pub use birdie::*;
 pub use channel::*;
 pub use claims::*;
 pub use engine::*;
@@ -37,7 +33,6 @@ pub use modulation::*;
 pub use power_seq::*;
 pub use record::*;
 pub use router::*;
-pub use scan::*;
 pub use squelch::*;
 pub use tone::*;
 pub use tone_gen::*;
@@ -45,7 +40,6 @@ pub use tuner::*;
 pub use tx::*;
 pub use vernier::*;
 pub use view::*;
-pub use vox::*;
 pub use watch::*;
 
 /// Transceiver front-panel RF status indicator state.

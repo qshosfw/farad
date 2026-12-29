@@ -33,8 +33,6 @@ pub mod sched;
 pub mod sec;
 pub mod service;
 pub mod shell;
-pub mod store;
 pub mod sys;
-pub mod tag;
 pub mod ui;
 pub mod wire;

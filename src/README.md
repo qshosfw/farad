@@ -41,13 +41,13 @@ flowchart TB
 
     subgraph Kernel["Resident Microkernel &amp; Firmware (128 KB Flash / 16 KB SRAM)"]
         K1["Orchestrator, Compositor, Modals, Keypad Lock &amp; KRX Loader (resident/paged)"]
-        K2["RadioCoordinator, ScanPlan, Vernier, VOX &amp; RF Arbitration"]
+        K2["RadioCoordinator, Vernier &amp; RF Arbitration"]
         K3["RigWire Host, Power / STOP Sleep, Headless Node &amp; Telemetry"]
         K4["KernFS CoW Engine • 2D Canvas GFX &amp; GUI • Ascon Crypto &amp; Calib"]
     end
 
     subgraph Drivers["Zero-Cost Peripheral Drivers (src/drivers)"]
-        D1["BK4829 • BK1080 • Audio PA • ST7565 • Backlight • Battery • 19-Key Matrix • PY25Q16 • USB CDC • UART • GNSS"]
+        D1["BK4829 • Audio PA • ST7565 • Backlight • Battery • 19-Key Matrix • PY25Q16 • USB CDC • UART"]
     end
 
     subgraph Hardware["Board Support &amp; Silicon (src/board, src/mcu/py32f071)"]
@@ -62,13 +62,13 @@ flowchart TB
 | Crate | Path | Responsibility |
 |---|---|---|
 | **`abi`** | [`src/abi/`](abi/) | Single source of truth for the 22 orthogonal ABI v5 syscall opcodes (`ops.rs`), capabilities (`cap.rs`), unified `0x00..=0xFE` durable &amp; live properties (`prop.rs`), typed `Status` (`status.rs`), package headers (`pkg.rs`), C-ABI types (`types.rs`), and `abigen` (`./farad abi`) |
-| **`kernel`** | [`src/kernel/`](kernel/) | Pure `#![no_std]` microkernel contracts: `app`, `boot`, `caps`, `coproc`, `dev`, `event` (`Key`, `Char`, `Encoder`, `Bus`, `Usb`, `Tick`), lock-free `EventRing` `ipc`, `mem`, `nav`, `power`, `32 B` `Pcb` `proc`, `runtime` (`resident`/`paged`), `sched`, `security`, `service` (radio coordinator, tone gen, vernier, VOX, power, storage, `SerialRouter`), `shell`, `store`, `tag`, `ui`, and `wire` (`WireEngine` + RigWire v2) |
+| **`kernel`** | [`src/kernel/`](kernel/) | Pure `#![no_std]` microkernel contracts: `app`, `boot`, `caps`, `coproc`, `dev`, `event` (`Key`, `Char`, `Encoder`, `Bus`, `Usb`, `Tick`), lock-free `EventRing` `ipc`, `mem`, `nav`, `power`, `32 B` `Pcb` `proc`, `runtime` (`resident`/`paged`), `sched`, `sec`, `service` (radio coordinator, tone gen, vernier, power, storage, `SerialRouter`), `shell`, `ui`, and `wire` (`WireEngine` + RigWire v2) |
 | **`kernfs`** | [`src/fs/`](fs/) | Power-loss-safe copy-on-write 256-byte page SPI Flash filesystem v2.1 (`64 B` 12-root `Inode` up to `384 KiB`/file, `device`, `format`, `fs`, `gc`) with host test suite |
-| **`drivers`** | [`src/drivers/`](drivers/) | Peripheral drivers implementing `Driver` (`descriptor`, `bus`, `init`): `bk4829` (`af`, `agc`, `fsk`, `registers`, `squelch`, `subaudible`, `tuning`), `bk1080`, `audio` (LN4898 PA + hangover), `backlight`, `battery`, `keyboard` (19-key debounced matrix), `st7565` (dirty-span DMA), `py25q16`, `filesystem`, `usb` (`cdc`, `descriptors`, `msc`, `fat`), `gnss`, and `registry` |
-| **`gfx`** | [`src/gfx/`](gfx/) | 4-layer 2D graphics stack: `canvas` (`1,024 B` 1-bit VRAM + `dirty_x0/x1` DMA spans), `assets` (`FNT1` fonts &amp; `8×8`/`16×16` icons), `elements` (`frame`, `badge`, `row`, `tab_bar`, `meter`), and `views` (`dialog`, `list`, `grid`, `sheet`, `input`, `status_bar`, `toast`) |
+| **`drivers`** | [`src/drivers/`](drivers/) | Peripheral drivers implementing `Driver` (`descriptor`, `bus`, `init`): `bk4829` (`af`, `agc`, `fsk`, `registers`, `squelch`, `subaudible`, `tuning`), `audio` (LN4898 PA + hangover), `backlight`, `battery`, `keyboard` (19-key debounced matrix), `st7565` (dirty-span DMA), `py25q16`, `usb` (`cdc`, `descriptors`, `ep0`, `regs`), and `registry` |
+| **`gfx`** | [`src/gfx/`](gfx/) | 4-layer 2D graphics stack: `canvas` (`1,024 B` 1-bit VRAM + `dirty_x0/x1` DMA spans), `assets` (`FNT1` fonts &amp; `8×8`/`16×16` icons), `elements` (`frame`, `badge`, `row`, `meter`), and `views` (`dialog`, `list`, `grid`, `sheet`, `input`, `chrome`, `animation`, `repeater`) |
 | **`crypto`** | [`src/crypto/`](crypto/) | `ascon` (Ascon-128 AEAD/MAC/Hash256), `crc` (CRC-16/CRC-32), in-place `cobs` framing, `trng`, and fixed buffers |
 | **`calib`** | [`src/calib/`](calib/) | 512-byte factory calibration parsing, TX power bias tables, squelch thresholds, crystal trim, and battery curves |
-| **`util`** | [`src/util/`](util/) | Cortex-M0+ integer `math`, unified `codec` (`PackBits`, `LZSS`, `BPE`), `dsp`, fixed-point `units` (`Frequency`), `bytes`, `format`, `gsm7`, `path`, and packed `serde` helpers |
+| **`util`** | [`src/util/`](util/) | Cortex-M0+ integer `math`, unified `codec` (`PackBits`, `LZSS`, `BPE`), fixed-point `units` (`Frequency`), `bytes`, `format`, `mbuf`, and `path` helpers |
 | **`hal-traits`** | [`src/hal-traits/`](hal-traits/) | Hardware-agnostic trait boundaries decoupling drivers from MCU silicon |
 | **`py32f071-pac`** | [`src/mcu/py32f071/pac/`](mcu/py32f071/pac/) | Register access layer (PAC) for `PY32F071xB` |
 | **`py32-hal`** | [`src/mcu/py32f071/hal/`](mcu/py32f071/hal/) | Bare-metal HAL for `PY32F071xB`: `rcc`, `div` (`32÷32` hardware divider), `dma` (7-channel `DMA1`), `gpio`, `spi` (DMA bursts), `i2c`, `uart` (circular `DMA1_Ch6` RX), `usbd`, `adc` (injected `JSQR` telemetry), `tim`, `lptim`, `exti`, `pwr`, `rtc`, `flash`, `crc`, `comp`, `wdt`, `uid`, `delay` |
@@ -90,7 +90,7 @@ flowchart TB
 
 - **MCU**: Puya `PY32F071xB` ARM Cortex-M0+ running at 48 MHz (HSI 16 MHz × PLL 3× with USB CTC SOF clock trimming) or optional dynamic 72 MHz overclock, with independent watchdog (`IWDG`), `LPTIM1` STOP-mode wake timer, backup domain registers, and factory hardware UID.
 - **RF Transceiver (`BK4829`)**: Wideband VHF/UHF transceiver with dynamic modulation profiles (FM, AM, USB/LSB, FSK, CW), programmable squelch/RSSI/glitch/noise detection, CTCSS/CDCSS subaudible signaling, hardware FSK modem, continuous-phase AFSK, and dual 26 MHz DDS tone generators (`Reg 0x70–0x72`).
-- **Broadcast Receiver (`BK1080`)**: Feature-gated 64–108 MHz FM broadcast receiver (`fm_radio`).
+- **Broadcast Receiver (`BK1080`)**: Loaded dynamically via `/drv/bk1080.drv` + `/apps/fmradio.pkg` on KernFS (zero resident ROM cost).
 - **Audio Path**: External `LN4898` audio power amplifier gated via `PA8` (`<0.1 µA` shutdown) with a 2-second post-tone hangover timer to prevent key-repeat pops, paired with an 11-step BK4829 digital AF preamp/DAC gain curve (`Reg 0x48`) feeding the physical analog volume potentiometer.
 - **Display (`ST7565`)**: 128×64 monochrome LCD over SPI with contrast control, PWM backlight controller, sleep/hold-dark latching, 1-bit spatial dithering, and optional 2-bit 4-level temporal FRC grayscale (`grayscale`).
 - **Storage (`PY25Q16`)**: 2 MB SPI NOR Flash (4 KB erase sectors, 256 B pages) hosting `KernFS` with deep power-down support during STOP sleep.

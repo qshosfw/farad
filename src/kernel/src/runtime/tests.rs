@@ -2,32 +2,6 @@ use super::*;
 use ::abi::CapabilitySet;
 
 #[test]
-fn test_krx_swap_header_serde() {
-    let header = KrxSwapHeader::new(2, 64, 28, SWAP_FLAG_COMPRESSED_RLE, 0xABCD);
-    assert!(header.is_valid());
-    assert!(header.is_rle());
-    assert_eq!(core::mem::size_of::<KrxSwapHeader>(), 16);
-
-    let bytes = header.to_bytes();
-    assert_eq!(bytes.len(), 16);
-
-    let parsed = KrxSwapHeader::parse(&bytes).expect("Failed to parse swap header");
-    let ident = parsed.ident;
-    let app_id = parsed.app_id;
-    let orig_len = parsed.original_len;
-    let comp_len = parsed.compressed_len;
-    let flags = parsed.flags;
-    let crc = parsed.crc16;
-
-    assert_eq!(ident, SWAP_IDENT);
-    assert_eq!(app_id, 2);
-    assert_eq!(orig_len, 64);
-    assert_eq!(comp_len, 28);
-    assert_eq!(flags, SWAP_FLAG_COMPRESSED_RLE);
-    assert_eq!(crc, 0xABCD);
-}
-
-#[test]
 fn test_service_export_serde() {
     assert_eq!(core::mem::size_of::<ServiceExport>(), 16);
     let mut raw = [0u8; 16];
@@ -60,57 +34,6 @@ fn test_section_execution_can_execute() {
     assert!(sec.can_execute(896, 128));
     assert!(!sec.can_execute(895, 128));
     assert!(!sec.can_execute(512, 128));
-}
-
-#[test]
-fn test_packbits_compression_roundtrip() {
-    let original = [
-        1, 2, 3, 4, 5, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 10, 20, 30, 0xBB, 0xBB, 0xBB, 99,
-    ];
-    let mut compressed = [0u8; 64];
-    let comp_len = packbits_compress(&original, &mut compressed).expect("Compression failed");
-
-    let mut restored = [0u8; 64];
-    let decomp_len =
-        packbits_decompress(&compressed[..comp_len], &mut restored).expect("Decompression failed");
-
-    assert_eq!(decomp_len, original.len());
-    assert_eq!(&restored[..decomp_len], &original[..]);
-}
-
-#[test]
-fn test_packbits_repeated_runs() {
-    let original = [0u8; 100];
-    // 100 zeros
-    let mut compressed = [0u8; 64];
-    let comp_len = packbits_compress(&original, &mut compressed).expect("Compression failed");
-    // A single run of 100 identical bytes should take exactly 2 bytes!
-    assert_eq!(comp_len, 2);
-
-    let mut restored = [0xFFu8; 100];
-    let decomp_len =
-        packbits_decompress(&compressed[..comp_len], &mut restored).expect("Decompression failed");
-    assert_eq!(decomp_len, 100);
-    assert!(restored.iter().all(|&b| b == 0));
-}
-
-#[test]
-fn test_packbits_pairs_and_long_literals_roundtrip() {
-    let mut original = [0u8; 300];
-    for (i, b) in original.iter_mut().enumerate() {
-        *b = (i * 7) as u8;
-    }
-    original[10] = 0x55;
-    original[11] = 0x55;
-    original[298] = 0x42;
-    original[299] = 0x42;
-    let mut compressed = [0u8; 320];
-    let comp_len = packbits_compress(&original, &mut compressed).expect("Compression failed");
-    let mut restored = [0u8; 300];
-    let decomp_len =
-        packbits_decompress(&compressed[..comp_len], &mut restored).expect("Decompression failed");
-    assert_eq!(&restored[..decomp_len], &original[..]);
-    assert!(packbits_compress(&original, &mut compressed[..8]).is_err());
 }
 
 #[test]

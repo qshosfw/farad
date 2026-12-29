@@ -254,11 +254,6 @@ pub fn draw_list_row(canvas: &mut Canvas, s: &ListRowSpec<'_>) -> u8 {
     overflow
 }
 
-#[inline(always)]
-pub fn draw_field(canvas: &mut Canvas, x: u8, y: u8, w: u8, h: u8, bg: Color) {
-    canvas.fill_rect(x, y, w, h, bg);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -2,10 +2,9 @@
 //!
 //! All canonical ORTF v1.0 power-of-two record & table definitions live in `abi::tables`
 //! (shared zero-copy with `kernel`, `.pkg` SDKs, `farad-emu`, and external firmwares).
-//! This module re-exports them alongside `VfoSnapshotFile` and the SRAM `arena`.
+//! This module re-exports them alongside the SRAM `arena`.
 
 pub mod arena;
-pub mod records;
 
 pub use ::abi::tables::{
     AddressScheme, BandPlanRecord, CodeplugManifest, ContactKind, ContactRecord,
@@ -17,4 +16,3 @@ pub use ::abi::tables::{
 };
 pub use arena::*;
 pub use kernel::service::radio::{ChannelExtension, ChannelRecord, ExtensionTag};
-pub use records::VfoSnapshotFile;
