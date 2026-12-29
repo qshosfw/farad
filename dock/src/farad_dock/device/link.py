@@ -71,6 +71,8 @@ class DockLink:
         self.error_count: int = 0
         self.connected: bool = False
         self._cmd_q: queue.Queue[tuple[str, Any]] = queue.Queue()
+        self._enc_lock = threading.Lock()
+        self._pending_enc_delta: int = 0
         self._wake_ev = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -696,6 +698,8 @@ class DockLink:
 
     def disconnect(self, *, reason: str = "Disconnected", emit_event: bool = True) -> None:
         self.stop_dav()
+        with self._enc_lock:
+            self._pending_enc_delta = 0
         self._stop.set()
         if self._thread and self._thread.is_alive() and self._thread is not threading.current_thread():
             self._thread.join(timeout=1.5)
@@ -798,13 +802,18 @@ class DockLink:
         self._wake_ev.set()
 
     def send_encoder(self, delta: int) -> None:
-        """Send rotary encoder detent delta (-127..127; -1 = up/prev, +1 = down/next)."""
+        """Send rotary encoder detent delta (-127..127; -1 = up/prev, +1 = down/next).
+
+        Coalesces rapid wheel/touchpad bursts so RigWire never queues back-to-back round-trips
+        that starve live LCD frame updates while scrolling menus.
+        """
         if self.link_mode != "rigwire":
             return
         d = max(-127, min(127, int(delta)))
         if d == 0:
             return
-        self._cmd_q.put(("encoder", d))
+        with self._enc_lock:
+            self._pending_enc_delta = max(-16, min(16, self._pending_enc_delta + d))
         self._wake_ev.set()
 
     def send_text(self, text: str) -> None:
@@ -1295,7 +1304,35 @@ class DockLink:
             self.events.emit("dav.changed", {"mounted": False, "url": None}, source="link")
 
     # --- Background Polling ---
-    def _drain_priority_cmds(self) -> None:
+    def _pop_coalesced_encoder(self, max_step: int = 2) -> int:
+        with self._enc_lock:
+            cur = self._pending_enc_delta
+            if cur == 0:
+                return 0
+            step = max(-max_step, min(max_step, cur))
+            self._pending_enc_delta = cur - step
+            rem = self._pending_enc_delta
+        if rem != 0:
+            self._wake_ev.set()
+        return step
+
+    def _drain_priority_cmds(self, *, allow_encoder: bool = True) -> None:
+        if allow_encoder and self.client:
+            step = self._pop_coalesced_encoder(max_step=2)
+            if step != 0:
+                for attempt in range(2):
+                    try:
+                        self.client.inject_encoder(step)
+                        self.rtt_ms = self.client.last_rtt_ms
+                        break
+                    except Exception:
+                        if attempt == 0:
+                            try:
+                                self.client.resync()
+                                continue
+                            except Exception:
+                                pass
+                        self.error_count += 1
         while not self._cmd_q.empty():
             try:
                 kind, payload = self._cmd_q.get_nowait()
@@ -1387,9 +1424,13 @@ class DockLink:
                 with self.lock:
                     if not self.client:
                         break
-                    self._drain_priority_cmds()
+                    self._drain_priority_cmds(allow_encoder=True)
                     if not use_silicon_lcd:
-                        fb = self.client.screencap(on_between_chunks=self._drain_priority_cmds, pipeline=1, delta=True)
+                        fb = self.client.screencap(
+                            on_between_chunks=lambda: self._drain_priority_cmds(allow_encoder=False),
+                            pipeline=1,
+                            delta=True,
+                        )
                         self.rtt_ms = self.client.last_rtt_ms
                     else:
                         fb = b""

@@ -74,15 +74,22 @@ class KeyboardBridge:
         if not lk.connected or lk.link_mode != "rigwire":
             return False
         unit = c.get_unit()
-        if unit == Gdk.ScrollUnit.WHEEL or abs(dy) >= 0.99:
-            steps = int(round(dy)) if abs(dy) >= 0.99 else (1 if dy > 0 else -1)
+        if unit == Gdk.ScrollUnit.WHEEL:
+            step = max(-2, min(2, int(round(dy)) if abs(dy) >= 0.99 else (1 if dy > 0 else -1)))
             self._scroll_accum = 0.0
-            lk.send_encoder(max(-8, min(8, steps)))
+            lk.send_encoder(step)
             return True
-        self._scroll_accum += float(dy)
-        if abs(self._scroll_accum) >= 0.6:
-            step = 1 if self._scroll_accum > 0 else -1
+        # Smooth touchpad / high-res scroll (`Gdk.ScrollUnit.SURFACE` in pixels):
+        # accumulate pixels cleanly and emit at most 1 detent per 28 px so sidebar menus stay legible.
+        if (dy > 0.0 and self._scroll_accum < 0.0) or (dy < 0.0 and self._scroll_accum > 0.0):
             self._scroll_accum = 0.0
+        self._scroll_accum += float(dy)
+        threshold = 28.0 if unit == Gdk.ScrollUnit.SURFACE else 0.75
+        if abs(self._scroll_accum) >= threshold:
+            step = 1 if self._scroll_accum > 0.0 else -1
+            self._scroll_accum -= step * threshold
+            if abs(self._scroll_accum) >= threshold:
+                self._scroll_accum = 0.0
             lk.send_encoder(step)
         return True
 

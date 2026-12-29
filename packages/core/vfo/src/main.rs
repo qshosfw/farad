@@ -90,7 +90,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         } else {
                             key::DOWN
                         } & 0x3F;
-                        let mut n = d.unsigned_abs().min(8);
+                        let mut n = d.unsigned_abs().min(if list_mode { 1 } else { 4 });
                         while n > 0 {
                             let _ = run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k);
                             n -= 1;
