@@ -2188,22 +2188,17 @@ class AppsView:
                     bpath = Path(bpath_str)
                 if not lk.client:
                     raise RuntimeError("No active RigWire client")
-                lk._transfer_active = True
-                try:
-                    with lk.lock:
-                        info = lk.client.sideload(
-                            str(bpath),
-                            verify=True,
-                            force=True,
-                            notify_progress=True,
-                            progress_cb=lambda s, tot, spd: GLib.idle_add(
-                                self._update_busy_progress,
-                                f"Installing {pkg['name']} · {int(round(100 * s / max(1, tot)))}% · {spd:.1f} KB/s",
-                                0.2 + 0.8 * (s / float(max(1, tot))),
-                            ),
-                        )  # type: ignore[union-attr]
-                finally:
-                    lk._transfer_active = False
+                info = lk.sideload(
+                    bpath,
+                    verify=True,
+                    force=True,
+                    notify_progress=True,
+                    progress_cb=lambda s, tot, spd: GLib.idle_add(
+                        self._update_busy_progress,
+                        f"Installing {pkg['name']} · {int(round(100 * s / max(1, tot)))}% · {spd:.1f} KB/s",
+                        0.2 + 0.8 * (s / float(max(1, tot))),
+                    ),
+                )
                 msg = f"Installed {pkg['name']} -> {info['remote_path']}"
                 GLib.idle_add(self._on_toast, msg)
                 GLib.idle_add(lambda: (self.runtime.events.emit("apps.changed", {"path": str(bpath)}, source="apps"), False)[1])
@@ -2250,6 +2245,10 @@ class AppsView:
         def _w() -> None:
             installed = 0
             total = max(1, len(pkgs))
+            # Hold _transfer_active for the ENTIRE multi-app bundle so Dock's background
+            # screencap/telemetry poll loop never contends with the radio between apps while
+            # Home / daemons reload.
+            lk._transfer_active = True
             try:
                 for i, pkg in enumerate(pkgs):
                     is_remote = pkg.get("source_kind") == "remote" and bool(pkg.get("download_url"))
@@ -2264,28 +2263,24 @@ class AppsView:
                     GLib.idle_add(self._update_busy_progress, f"Installing {pkg['name']} ({i + 1}/{total})…", frac)
                     if not lk.client:
                         raise RuntimeError("No active RigWire client")
-                    lk._transfer_active = True
-                    try:
-                        with lk.lock:
-                            lk.client.sideload(
-                                str(bpath),
-                                verify=True,
-                                force=True,
-                                notify_progress=True,
-                                progress_cb=lambda s, tot, spd, idx=i, nm=pkg["name"]: GLib.idle_add(
-                                    self._update_busy_progress,
-                                    f"Syncing {nm} ({idx + 1}/{total}) · {spd:.1f} KB/s",
-                                    (idx + s / float(max(1, tot))) / float(total),
-                                ),
-                            )  # type: ignore[union-attr]
-                    finally:
-                        lk._transfer_active = False
+                    lk.sideload(
+                        bpath,
+                        verify=True,
+                        force=True,
+                        notify_progress=True,
+                        progress_cb=lambda s, tot, spd, idx=i, nm=pkg["name"]: GLib.idle_add(
+                            self._update_busy_progress,
+                            f"Syncing {nm} ({idx + 1}/{total}) · {spd:.1f} KB/s",
+                            (idx + s / float(max(1, tot))) / float(total),
+                        ),
+                    )
                     installed += 1
                 GLib.idle_add(self._on_toast, f"Synced {installed}/{len(pkgs)} packages ({title})")
                 GLib.idle_add(lambda: (self.runtime.events.emit("apps.changed", {"bundle": title}, source="apps"), False)[1])
             except Exception as exc:
                 GLib.idle_add(self._on_toast, f"Sync failed after {installed}: {exc}")
             finally:
+                lk._transfer_active = False
                 GLib.idle_add(lambda: (self._set_busy(False), self.refresh_apps(), False)[2])
 
         threading.Thread(target=_w, daemon=True).start()

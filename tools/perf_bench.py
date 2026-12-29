@@ -462,7 +462,17 @@ def run_profile(
                 dl_err = None
                 try:
                     time.sleep(0.25)
-                    link.sideload("packages/core/home/home.pkg", force=True, notify_progress=True)
+                    # Back-to-back multi-app bundle (home + daemon + vfo) with live poll thread active
+                    link._transfer_active = True
+                    try:
+                        for pkg_rel in (
+                            "packages/core/home/home.pkg",
+                            "packages/sys/notifyd/notifyd.dmn",
+                            "packages/core/vfo/vfo.pkg",
+                        ):
+                            link.sideload(pkg_rel, force=True, notify_progress=True)
+                    finally:
+                        link._transfer_active = False
                     _wait_virtual_ms(emu, 450.0)
                     for k in ("down", "star", "star", "star"):
                         emu.ctl.call("key", key=k, hold_ms=40)

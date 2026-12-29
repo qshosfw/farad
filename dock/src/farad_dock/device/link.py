@@ -1143,6 +1143,7 @@ class DockLink:
                 body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                 _try_notify(body[:25], pct, sticky=True)
 
+        prev_active = self._transfer_active
         self._transfer_active = True
         try:
             with self.lock:
@@ -1150,7 +1151,7 @@ class DockLink:
                 if cli is None:
                     raise RuntimeError("Radio link closed")
                 prev_timeout = cli.timeout
-                cli.timeout = max(prev_timeout, 4.0)
+                cli.timeout = max(prev_timeout, 5.0)
                 try:
                     cli.push_bytes(data, remote_path, progress_cb=_on_chunk, quiet=True)
                 except Exception:
@@ -1176,7 +1177,7 @@ class DockLink:
                 self._emit_log(f"{title}: {remote_path} ({len(data)} B, {avg_kbs:.1f} KB/s)")
                 return {"path": remote_path, "size": len(data), "elapsed_s": elapsed, "speed_kbs": avg_kbs}
         finally:
-            self._transfer_active = False
+            self._transfer_active = prev_active
 
     def pull_curated(
         self,
@@ -1241,6 +1242,7 @@ class DockLink:
                 body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                 _try_notify(body[:25], pct, sticky=True)
 
+        prev_active = self._transfer_active
         self._transfer_active = True
         try:
             with self.lock:
@@ -1248,7 +1250,7 @@ class DockLink:
                 if cli is None:
                     raise RuntimeError("Radio link closed")
                 prev_timeout = cli.timeout
-                cli.timeout = max(prev_timeout, 4.0)
+                cli.timeout = max(prev_timeout, 5.0)
                 try:
                     data = cli.pull_bytes(remote_path, quiet=True, progress_cb=_on_chunk)
                 except Exception:
@@ -1269,7 +1271,7 @@ class DockLink:
                 self._emit_log(f"{title}: {remote_path} ({len(data)} B, {avg_kbs:.1f} KB/s)")
                 return data
         finally:
-            self._transfer_active = False
+            self._transfer_active = prev_active
 
     def sideload(
         self,
@@ -1329,6 +1331,7 @@ class DockLink:
                 except TypeError:
                     progress_cb(sent, total)
 
+        prev_active = self._transfer_active
         self._transfer_active = True
         try:
             with self.lock:
@@ -1336,7 +1339,7 @@ class DockLink:
                 if cli is None:
                     raise RuntimeError("RigWire client disconnected")
                 prev_timeout = cli.timeout
-                cli.timeout = max(prev_timeout, 4.0)
+                cli.timeout = max(prev_timeout, 5.0)
                 try:
                     return cli.sideload(
                         str(pkg_path),
@@ -1348,7 +1351,7 @@ class DockLink:
                 finally:
                     cli.timeout = prev_timeout
         finally:
-            self._transfer_active = False
+            self._transfer_active = prev_active
 
     def get_app_lifecycle(self) -> dict[str, int]:
         """Query active app ID and registered app count over RigWire `DOMAIN_APP`."""

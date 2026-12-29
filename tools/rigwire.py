@@ -1650,9 +1650,17 @@ class RigWireClient:
         chunk_size = max(16, min(self.max_payload - 8, max_chunk))
         path_b = remote_path.encode("utf-8")
 
-        # 1. TRANSFER_OPEN (Write)
+        # 1. TRANSFER_OPEN (Write) — retry once with resync if radio was busy reloading Home/GC
         req_open = struct.pack("<BIHB", TRANSFER_MODE_WRITE, total_size, chunk_size, len(path_b)) + path_b
-        resp_open = self.send_record(SERVICE_DATA, OP_TRANSFER_OPEN, req_open)
+        try:
+            resp_open = self.send_record(SERVICE_DATA, OP_TRANSFER_OPEN, req_open)
+        except (TimeoutError, ValueError):
+            time.sleep(0.2)
+            try:
+                self.resync()
+            except Exception:
+                pass
+            resp_open = self.send_record(SERVICE_DATA, OP_TRANSFER_OPEN, req_open)
         if len(resp_open) < 8:
             raise ValueError("Invalid TRANSFER_OPEN response")
         tid, negotiated_chunk, _existing_sz = struct.unpack("<HHI", resp_open[:8])
@@ -1773,6 +1781,49 @@ class RigWireClient:
         with open(local_path, "rb") as f:
             data = f.read()
 
+        prev_timeout = self.timeout
+        self.timeout = max(prev_timeout, 5.0)
+        try:
+            return self._sideload_inner(
+                local_path,
+                data,
+                name=name,
+                verify=verify,
+                force=force,
+                progress_cb=progress_cb,
+                notify_progress=notify_progress,
+            )
+        finally:
+            self.timeout = prev_timeout
+
+    def _stat_resilient(self, remote_path: str) -> dict:
+        """`stat()` with automatic resync retry when the radio is busy reloading Home/daemons between apps."""
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                return self.stat(remote_path)
+            except (TimeoutError, ValueError) as exc:
+                last_exc = exc
+                if attempt == 2:
+                    raise
+                time.sleep(0.18 * (attempt + 1))
+                try:
+                    self.resync()
+                except Exception:
+                    pass
+        raise last_exc  # pragma: no cover
+
+    def _sideload_inner(
+        self,
+        local_path: str,
+        data: bytes,
+        *,
+        name: str | None = None,
+        verify: bool = True,
+        force: bool = False,
+        progress_cb=None,
+        notify_progress: bool = False,
+    ) -> dict:
         info = validate_krx_package(data)
         PKG_EXTS = (".pkg", ".app", ".svc", ".dmn", ".drv", ".mod")
         raw_name = name if name else os.path.basename(local_path)
@@ -1792,7 +1843,7 @@ class RigWireClient:
                 f"Remote path '{remote_path}' ({len(remote_path)} chars) exceeds firmware catalog limit ({MAX_APP_PATH_LEN} chars)"
             )
 
-        existing = self.stat(remote_path)
+        existing = self._stat_resilient(remote_path)
         is_update = bool(existing["exists"])
         if is_update:
             if existing["is_dir"]:
@@ -1841,7 +1892,8 @@ class RigWireClient:
                     chime=chime,
                 )
             except Exception:
-                pass
+                # Clear any late/partial frame left in RX buffer if post_notify timed out.
+                self._deferred_frames.clear()
 
         def _cb(sent: int, total: int, speed_kbs: float) -> None:
             if progress_cb is not None:
@@ -1849,7 +1901,7 @@ class RigWireClient:
             if notify_progress:
                 now = time.monotonic()
                 pct = int(round((sent / float(max(1, total))) * 100.0))
-                if sent == 0 or (now - last_nt[0]) >= 0.35:
+                if sent == 0 or (now - last_nt[0]) >= 0.45:
                     last_nt[0] = now
                     body = f"{short_name} {speed_kbs:.1f}K/s" if speed_kbs > 0.05 else short_name
                     _try_nt(body, pct, sticky=True)
@@ -1865,7 +1917,7 @@ class RigWireClient:
         _try_nt(f"{short_name} {avg_kbs:.1f}K/s", 100, icon=87, timeout_ms=2000, sticky=False, chime=True)
 
         if verify:
-            st = self.stat(remote_path)
+            st = self._stat_resilient(remote_path)
             if (
                 not st["exists"]
                 or st["is_dir"]
