@@ -93,11 +93,13 @@ pub fn read_krx_summary_in_scratch<D: kernfs::BlockDevice>(
         }
     }
 
-    // Fallback to `TRANSIENT_ARENA`'s top scratch tail: refuse to clobber a live resident N1 app.
+    // Fallback to `TRANSIENT_ARENA`'s top scratch tail: refuse to clobber a live resident N1 app
+    // or a currently executing P1 paged block (e.g. `home.pkg` `BLK_HOOKS` invoking a parked hook).
     #[cfg(feature = "krx_native")]
     {
         let fg = native_runner::slot_ref();
-        if fg.is_loaded && !fg.is_paged {
+        let guest_active = unsafe { *core::ptr::addr_of!(fault::GUEST_IN_FLIGHT) } != 0;
+        if fg.is_loaded && (!fg.is_paged || guest_active) {
             return Err(kernel::runtime::KrxLaunchError::InsufficientRam);
         }
     }
