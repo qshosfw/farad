@@ -49,6 +49,7 @@ impl kernfs::BlockDevice for MemFlash {
 struct TestHost {
     staging: [u8; 512],
     auth: bool,
+    staging_busy: bool,
     mutated_count: u32,
 }
 
@@ -57,6 +58,7 @@ impl TestHost {
         Self {
             staging: [0u8; 512],
             auth: true,
+            staging_busy: false,
             mutated_count: 0,
         }
     }
@@ -72,6 +74,9 @@ impl WireDataHost for TestHost {
         } else {
             Err(Status::PermissionDenied)
         }
+    }
+    fn is_staging_busy(&self) -> bool {
+        self.staging_busy
     }
     fn staging_buf(&mut self) -> &mut [u8; 512] {
         &mut self.staging
@@ -567,4 +572,95 @@ fn staged_app_update_preserves_live_pkg_on_abort_and_bad_crc_then_swaps_atomical
     // 3) Complete a valid staged update and verify atomic swap to the new payload.
     push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, path, &partial, 256);
     assert!(!fs.exists("/apps/.wire.tmp"));
+}
+
+#[test]
+fn stress_staging_buf_contention_and_recovery_across_ops() {
+    let mut dev = MemFlash::new();
+    let mut fs = kernfs::KernFS::new(&mut dev);
+    fs.format(None).unwrap();
+    let mut t = ActiveTransfer::empty();
+    let mut next_tid = 1u16;
+    let mut host = TestHost::new();
+
+    let seed: Vec<u8> = (0..1024).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect();
+    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, "/apps/a.bin", &seed, 256);
+
+    // Simulate active `audio_dma` owning `KERNEL_IO_SCRATCH` with a 512 B canary pattern.
+    let canary = [0xC3u8; 512];
+    host.staging = canary;
+    host.staging_busy = true;
+
+    // 1) Write OPEN, STAT (non-empty), and SECTOR_HASH must return Busy without touching canary.
+    assert_eq!(
+        call(
+            OP_TRANSFER_OPEN,
+            &req_open(TRANSFER_MODE_WRITE, 256, 256, "/apps/b.bin"),
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            100,
+            &mut host,
+        )
+        .0,
+        Status::Busy
+    );
+    assert_eq!(
+        call(OP_TRANSFER_STAT, &req_path("/apps/a.bin"), &mut fs, &mut t, &mut next_tid, 100, &mut host).0,
+        Status::Busy
+    );
+    let mut sh_req = Vec::new();
+    sh_req.extend_from_slice(&0u16.to_le_bytes());
+    sh_req.extend_from_slice(&req_path("/apps/a.bin"));
+    assert_eq!(
+        call(OP_TRANSFER_SECTOR_HASH, &sh_req, &mut fs, &mut t, &mut next_tid, 100, &mut host).0,
+        Status::Busy
+    );
+    assert_eq!(host.staging, canary, "staging_buf was clobbered while audio_dma owned it");
+
+    // 2) Read-only streaming (`TRANSFER_MODE_READ`) does not touch staging_buf and must succeed.
+    let (st, open_r) = call(
+        OP_TRANSFER_OPEN,
+        &req_open(TRANSFER_MODE_READ, 0, 256, "/apps/a.bin"),
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        100,
+        &mut host,
+    );
+    assert_eq!(st, Status::Ok);
+    let rtid = u16::from_le_bytes([open_r[0], open_r[1]]);
+    let mut rchunk = Vec::new();
+    rchunk.extend_from_slice(&rtid.to_le_bytes());
+    rchunk.extend_from_slice(&0u32.to_le_bytes());
+    rchunk.extend_from_slice(&256u16.to_le_bytes());
+    let (st, rresp) = call(OP_TRANSFER_CHUNK, &rchunk, &mut fs, &mut t, &mut next_tid, 100, &mut host);
+    assert_eq!(st, Status::Ok);
+    assert_eq!(&rresp[8..8 + 256], &seed[..256]);
+    assert_eq!(host.staging, canary);
+
+    // 3) Release audio_dma scratch -> full 4 KiB write/stat/hash/read immediately succeeds.
+    host.staging_busy = false;
+    let big: Vec<u8> = (0..4096).map(|i| ((i * 53 + 11) & 0xFF) as u8).collect();
+    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, "/apps/b.bin", &big, 256);
+
+    // 4) Abandoned write transfer times out cleanly after 5 s so subsequent STAT/writes never wedge.
+    let (st, _) = call(
+        OP_TRANSFER_OPEN,
+        &req_open(TRANSFER_MODE_WRITE, 512, 256, "/apps/stall.bin"),
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        1_000,
+        &mut host,
+    );
+    assert_eq!(st, Status::Ok);
+    assert_eq!(
+        call(OP_TRANSFER_STAT, &req_path("/apps/b.bin"), &mut fs, &mut t, &mut next_tid, 2_000, &mut host).0,
+        Status::Busy
+    );
+    assert_eq!(
+        call(OP_TRANSFER_STAT, &req_path("/apps/b.bin"), &mut fs, &mut t, &mut next_tid, 6_500, &mut host).0,
+        Status::Ok
+    );
 }

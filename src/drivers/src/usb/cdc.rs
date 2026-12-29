@@ -273,4 +273,50 @@ mod tests {
             assert_eq!(out, raw);
         }
     }
+
+    #[test]
+    fn stress_cdc_128b_ring_nak_flow_control_burst() {
+        // Simulates 16 KiB (256 × 64 B USB FS Bulk OUT packets) under hardware NAK backpressure
+        // (`count > rx_free()` defers packet until `pop_rx` frees space) with varying drain sizes.
+        let mut cdc = CdcEngine::new();
+        let mut sent = 0usize;
+        let mut recvd = 0usize;
+        let total = 16_384usize;
+        let mut pkt = [0u8; 64];
+        let mut dst = [0u8; 64];
+        const DRAIN_SIZES: [usize; 6] = [1, 7, 16, 31, 63, 64];
+        let mut step = 0usize;
+
+        while recvd < total {
+            // Host tries to send up to 3 back-to-back 64 B USB packets (NAK'd when ring < 64 B free).
+            for _ in 0..3 {
+                if sent >= total {
+                    break;
+                }
+                let n = (total - sent).min(64);
+                if n > cdc.rx_free() {
+                    break;
+                }
+                for (i, b) in pkt[..n].iter_mut().enumerate() {
+                    *b = ((sent + i).wrapping_mul(37) ^ ((sent + i) >> 8)) as u8;
+                }
+                cdc.push_rx(&pkt[..n]);
+                sent += n;
+                assert_eq!(cdc.rx_available() + cdc.rx_free(), CDC_RX_BUF_SIZE);
+            }
+
+            let want = DRAIN_SIZES[step % DRAIN_SIZES.len()];
+            let got = cdc.pop_rx(&mut dst[..want]);
+            for i in 0..got {
+                let expect = ((recvd + i).wrapping_mul(37) ^ ((recvd + i) >> 8)) as u8;
+                assert_eq!(dst[i], expect, "byte mismatch at offset {}", recvd + i);
+            }
+            recvd += got;
+            assert_eq!(cdc.rx_available() + cdc.rx_free(), CDC_RX_BUF_SIZE);
+            step += 1;
+        }
+        assert_eq!(sent, total);
+        assert_eq!(recvd, total);
+        assert_eq!(cdc.rx_available(), 0);
+    }
 }

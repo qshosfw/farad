@@ -22,6 +22,11 @@ fn is_sys_media_path(path: &str) -> bool {
 pub trait WireDataHost {
     fn is_authenticated(&self) -> bool;
     fn require_write_auth(&self) -> Result<(), Status>;
+    /// Returns `true` when `staging_buf()` is currently leased by another DMA subsystem
+    /// (e.g. `audio_dma` using `KERNEL_IO_SCRATCH`), preventing silent buffer corruption.
+    fn is_staging_busy(&self) -> bool {
+        false
+    }
     fn staging_buf(&mut self) -> &mut [u8; 512];
     fn commit_calib<D: kernfs::BlockDevice>(
         &mut self,
@@ -191,6 +196,9 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
     }
     let is_write = mode == TRANSFER_MODE_WRITE;
     if is_write {
+        if host.is_staging_busy() {
+            return Err(Status::Busy);
+        }
         host.require_write_auth()?;
     }
     let existing = validate_regular_file(fs, path, is_write, is_write)?;
@@ -216,13 +224,13 @@ fn op_transfer_open<D: kernfs::BlockDevice, H: WireDataHost>(
             // Atomic staging for updates to existing `/apps/*` packages when flash has headroom:
             // never truncate or corrupt the live app if the RigWire link drops mid-transfer!
             let _ = fs.remove(STAGE_PATH);
-            if path.starts_with("/apps/") && existing > 0 && fs.has_space_for(req_sz + 32_768) {
-                is_staged = true;
-                fs.write_file(STAGE_PATH, &[]).map_err(map_fs_err)?;
-            } else {
+            is_staged =
+                path.starts_with("/apps/") && existing > 0 && fs.has_space_for(req_sz + 32_768);
+            if !is_staged {
                 host.on_write_open(path, total_size, existing > 0);
-                fs.write_file(path, &[]).map_err(map_fs_err)?;
             }
+            fs.write_file(if is_staged { STAGE_PATH } else { path }, &[])
+                .map_err(map_fs_err)?;
         }
         0
     } else {
@@ -497,6 +505,9 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             };
             let sz = if is_dir { 0 } else { sz };
             let crc = if sz > 0 {
+                if host.is_staging_busy() {
+                    return Err(Status::Busy);
+                }
                 require_no_write_transfer(t, now)?;
                 stream_file_crc32(fs, path, sz, host.staging_buf())
             } else {
@@ -517,6 +528,9 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
         OP_TRANSFER_SECTOR_HASH => {
             let start_page = c.rd_u16()? as usize;
             let path = c.rd_path()?;
+            if host.is_staging_busy() {
+                return Err(Status::Busy);
+            }
             require_no_write_transfer(t, now)?;
             let sz = validate_regular_file(fs, path, false, false)? as usize;
             let fd = fs.open(path, false).map_err(map_fs_err)?;

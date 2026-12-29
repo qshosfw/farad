@@ -472,4 +472,158 @@ mod tests {
         }
         assert!(decoded_total >= 180);
     }
+
+    #[test]
+    fn stress_pipelined_264b_bursts_with_128b_nak_cdc_and_inplace_reply() {
+        // Simulates a 128 B USB CDC ring with 64 B hardware NAK flow control feeding
+        // `WireEngine`'s 64 B `rx_stage` + 296 B `rx_buf` under 3-in-flight 264 B bursts
+        // while `send_response_from_rx()` overwrites `rx_buf` in-place after every frame.
+        struct NakCdcPort {
+            host_tx: [u8; 4096],
+            host_len: usize,
+            host_pos: usize,
+            ring: [u8; 128],
+            r_head: usize,
+            r_tail: usize,
+            r_count: usize,
+            tx_frames: usize,
+        }
+
+        impl NakCdcPort {
+            fn new() -> Self {
+                Self {
+                    host_tx: [0; 4096],
+                    host_len: 0,
+                    host_pos: 0,
+                    ring: [0; 128],
+                    r_head: 0,
+                    r_tail: 0,
+                    r_count: 0,
+                    tx_frames: 0,
+                }
+            }
+
+            fn queue_host(&mut self, bytes: &[u8]) {
+                self.host_tx[self.host_len..self.host_len + bytes.len()].copy_from_slice(bytes);
+                self.host_len += bytes.len();
+                self.pump_usb_out();
+            }
+
+            fn pump_usb_out(&mut self) {
+                while self.host_pos < self.host_len {
+                    let pkt = (self.host_len - self.host_pos).min(64);
+                    // Hardware NAK flow control: refuse packet when < pkt bytes free in 128 B ring.
+                    if 128 - self.r_count < pkt {
+                        break;
+                    }
+                    for _ in 0..pkt {
+                        self.ring[self.r_head] = self.host_tx[self.host_pos];
+                        self.r_head = (self.r_head + 1) & 127;
+                        self.r_count += 1;
+                        self.host_pos += 1;
+                    }
+                }
+            }
+        }
+
+        impl SerialPort for NakCdcPort {
+            fn write(&mut self, data: &[u8]) {
+                assert!(data.len() >= 10 && data[data.len() - 1] == 0);
+                self.tx_frames += 1;
+            }
+            fn read(&mut self, buf: &mut [u8]) -> usize {
+                let n = self.r_count.min(buf.len());
+                for b in &mut buf[..n] {
+                    *b = self.ring[self.r_tail];
+                    self.r_tail = (self.r_tail + 1) & 127;
+                }
+                self.r_count -= n;
+                if 128 - self.r_count >= 64 {
+                    self.pump_usb_out();
+                }
+                n
+            }
+            fn flush(&mut self) {}
+        }
+
+        let mut enc = WireSession::new();
+        enc.begin_session(0x5249_4732, MAX_PAYLOAD_LEN as u16);
+        let mut drv = WireEngine::new(NakCdcPort::new());
+        drv.session.begin_session(0x5249_4732, MAX_PAYLOAD_LEN as u16);
+
+        let mut raw = [0u8; MAX_RAW_BUF_LEN];
+        let mut wire = [0u8; MAX_WIRE_BUF_LEN];
+        let mut payload = [0u8; MAX_PAYLOAD_LEN];
+        let mut seq: u16 = 1;
+        let mut total_decoded = 0usize;
+
+        for round in 0..30u16 {
+            drv.port.host_len = 0;
+            drv.port.host_pos = 0;
+
+            let mut exp_seq = [0u16; 4];
+            let mut exp_len = [0usize; 4];
+            let mut exp_kind = [0u8; 4];
+
+            // Pipeline 3 max-MTU 264 B CH_DATA frames + 1 interleaved CH_CONTROL notify.
+            for slot in 0..4usize {
+                let (ch, op, plen) = if slot == 2 {
+                    (CH_CONTROL, 0x02, 40)
+                } else {
+                    (CH_DATA, OP_TRANSFER_CHUNK, MAX_PAYLOAD_LEN)
+                };
+                let kind = ((round as u8).wrapping_mul(7)).wrapping_add(slot as u8);
+                for (i, b) in payload[..plen].iter_mut().enumerate() {
+                    // Alternate all-zero worst-case COBS expansion with pseudo-random payloads.
+                    *b = if (round & 3) == 0 && slot == 0 {
+                        0x00
+                    } else {
+                        kind.wrapping_add((i as u8).wrapping_mul(13))
+                    };
+                }
+                let n = enc
+                    .frame_record_raw(ch, op, FLAG_ACK_REQ, seq, &payload[..plen], &mut raw, &mut wire)
+                    .unwrap();
+                assert!(n <= MAX_WIRE_BUF_LEN);
+                drv.port.queue_host(&wire[..n]);
+                exp_seq[slot] = seq;
+                exp_len[slot] = plen;
+                exp_kind[slot] = kind;
+                seq = seq.wrapping_add(1).max(1);
+            }
+
+            let mut got = 0usize;
+            for _ in 0..512 {
+                if let Some(hdr) = drv.poll() {
+                    assert_eq!(hdr.seq, exp_seq[got]);
+                    let body = drv.current_payload(&hdr);
+                    assert_eq!(body.len(), exp_len[got]);
+                    let kind = exp_kind[got];
+                    for (i, &b) in body.iter().enumerate() {
+                        let want = if (round & 3) == 0 && got == 0 {
+                            0x00
+                        } else {
+                            kind.wrapping_add((i as u8).wrapping_mul(13))
+                        };
+                        assert_eq!(b, want, "round={round} slot={got} byte={i}");
+                    }
+                    // Overwrite `rx_buf` in-place for the reply while next frame sits in `rx_stage`.
+                    let reply_len = if hdr.channel == CH_DATA { 8 } else { 4 };
+                    unsafe {
+                        let out = core::slice::from_raw_parts_mut(drv.rx_payload_out_ptr(), reply_len);
+                        out.fill(0x5A);
+                    }
+                    assert!(drv.send_response_from_rx(&hdr, Status::Ok, reply_len).is_ok());
+                    got += 1;
+                    total_decoded += 1;
+                } else if got == 4 {
+                    break;
+                }
+            }
+            assert_eq!(got, 4, "round {round}: lost pipelined frame under 128 B NAK CDC");
+        }
+        assert_eq!(total_decoded, 120);
+        assert_eq!(drv.port.tx_frames, 120);
+        assert!(!drv.rx_overflow);
+    }
 }

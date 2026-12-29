@@ -2173,13 +2173,15 @@ def run_protocol_tests():
         pass
     print("PASSED")
 
-    print("Test 10: Pipelined 256B Push/Pull & Interleaved Notify Preservation...", end=" ")
+    print("Test 10: Pipelined 256B Push/Pull, Interleaved Notify & Fault Recovery...", end=" ")
     class _PipeSer(_SocketTransport):
-        def __init__(self):
+        def __init__(self, drop_chunk_calls: set[int] | None = None):
             self.rx = bytearray()
             self.is_open = True
             self.store: dict[str, bytes] = {}
             self.active: dict[int, list] = {}
+            self.chunk_calls = 0
+            self.drop_chunk_calls = set(drop_chunk_calls or ())
         def write(self, data: bytes) -> int:
             for raw in data.split(b"\x00"):
                 if not raw:
@@ -2197,6 +2199,11 @@ def run_protocol_tests():
                     self.active[1] = [mode, p, bytearray(self.store.get(p, b"")) if mode == 0 else bytearray()]
                     out = struct.pack("<HHI", 1, min(rch, 256), len(self.store.get(p, b"")))
                 elif svc == SERVICE_DATA and op == OP_TRANSFER_CHUNK:
+                    self.chunk_calls += 1
+                    if self.chunk_calls in self.drop_chunk_calls:
+                        # Inject a corrupted/truncated COBS frame to force pipeline rollback + retry.
+                        self.rx.extend(b"\x02\xff\x00")
+                        continue
                     tid, off, ln = struct.unpack("<HIH", body[:8])
                     mode, _p, buf = self.active[tid]
                     if mode == 1:
@@ -2225,13 +2232,15 @@ def run_protocol_tests():
             f = bytes(self.rx[:idx])
             del self.rx[:idx + 1]
             return f
+        def reset_input_buffer(self):
+            self.rx.clear()
         def close(self):
             self.is_open = False
 
     pc = RigWireClient.__new__(RigWireClient)
     pc.port = "/dev/ttyACM0"
     pc.ser = _PipeSer()
-    pc.timeout = 1.0
+    pc.timeout = 0.20
     pc.session_id = 0x4B45524E
     pc.sequence = 1
     pc.max_payload = 264
@@ -2247,16 +2256,17 @@ def run_protocol_tests():
     pc.port = "/dev/ttyUSB0"
     assert pc._is_flow_controlled() is False
     pc.port = "/dev/ttyACM0"
-    pc.ser = _PipeSer()
-    blob = bytes((i * 73 + 19) & 0xFF for i in range(4096))
+    pc.ser = _PipeSer(drop_chunk_calls={6, 28})
+    blob = bytes((i * 73 + 19) & 0xFF for i in range(6144))
     notifies = [0]
     def _on_prog(sent: int, total: int, _spd: float) -> None:
-        if sent in (512, 2048):
+        if sent in (512, 2048, 4096):
             pc.post_notify("Install", f"{sent}/{total}", progress=int(sent * 100 / total))
             notifies[0] += 1
     pc.push_bytes(blob, "/apps/pipe.pkg", progress_cb=_on_prog, quiet=True)
-    assert notifies[0] == 2 and pc._deferred_frames == []
+    assert notifies[0] == 3 and pc._deferred_frames == []
     assert pc.pull_bytes("/apps/pipe.pkg", quiet=True) == blob
+    assert pc._deferred_frames == []
     print("PASSED")
 
     print("\n✨ All RigWire protocol self-tests passed with 100% conformance!")
