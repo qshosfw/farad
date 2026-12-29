@@ -34,7 +34,9 @@ if str(TOOLS_DIR) not in sys.path:
 
 import boards  # noqa: E402
 import cli_ui  # noqa: E402
+import stackcheck  # noqa: E402
 import toolchain  # noqa: E402
+from concurrent.futures import ThreadPoolExecutor
 
 cli_ui.init_console()
 
@@ -228,10 +230,13 @@ def _load_prev_snapshot(path: Path) -> dict[str, int]:
         return {}
 
 
-def _save_prev_snapshot(path: Path, flash_used: int, ram_used: int) -> None:
+def _save_prev_snapshot(path: Path, flash_used: int, ram_used: int, stack_worst: int | None = None) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"flash_used": flash_used, "ram_used": ram_used}) + "\n", encoding="utf-8")
+        payload: dict[str, int] = {"flash_used": flash_used, "ram_used": ram_used}
+        if stack_worst is not None:
+            payload["stack_worst"] = stack_worst
+        path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
     except Exception:
         pass
 
@@ -338,7 +343,10 @@ def build_single_target(
         "-Zbuild-std-features=optimize_for_size",
     ]
     if active_features:
-        cargo_cmd.extend(["--no-default-features", "--features", ",".join(active_features)])
+        if cfg is not None or args.preset:
+            cargo_cmd.extend(["--no-default-features", "--features", ",".join(active_features)])
+        else:
+            cargo_cmd.extend(["--features", ",".join(active_features)])
     if args.jobs:
         cargo_cmd.extend(["-j", str(args.jobs)])
     if args.timings:
@@ -386,14 +394,43 @@ def build_single_target(
             print(cli_ui.timing_strip(stages))
         return {"target": display_name, "profile": profile_name, "check": True, "warnings": len(warnings), "compile_s": round(compile_s, 3)}
 
-    # Step 2: Direct Sysroot ELF Memory Analysis (~10ms, zero Cargo re-invocation)
+    # Step 2: Parallel ELF Section, Static Nested-IRQ Stack, and Invariant Analysis
     t_sz = time.monotonic()
     elf_path = root_dir / "target" / rust_target / target_subdir / "firmware"
-    sections = toolchain.measure_elf_sections(elf_path)
+    run_stack = (not args.no_stack) and rust_target == "thumbv6m-none-eabi" and elf_path.is_file()
+    run_invariants = (not args.no_invariants) and (not args.size) and (root_dir / "tools" / "check_firmware_invariants.py").is_file()
+
+    stack_info: dict[str, Any] | None = None
+    inv_res: subprocess.CompletedProcess[str] | None = None
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        f_sec = pool.submit(toolchain.measure_elf_sections, elf_path)
+        f_stk = pool.submit(stackcheck.analyze_elf, str(elf_path)) if run_stack else None
+        f_inv = (
+            pool.submit(
+                subprocess.run,
+                [sys.executable, str(root_dir / "tools" / "check_firmware_invariants.py")],
+                cwd=str(root_dir),
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            if run_invariants
+            else None
+        )
+        sections = f_sec.result()
+        if f_stk is not None:
+            try:
+                stack_info = f_stk.result()
+                stack_info.pop("_funcs", None)
+            except Exception as exc:
+                cli_ui.warn(f"Static stack analysis skipped: {exc}")
+        if f_inv is not None:
+            inv_res = f_inv.result()
+
     if not sections or ".text" not in sections:
         cli_ui.err("Failed to measure ELF section sizes (ensure `rustup component add llvm-tools-preview`).")
         sys.exit(cli_ui.EXIT_ERR)
-    stages.append(("size", time.monotonic() - t_sz))
+    stages.append(("analyze", time.monotonic() - t_sz))
 
     vec_size = sections.get(".vector_table", 192)
     text_size = sections.get(".text", 0)
@@ -409,18 +446,32 @@ def build_single_target(
     prev = _load_prev_snapshot(snap_path)
     flash_delta = (total_flash - prev["flash_used"]) if "flash_used" in prev else None
     ram_delta = (total_ram - prev["ram_used"]) if "ram_used" in prev else None
-    _save_prev_snapshot(snap_path, total_flash, total_ram)
+    stack_delta = (
+        (stack_info["worst"] - prev["stack_worst"])
+        if (stack_info is not None and "stack_worst" in prev)
+        else None
+    )
+    _save_prev_snapshot(snap_path, total_flash, total_ram, stack_info["worst"] if stack_info else None)
 
     if not args.quiet:
-        cli_ui.section("Memory Budget")
+        cli_ui.section("Memory & Stack Budget")
         print(cli_ui.memory_bar("FLASH", total_flash, flash_budget, delta=flash_delta))
         print(cli_ui.memory_bar("SRAM", total_ram, ram_budget, delta=ram_delta))
+        if stack_info is not None:
+            print(cli_ui.memory_bar("STACK", stack_info["worst"], stack_info["stack_room"], delta=stack_delta))
         print(
             cli_ui.gray(
                 f"  Vectors {vec_size:,} B · Text {text_size:,} B · Rodata {rodata_size:,} B  │  "
                 f"Data {data_size:,} B · BSS {bss_size:,} B · Uninit {uninit_size:,} B"
             )
         )
+        if stack_info is not None:
+            print(
+                cli_ui.gray(
+                    f"  Stack Main {stack_info['main_depth']:,} B + IRQ {stack_info['irq_max']:,} B "
+                    f"({stack_info['deepest_irq']}) · Free {stack_info['free']:+d} B"
+                )
+            )
 
     telemetry: dict[str, Any] = {
         "target": display_name,
@@ -444,6 +495,19 @@ def build_single_target(
             "bss": bss_size,
             "uninit": uninit_size,
         },
+        "stack": (
+            {
+                "worst": stack_info["worst"],
+                "stack_room": stack_info["stack_room"],
+                "free": stack_info["free"],
+                "pct": stack_info["pct"],
+                "main_depth": stack_info["main_depth"],
+                "deepest_irq": stack_info["deepest_irq"],
+                "irq_max": stack_info["irq_max"],
+            }
+            if stack_info is not None
+            else None
+        ),
     }
 
     if args.json_out:
@@ -465,6 +529,25 @@ def build_single_target(
 
     if total_ram > ram_budget:
         cli_ui.err(f"SRAM budget exceeded by {total_ram - ram_budget:,} bytes!")
+        sys.exit(cli_ui.EXIT_ERR)
+
+    if stack_info is not None:
+        if stack_info["free"] < 0:
+            msg = (
+                f"Static stack OVERFLOW by {-stack_info['free']:,} B "
+                f"(worst {stack_info['worst']:,} B > room {stack_info['stack_room']:,} B; run `./farad stack --top 10`)!"
+            )
+            if args.allow_stack_overflow or args.size:
+                cli_ui.warn(msg)
+            else:
+                cli_ui.err(msg)
+                sys.exit(cli_ui.EXIT_ERR)
+        elif stack_info["free"] < 128:
+            cli_ui.warn(f"Tight static stack margin: {stack_info['free']:+d} B free ({stack_info['pct']:.1f}% used).")
+
+    if inv_res is not None and inv_res.returncode != 0:
+        cli_ui.err("Firmware architectural/safety invariants failed:")
+        print((inv_res.stdout or inv_res.stderr).strip(), file=sys.stderr)
         sys.exit(cli_ui.EXIT_ERR)
 
     if args.size:
@@ -602,6 +685,7 @@ def build_single_target(
             "flash_budget": flash_budget,
             "ram_used": total_ram,
             "ram_budget": ram_budget,
+            "stack": telemetry["stack"],
         },
         "artifacts": artifact_entries,
     }
@@ -701,7 +785,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--flash", "-f", action="store_true", help="Auto-flash to radio bootloader after build")
     parser.add_argument("--port", "-p", help="Serial port for flashing (e.g. /dev/ttyACM0, COM3)")
     parser.add_argument("--clean", action="store_true", help="Clean cargo build artifacts before compiling")
-    parser.add_argument("--size", action="store_true", help="Display memory section breakdown and exit")
+    parser.add_argument("--size", action="store_true", help="Display memory & stack breakdown and exit")
+    parser.add_argument("--no-stack", action="store_true", help="Skip static Cortex-M0+ nested-IRQ stack check")
+    parser.add_argument("--allow-stack-overflow", action="store_true", help="Warn instead of failing if worst-case stack exceeds SRAM room")
+    parser.add_argument("--no-invariants", action="store_true", help="Skip check_firmware_invariants.py during build")
     parser.add_argument("--deny-warnings", action="store_true", help="Fail if any compiler warnings are emitted")
     parser.add_argument("--reproducible", action="store_true", help="Pin SOURCE_DATE_EPOCH to HEAD commit timestamp")
     parser.add_argument("--timings", action="store_true", help="Generate Cargo HTML build timings report")
@@ -753,7 +840,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.quiet and results and not args.check and not args.dry_run:
             cli_ui.section("Matrix Build Summary")
             cli_ui.table(
-                ("Target", "Flash", "Budget", "Util", "SRAM", "Time"),
+                ("Target", "Flash", "Budget", "Util", "SRAM", "Stack", "Time"),
                 (
                     (
                         r["target"],
@@ -761,11 +848,12 @@ def main(argv: list[str] | None = None) -> int:
                         f"{r['flash_budget']:,} B",
                         f"{r['flash_pct']:.1f}%",
                         f"{r['ram_used']:,} B",
+                        f"{r['stack']['worst']:,}/{r['stack']['stack_room']:,} B" if r.get("stack") else "—",
                         f"{r.get('duration_s', 0.0):.2f}s",
                     )
                     for r in results
                 ),
-                right_align=(1, 2, 3, 4, 5),
+                right_align=(1, 2, 3, 4, 5, 6),
             )
         return cli_ui.EXIT_OK
 

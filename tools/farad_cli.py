@@ -23,17 +23,18 @@ import boards  # noqa: E402
 import cli_ui  # noqa: E402
 import toolchain  # noqa: E402
 
-CLI_VERSION = "2.1.0"
+CLI_VERSION = "2.2.0"
 
 COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Firmware & Build",
         [
-            ("build", "Build firmware (--profile release|fast|dev, --target UV-K1|all)"),
+            ("build", "Build firmware + stack & invariant checks (--profile release|fast|dev, --target UV-K1|all)"),
             ("check", "Fast type and syntax check without emitting binary"),
             ("watch", "Live watch mode — auto-check or --fast rebuild on save"),
+            ("status", "Instant zero-compile health snapshot: Flash/SRAM/Stack, invariants & ports (--json)"),
             ("boards", "List or validate declarative hardware platforms (--check, --json)"),
-            ("size", "Display Flash and SRAM section memory breakdown"),
+            ("size", "Display Flash, SRAM & static stack budget breakdown"),
             ("info", "Display target MCU, device, and active feature gates"),
             ("flash", "Build and flash firmware to radio via bootloader"),
             ("clean", "Clean target build directory and firmware outputs"),
@@ -43,10 +44,11 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Quality & Analysis",
         [
+            ("preflight", "Fast parallel pre-commit gate: check, invariants, boards, ABI, RigWire & stack (--json)"),
             ("verify", "Run parallel modular verification suite (--all, --suite, --json)"),
             ("test", "Run native host unit tests across the workspace"),
             ("clippy", "Run Clippy static analysis on firmware or --host workspace"),
-            ("stack", "Run Cortex-M0+ static worst-case & nested-IRQ stack analyzer"),
+            ("stack", "Cortex-M0+ demangled stack analyzer (--top N, --func SUBSTR, --summary, --json)"),
             ("map", "Deep firmware call-graph, IRQ re-entrancy & module map (alias: graph)"),
             ("invariants", "Check architectural, chip-isolation, TX-gate & ELF invariants"),
             ("audit", "Run KRX zero-trust package security & capability auditor"),
@@ -70,12 +72,12 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
     (
         "Packages, Assets & Diagnostics",
         [
-            ("pkg", "Build or list KRX packages in parallel with caching (--list, -f, -j)"),
+            ("pkg", "Build, watch, or list KRX packages in parallel (all|core|sys|usb|apps)"),
             ("abi", "Regenerate or verify sdk/c/krx_ops.h from src/abi"),
             ("xfw", "Pack, inspect, verify, sign, trust, or extract .xfw release containers"),
             ("release", "Build, sign, verify, and publish multi-target release bundles"),
             ("upgrade", "Safe 2-phase radio upgrade & signed update checker (.xfw)"),
-            ("media", "Compile & inspect .icn / .fnt / .lng binary asset packs"),
+            ("media", "Compile, preview & verify .icn/.fnt/.lng packs in parallel (all|list|inspect)"),
             ("cpx", "Convert, validate, and diff universal CPX v1.0 codeplugs"),
             ("doctor", "Check cross-platform toolchain, LLVM tools, boards & USB health"),
             ("completions", "Generate shell completions (bash, zsh, fish)"),
@@ -110,8 +112,10 @@ def _print_help() -> int:
         ("--profile", "Cargo profile ('release', 'fast', 'dev') or --fast / --dev"),
         ("--preset", "Build preset ('full', 'lean', 'security')"),
         ("--reproducible", "Pin SOURCE_DATE_EPOCH to HEAD commit for deterministic builds"),
+        ("--no-stack", "Skip static Cortex-M0+ nested-IRQ stack check during build"),
+        ("--no-invariants", "Skip check_firmware_invariants.py during build"),
         ("--port, -p", "Serial device port (e.g. /dev/ttyACM0, COM3, /dev/cu.usbmodem*)"),
-        ("--json FILE", "Export structured Flash/SRAM telemetry to JSON"),
+        ("--json FILE", "Export structured Flash/SRAM/Stack telemetry to JSON"),
     ):
         print(f"    {cli_ui.gray(f'{flag:<14}')}  {desc}")
     print("")
@@ -184,6 +188,11 @@ def _run_completions(args: list[str]) -> int:
             map|graph)    COMPREPLY=( $(compgen -W "overview tree callers paths irqs modules export snapshot diff" -- "${{cur}}") ); return 0 ;;
             bloat)        COMPREPLY=( $(compgen -W "tasks audit phases stack fields dups outline mono calls vtables consts strings crates suggest rodata pools syscalls find modules baseline diff" -- "${{cur}}") ); return 0 ;;
             xfw)          COMPREPLY=( $(compgen -W "pack inspect verify sign extract keygen upgrade check-update selftest" -- "${{cur}}") ); return 0 ;;
+            media)        COMPREPLY=( $(compgen -W "all build list inspect pack-icons export-sys-icons build-tiny5 pack-bdf pack-lang check-lang" -- "${{cur}}") ); return 0 ;;
+            pkg|packages) COMPREPLY=( $(compgen -W "all core sys usb apps examples --list --watch --force --clean --json" -- "${{cur}}") ); return 0 ;;
+            stack)        COMPREPLY=( $(compgen -W "--top --func --summary --verbose --max-pct --json" -- "${{cur}}") ); return 0 ;;
+            status|health) COMPREPLY=( $(compgen -W "--json" -- "${{cur}}") ); return 0 ;;
+            preflight|ci) COMPREPLY=( $(compgen -W "--json --no-stack" -- "${{cur}}") ); return 0 ;;
             completions)  COMPREPLY=( $(compgen -W "bash zsh fish" -- "${{cur}}") ); return 0 ;;
         esac
     fi
@@ -392,6 +401,173 @@ def _run_doctor(args: list[str]) -> int:
     return cli_ui.EXIT_OK
 
 
+def _run_status(args: list[str]) -> int:
+    """Instant (<0.4s) zero-compile workspace & ELF health snapshot for humans and agents."""
+    if "-h" in args or "--help" in args:
+        print("Usage: ./farad status [--json]\n\nInstant zero-compile snapshot: git state, latest ELF Flash/SRAM/Stack, invariants & connected radios.")
+        return cli_ui.EXIT_OK
+    as_json = "--json" in args
+    import time
+    import tomllib
+    from concurrent.futures import ThreadPoolExecutor
+    import stackcheck
+
+    t0 = time.monotonic()
+    cfg_path = REPO_ROOT / "farad.toml"
+    cfg: dict[str, object] = {}
+    if cfg_path.is_file():
+        try:
+            cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+    proj = cfg.get("project", {}) if isinstance(cfg.get("project"), dict) else {}
+    tgt = cfg.get("target", {}) if isinstance(cfg.get("target"), dict) else {}
+    device = str(tgt.get("device", "UV-K1"))
+    flash_budget = int(proj.get("flash_budget", 120_320))
+    ram_budget = int(proj.get("ram_budget", 16_384))
+    elf_str = stackcheck.find_latest_elf()
+    elf_path = Path(elf_str) if elf_str else None
+
+    def _git_info() -> dict[str, object]:
+        try:
+            branch = subprocess.check_output(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=str(REPO_ROOT), text=True, stderr=subprocess.DEVNULL).strip()
+            sha = subprocess.check_output(["git", "rev-parse", "--short=7", "HEAD"], cwd=str(REPO_ROOT), text=True, stderr=subprocess.DEVNULL).strip()
+            st_out = subprocess.check_output(["git", "status", "--porcelain"], cwd=str(REPO_ROOT), text=True, stderr=subprocess.DEVNULL)
+            dirty = len([ln for ln in st_out.splitlines() if ln.strip()])
+            return {"branch": branch, "sha": sha, "dirty_files": dirty}
+        except Exception:
+            return {"branch": "?", "sha": "?", "dirty_files": 0}
+
+    def _inv_check() -> tuple[bool, str]:
+        p = subprocess.run(
+            [sys.executable, str(TOOLS_DIR / "check_firmware_invariants.py")],
+            cwd=str(REPO_ROOT), env=cli_ui.cargo_env(), capture_output=True, text=True,
+        )
+        lines = [ln.strip() for ln in (p.stdout + "\n" + p.stderr).splitlines() if ln.strip()]
+        return p.returncode == 0, (lines[-1] if lines else ("OK" if p.returncode == 0 else "FAIL"))
+
+    def _ports_list() -> list[str]:
+        try:
+            from serial.tools import list_ports  # type: ignore[import-not-found]
+            return [p.device for p in sorted(list_ports.comports(), key=lambda x: x.device) if p.vid is not None or cli_ui.is_usb_serial_device(p.device)]
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        f_git = pool.submit(_git_info)
+        f_inv = pool.submit(_inv_check)
+        f_ports = pool.submit(_ports_list)
+        f_sec = pool.submit(toolchain.measure_elf_sections, elf_path) if elf_path else None
+        f_stk = pool.submit(stackcheck.analyze_elf, str(elf_path)) if elf_path else None
+
+        git = f_git.result()
+        inv_ok, inv_msg = f_inv.result()
+        ports = f_ports.result()
+        secs = f_sec.result() if f_sec else {}
+        stk = None
+        if f_stk:
+            try:
+                stk = f_stk.result()
+                stk.pop("_funcs", None)
+            except Exception:
+                stk = None
+
+    flash_used = (secs.get(".vector_table", 192) + secs.get(".text", 0) + secs.get(".rodata", 0) + secs.get(".data", 0)) if secs else None
+    ram_used = (secs.get(".data", 0) + secs.get(".bss", 0) + secs.get(".uninit", 0)) if secs else None
+    dt = round(time.monotonic() - t0, 3)
+
+    report = {
+        "target": device,
+        "git": git,
+        "elf": str(elf_path) if elf_path else None,
+        "flash": {"used": flash_used, "budget": flash_budget, "free": (flash_budget - flash_used) if flash_used is not None else None},
+        "sram": {"used": ram_used, "budget": ram_budget, "free": (ram_budget - ram_used) if ram_used is not None else None},
+        "stack": {k: stk[k] for k in ("worst", "stack_room", "free", "pct", "main_depth", "deepest_irq", "irq_max")} if stk else None,
+        "invariants": {"ok": inv_ok, "summary": inv_msg},
+        "ports": ports,
+        "duration_s": dt,
+    }
+    if as_json:
+        print(json.dumps(report, indent=2))
+        return cli_ui.EXIT_OK
+
+    cli_ui.header("Farad Workspace Status", f"{git['branch']}@{git['sha']} ({git['dirty_files']} modified) · {dt:.2f}s")
+    cli_ui.kv("Target", f"{cli_ui.cyan(device)} (farad.toml)")
+    cli_ui.kv("Invariants", cli_ui.green("OK") if inv_ok else cli_ui.red(f"FAIL: {inv_msg}"))
+    cli_ui.kv("Radios", ", ".join(ports) if ports else cli_ui.gray("none connected"))
+    if flash_used is not None and ram_used is not None:
+        cli_ui.section(f"Latest ELF ({elf_path})")
+        print(cli_ui.memory_bar("FLASH", flash_used, flash_budget))
+        print(cli_ui.memory_bar("SRAM", ram_used, ram_budget))
+        if stk is not None:
+            print(cli_ui.memory_bar("STACK", stk["worst"], stk["stack_room"]))
+            print(cli_ui.gray(f"  Main {stk['main_depth']:,} B + IRQ {stk['irq_max']:,} B ({stk['deepest_irq']}) · Free {stk['free']:+d} B"))
+    else:
+        cli_ui.info("No release ELF built yet (run `./farad build`).")
+    print("")
+    return cli_ui.EXIT_OK
+
+
+def _run_preflight(args: list[str]) -> int:
+    """Fast parallel pre-commit gate: check, invariants, boards, ABI, RigWire & stack."""
+    if "-h" in args or "--help" in args:
+        print("Usage: ./farad preflight [--no-stack] [--json]\n\nRun fast parallel pre-commit checks: cargo check, invariants, boards, ABI sync, RigWire tests & static stack.")
+        return cli_ui.EXIT_OK
+    as_json = "--json" in args
+    skip_stack = "--no-stack" in args
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    import stackcheck
+
+    t0 = time.monotonic()
+    jobs: list[tuple[str, list[str], bool]] = [
+        ("check", [sys.executable, str(TOOLS_DIR / "builder.py"), "--check", "--deny-warnings", "--quiet"], True),
+        ("invariants", [sys.executable, str(TOOLS_DIR / "check_firmware_invariants.py")], True),
+        ("boards", [sys.executable, str(TOOLS_DIR / "check_boards.py")], True),
+        ("abi", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "abi", "--check"], True),
+        ("rigwire", [sys.executable, str(TOOLS_DIR / "rigwire.py"), "test"], True),
+    ]
+    elf_str = stackcheck.find_latest_elf()
+    if not skip_stack and elf_str:
+        jobs.append(("stack", [sys.executable, str(TOOLS_DIR / "stackcheck.py"), "--summary", elf_str], True))
+
+    def _exec(item: tuple[str, list[str], bool]) -> dict[str, object]:
+        name, cmd, req = item
+        ts = time.monotonic()
+        p = subprocess.run(cmd, cwd=str(REPO_ROOT), env=cli_ui.cargo_env(), capture_output=True, text=True)
+        dt = round(time.monotonic() - ts, 2)
+        out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        summary = lines[-1] if lines else ("OK" if p.returncode == 0 else f"exit {p.returncode}")
+        return {"name": name, "ok": p.returncode == 0, "required": req, "duration_s": dt, "summary": summary[:90], "output": out.strip()}
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        results = list(pool.map(_exec, jobs))
+
+    total_s = round(time.monotonic() - t0, 2)
+    failed = [r for r in results if r["required"] and not r["ok"]]
+
+    if as_json:
+        print(json.dumps({"ok": len(failed) == 0, "duration_s": total_s, "checks": [{k: v for k, v in r.items() if k != "output"} for r in results]}, indent=2))
+        return cli_ui.EXIT_ERR if failed else cli_ui.EXIT_OK
+
+    cli_ui.header("Farad Parallel Preflight Gate", f"{len(results)} checks in {total_s:.2f}s")
+    cli_ui.table(
+        ("Gate", "Status", "Time", "Summary"),
+        (
+            (r["name"], cli_ui.green("PASS") if r["ok"] else cli_ui.red("FAIL"), f"{r['duration_s']:.2f}s", r["summary"])
+            for r in results
+        ),
+        right_align=(2,),
+    )
+    print("")
+    if failed:
+        cli_ui.err(f"Preflight failed ({len(failed)}/{len(results)} gate(s)): {', '.join(str(r['name']) for r in failed)}")
+        return cli_ui.EXIT_ERR
+    cli_ui.ok(f"All {len(results)} preflight gates passed in {total_s:.2f}s.")
+    return cli_ui.EXIT_OK
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if "--no-color" in args:
@@ -422,6 +598,10 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("builder.py", ["--flash", *rest])
     if cmd == "size":
         return _run_py("builder.py", ["--size", *rest])
+    if cmd in ("status", "health"):
+        return _run_status(rest)
+    if cmd in ("preflight", "ci"):
+        return _run_preflight(rest)
     if cmd == "boards":
         return _run_boards(rest)
     if cmd == "completions":
@@ -521,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     if cmd.startswith("-"):
         return _run_py("builder.py", args)
 
-    known = [c for _, grp in COMMAND_GROUPS for c, _ in grp] + ["format", "devices", "monitor", "packages", "help", "version"]
+    known = [c for _, grp in COMMAND_GROUPS for c, _ in grp] + ["format", "devices", "monitor", "packages", "health", "ci", "help", "version"]
     matches = difflib.get_close_matches(cmd, known, n=2, cutoff=0.6)
     hint = f" Did you mean: {', '.join(matches)}?" if matches else " Run './farad help' to list commands."
     cli_ui.err(f"Unknown command '{cmd}'.{hint}")

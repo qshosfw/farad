@@ -105,7 +105,7 @@ def parse_sram_room(elf: str, syms: dict[str, int]) -> tuple[int, int, int]:
 def parse_functions(elf: str) -> dict[int, dict]:
     objdump = _require_tool("llvm-objdump", "arm-none-eabi-objdump")
     out = subprocess.check_output(
-        [objdump, "-d", "--no-show-raw-insn", elf], text=True, env=cli_ui.cargo_env()
+        [objdump, "-d", "--demangle", "--no-show-raw-insn", elf], text=True, env=cli_ui.cargo_env()
     )
     funcs: dict[int, dict] = {}
     cur = None
@@ -205,6 +205,7 @@ def analyze_elf(elf: str) -> dict:
 
     main_depth, chain = deepest_path(funcs, entry) if entry is not None else (0, [])
     top_main = sorted(((funcs[a]["frame"], funcs[a]["name"]) for a in chain), reverse=True)[:8]
+    top_all = sorted(((f["frame"], f["name"]) for f in funcs.values() if f["frame"] > 0), reverse=True)[:16]
     worst = main_depth + irq_max
     free = stack_room - worst
     pct = round((worst / stack_room) * 100.0, 2) if stack_room > 0 else 100.0
@@ -217,13 +218,19 @@ def analyze_elf(elf: str) -> dict:
         "main_depth": main_depth,
         "chain": [(funcs[a]["frame"], funcs[a]["name"], funcs[a]["indirect"]) for a in chain],
         "top_main": top_main,
+        "top_all": top_all,
         "irqs": irqs,
         "irq_max": irq_max,
         "deepest_irq": deepest_irq,
         "worst": worst,
         "free": free,
         "pct": pct,
+        "_funcs": funcs,
     }
+
+
+def _clean_json_report(st: dict) -> dict:
+    return {k: v for k, v in st.items() if not k.startswith("_")}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -233,6 +240,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("elf", nargs="?", help="Path to firmware ELF (default: latest release ELF)")
     ap.add_argument("-v", "--verbose", action="store_true", help="Show complete deepest call chain")
+    ap.add_argument("--top", type=int, default=0, metavar="N", help="Show top N heaviest stack frames across the entire ELF")
+    ap.add_argument("--func", metavar="SUBSTR", help="Show deepest call chain starting from function(s) matching SUBSTR")
+    ap.add_argument("--summary", action="store_true", help="Print a compact single-line summary")
     ap.add_argument("--max-pct", type=float, default=None, help="Fail if worst-case stack exceeds this percentage of stack room")
     ap.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON report")
     args = ap.parse_args(argv)
@@ -243,11 +253,43 @@ def main(argv: list[str] | None = None) -> int:
         return cli_ui.EXIT_ERR
 
     st = analyze_elf(elf)
+    funcs = st.pop("_funcs", {})
     over_pct = (args.max_pct is not None) and (st["pct"] > args.max_pct)
     failed = (st["free"] < 0) or over_pct
 
+    if args.func:
+        needle = args.func.lower()
+        matches = [a for a, f in funcs.items() if needle in f["name"].lower()]
+        if not matches:
+            cli_ui.err(f"No function matching '{args.func}' found in {elf}")
+            return cli_ui.EXIT_ERR
+        best_depth, best_chain = max((deepest_path(funcs, a) for a in matches), key=lambda x: x[0])
+        if args.as_json:
+            print(json.dumps({
+                "query": args.func,
+                "matched": len(matches),
+                "depth": best_depth,
+                "chain": [(funcs[a]["frame"], funcs[a]["name"], funcs[a]["indirect"]) for a in best_chain],
+            }, indent=2))
+            return cli_ui.EXIT_OK
+        cli_ui.header(f"Stack Chain for '{args.func}'", f"{best_depth:,} B across {len(best_chain)} frame(s) ({len(matches)} match(es))")
+        cli_ui.table(
+            ("Frame", "Symbol", "Notes"),
+            ((f"{funcs[a]['frame']:,} B", funcs[a]["name"], "indirect" if funcs[a]["indirect"] else "") for a in best_chain),
+            right_align=(0,),
+        )
+        return cli_ui.EXIT_OK
+
     if args.as_json:
-        print(json.dumps(st, indent=2))
+        print(json.dumps(_clean_json_report(st), indent=2))
+        return cli_ui.EXIT_ERR if failed else cli_ui.EXIT_OK
+
+    if args.summary:
+        status = "OVERFLOW" if st["free"] < 0 else ("TIGHT" if st["free"] < 128 else "OK")
+        print(
+            f"STACK {status}: worst={st['worst']}B / room={st['stack_room']}B ({st['pct']:.1f}%, "
+            f"free={st['free']:+d}B) · main={st['main_depth']}B + irq={st['irq_max']}B({st['deepest_irq']})"
+        )
         return cli_ui.EXIT_ERR if failed else cli_ui.EXIT_OK
 
     cli_ui.header("Farad Cortex-M0+ Static Stack Analysis", elf)
@@ -256,7 +298,15 @@ def main(argv: list[str] | None = None) -> int:
     cli_ui.kv("Main Chain", f"{st['main_depth']:,} B across {len(st['chain'])} call frames")
     cli_ui.kv("Deepest IRQ", f"{st['deepest_irq']} ({st['irq_max']:,} B incl. {CM0_EXC_FRAME} B hw frame)")
 
-    if args.verbose:
+    if args.top > 0:
+        top_n = sorted(((f["frame"], f["name"]) for f in funcs.values() if f["frame"] > 0), reverse=True)[: args.top]
+        cli_ui.section(f"Top {len(top_n)} Heaviest Stack Frames (Entire ELF)")
+        cli_ui.table(
+            ("Frame", "Symbol"),
+            ((f"{sz:,} B", nm) for sz, nm in top_n),
+            right_align=(0,),
+        )
+    elif args.verbose:
         cli_ui.section("Deepest Call Chain")
         cli_ui.table(
             ("Frame", "Symbol", "Notes"),
