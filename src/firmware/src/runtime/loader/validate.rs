@@ -137,6 +137,21 @@ fn reserve_parked_zone_a(zone_a_off: usize, needed: usize, is_paged: bool) -> us
 }
 
 #[inline(never)]
+fn validate_with_seal<'a>(
+    summary: &'a KrxSummary<'a>,
+    vflags: u8,
+    zone_a_off: usize,
+    need_seal: bool,
+) -> Result<(&'a SectionExecution, KrxProfile), KrxLaunchError> {
+    let device_seal_key = if need_seal {
+        crate::security::cached_device_seal_key()
+    } else {
+        None
+    };
+    validate_krx_layout(summary, vflags, zone_a_off, device_seal_key.as_ref())
+}
+
+#[inline(never)]
 pub(super) fn validate_and_reclaim<'a>(
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     path: &str,
@@ -162,17 +177,8 @@ pub(super) fn validate_and_reclaim<'a>(
     let priv_missing = (summary.caps.raw() & kernel::runtime::PRIVILEGED_CAP_MASK) & !user_grant;
     let vflags =
         u8::from(enforce_caps) | (u8::from(is_bg) << 1) | (u8::from(priv_missing == 0) << 2);
-    let device_seal_key = if enforce_caps && priv_missing != 0 {
-        crate::security::cached_device_seal_key()
-    } else {
-        None
-    };
-    let (exec, profile) = match validate_krx_layout(
-        summary,
-        vflags,
-        zone_a_off,
-        device_seal_key.as_ref(),
-    ) {
+    let need_seal = enforce_caps && priv_missing != 0;
+    let (exec, profile) = match validate_with_seal(summary, vflags, zone_a_off, need_seal) {
         Ok(ok) => ok,
         Err(KrxLaunchError::InsufficientRam | KrxLaunchError::PayloadTooLarge)
             if !is_bg && zone_a_off > 0 =>
@@ -195,7 +201,7 @@ pub(super) fn validate_and_reclaim<'a>(
             let is_paged = summary.exec().is_some_and(|e| e.page_size > 0);
             zone_a_off =
                 reserve_parked_zone_a(BgManager::reclaim_for_foreground(needed), needed, is_paged);
-            validate_krx_layout(summary, vflags, zone_a_off, device_seal_key.as_ref())?
+            validate_with_seal(summary, vflags, zone_a_off, need_seal)?
         }
         Err(e) => return Err(e),
     };

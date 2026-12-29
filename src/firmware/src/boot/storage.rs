@@ -39,7 +39,9 @@ pub fn flush_crash_log_if_pending(fs: &mut KernFS<'_, Py25q16FlashDriver<bsp::Fl
         ring[existing_len..existing_len + 128].copy_from_slice(slot_bytes);
         existing_len + 128
     } else {
-        ring.copy_within(128..1024, 0);
+        for i in 0..896 {
+            ring[i] = ring[i + 128];
+        }
         ring[896..1024].copy_from_slice(slot_bytes);
         1024
     };
