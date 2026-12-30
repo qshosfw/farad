@@ -217,7 +217,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 apply_freq(api, st, prev, 0);
             }
         }
-        CMD_TUN_SCAN => return chain_page(PAGE_MEMORY, CMD_STO_SCAN, 0),
         _ => {}
     }
     1

@@ -6,8 +6,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable,
-    KrxSweepReq, KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice, prop,
-    sub,
+    KrxTextReq, Op, div_rem_10, div_rem_10_u16, krx_entry, nth_packed_slice, prop,
 };
 use shared::*;
 
@@ -54,42 +53,6 @@ fn d3_into(v: u16, out: *mut u8) {
     }
 }
 
-#[inline(never)]
-fn vfo_burst_scan(api: &KrxApiTable, st: &mut VfoState) {
-    let s = (st.active_slot & 3).min(2) as usize;
-    let fwd = st.scan_dir == 0;
-    let step = step_hz_for(st.step_idx[s]);
-    let cur = st.channels[s].rx_frequency_hz;
-    let start = if fwd {
-        let f = cur + step;
-        if f > MAX_FREQ_HZ { MIN_FREQ_HZ } else { f }
-    } else if cur > MIN_FREQ_HZ + (step << 3) {
-        cur - (step << 3)
-    } else {
-        MAX_FREQ_HZ - (step << 3)
-    };
-    let rssi_ptr = st.io_buf.as_mut_ptr() as *mut i16;
-    let req = KrxSweepReq {
-        out_rssi: rssi_ptr,
-        start_hz: start,
-        step_hz: step,
-        count: 8,
-        _pad: 0,
-    };
-    let got = api.call_op(Op::RfBulk, sub::rf_bulk::SWEEP as usize, &req as *const KrxSweepReq as usize, 0).min(8);
-    let thresh = -124i16 + ((st.channels[s].squelch_level.min(9) as i16) * 6);
-    let mut i = 0usize;
-    while i < got && unsafe { *rssi_ptr.add(i) } < thresh { i += 1; }
-    let adv = if i < got { i } else if fwd { 7 } else { 0 };
-    let next_f = start + (adv as u32) * step;
-    st.channels[s].rx_frequency_hz = next_f;
-    st.channels[s].tx_frequency_hz = next_f;
-    if i < got {
-        st.scan_hang = 48;
-        let _ = api.call_op(Op::RfTune, next_f as usize, 0, step as usize);
-    }
-}
-
 const BUILTIN_ICONS: [[u8; 8]; 16] = [
     [0x08, 0x08, 0x2A, 0x1C, 0x7F, 0x1C, 0x2A, 0x08],
     [0x18, 0x3C, 0x18, 0x24, 0x42, 0x7E, 0x24, 0x42],
@@ -132,10 +95,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
-    if cmd == 1 {
-        vfo_burst_scan(api, st);
-        return 1;
-    }
     if cmd == 2 {
         if st.op_arg >= 3 {
             let mut si = 0usize;

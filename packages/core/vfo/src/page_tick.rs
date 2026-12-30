@@ -217,6 +217,7 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
         st.center_wipe = 0;
         let saved = st.ptt_latched;
         if next.ptt_active != 0 {
+            st.scanning = 0;
             if st.ui_mode != UI_VFO {
                 st.ptt_latched = st.ui_mode;
                 st.ui_mode = UI_VFO;
@@ -267,8 +268,8 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
 
     let rk = tick_rep(api, st);
     let rf_free = st.radio.ptt_active == 0 && st.radio.lock_active == 0;
-    if st.scanning != 0 && rf_free {
-        q(st, PAGE_TUNING, CMD_TUN_SCAN, 0);
+    if (st.scanning | st.scan_dirty) != 0 && rf_free {
+        q(st, PAGE_SCAN, 0, 0);
         dirty = true;
     } else if st.sniffing_tone != 0 && rf_free && (st.tick_div & 3) == 0 {
         q(st, PAGE_OPS, CMD_OPS_SNIFF_TONE, 0);

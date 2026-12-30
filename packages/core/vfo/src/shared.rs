@@ -44,6 +44,7 @@ pub const PAGE_MONO_HUD: u8 = 21;
 pub const PAGE_SCOPE_HUD: u8 = 22;
 pub const PAGE_MONO_BAR: u8 = 23;
 pub const PAGE_MEM_HUD: u8 = 24;
+pub const PAGE_SCAN: u8 = 25;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;
@@ -167,7 +168,6 @@ pub const CMD_TUN_BAND: u8 = 3;
 pub const CMD_TUN_VERNIER: u8 = 4;
 pub const CMD_TUN_SWAP_LAST: u8 = 5;
 pub const CMD_TUN_MODE_CYCLE: u8 = 6;
-pub const CMD_TUN_SCAN: u8 = 7;
 
 pub const CMD_STO_BOOT: u8 = 0;
 pub const CMD_STO_FLUSH_VFO: u8 = 1;
@@ -180,7 +180,6 @@ pub const CMD_STO_TOGGLE_VM: u8 = 6;
 pub const CMD_STO_CALL_CT: u8 = 7;
 pub const CMD_STO_SEED_CH: u8 = 8;
 pub const CMD_STO_JUMP_CH: u8 = 9;
-pub const CMD_STO_SCAN: u8 = 10;
 
 pub const CMD_OPS_SCAN_TICK: u8 = 0;
 pub const CMD_OPS_SNIFF_TONE: u8 = 1;
@@ -405,7 +404,8 @@ pub struct VfoState {
     pub q_head: u8,
     pub q_tail: u8,
     pub q: [[u8; 3]; 8],
-    pub _io_pad: [u8; 2],
+    pub scan_dirty: u8,
+    pub _io_pad: u8,
     // Shared 4-byte-aligned 160 B .bss scratch buffer so P1 v2 pages never allocate large structs/I/O buffers on stack!
     pub io_buf: [u8; 160],
     // Per-slot last-flushed CRC-32 for 0-read wear-leveled VFO persistence

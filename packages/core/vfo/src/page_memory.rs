@@ -224,20 +224,6 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_STO_TOGGLE_VM => return toggle_vm(api, st),
         CMD_STO_SAVE_CH => return chain_page(PAGE_SEED, 1, 0),
         CMD_STO_JUMP_CH => jump_ch(api, st),
-        CMD_STO_SCAN => {
-            if st.radio.squelch_open != 0 {
-                st.scan_hang = 48;
-            } else if st.scan_hang > 0 {
-                st.scan_hang -= 1;
-            } else {
-                let s = (st.active_slot & 3).min(2) as usize;
-                if st.op_modes[s] != 0 {
-                    step_ch(api, st, st.scan_dir == 0);
-                } else {
-                    return chain_page(PAGE_SCOPE_HUD, 1, 0);
-                }
-            }
-        }
         CMD_STO_SEED_CH => {
             queue_blk(st, PAGE_SCOPE_HUD, 2, 3);
             if st.hook_scanned == 0 {

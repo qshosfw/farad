@@ -76,6 +76,7 @@ blocks = [
     "page_scope_hud.rs",
     "page_mono_bar.rs",
     "page_mem_hud.rs",
+    "page_scan.rs",
 ]
 
 [[action]]
