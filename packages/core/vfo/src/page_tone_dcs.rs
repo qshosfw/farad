@@ -100,10 +100,10 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     let y0 = 34 + (st.menu_x_q4 >> 4);
     rect(api, 0, y0, 128, 1, COLOR_FILL);
     rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
-    // Flared upside-down hanging tab fused organically into y0 divider.
+    // Unified symmetric flared inverted tab (4 px L/R, 1 px T/B padding, concave top + rounded bottom)
     rect(api, 4, y0 + 1, 46, 1, COLOR_FILL);
-    rect(api, 5, y0 + 2, 44, 7, COLOR_FILL);
-    dots(api, 5, 48, y0 + 8, 43, COLOR_CLEAR);
+    rect(api, 5, y0 + 2, 44, 6, COLOR_FILL);
+    dots(api, 5, 48, y0 + 7, 43, COLOR_CLEAR);
     txt(api, 27, y0 + 6, b"TONE / DCS", COLOR_CLEAR, ALIGN_CENTER);
     txt(api, 124, y0 + 7, nth_packed_slice(TARGET_NAMES, st.tone_target.min(2)), COLOR_FILL, ALIGN_RIGHT);
     let n = ((st.tick_div >> 4) & 1) as i16;

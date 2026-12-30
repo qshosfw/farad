@@ -61,25 +61,27 @@ fn draw_ico(api: &KrxApiTable, x: i16, y: i16, spec: u8) {
     }
 }
 
-fn render_zone_contact(api: &KrxApiTable, st: &VfoState) {
+fn render_zone_contact(api: &KrxApiTable, st: &mut VfoState) {
     let y0 = 34 + (st.menu_x_q4 >> 4);
     rect(api, 0, y0, 128, 1, COLOR_FILL);
     rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
 
     let is_ct = st.pop_kind == POP_CONTACT;
     let (title, tw): (&[u8], i16) = if is_ct { (b"CONTACTS", 39) } else { (b"ZONE", 23) };
-    rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
-    txt(api, 8, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
+    // Unified symmetric flared inverted tab (4 px L/R, 1 px T/B padding, concave top + rounded bottom)
+    rect(api, 4, y0 + 1, (tw + 2) as u8, 1, COLOR_FILL);
+    rect(api, 5, y0 + 2, tw as u8, 5, COLOR_FILL);
+    rect(api, 6, y0 + 7, (tw - 2) as u8, 1, COLOR_FILL);
+    txt(api, 5 + (tw >> 1), y0 + 6, title, COLOR_CLEAR, ALIGN_CENTER);
 
     let n = ((st.tick_div >> 4) & 1) as i16;
     draw_ico(api, 9 - n, y0 + 12, (16 << 3) | 5);
     draw_ico(api, 115 + n, y0 + 12, (21 << 3) | 5);
 
-    let mut rec_u = core::mem::MaybeUninit::<[u8; 32]>::uninit();
-    let rec: &mut [u8; 32] = unsafe { &mut *rec_u.as_mut_ptr() };
+    let rec = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut [u8; 32]) };
     let z = st.pop_val as u8;
-    let mut zb = *b"Zone 00";
-    if z >= 10 { zb[5] = b'1'; zb[6] += z - 10; } else { zb[5] = b' '; zb[6] += z; }
+    let mut zb = *b"Zone  0";
+    if z >= 10 { zb[5] = b'1'; zb[6] += z - 10; } else { zb[6] += z; }
     let idx = if is_ct { st.pop_val as u32 } else { z.wrapping_sub(1) as u32 };
     let ok = (if is_ct { st.ct_total > 0 } else { z > 0 })
         && api.read_file_at(if is_ct { CONTACT_PATH } else { ZONE_PATH }, 16u32 + (idx << 5), rec) == 32;

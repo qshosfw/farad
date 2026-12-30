@@ -41,13 +41,15 @@ fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
 }
 
 /// Inverted-round ("flared") upside-down hanging tab fused organically into top divider `y0`.
+/// Symmetric flared upside-down hanging tab fused organically into top divider `y0`.
+/// Exact 4 px left/right + 1 px top/bottom padding around kernel-centered `5 px` TomThumb title.
 #[inline(never)]
 fn hang_tab(api: &KrxApiTable, y0: i16, title: &[u8]) {
-    let tw = (title.len() as i16) * 4 + 5;
-    rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
-    dots(api, 4, 5 + tw, y0 + 1, tw + 1, COLOR_FILL);
-    dots(api, 5, 4 + tw, y0 + 8, tw - 1, COLOR_CLEAR);
-    txt(api, 8, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
+    let tw = (title.len() as i16) * 4 + 7;
+    rect(api, 4, y0 + 1, (tw + 2) as u8, 1, COLOR_FILL);
+    rect(api, 5, y0 + 2, tw as u8, 6, COLOR_FILL);
+    dots(api, 5, 4 + tw, y0 + 7, tw - 1, COLOR_CLEAR);
+    txt(api, 5 + (tw >> 1), y0 + 6, title, COLOR_CLEAR, ALIGN_CENTER);
 }
 
 /// Crisp 2px-thick animated Farad navigation chevrons `<` / `>`.
