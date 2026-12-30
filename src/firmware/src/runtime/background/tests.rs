@@ -1022,7 +1022,11 @@ fn monkey_test_bg_daemon_wakes_service_bindings_and_parked_hooks() {
                 reg.unbind_provider(pid);
                 for &h in &HOOKS {
                     if let Some((owner, _)) = reg.peek_entry(h) {
-                        assert_ne!(owner, pid, "unbound pid {:?} still owned hook 0x{:04x}", pid, h);
+                        assert_ne!(
+                            owner, pid,
+                            "unbound pid {:?} still owned hook 0x{:04x}",
+                            pid, h
+                        );
                     }
                 }
             }

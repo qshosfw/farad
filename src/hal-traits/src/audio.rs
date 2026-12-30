@@ -126,6 +126,24 @@ pub trait SampleStream {
     fn stop(&mut self);
 }
 
+/// Logical analog/digital baseband input source for multi-channel audio ADCs
+/// (e.g. AP8048 48 kHz Audio ADC `FM1_L` / `FM2_L` → PMEM, or I2S codecs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AudioInputSource {
+    Mic = 0,
+    ChainRx(u8),
+    BroadcastFm = 2,
+    LineIn = 3,
+}
+
+/// Optional input-mux router for boards whose baseband ADC can sample individual RF chains
+/// directly for digital demodulation (APRS, SSTV, FSK, CW, waterfall).
+pub trait AudioSourceRouter {
+    fn select_input(&mut self, src: AudioInputSource) -> Result<(), SampleError>;
+    fn active_input(&self) -> AudioInputSource;
+}
+
 /// Canonical audio/voice codec identifiers for built-in or loadable `.mod` codecs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]

@@ -128,6 +128,13 @@ impl<'a> WireCursor<'a> {
     }
 
     #[inline(always)]
+    pub fn put_val<T>(&mut self, val: &T) {
+        self.put(unsafe {
+            core::slice::from_raw_parts((val as *const T).cast::<u8>(), core::mem::size_of::<T>())
+        });
+    }
+
+    #[inline(always)]
     pub fn put_u16s(&mut self, vals: &[u16]) {
         self.put(unsafe {
             core::slice::from_raw_parts(vals.as_ptr() as *const u8, core::mem::size_of_val(vals))

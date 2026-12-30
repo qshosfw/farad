@@ -12,19 +12,31 @@ mod headless;
 mod headless {
     use crate::hardware::SystemHardware;
     #[inline(always)]
-    pub fn is_headless() -> bool { false }
+    pub fn is_headless() -> bool {
+        false
+    }
     #[inline(always)]
-    pub fn is_exit_confirm_pending() -> bool { false }
+    pub fn is_exit_confirm_pending() -> bool {
+        false
+    }
     #[inline(always)]
-    pub fn admits_physical_input() -> bool { true }
+    pub fn admits_physical_input() -> bool {
+        true
+    }
     #[inline(always)]
-    pub fn wire_state_code() -> u8 { 0 }
+    pub fn wire_state_code() -> u8 {
+        0
+    }
     #[inline(always)]
     pub fn push_headless_notes(_notes: &[drivers::audio::ToneNote]) {}
     #[inline(always)]
-    pub fn drain_headless_notes(_out: &mut [u8]) -> usize { 0 }
+    pub fn drain_headless_notes(_out: &mut [u8]) -> usize {
+        0
+    }
     #[inline(always)]
-    pub fn cancel_exit_confirm(_hw: &mut SystemHardware) -> bool { false }
+    pub fn cancel_exit_confirm(_hw: &mut SystemHardware) -> bool {
+        false
+    }
     #[inline(always)]
     pub fn render_exit_confirm_overlay(_canvas: &mut gfx::Canvas) {}
     #[inline(always)]
@@ -34,7 +46,9 @@ mod headless {
     #[inline(always)]
     pub fn set_headless(_hw: &mut SystemHardware, _enable: bool) {}
     #[inline(always)]
-    pub(super) fn waiting_escape_release(_any_down: bool) -> bool { false }
+    pub(super) fn waiting_escape_release(_any_down: bool) -> bool {
+        false
+    }
     #[inline(always)]
     pub(super) fn poll_headless_keypad(_hw: &mut SystemHardware, _dt: u16, _mask: u32, _rg: bool) {}
     #[inline(always)]

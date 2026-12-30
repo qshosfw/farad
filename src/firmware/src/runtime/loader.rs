@@ -496,8 +496,7 @@ pub fn try_launch_boot_module(
     path: &str,
     param: usize,
 ) -> Result<u32, KrxLaunchError> {
-    if let LoadedSlot::Foreground(pending_entry) =
-        load_krx_into_slot(storage, path, false, false)?
+    if let LoadedSlot::Foreground(pending_entry) = load_krx_into_slot(storage, path, false, false)?
     {
         #[cfg(feature = "krx_paged")]
         resolve_initial_paged_entry(pending_entry)?;

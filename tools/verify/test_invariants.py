@@ -176,6 +176,19 @@ buildable = false
         missing = [m for m in members if f"{m}/Cargo.toml" not in tracked]
         self.assertEqual(missing, [], f"Workspace members not tracked in git: {missing}")
 
+        # Every [[asset]] / [[resource]] file referenced in packages/**/krx.toml must also be tracked in git.
+        missing_assets = []
+        for manifest in sorted((root / "packages").rglob("krx.toml")):
+            data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            for section in ("asset", "resource"):
+                for entry in data.get(section, []):
+                    rel_file = entry.get("file")
+                    if rel_file:
+                        repo_rel = (manifest.parent / rel_file).relative_to(root).as_posix()
+                        if repo_rel not in tracked:
+                            missing_assets.append(repo_rel)
+        self.assertEqual(missing_assets, [], f"KRX package assets not tracked in git: {missing_assets}")
+
 
 if __name__ == "__main__":
     unittest.main()

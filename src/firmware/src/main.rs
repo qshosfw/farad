@@ -340,7 +340,10 @@ fn handoff(hw: &mut SystemHardware) {
                 "Sync apps in Farad Dock.",
             );
         }
-        (master_config_ref().apps.startup_app == 1 && has_vfo, has_home)
+        (
+            master_config_ref().apps.startup_app == 1 && has_vfo,
+            has_home,
+        )
     };
 
     hw.init_startup_app();

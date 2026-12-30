@@ -128,9 +128,9 @@ class TestChirpAndStockCalib(unittest.TestCase):
     def test_stock_calib_inspector_handles_real_calib_corpus(self):
         repo_root = Path(__file__).resolve().parents[2]
         dumps_dir = repo_root / "specs" / "impl" / "caldata"
-        if not dumps_dir.is_dir():
-            self.skipTest("local specs/impl/caldata corpus not present in clean checkout")
-        dumps = sorted(dumps_dir.glob("*.bin"))
+        dumps = sorted(dumps_dir.glob("*.bin")) if dumps_dir.is_dir() else []
+        if not dumps:
+            self.skipTest("local specs/impl/caldata *.bin corpus not present in clean checkout")
         assert len(dumps) >= 8
         for p in dumps:
             raw = p.read_bytes()

@@ -58,7 +58,7 @@ impl RadioState {
 #[cfg(test)]
 mod silicon_oracle_tests {
     use super::*;
-    use crate::services::melody::{MelodyEngine, ToneSequencer, BeepType};
+    use crate::services::melody::{BeepType, MelodyEngine, ToneSequencer};
     use drivers::bk4829::Bk4829;
     use drivers::bk4829::registers::*;
     use kern_platform_traits::audio::{AudioPa, pa_owner};
@@ -233,11 +233,9 @@ mod silicon_oracle_tests {
             // (never leaked from high-gain beep DAC or muted-for-TX 0xB000).
             if !tx && !tone_on {
                 assert_eq!(
-                    s.regs[REG_AF_LEVEL as usize],
-                    self.expected_rx_af,
+                    s.regs[REG_AF_LEVEL as usize], self.expected_rx_af,
                     "[{ctx}] Law 4 violated: REG_AF_LEVEL=0x{:04x} drifted from user RX volume 0x{:04x}!",
-                    s.regs[REG_AF_LEVEL as usize],
-                    self.expected_rx_af
+                    s.regs[REG_AF_LEVEL as usize], self.expected_rx_af
                 );
                 assert_eq!(
                     s.pa_claims & pa_owner::TONE,
@@ -266,13 +264,9 @@ mod silicon_oracle_tests {
             if pressed {
                 self.tone.abort(&mut self.radio);
             }
-            let out = self.radio.handle_ptt(
-                PttMode::Momentary,
-                pressed,
-                self.now_ms,
-                Actor::INPUT,
-                env,
-            );
+            let out =
+                self.radio
+                    .handle_ptt(PttMode::Momentary, pressed, self.now_ms, Actor::INPUT, env);
             if matches!(out, PttOutcome::Stopped) && roger {
                 self.tone.enqueue_at(
                     &mut self.radio,
@@ -299,7 +293,10 @@ mod silicon_oracle_tests {
         // Inject spurious squelch-open transient while roger beep owns REG_30!
         rig.set_air_squelch(true);
         rig.advance_ms(30, &env);
-        assert!(!rig.radio.carrier_open, "spurious squelch opened during roger beep");
+        assert!(
+            !rig.radio.carrier_open,
+            "spurious squelch opened during roger beep"
+        );
         rig.set_air_squelch(false);
         rig.advance_ms(600, &env);
         rig.assert_silicon_laws("vfo_post_roger_idle");
@@ -381,7 +378,9 @@ mod silicon_oracle_tests {
                 5 => rig.radio.set_monitor((r & 0x100) != 0),
                 6 => rig.radio.toggle_vfo(),
                 7 => rig.set_volume((((r >> 8) % 10) + 1) as u8),
-                8 => rig.radio.set_squelch(VfoSlot::VfoA, ((r >> 8) % 9 + 1) as u8),
+                8 => rig
+                    .radio
+                    .set_squelch(VfoSlot::VfoA, ((r >> 8) % 9 + 1) as u8),
                 9 => rig.advance_ms(10, &env),
                 _ => rig.advance_ms(60, &env),
             }
@@ -412,7 +411,10 @@ mod silicon_oracle_tests {
         let mut brownout = RadioEnv::NOMINAL;
         brownout.pvd_quenched = true;
         rig.advance_ms(10, &brownout);
-        assert!(!rig.radio.is_tx(), "PVD brownout must quench active TX within 10 ms");
+        assert!(
+            !rig.radio.is_tx(),
+            "PVD brownout must quench active TX within 10 ms"
+        );
         rig.assert_silicon_laws("post_brownout_quenched");
 
         // Immediate PTT retry while brownout is still latched must be refused!
@@ -442,7 +444,11 @@ mod silicon_oracle_tests {
         rig.advance_ms(20, &env);
         rig.radio.sleep();
         let s_sleep = FullStackRig::peek(&rig.bus_state);
-        assert_eq!(s_sleep.pa_claims & pa_owner::RX, 0, "sleep must release pa_owner::RX");
+        assert_eq!(
+            s_sleep.pa_claims & pa_owner::RX,
+            0,
+            "sleep must release pa_owner::RX"
+        );
         rig.radio.wake();
         rig.radio.set_monitor(false);
         rig.advance_ms(20, &env);

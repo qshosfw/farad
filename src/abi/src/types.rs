@@ -1518,6 +1518,8 @@ pub const KRX_STATUS_DIVIDER: u8 = 1 << 1;
 pub const KRX_STATUS_HAS_SIGNAL: u8 = 1 << 2;
 pub const KRX_STATUS_CUSTOM_TITLE: u8 = 1 << 3;
 pub const KRX_STATUS_PARTIAL: u8 = 1 << 4;
+/// Preserve and dim the previous screen's framebuffer behind this foreground module (dialog/popup mode).
+pub const KRX_STATUS_PRESERVE_BG: u8 = 1 << 5;
 
 pub const KRX_ICON_CUSTOM_0: u8 = 0x80;
 pub const KRX_ICON_CUSTOM_1: u8 = 0x81;

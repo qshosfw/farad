@@ -2,6 +2,7 @@
 /emu/target
 **/*.elf
 **/*.bin
+!packages/**/assets/*.bin
 **/*.bkp
 __pycache__/
 *.pyc

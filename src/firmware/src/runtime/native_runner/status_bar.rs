@@ -85,6 +85,23 @@ fn decode_icon_list(
     n as u8
 }
 
+pub(crate) fn slot_preserves_bg() -> bool {
+    let slot = slot_ref();
+    slot.is_loaded
+        && slot.status_bar_has_custom
+        && (slot.status_bar.flags & kernel::proc::abi::KRX_STATUS_PRESERVE_BG) != 0
+}
+
+pub(crate) fn take_bg_dim_needed() -> bool {
+    let slot = slot_mut();
+    if !slot.bg_dimmed {
+        slot.bg_dimmed = true;
+        true
+    } else {
+        false
+    }
+}
+
 pub fn set_slot_status_bar(sb: *const kernel::proc::abi::KrxStatusBar) {
     let slot = slot_mut();
     if sb.is_null() {

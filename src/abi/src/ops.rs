@@ -423,6 +423,7 @@ abi_sub! {
         TONES_RAW  = 4,
         TONES_HZ   = 5,
         PROFILE    = 6,
+        VERNIER    = 7,
     }
     rf_vfo {
         GET_CHANNEL = 0,

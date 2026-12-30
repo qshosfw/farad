@@ -49,3 +49,16 @@ pub trait KeyMatrix {
     fn reset_pins(&self);
     fn now_ms(&self) -> u32;
 }
+
+/// Physical PTT channel selector for dual-PTT transceivers (e.g. TK11 dual-level ADC PTT).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PttChannel {
+    Primary = 0,
+    Secondary = 1,
+}
+
+/// Optional dual-PTT input contract (0 bytes Flash overhead on single-PTT boards).
+pub trait DualPttInput {
+    fn active_ptt(&self) -> Option<PttChannel>;
+}

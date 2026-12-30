@@ -125,5 +125,10 @@ pub fn write_local_civil(
         .wrapping_mul(86_400)
         .wrapping_add((hour as u32) * 3600 + (min as u32) * 60 + (sec as u32));
     let utc = local_secs.wrapping_sub(tz_offset_secs(api) as u32);
-    api.call_op(Op::SysQuery, sub::sys_query::RTC_SET as usize, utc as usize, 1) == 0
+    api.call_op(
+        Op::SysQuery,
+        sub::sys_query::RTC_SET as usize,
+        utc as usize,
+        1,
+    ) == 0
 }
