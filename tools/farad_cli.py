@@ -644,7 +644,39 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in ("dry-run", "info"):
         return _run_py("builder.py", ["--dry-run", *rest])
     if cmd == "flash":
-        return _run_py("builder.py", ["--flash", *rest])
+        want_prov = False
+        prov_bundle = "core"
+        prov_extra: list[str] = []
+        flash_args: list[str] = []
+        i = 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--provision":
+                want_prov = True
+                if i + 1 < len(rest) and rest[i + 1] in ("core", "sys", "radio", "usb", "all"):
+                    prov_bundle = rest[i + 1]
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if a.startswith("--provision="):
+                want_prov = True
+                prov_bundle = a.split("=", 1)[1] or "core"
+                i += 1
+                continue
+            if a == "--build-pkgs":
+                prov_extra.append("--build")
+                i += 1
+                continue
+            flash_args.append(a)
+            i += 1
+        rc = _run_py("builder.py", ["--flash", *flash_args])
+        if rc != 0 or not want_prov:
+            return rc
+        import time as _time
+        if "--dry-run" not in flash_args:
+            _time.sleep(1.5)
+        return _run_py("provision.py", ["--bundle", prov_bundle, *prov_extra])
     if cmd == "size":
         return _run_py("builder.py", ["--size", *rest])
     if cmd in ("status", "health"):
@@ -697,6 +729,12 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in ("upgrade", "update"):
         if rest and rest[0] in ("--check", "check"):
             return _run_py("xfw.py", ["check-update", *rest[1:]])
+        if rest and rest[0] in ("--pkgs", "pkgs", "packages"):
+            sub_args = rest[1:]
+            has_bundle = any(a == "--bundle" or a.startswith("--bundle=") for a in sub_args)
+            if not has_bundle and not any(not a.startswith("-") for a in sub_args):
+                sub_args = ["--bundle", "all", *sub_args]
+            return _run_py("provision.py", ["--build", *sub_args])
         return _run_py("xfw.py", ["upgrade", *rest])
     if cmd == "mount":
         return _run_py("kernfs_mount.py", rest)

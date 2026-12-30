@@ -2268,6 +2268,7 @@ class AppsView:
                         verify=True,
                         force=True,
                         notify_progress=True,
+                        chime_on_done=(i == total - 1),
                         progress_cb=lambda s, tot, spd, idx=i, nm=pkg["name"]: GLib.idle_add(
                             self._update_busy_progress,
                             f"Syncing {nm} ({idx + 1}/{total}) · {spd:.1f} KB/s",

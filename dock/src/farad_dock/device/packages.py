@@ -238,10 +238,10 @@ def inspect_krx_binary(source: Path | bytes, filename: str = "") -> dict[str, An
             caps = struct.unpack_from("<I", body, 8)[0]
             out["caps"] = caps
             out["cap_list"] = decode_caps_mask(caps)
-        elif sec_id == 0x000B and len(body) >= 16:  # Actions
+        elif sec_id == 0x000B and len(body) >= 32:  # Actions (32 B: u32 id, u8 scope, u8 flags, u16 res, 24 B label)
             actions: list[str] = []
-            for a_off in range(0, len(body) - 15, 16):
-                lbl = body[a_off + 4 : a_off + 16].split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
+            for a_off in range(0, len(body) - 31, 32):
+                lbl = body[a_off + 8 : a_off + 32].split(b"\x00")[0].decode("utf-8", errors="ignore").strip()
                 if lbl:
                     actions.append(lbl)
             out["actions"] = actions

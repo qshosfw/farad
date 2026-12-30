@@ -1281,6 +1281,7 @@ class DockLink:
         verify: bool = True,
         force: bool = True,
         notify_progress: bool = True,
+        chime_on_done: bool = True,
         progress_cb: Callable[..., None] | None = None,
     ) -> dict[str, Any]:
         """Install a `.pkg` or `.mod` package onto `/apps/` over RigWire (or MemoryFsBackend in tests)."""
@@ -1302,6 +1303,7 @@ class DockLink:
                         verify=verify,
                         force=force,
                         notify_progress=notify_progress,
+                        chime_on_done=chime_on_done,
                         progress_cb=progress_cb,
                     )
             if self.fs_backend is None:
@@ -1346,6 +1348,7 @@ class DockLink:
                         verify=verify,
                         force=force,
                         notify_progress=bool(notify_progress and not self.headless),
+                        chime_on_done=chime_on_done,
                         progress_cb=_wrapped_cb if progress_cb is not None else None,
                     )
                 finally:

@@ -235,11 +235,47 @@ def main(argv: list[str] | None = None) -> int:
                     except Exception:
                         pass
 
-                def _cb(done: int, total: int, kbs: float, _name: str = art.name, _i: int = idx) -> None:
+                short_name = art.name if len(art.name) <= 13 else (art.name[:12] + "~")
+                last_nt = [0.0]
+
+                def _try_nt(body: str, pct: int, *, icon: int = 85, timeout_ms: int = 3000, sticky: bool = True, chime: bool = False) -> None:
+                    if args.as_json or client.is_headless():
+                        return
+                    try:
+                        client.post_notify(
+                            "Syncing",
+                            body[:25],
+                            tag_id=0x504B,
+                            icon_id=icon,
+                            progress=pct,
+                            timeout_ms=timeout_ms,
+                            sticky=sticky,
+                            wake=True,
+                            chime=chime,
+                        )
+                    except Exception:
+                        try:
+                            client._deferred_frames.clear()
+                        except Exception:
+                            pass
+
+                def _cb(done: int, total: int, kbs: float, _name: str = art.name, _i: int = idx, _sn: str = short_name, _lt: list[float] = last_nt) -> None:
                     pct = int((done / max(total, 1)) * 100)
                     live.update(f"{_i}/{len(uploads)} · {_name} {pct}% ({kbs:.1f} KB/s)")
+                    now = time.monotonic()
+                    if done == 0 or (now - _lt[0]) >= 0.5:
+                        _lt[0] = now
+                        _try_nt(f"{_i}/{len(uploads)} {_sn}", pct)
 
                 client.push_bytes(raw, remote_path, progress_cb=_cb, quiet=True)
+                _try_nt(
+                    f"{idx}/{len(uploads)} {short_name}",
+                    100,
+                    icon=87,
+                    timeout_ms=1500 if idx == len(uploads) else 800,
+                    sticky=False,
+                    chime=(idx == len(uploads)),
+                )
                 total_bytes_sent += len(raw)
                 results.append({"pkg": label, "remote": remote_path, "size": len(raw), "status": "pushed", "duration_s": round(time.monotonic() - t0, 3)})
 

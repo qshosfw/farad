@@ -1776,6 +1776,7 @@ class RigWireClient:
         *,
         progress_cb=None,
         notify_progress: bool = False,
+        chime_on_done: bool = True,
     ) -> dict:
         """Validate a .pkg package and install it into /apps/ on the radio."""
         with open(local_path, "rb") as f:
@@ -1792,12 +1793,13 @@ class RigWireClient:
                 force=force,
                 progress_cb=progress_cb,
                 notify_progress=notify_progress,
+                chime_on_done=chime_on_done,
             )
         finally:
             self.timeout = prev_timeout
 
     def _stat_resilient(self, remote_path: str) -> dict:
-        """`stat()` with automatic resync retry when the radio is busy reloading Home/daemons between apps."""
+        """`stat()` with fast automatic resync retry when the radio is busy reloading Home/daemons."""
         last_exc: Exception | None = None
         for attempt in range(3):
             try:
@@ -1806,7 +1808,7 @@ class RigWireClient:
                 last_exc = exc
                 if attempt == 2:
                     raise
-                time.sleep(0.18 * (attempt + 1))
+                time.sleep(0.05 * (attempt + 1))
                 try:
                     self.resync()
                 except Exception:
@@ -1823,6 +1825,7 @@ class RigWireClient:
         force: bool = False,
         progress_cb=None,
         notify_progress: bool = False,
+        chime_on_done: bool = True,
     ) -> dict:
         info = validate_krx_package(data)
         PKG_EXTS = (".pkg", ".app", ".svc", ".dmn", ".drv", ".mod")
@@ -1914,7 +1917,14 @@ class RigWireClient:
 
         elapsed = max(time.monotonic() - t0, 0.001)
         avg_kbs = (len(data) / elapsed) / 1024.0
-        _try_nt(f"{short_name} {avg_kbs:.1f}K/s", 100, icon=87, timeout_ms=2000, sticky=False, chime=True)
+        _try_nt(
+            f"{short_name} {avg_kbs:.1f}K/s",
+            100,
+            icon=87,
+            timeout_ms=1500 if chime_on_done else 800,
+            sticky=False,
+            chime=chime_on_done,
+        )
 
         if verify:
             st = self._stat_resilient(remote_path)
