@@ -15,7 +15,7 @@ use shared::*;
 const ITEM_COUNT: u8 = 15;
 // Toggles: 2=Font Halo, 11=Squelch Mark, 12=AFC Marker, 13=Live Tone, 14=Auto DX
 const TOGGLE_MASK: u16 = (1 << 2) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
-const ITEM_LABELS: &[u8] = b"Layout\0Font\0Font Halo\0Channel\0Alignment\0Name Badge\0S-Meter\0RX Frame\0TX Frame\0Animation\0Watch\0Squelch Mark\0AFC Marker\0Live Tone\0Auto DX\0";
+const ITEM_LABELS: &[u8] = b"Layout\0Digit Font\0Font Halo\0Channel\0Alignment\0Name Badge\0S-Meter\0RX Frame\0TX Frame\0Animation\0Watch\0Squelch Mark\0AFC Marker\0Live Tone\0Auto DX\0";
 // Single flat value pool (zero per-table fat-pointer overhead):
 // 0..5 Layout, 5..14 Font, 14..20 Channel, 20..23 Alignment, 23..27 NameBadge,
 // 27..31 S-Meter, 31..35 RxFrame, 35..38 TxFrame, 38..41 Animation, 41..46 Watch

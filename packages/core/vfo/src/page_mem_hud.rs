@@ -87,7 +87,9 @@ fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_
         if al == CH_ALIGN_CENTER {
             box_x = x0 + (free >> 1);
         } else if al == CH_ALIGN_RIGHT {
-            box_x = x0 + free;
+            box_x = x0 + (free - 4).max(0);
+        } else {
+            box_x = x0 + free.min(4);
         }
     }
 

@@ -11,7 +11,7 @@ use kern_sdk::{
 };
 use shared::*;
 
-const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CHANNEL\0MIC GAIN\0RF AFC\0";
+const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0DIGIT FONT\0SAVE CHANNEL\0MIC GAIN\0RF AFC\0";
 const SHIFT_LBLS: &[u8] =
     b"SIMPLEX\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0REVERSE\0TALKAROUND\0";
 const KEY_TXT: &[u8] = b"Set\0Shift\0Font\0Slot\0";

@@ -112,11 +112,13 @@ fn draw_aligned_name(
         }
     } else {
         let al = (st.cfg.ch_display_mode >> 4) & 3;
-        if al == CH_ALIGN_CENTER {
-            draw_x = x0 + (free >> 1);
-        } else if al == CH_ALIGN_RIGHT {
-            draw_x = x0 + free;
-        }
+        let half = free >> 1;
+        let p = half.min(4);
+        draw_x = x0 + match al {
+            CH_ALIGN_CENTER => half,
+            CH_ALIGN_RIGHT => free - p,
+            _ => p,
+        };
     }
     req.x = draw_x;
     req.arg = (x0 + w_max) - draw_x;
@@ -203,9 +205,9 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
         let (sx, s_al) = if al == CH_ALIGN_CENTER {
             (64, ALIGN_CENTER)
         } else if al == CH_ALIGN_RIGHT {
-            (102, ALIGN_RIGHT)
+            (98, ALIGN_RIGHT)
         } else {
-            (22, ALIGN_LEFT)
+            (26, ALIGN_LEFT)
         };
         tt(api, sx, ry + 15, unsafe { core::slice::from_raw_parts(fp.add(foff), 9 - foff) }, s_al);
     } else if is_mr && dm == 3 && st.channels[su].name[0] != 0 {
@@ -246,7 +248,11 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let ry = 8 + (s as i16) * 19;
         draw_triple_row(api, st, s, ry, s == act);
         if s < 2 {
-            api.draw_dotted_h(2, 125, ry + 18, 2, COLOR_FILL);
+            let mut dx = 2i16;
+            while dx <= 125 {
+                rect(api, dx, ry + 18, 1, 1, COLOR_FILL);
+                dx += 2;
+            }
         }
         s += 1;
     }
