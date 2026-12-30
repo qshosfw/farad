@@ -1163,15 +1163,44 @@ def _finalize_package(plan: PackagePlan, unit_results: list[UnitResult], *, forc
     }
 
 
+_ERROR_BADGES = {
+    "COMPILE": ("BUILD", "\x1b[31m"),
+    "UNDEF_SYM": ("LINK", "\x1b[31m"),
+    "BAD_RELOC": ("LINK", "\x1b[31m"),
+    "GOT": ("LINK", "\x1b[31m"),
+    "NO_ENTRY": ("LINK", "\x1b[31m"),
+    "SIZE_OVERFLOW": ("SIZE", "\x1b[33m"),
+    "STACK_FRAME": ("STACK", "\x1b[33m"),
+    "STACK_CALL": ("STACK", "\x1b[33m"),
+    "STACK_COMBINED": ("STACK", "\x1b[33m"),
+    "MEDIA": ("MEDIA", "\x1b[31m"),
+    "MANIFEST": ("PKG", "\x1b[31m"),
+    "VERIFY": ("PKG", "\x1b[31m"),
+}
+
+
 def _print_errors(errors: list[UnitBuildError]) -> None:
     cli_ui.section(f"Build Failures ({len(errors)})", stream=sys.stderr)
-    for e in errors:
-        head = f"  [{e.kind}] {cli_ui.bold(e.pkg)} :: {e.unit} {cli_ui.gray('(' + e.file + ')')}"
-        print(cli_ui.red(head), file=sys.stderr)
-        print(f"    {e.message}", file=sys.stderr)
-        if e.detail:
-            for ln in e.detail.splitlines()[:40]:
-                print(f"    {cli_ui.gray(ln)}", file=sys.stderr)
+    labels = [f"{e.pkg} · {e.unit}" for e in errors]
+    label_w = max((len(lbl) for lbl in labels), default=0)
+    for e, lbl in zip(errors, labels):
+        tag, color = _ERROR_BADGES.get(e.kind, ("FAIL", "\x1b[31m"))
+        badge = cli_ui._badge(tag, color, sys.stderr)
+        loc = cli_ui.gray(e.file, stream=sys.stderr)
+        if e.kind == "COMPILE":
+            print(f" {badge} {cli_ui.bold(lbl, stream=sys.stderr)}  {loc}", file=sys.stderr)
+            if e.detail:
+                for ln in e.detail.splitlines()[:40]:
+                    print(f"         {cli_ui.gray(ln, stream=sys.stderr)}", file=sys.stderr)
+        else:
+            pad_lbl = f"{lbl:<{label_w}}"
+            print(
+                f" {badge} {cli_ui.bold(pad_lbl, stream=sys.stderr)}  {e.message}  {loc}",
+                file=sys.stderr,
+            )
+            if e.detail:
+                for ln in e.detail.splitlines()[:12]:
+                    print(f"         {cli_ui.gray(ln, stream=sys.stderr)}", file=sys.stderr)
 
 
 def _fmt_headroom(h: int | None) -> str:
