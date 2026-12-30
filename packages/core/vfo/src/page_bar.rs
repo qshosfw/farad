@@ -6,7 +6,7 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, FONT_TOMTHUMB, KrxApiTable,
     VFO_SLOT_CENTER_BAR, VFO_SLOT_HEADER_BADGE, VFO_SLOT_OP_QUERY, VFO_SLOT_OP_RENDER,
     VFO_SLOT_POPOVER, VfoSlotCtx, div_rem_10, div_rem_10_u16, krx_entry, prop, util::copy_bytes,
 };
@@ -123,15 +123,14 @@ fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
     if peak > 0 && peak <= 12 && (is_tx || peak < 10) {
         rect(api, bar_x0 + ((peak - 1) as i16) * 5 + 2, 33, 2, 5, COLOR_FILL);
     }
-    if !is_tx && (st.cfg.flags & CFG_FLAG_SQL_CARET) != 0 {
-        rect(
-            api,
-            bar_x0 + (active_ch(st).squelch_level.min(9) as i16) * 5 + 1,
-            32,
-            2,
-            1,
-            COLOR_FILL,
-        );
+    let sq = active_ch(st).squelch_level;
+    if !is_tx && sq != 0 && (st.cfg.flags & CFG_FLAG_SQL_CARET) != 0 {
+        let sx = bar_x0 + (sq as i16) * 5 + 1;
+        let mut dy = (((st.tick_div >> 2) & (st.radio.squelch_open as u16)) & 1) as i16;
+        while dy < 5 {
+            rect(api, sx, 33 + dy, 1, 1, COLOR_INVERT);
+            dy += 2;
+        }
     }
 
     if is_tx && st.cfg.tx_bar_mode == 1 {

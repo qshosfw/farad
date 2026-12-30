@@ -6,8 +6,8 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_LEFT, ALIGN_RIGHT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, div_rem_10, div_rem_10_u16,
-    krx_entry, nth_packed_slice, prop,
+    ALIGN_LEFT, ALIGN_RIGHT, COLOR_FILL, COLOR_INVERT, FONT_TOMTHUMB, KrxApiTable, div_rem_10,
+    div_rem_10_u16, krx_entry, nth_packed_slice, prop,
 };
 use shared::*;
 
@@ -42,10 +42,13 @@ fn emit_id(api: &KrxApiTable, x: &mut i16, id: u8) {
     emit_tok(api, x, nth_packed_slice(ATTR_POOL, id));
 }
 
-#[inline(never)]
 fn draw_meter(api: &KrxApiTable, st: &VfoState, is_tx: bool, rx_live: bool) {
     if !is_tx && !rx_live {
-        api.draw_dotted_h(4, 123, 47, 2, COLOR_FILL);
+        let mut x = 4i16;
+        while x <= 123 {
+            rect(api, x, 47, 1, 1, COLOR_FILL);
+            x += 2;
+        }
         return;
     }
     let bar_x0 = 26i16;
@@ -97,8 +100,14 @@ fn draw_meter(api: &KrxApiTable, st: &VfoState, is_tx: bool, rx_live: bool) {
     if peak > 0 && peak <= 12 && (is_tx || peak < 10) {
         rect(api, bar_x0 + ((peak - 1) as i16) * 5 + 2, 45, 2, 6, COLOR_FILL);
     }
-    if !is_tx && (st.cfg.flags & CFG_FLAG_SQL_CARET) != 0 {
-        rect(api, bar_x0 + (active_ch(st).squelch_level.min(9) as i16) * 5 + 1, 44, 2, 1, COLOR_FILL);
+    let sq = active_ch(st).squelch_level;
+    if !is_tx && sq != 0 && (st.cfg.flags & CFG_FLAG_SQL_CARET) != 0 {
+        let sx = bar_x0 + (sq as i16) * 5 + 1;
+        let mut dy = (((st.tick_div >> 2) & (st.radio.squelch_open as u16)) & 1) as i16;
+        while dy < 6 {
+            rect(api, sx, 45 + dy, 1, 1, COLOR_INVERT);
+            dy += 2;
+        }
     }
 
     let val_u = if is_tx { (st.mic_q4 >> 4) as u16 * 5 } else { st.radio.rssi_dbm.unsigned_abs() };
@@ -109,7 +118,6 @@ fn draw_meter(api: &KrxApiTable, st: &VfoState, is_tx: bool, rx_live: bool) {
     tt(api, 125, 50, unsafe { core::slice::from_raw_parts(rbuf.as_ptr().add(off), 6 - off) }, ALIGN_RIGHT);
 }
 
-#[inline(never)]
 fn draw_attrs(api: &KrxApiTable, ch: &ChannelRec) {
     let mut x = 3i16;
     let p_id = if (ch.flags & CH_FLAG_TX_INHIBIT) != 0 {
