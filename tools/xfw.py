@@ -16,6 +16,7 @@ Zero-dependency Python 3 implementation of `docs/xfw-spec.md`:
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import hmac
 import json
@@ -23,6 +24,7 @@ import lzma
 import os
 import re
 import secrets
+import shutil
 import struct
 import subprocess
 import sys
@@ -306,6 +308,280 @@ class XfwError(Exception):
 
 _M64 = 0xFFFFFFFFFFFFFFFF
 
+# Optional zero-dependency C99 accelerator for Ascon-Hash256 & PackBits RLE.
+# Compiled once into `tools/__pycache__/` when a host C compiler is available;
+# seamlessly falls back to the pure-Python reference implementation otherwise.
+_ASCON_C_SRC = r"""
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+static inline uint64_t rotr64(uint64_t x, int r) {
+    return (x >> r) | (x << (64 - r));
+}
+
+static inline uint64_t load_be64(const uint8_t *p) {
+    return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
+           ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
+           ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) |
+           ((uint64_t)p[6] << 8)  |  (uint64_t)p[7];
+}
+
+static inline void store_be64(uint8_t *p, uint64_t v) {
+    p[0] = (uint8_t)(v >> 56); p[1] = (uint8_t)(v >> 48);
+    p[2] = (uint8_t)(v >> 40); p[3] = (uint8_t)(v >> 32);
+    p[4] = (uint8_t)(v >> 24); p[5] = (uint8_t)(v >> 16);
+    p[6] = (uint8_t)(v >> 8);  p[7] = (uint8_t)v;
+}
+
+void farad_ascon_permute(uint64_t s[5], int rounds) {
+    uint64_t x0 = s[0], x1 = s[1], x2 = s[2], x3 = s[3], x4 = s[4];
+    for (int r = 12 - rounds; r < 12; r++) {
+        x2 ^= (uint64_t)(0xF0 - r * 0x0F);
+        x0 ^= x4;
+        x4 ^= x3;
+        x2 ^= x1;
+        uint64_t t0 = x0 ^ ((~x1) & x2);
+        uint64_t t1 = x1 ^ ((~x2) & x3);
+        uint64_t t2 = x2 ^ ((~x3) & x4);
+        uint64_t t3 = x3 ^ ((~x4) & x0);
+        uint64_t t4 = x4 ^ ((~x0) & x1);
+        x1 = t1 ^ t0;
+        x0 = t0 ^ t4;
+        x3 = t3 ^ t2;
+        x2 = ~t2;
+        x4 = t4;
+        x0 ^= rotr64(x0, 19) ^ rotr64(x0, 28);
+        x1 ^= rotr64(x1, 61) ^ rotr64(x1, 39);
+        x2 ^= rotr64(x2, 1)  ^ rotr64(x2, 6);
+        x3 ^= rotr64(x3, 10) ^ rotr64(x3, 17);
+        x4 ^= rotr64(x4, 7)  ^ rotr64(x4, 41);
+    }
+    s[0] = x0; s[1] = x1; s[2] = x2; s[3] = x3; s[4] = x4;
+}
+
+size_t farad_ascon_hash256_update(uint64_t s[5], const uint8_t *data, size_t len) {
+    size_t n_full = len >> 3;
+    for (size_t i = 0; i < n_full; i++) {
+        s[0] ^= load_be64(data + (i << 3));
+        farad_ascon_permute(s, 12);
+    }
+    return n_full << 3;
+}
+
+void farad_ascon_hash256(const uint8_t *data, size_t len, uint8_t out[32]) {
+    uint64_t s[5] = { 0x00400C0000000100ULL, 0, 0, 0, 0 };
+    farad_ascon_permute(s, 12);
+    size_t off = farad_ascon_hash256_update(s, data, len);
+    uint8_t pad[8] = {0};
+    size_t rem = len - off;
+    if (rem) memcpy(pad, data + off, rem);
+    pad[rem] = 0x80;
+    s[0] ^= load_be64(pad);
+    farad_ascon_permute(s, 12);
+    store_be64(out + 0, s[0]);
+    farad_ascon_permute(s, 12);
+    store_be64(out + 8, s[0]);
+    farad_ascon_permute(s, 12);
+    store_be64(out + 16, s[0]);
+    farad_ascon_permute(s, 12);
+    store_be64(out + 24, s[0]);
+}
+
+static void ascon128_init(uint64_t s[5], const uint8_t key[16], const uint8_t nonce[16],
+                          uint64_t *k0_out, uint64_t *k1_out) {
+    uint64_t k0 = load_be64(key);
+    uint64_t k1 = load_be64(key + 8);
+    uint64_t n0 = load_be64(nonce);
+    uint64_t n1 = load_be64(nonce + 8);
+    s[0] = 0x80400C0600000000ULL;
+    s[1] = k0; s[2] = k1; s[3] = n0; s[4] = n1;
+    farad_ascon_permute(s, 12);
+    s[3] ^= k0; s[4] ^= k1;
+    *k0_out = k0; *k1_out = k1;
+}
+
+static void ascon128_ad(uint64_t s[5], const uint8_t *aad, size_t aad_len) {
+    if (aad_len) {
+        size_t n_full = aad_len >> 3;
+        for (size_t i = 0; i < n_full; i++) {
+            s[0] ^= load_be64(aad + (i << 3));
+            farad_ascon_permute(s, 6);
+        }
+        size_t rem = aad_len - (n_full << 3);
+        uint8_t pad[8] = {0};
+        if (rem) memcpy(pad, aad + (n_full << 3), rem);
+        pad[rem] = 0x80;
+        s[0] ^= load_be64(pad);
+        farad_ascon_permute(s, 6);
+    }
+    s[4] ^= 1;
+}
+
+void farad_ascon128_encrypt(const uint8_t key[16], const uint8_t nonce[16],
+                            const uint8_t *aad, size_t aad_len,
+                            const uint8_t *pt, size_t pt_len,
+                            uint8_t *ct, uint8_t tag[16]) {
+    uint64_t s[5], k0, k1;
+    ascon128_init(s, key, nonce, &k0, &k1);
+    ascon128_ad(s, aad, aad_len);
+    size_t n_full = pt_len >> 3;
+    for (size_t i = 0; i < n_full; i++) {
+        s[0] ^= load_be64(pt + (i << 3));
+        if (ct) store_be64(ct + (i << 3), s[0]);
+        farad_ascon_permute(s, 6);
+    }
+    size_t off = n_full << 3;
+    size_t rem = pt_len - off;
+    uint8_t st[8], pad[8] = {0};
+    store_be64(st, s[0]);
+    for (size_t j = 0; j < rem; j++) {
+        uint8_t b = pt[off + j];
+        if (ct) ct[off + j] = b ^ st[j];
+        pad[j] = b;
+    }
+    pad[rem] = 0x80;
+    s[0] ^= load_be64(pad);
+    s[1] ^= k0; s[2] ^= k1;
+    farad_ascon_permute(s, 12);
+    s[3] ^= k0; s[4] ^= k1;
+    store_be64(tag, s[3]);
+    store_be64(tag + 8, s[4]);
+}
+
+int farad_ascon128_decrypt(const uint8_t key[16], const uint8_t nonce[16],
+                           const uint8_t *aad, size_t aad_len,
+                           const uint8_t *ct, size_t ct_len,
+                           const uint8_t tag[16], uint8_t *pt) {
+    uint64_t s[5], k0, k1;
+    ascon128_init(s, key, nonce, &k0, &k1);
+    ascon128_ad(s, aad, aad_len);
+    size_t n_full = ct_len >> 3;
+    for (size_t i = 0; i < n_full; i++) {
+        uint64_t c_word = load_be64(ct + (i << 3));
+        uint64_t p_word = s[0] ^ c_word;
+        s[0] = c_word;
+        store_be64(pt + (i << 3), p_word);
+        farad_ascon_permute(s, 6);
+    }
+    size_t off = n_full << 3;
+    size_t rem = ct_len - off;
+    uint8_t st[8], pad[8] = {0};
+    store_be64(st, s[0]);
+    for (size_t j = 0; j < rem; j++) {
+        uint8_t p = ct[off + j] ^ st[j];
+        pt[off + j] = p;
+        pad[j] = p;
+    }
+    pad[rem] = 0x80;
+    s[0] ^= load_be64(pad);
+    s[1] ^= k0; s[2] ^= k1;
+    farad_ascon_permute(s, 12);
+    s[3] ^= k0; s[4] ^= k1;
+    uint8_t expected[16];
+    store_be64(expected, s[3]);
+    store_be64(expected + 8, s[4]);
+    uint8_t diff = 0;
+    for (size_t i = 0; i < 16; i++) diff |= (uint8_t)(expected[i] ^ tag[i]);
+    return diff == 0 ? 0 : -1;
+}
+
+size_t farad_packbits_encode(const uint8_t *in, size_t n, uint8_t *out) {
+    size_t i = 0, o = 0;
+    while (i < n) {
+        size_t run = 1;
+        uint8_t b = in[i];
+        while (i + run < n && run < 128 && in[i + run] == b) {
+            run++;
+        }
+        if (run >= 3) {
+            out[o++] = (uint8_t)((257 - run) & 0xFF);
+            out[o++] = b;
+            i += run;
+        } else {
+            size_t lit_start = i;
+            size_t lit_len = 0;
+            while (i < n && lit_len < 128) {
+                if (i + 2 < n && in[i] == in[i + 1] && in[i] == in[i + 2]) {
+                    break;
+                }
+                i++;
+                lit_len++;
+            }
+            out[o++] = (uint8_t)(lit_len - 1);
+            memcpy(out + o, in + lit_start, lit_len);
+            o += lit_len;
+        }
+    }
+    return o;
+}
+"""
+
+_ASCON_LIB: Any = None
+_ASCON_LIB_LOADED = False
+
+
+def _get_ascon_lib() -> Any:
+    global _ASCON_LIB, _ASCON_LIB_LOADED
+    if _ASCON_LIB_LOADED:
+        return _ASCON_LIB
+    _ASCON_LIB_LOADED = True
+    if os.environ.get("FARAD_NO_ASCON_ACCEL") == "1" or os.name == "nt":
+        return None
+    try:
+        cache_dir = _TOOLS_DIR / "__pycache__"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(_ASCON_C_SRC.encode("utf-8")).hexdigest()[:12]
+        ext = ".dylib" if sys.platform == "darwin" else ".so"
+        so_path = cache_dir / f"_farad_ascon_{digest}{ext}"
+        if not so_path.is_file():
+            cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+            if not cc:
+                return None
+            src_tmp = cache_dir / f"_farad_ascon_{digest}.{os.getpid()}.c"
+            so_tmp = cache_dir / f"_farad_ascon_{digest}.{os.getpid()}{ext}"
+            try:
+                src_tmp.write_text(_ASCON_C_SRC, encoding="utf-8")
+                res = subprocess.run(
+                    [cc, "-O3", "-std=c99", "-shared", "-fPIC", str(src_tmp), "-o", str(so_tmp)],
+                    capture_output=True,
+                )
+                if res.returncode != 0:
+                    return None
+                os.replace(so_tmp, so_path)
+            finally:
+                for p in (src_tmp, so_tmp):
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+        lib = ctypes.CDLL(str(so_path))
+        u64x5 = ctypes.c_uint64 * 5
+        lib.farad_ascon_hash256_update.argtypes = [ctypes.POINTER(u64x5), ctypes.c_char_p, ctypes.c_size_t]
+        lib.farad_ascon_hash256_update.restype = ctypes.c_size_t
+        lib.farad_ascon_hash256.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+        lib.farad_ascon_hash256.restype = None
+        lib.farad_ascon128_encrypt.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.c_char_p, ctypes.c_size_t,
+            ctypes.c_char_p, ctypes.c_size_t,
+            ctypes.c_char_p, ctypes.c_char_p,
+        ]
+        lib.farad_ascon128_encrypt.restype = None
+        lib.farad_ascon128_decrypt.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.c_char_p, ctypes.c_size_t,
+            ctypes.c_char_p, ctypes.c_size_t,
+            ctypes.c_char_p, ctypes.c_char_p,
+        ]
+        lib.farad_ascon128_decrypt.restype = ctypes.c_int
+        lib.farad_packbits_encode.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
+        lib.farad_packbits_encode.restype = ctypes.c_size_t
+        _ASCON_LIB = lib
+    except Exception:
+        _ASCON_LIB = None
+    return _ASCON_LIB
+
 
 def _rotr(val: int, r: int) -> int:
     return ((val >> r) | ((val << (64 - r)) & _M64)) & _M64
@@ -362,10 +638,19 @@ class AsconHash256:
 
         n_full = len(mv) // 8
         off = 0
-        for _ in range(n_full):
-            self._s[0] ^= int.from_bytes(mv[off : off + 8], "big")
-            _ascon_permute(self._s, 12)
-            off += 8
+        if n_full > 0:
+            lib = _get_ascon_lib()
+            if lib is not None:
+                raw = mv.tobytes() if not isinstance(data, (bytes, bytearray)) else (data if len(mv) == len(data) else mv.tobytes())
+                state = (ctypes.c_uint64 * 5)(*self._s)
+                c_buf = bytes(raw) if isinstance(raw, bytearray) else raw
+                off = lib.farad_ascon_hash256_update(ctypes.byref(state), c_buf, len(c_buf))
+                self._s[:] = state[:]
+            else:
+                for _ in range(n_full):
+                    self._s[0] ^= int.from_bytes(mv[off : off + 8], "big")
+                    _ascon_permute(self._s, 12)
+                    off += 8
         if off < len(mv):
             self._buf.extend(mv[off:])
 
@@ -389,6 +674,12 @@ class AsconHash256:
 
 
 def ascon_hash256(data: bytes | bytearray | memoryview) -> bytes:
+    lib = _get_ascon_lib()
+    if lib is not None:
+        raw = bytes(data) if not isinstance(data, bytes) else data
+        out = ctypes.create_string_buffer(32)
+        lib.farad_ascon_hash256(raw, len(raw), out)
+        return out.raw
     h = AsconHash256()
     h.update(data)
     return h.digest()
@@ -424,6 +715,18 @@ def _ascon128_ad(s: list[int], aad: bytes) -> None:
 
 
 def ascon128_encrypt(key: bytes, nonce: bytes, aad: bytes, pt: bytes) -> tuple[bytes, bytes]:
+    if len(key) != 16 or len(nonce) != 16:
+        raise XfwError("Ascon-128 requires a 16-byte key and 16-byte nonce")
+    lib = _get_ascon_lib()
+    if lib is not None:
+        key_b = bytes(key) if not isinstance(key, bytes) else key
+        nonce_b = bytes(nonce) if not isinstance(nonce, bytes) else nonce
+        aad_b = bytes(aad) if not isinstance(aad, bytes) else aad
+        pt_b = bytes(pt) if not isinstance(pt, bytes) else pt
+        ct_buf = ctypes.create_string_buffer(len(pt_b)) if pt_b else None
+        tag_buf = ctypes.create_string_buffer(16)
+        lib.farad_ascon128_encrypt(key_b, nonce_b, aad_b, len(aad_b), pt_b, len(pt_b), ct_buf, tag_buf)
+        return (ct_buf.raw if ct_buf is not None else b""), tag_buf.raw
     s, k0, k1 = _ascon128_init(key, nonce)
     _ascon128_ad(s, aad)
     ct = bytearray(len(pt))
@@ -453,6 +756,20 @@ def ascon128_encrypt(key: bytes, nonce: bytes, aad: bytes, pt: bytes) -> tuple[b
 def ascon128_decrypt(key: bytes, nonce: bytes, aad: bytes, ct: bytes, tag: bytes) -> bytes:
     if len(tag) != 16:
         raise XfwError("Ascon-128 tag must be 16 bytes")
+    if len(key) != 16 or len(nonce) != 16:
+        raise XfwError("Ascon-128 requires a 16-byte key and 16-byte nonce")
+    lib = _get_ascon_lib()
+    if lib is not None:
+        key_b = bytes(key) if not isinstance(key, bytes) else key
+        nonce_b = bytes(nonce) if not isinstance(nonce, bytes) else nonce
+        aad_b = bytes(aad) if not isinstance(aad, bytes) else aad
+        ct_b = bytes(ct) if not isinstance(ct, bytes) else ct
+        tag_b = bytes(tag) if not isinstance(tag, bytes) else tag
+        pt_buf = ctypes.create_string_buffer(len(ct_b))
+        rc = lib.farad_ascon128_decrypt(key_b, nonce_b, aad_b, len(aad_b), ct_b, len(ct_b), tag_b, pt_buf)
+        if rc != 0:
+            raise XfwError("Ascon-AEAD128 authentication tag mismatch")
+        return pt_buf.raw
     s, k0, k1 = _ascon128_init(key, nonce)
     _ascon128_ad(s, aad)
     pt = bytearray(len(ct))
@@ -485,6 +802,17 @@ def ascon128_decrypt(key: bytes, nonce: bytes, aad: bytes, ct: bytes, tag: bytes
 
 
 def ascon128_mac(key: bytes, nonce: bytes, aad: bytes, data: bytes = b"") -> bytes:
+    if len(key) != 16 or len(nonce) != 16:
+        raise XfwError("Ascon-128 requires a 16-byte key and 16-byte nonce")
+    lib = _get_ascon_lib()
+    if lib is not None:
+        key_b = bytes(key) if not isinstance(key, bytes) else key
+        nonce_b = bytes(nonce) if not isinstance(nonce, bytes) else nonce
+        aad_b = bytes(aad) if not isinstance(aad, bytes) else aad
+        data_b = bytes(data) if not isinstance(data, bytes) else data
+        tag_buf = ctypes.create_string_buffer(16)
+        lib.farad_ascon128_encrypt(key_b, nonce_b, aad_b, len(aad_b), data_b, len(data_b), None, tag_buf)
+        return tag_buf.raw
     _, tag = ascon128_encrypt(key, nonce, aad, data)
     return tag
 
@@ -687,6 +1015,16 @@ def lzma2_prop_to_dict(prop: int) -> int:
 
 
 def packbits_encode(data: bytes) -> bytes:
+    lib = _get_ascon_lib()
+    if lib is not None:
+        raw = bytes(data) if not isinstance(data, bytes) else data
+        n = len(raw)
+        if n == 0:
+            return b""
+        # Worst case PackBits output is n + ceil(n / 128) bytes.
+        out = ctypes.create_string_buffer(n + (n >> 7) + 2)
+        out_len = lib.farad_packbits_encode(raw, n, out)
+        return out.raw[:out_len]
     out = bytearray()
     n = len(data)
     i = 0
@@ -2690,7 +3028,7 @@ def _write_temp_xfw(raw: bytes) -> Path:
     return p
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Farad release container (.xfw) tool")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -2799,7 +3137,7 @@ def main() -> int:
     p_st = sub.add_parser("selftest", help="Run built-in crypto, compression, and anti-brick test suite")
     p_st.set_defaults(func=cmd_selftest)
 
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     try:
         return args.func(args)
     except XfwError as e:

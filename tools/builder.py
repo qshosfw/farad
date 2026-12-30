@@ -623,7 +623,7 @@ def build_single_target(
             cli_ui.err("--require-signed set, but no --lms-key / --mac-key / KERN_LMS_KEY / KERN_MAC_KEY provided.")
             sys.exit(cli_ui.EXIT_ERR)
         xfw_argv = [
-            sys.executable, str(xfw_tool), "pack", str(dist_xfw),
+            "pack", str(dist_xfw),
             "--kind", "firmware", "--mcu-ota",
             "--name", "Farad",
             "--version", str(fw_ver),
@@ -636,12 +636,8 @@ def build_single_target(
             xfw_argv.extend(["--mac-key", mac_key])
         if lms_key or mac_key:
             xfw_argv.extend(["--signer", args.signer])
-        res_xfw = subprocess.run(xfw_argv, capture_output=True, text=True, env=env)
-        if res_xfw.returncode != 0:
-            cli_ui.err(f"XFW packing failed: {res_xfw.stderr or res_xfw.stdout}")
-            sys.exit(cli_ui.EXIT_ERR)
 
-        verify_argv = [sys.executable, str(xfw_tool), "verify", str(dist_xfw)]
+        verify_argv = ["verify", str(dist_xfw)]
         trust_store = root_dir / "keys" / "trusted-keys.json"
         if trust_store.is_file() and (lms_key or mac_key):
             verify_argv.extend(["--trust-store", str(trust_store)])
@@ -649,9 +645,23 @@ def build_single_target(
             verify_argv.extend(["--mac-key", mac_key])
         if args.require_signed:
             verify_argv.append("--require-auth")
-        res_ver = subprocess.run(verify_argv, capture_output=True, text=True, env=env)
-        if res_ver.returncode != 0:
-            cli_ui.err(f"XFW verification failed: {res_ver.stderr or res_ver.stdout}")
+
+        import contextlib
+        import io
+        import xfw as _xfw
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc_xfw = _xfw.main(xfw_argv)
+        if rc_xfw != 0:
+            cli_ui.err(f"XFW packing failed: {buf.getvalue()}")
+            sys.exit(cli_ui.EXIT_ERR)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            rc_ver = _xfw.main(verify_argv)
+        if rc_ver != 0:
+            cli_ui.err(f"XFW verification failed: {buf.getvalue()}")
             sys.exit(cli_ui.EXIT_ERR)
         if update_default_aliases:
             shutil.copy2(dist_xfw, target_xfw)

@@ -18,67 +18,14 @@ KRX_SEAL_DOMAIN = b"KRX-SEAL-V1"
 PRIVILEGED_CAP_NAMES = ("FACTORY_CALIB", "RAW_PERIPHERAL", "STORAGE_ADMIN")
 
 
-def _ascon_permute(s: list[int], rounds: int) -> None:
-    x0, x1, x2, x3, x4 = s
-    m = 0xFFFFFFFFFFFFFFFF
-    for r in range(12 - rounds, 12):
-        x2 ^= 0xF0 - r * 0x0F
-        x0 ^= x4
-        x4 ^= x3
-        x2 ^= x1
-        t0 = x0 ^ ((~x1 & m) & x2)
-        t1 = x1 ^ ((~x2 & m) & x3)
-        t2 = x2 ^ ((~x3 & m) & x4)
-        t3 = x3 ^ ((~x4 & m) & x0)
-        t4 = x4 ^ ((~x0 & m) & x1)
-        x1 = t1 ^ t0
-        x0 = t0 ^ t4
-        x3 = t3 ^ t2
-        x2 = (~t2) & m
-        x4 = t4
-        x0 ^= ((x0 >> 19) | ((x0 << 45) & m)) ^ ((x0 >> 28) | ((x0 << 36) & m))
-        x1 ^= ((x1 >> 61) | ((x1 << 3) & m)) ^ ((x1 >> 39) | ((x1 << 25) & m))
-        x2 ^= ((x2 >> 1) | ((x2 << 63) & m)) ^ ((x2 >> 6) | ((x2 << 58) & m))
-        x3 ^= ((x3 >> 10) | ((x3 << 54) & m)) ^ ((x3 >> 17) | ((x3 << 47) & m))
-        x4 ^= ((x4 >> 7) | ((x4 << 57) & m)) ^ ((x4 >> 41) | ((x4 << 23) & m))
-    s[0], s[1], s[2], s[3], s[4] = x0, x1, x2, x3, x4
-
-
 def compute_ascon128_mac(key: bytes, nonce: bytes, aad: bytes, msg: bytes) -> bytes:
     """Bit-exact NIST SP 800-232 Ascon-128 MAC matching `crypto::ascon::Ascon128::compute_mac`."""
-    k0 = int.from_bytes(key[:8], "big")
-    k1 = int.from_bytes(key[8:16], "big")
-    n0 = int.from_bytes(nonce[:8], "big")
-    n1 = int.from_bytes(nonce[8:16], "big")
-    s = [0x80400C0600000000, k0, k1, n0, n1]
-    _ascon_permute(s, 12)
-    s[3] ^= k0
-    s[4] ^= k1
-    if aad:
-        for i in range(0, len(aad) - (len(aad) % 8), 8):
-            s[0] ^= int.from_bytes(aad[i : i + 8], "big")
-            _ascon_permute(s, 6)
-        rem_ad = aad[(len(aad) // 8) * 8 :]
-        pad_ad = bytearray(8)
-        pad_ad[: len(rem_ad)] = rem_ad
-        pad_ad[len(rem_ad)] = 0x80
-        s[0] ^= int.from_bytes(pad_ad, "big")
-        _ascon_permute(s, 6)
-    s[4] ^= 1
-    for i in range(0, len(msg) - (len(msg) % 8), 8):
-        s[0] ^= int.from_bytes(msg[i : i + 8], "big")
-        _ascon_permute(s, 6)
-    rem_m = msg[(len(msg) // 8) * 8 :]
-    pad_m = bytearray(8)
-    pad_m[: len(rem_m)] = rem_m
-    pad_m[len(rem_m)] = 0x80
-    s[0] ^= int.from_bytes(pad_m, "big")
-    s[1] ^= k0
-    s[2] ^= k1
-    _ascon_permute(s, 12)
-    s[3] ^= k0
-    s[4] ^= k1
-    return s[3].to_bytes(8, "big") + s[4].to_bytes(8, "big")
+    try:
+        from xfw import ascon128_mac
+    except ImportError:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from xfw import ascon128_mac
+    return ascon128_mac(key, nonce, aad, msg)
 
 # Resident arena limits (must match `TRANSIENT_ARENA_BYTES` and `ZONE_A_MAX_BYTES` in firmware).
 RESIDENT_ARENA_BYTES = 6144
