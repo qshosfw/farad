@@ -6,30 +6,30 @@
 mod shared;
 
 use kern_sdk::{
-    KrxApiTable, key, krx_entry,
+    COLOR_FILL, KrxApiTable, key, krx_entry,
     nav::{ROW_ARROW_LEFT, ROW_ARROW_RIGHT, ROW_OUTLINE, ROW_SELECTED, ROW_TOGGLE, ROW_TOGGLE_ON, nav_dir},
     nth_packed_slice,
 };
 use shared::*;
 
 const ITEM_COUNT: u8 = 15;
-// Toggles: 2=Font Halo, 11=SQL Caret, 12=AFC Pip, 13=Live Tone, 14=Auto DX
+// Toggles: 2=Font Halo, 11=Squelch Mark, 12=AFC Marker, 13=Live Tone, 14=Auto DX
 const TOGGLE_MASK: u16 = (1 << 2) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
-const ITEM_LABELS: &[u8] = b"Layout\0Digit Font\0Font Halo\0Ch Disp\0Ch Align\0Name Sty\0Meter\0RX Style\0TX Style\0Anim\0Watch\0SQL Caret\0AFC Pip\0Live Tone\0AutoDX\0";
+const ITEM_LABELS: &[u8] = b"Layout\0Font\0Font Halo\0Channel\0Alignment\0Name Badge\0S-Meter\0RX Frame\0TX Frame\0Animation\0Watch\0Squelch Mark\0AFC Marker\0Live Tone\0Auto DX\0";
 // Single flat value pool (zero per-table fat-pointer overhead):
-// 0..5 Layout, 5..14 Font, 14..20 ChDisp, 20..23 ChAlign, 23..27 NameStyle,
-// 27..31 Meter, 31..35 RxStyle, 35..38 TxStyle, 38..41 Anim, 41..46 Watch
+// 0..5 Layout, 5..14 Font, 14..20 Channel, 20..23 Alignment, 23..27 NameBadge,
+// 27..31 S-Meter, 31..35 RxFrame, 35..38 TxFrame, 38..41 Animation, 41..46 Watch
 const VAL_POOL: &[u8] = b"\
-Dual\0Mono\0Triple\0Scope\0DX/CW\0\
-Modern\0Class\0Slash\0Heavy\0Narrow\0Comp\0Term\0Round\07-Seg\0\
-Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0Ch+Frq\0\
+Dual\0Mono\0Triple\0Scope\0DX / CW\0\
+Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
+Freq\0Name\0Name+Freq\0Freq+Name\0Name+#\0#+Freq\0\
 Center\0Left\0Right\0\
-Normal\0Bold\0Pill\0Box\0\
-Segs\0Blocks\0Solid\0Slim\0\
+Plain\0Bold\0Pill\0Box\0\
+Segments\0Blocks\0Solid\0Slim\0\
 Border\0Dither\0Invert\0Clean\0\
 Invert\0Border\0Clean\0\
 Roll\0Slide\0Off\0\
-Off\0Dual\0Prio\0Adap\0Trip\0";
+Off\0Dual\0Priority\0Adaptive\0Triple\0";
 const VAL_BASE: [u8; 15] = [0, 5, 0, 14, 20, 23, 27, 31, 35, 38, 41, 0, 0, 0, 0];
 // Byte offset inside `VfoCfg` for simple u8 settings (0xFF = special/toggle)
 const CFG_OFF: [u8; 15] = [12, 15, 0xFF, 0xFF, 0xFF, 16, 13, 56, 57, 58, 18, 0xFF, 0xFF, 0xFF, 0xFF];
@@ -109,7 +109,8 @@ fn render_settings(api: &KrxApiTable, st: &mut VfoState) {
         api.draw_menu_item(y, nth(ITEM_LABELS, idx), val, 0xFF, flags);
         row += 1;
     }
-    api.draw_scrollbar(125, 10, 52, st.set_top as u16, ITEM_COUNT as u16, 4);
+    api.fill_rect(126, 10, 1, 52, COLOR_FILL);
+    api.fill_rect(125, 10 + (((st.set_top as i16) * 55) >> 4), 3, 14, COLOR_FILL);
 }
 
 #[inline(never)]

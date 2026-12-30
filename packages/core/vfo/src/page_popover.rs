@@ -11,11 +11,11 @@ use kern_sdk::{
 };
 use shared::*;
 
-const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CH\0MIC GAIN\0RF AFC\0";
+const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CHANNEL\0MIC GAIN\0RF AFC\0";
 const SHIFT_LBLS: &[u8] =
     b"SIMPLEX\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0REVERSE\0TALKAROUND\0";
 const KEY_TXT: &[u8] = b"Set\0Shift\0Font\0Slot\0";
-const SQ_LBLS: &[u8] = b"0 OPEN\01 LOW\02 LOW\03 LOW\04 MID\05 MID\06 MID\07 HI\08 HI\09 MAX\0";
+const SQ_LBLS: &[u8] = b"0 OPEN\01 LOW\02 LOW\03 LOW\04 MID\05 MID\06 MID\07 HIGH\08 HIGH\09 MAX\0";
 
 #[inline(never)]
 fn nth(tbl: &[u8], i: u8) -> &[u8] {
@@ -84,7 +84,6 @@ fn soft_key(api: &KrxApiTable, x: i16, y0: i16, k: u8, lbl: &[u8]) {
     txt(api, x + kw as i16 + 2, by + 5, lbl, COLOR_FILL, ALIGN_LEFT);
 }
 
-#[inline(never)]
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     let is_set = st.op_arg == 1;
     let io: &[u8] = &st.io_buf;
