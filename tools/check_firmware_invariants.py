@@ -336,6 +336,21 @@ def check_realtime_stall_bounds():
     return errors
 
 
+def check_no_raw_exit_badges():
+    """Enforce native keycap badge UI across all packages: never render raw 'EXIT:' strings."""
+    errors = []
+    for pkg_dir in ("packages/core", "packages/apps", "packages/sys", "packages/usb"):
+        for rel, src in iter_rs_files(pkg_dir):
+            clean = strip_cfg_test(src)
+            for lineno, line in enumerate(clean.splitlines(), 1):
+                code_part = line.split("//", 1)[0]
+                if "EXIT:" in code_part:
+                    errors.append(
+                        f"{rel}:{lineno}: raw 'EXIT:' UI text forbidden — use proper keycap badge widget"
+                    )
+    return errors
+
+
 def check_shared_register_safety():
     """Ban raw unsynchronized PAC steals of IRQ-shared peripherals outside src/mcu/ and boot/."""
     errors = []
@@ -543,6 +558,7 @@ def main():
         all_errors.append(f"board.toml validator failed: {exc}")
     tx_errors, rf_debt_files = check_single_tx_gate_invariants()
     all_errors.extend(tx_errors)
+    all_errors.extend(check_no_raw_exit_badges())
     hard_limit = args.flash_limit
     if hard_limit is None and args.target:
         try:

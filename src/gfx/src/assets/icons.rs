@@ -66,8 +66,8 @@ pub fn resolve_icon_8<'a>(id: u8, scratch: &'a mut [u8; 8]) -> Option<&'a [u8; 8
     None
 }
 
-/// Resolve an 8x8 glyph, falling back to the clean rounded [`ICON_UNKNOWN_8`] emblem
-/// (never an ugly `[?]` or hollow `[ ]` box) when `/sys/icons.icn` is absent or `id` is unknown.
+/// Resolve an 8x8 glyph, falling back to the crisp rounded `[?]` [`ICON_UNKNOWN_8`] glyph
+/// when `/sys/icons.icn` is absent or `id` is unknown.
 #[inline(always)]
 pub fn resolve_icon_8_or_unknown<'a>(id: u8, scratch: &'a mut [u8; 8]) -> &'a [u8; 8] {
     resolve_icon_8(id, scratch).unwrap_or(ICON_UNKNOWN_8)
@@ -151,12 +151,12 @@ pub fn draw_status_glyph(canvas: &mut Canvas, x: i16, y: i16, glyph: &StatusGlyp
 pub const FALLBACK_BOX_5: [u8; 5] = [0xF8, 0x88, 0x88, 0x88, 0xF8];
 /// Built-in 5x5 `?` fallback for missing external status glyphs.
 pub const FALLBACK_QMARK_5: [u8; 5] = [0x70, 0x90, 0x20, 0x00, 0x20];
-/// Built-in 8x8 crisp hollow tofu box `□` fallback for missing/unknown 8x8 glyphs.
-pub const FALLBACK_BOX_8: [u8; 8] = [0xFF, 0x81, 0x81, 0x81, 0x81, 0x81, 0xFF, 0x00];
-/// Canonical 8x8 unknown-icon fallback (crisp hollow tofu box `□`).
+/// Built-in 8x8 crisp rounded `[?]` fallback for missing/unknown 8x8 icons.
+pub const FALLBACK_BOX_8: [u8; 8] = [0x7E, 0x99, 0xA5, 0x89, 0x81, 0x91, 0x7E, 0x00];
+/// Canonical 8x8 unknown-icon fallback (crisp rounded `[?]`).
 pub const ICON_UNKNOWN_8: &[u8; 8] = &FALLBACK_BOX_8;
 /// Built-in 8x8 boxed `[?]` fallback for missing external or unknown icons.
-pub const FALLBACK_QMARK_8: &[u8; 8] = sys(icon::MISSING);
+pub const FALLBACK_QMARK_8: &[u8; 8] = &FALLBACK_BOX_8;
 
 /// 8x8 system glyph for an `abi::icon` identifier, falling back to `[?]` when absent.
 #[inline(always)]

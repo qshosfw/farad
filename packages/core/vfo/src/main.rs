@@ -60,7 +60,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.q_tail = 0;
             st.dirty_mask = DIRTY_ALL;
             st.nav_prev = UI_VFO;
-            st.menu_expanded = 0;
+            st.menu_expanded = 1;
             st.menu_editing = 0;
             st.rep.clear();
             st.start_arg = arg as usize;
@@ -94,6 +94,8 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             let _ = run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, k);
                             n -= 1;
                         }
+                        // Rotary encoder detents never emit STATE_RELEASED; never leave key-repeat armed.
+                        st.rep.clear();
                         1
                     }
                 }
@@ -145,7 +147,6 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     let pg = if st.pop_kind >= POP_ZONE { PAGE_POP_KEY } else { PAGE_POPOVER };
                     run_root(api, st, pg, CMD_MENU_RENDER, 0);
                 }
-                api.commit();
                 1
             }
         }

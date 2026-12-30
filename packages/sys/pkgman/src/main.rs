@@ -44,10 +44,9 @@ fn selected_path<'a>(st: &State, buf: &'a mut [u8; 32]) -> &'a [u8] {
 }
 
 fn sync_scroll(api: &KrxApiTable, st: &mut State, anim: bool) {
-    let total = filtered_lookup(st, u16::MAX).0;
+    let (total, _, sel_y, total_h) = filtered_layout(st, st.sel);
     if total == 0 {
         st.sel = 0;
-        st.top = 0;
         st.cur_y = 0;
         st.target_y = 0;
         return;
@@ -55,12 +54,15 @@ fn sync_scroll(api: &KrxApiTable, st: &mut State, anim: bool) {
     if st.sel >= total {
         st.sel = total - 1;
     }
-    if st.sel < st.top {
-        st.top = st.sel;
-    } else if st.sel >= st.top + WINDOW_ROWS as u16 {
-        st.top = st.sel - (WINDOW_ROWS as u16 - 1);
+    let view_h = (WINDOW_ROWS as i16) * ROW_STEP_Y;
+    let max_y = (total_h - view_h).max(0);
+    let mut ty = st.target_y;
+    if sel_y < ty {
+        ty = if st.sel == 0 { 0 } else { sel_y };
+    } else if sel_y + ROW_STEP_Y > ty + view_h {
+        ty = sel_y + ROW_STEP_Y - view_h;
     }
-    st.target_y = (st.top as i16) * ROW_STEP_Y;
+    st.target_y = clamp_i16(ty, 0, max_y);
     if !anim || api.prop_get(prop::UI_ANIMATIONS) == 0 {
         st.cur_y = st.target_y;
     }
@@ -233,7 +235,7 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
             st.held_key = 0;
             if ev.key == key::EXIT && st.view == 1 && st.direct_detail == 0 {
                 st.view = 0;
-                set_title(api, nth_packed_slice(b"Packages\0Apps\0Modules\0", st.filter));
+                set_title(api, nth_packed_slice(b"Packages\0Apps\0Modules\0Drivers\0", st.filter));
                 return 1;
             }
             return 0;
@@ -259,15 +261,13 @@ fn on_event(api: &KrxApiTable, st: &mut State, ev: &KrxEvent) -> u32 {
         }
         if st.view == 0 {
             if k == key::STAR {
-                st.filter = if st.filter >= 2 { 0 } else { st.filter + 1 };
+                st.filter = (st.filter + 1) & 3;
                 st.sel = 0;
-                st.top = 0;
+                st.target_y = 0;
                 sync_scroll(api, st, false);
-                set_title(api, nth_packed_slice(b"Packages\0Apps\0Modules\0", st.filter));
-                api.show_toast(
-                    nth_packed_slice(b"All Packages\0Apps Only\0Modules Only\0", st.filter),
-                    900,
-                );
+                let title = nth_packed_slice(b"Packages\0Apps\0Modules\0Drivers\0", st.filter);
+                set_title(api, title);
+                api.show_toast(title, 900);
                 return 1;
             }
             if k == key::MENU || k == key::KEY5 {

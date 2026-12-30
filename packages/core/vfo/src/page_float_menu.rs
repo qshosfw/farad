@@ -101,12 +101,14 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd as u8 == CMD_MENU_OPEN {
-        st.menu_editing = 0;
+        if st.op_arg == 0 {
+            st.menu_editing = 0;
+        }
+        st.menu_expanded = 1;
         st.plugin_menu_count =
             SVC_MENU.call(api, VFO_MENU_OP_COUNT, core::ptr::null()).unwrap_or(0).min(6) as u8;
-        let tx = if st.menu_expanded != 0 { 0 } else { 46 << 4 };
-        st.menu_target_x_q4 = tx;
-        st.menu_x_q4 = if st.anim_speed == 0 { tx } else { 96 << 4 };
+        st.menu_target_x_q4 = 0;
+        st.menu_x_q4 = 0;
         return 1;
     }
 
@@ -156,7 +158,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             } else if val.is_empty() {
                 fl |= ROW_CHEVRON;
             }
-            api.draw_menu_item(10 + (row as i16) * 13, lbl, val, ic, fl);
+            api.draw_menu_item(10 + (row as i16) * 13, lbl, val, 0xFF, fl);
         } else {
             let ry = 11 + (row as i16) * 10;
             if ed {

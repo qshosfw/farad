@@ -217,6 +217,10 @@ fn bk4829_init_rx_switch_fm_tx_dev_and_mic_gain_registers() {
     <Bk4829<'_, MockBkBus> as RfModulation>::apply_rf_profile(&mut bk, &prof);
     assert_eq!((bk.bus.regs[REG_AGC_CONFIG as usize] >> 12) & 0x07, 2);
     assert_ne!(bk.bus.regs[REG_IF_COEFF as usize] & 0x1FFF, 0);
+    // Step 4 (0 dB max-gain manual) must clamp REG_7E<14:12> to valid table index 3 (never 4 / Table[-1]).
+    prof.agc = ::abi::RF_AGC_MANUAL_0 + 4;
+    <Bk4829<'_, MockBkBus> as RfModulation>::apply_rf_profile(&mut bk, &prof);
+    assert_eq!((bk.bus.regs[REG_AGC_CONFIG as usize] >> 12) & 0x07, 3);
 
     // 12. Subaudible RX keeps REG_51[15]=0 for CTCSS and strictly discriminates DcsNormal vs DcsInverted.
     use kernel::service::radio::{RfSubaudible, SubaudibleTone};

@@ -70,11 +70,11 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
         }
     }
 
-    // Compensate active BK4829 hardware attenuation so field strength tracks smoothly past S9+40
-    let att_db = if st.cfg.agc_lock == 1 {
+    // Compensate active BK4829 hardware attenuation only when an actual signal is present
+    let att_db = if st.att_step == 0 || raw <= -118 {
         0
     } else {
-        unsafe { *ATT_DB.get_unchecked(st.att_step.min(4) as usize) }
+        unsafe { *ATT_DB.get_unchecked(st.att_step as usize) }
     };
     let comp = (raw as i32 + att_db as i32).clamp(-145, 30) as i16;
 
@@ -105,7 +105,7 @@ fn apply_rf_mode(api: &KrxApiTable, st: &mut State) {
     // Isolate from VFO dual-watch/cross-band hopping so frequency & RSSI never jump
     let _ = api.prop_set32(prop::RF_WATCH_MODE, 0xFF00_00FF);
     let agc_mode = st.cfg.agc_lock.min(6);
-    let agc = if agc_mode == 1 {
+    let agc = if agc_mode == 1 || (agc_mode == 0 && st.att_step == 0) {
         st.att_step = 0;
         RF_AGC_AUTO_FM
     } else {

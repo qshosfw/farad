@@ -28,12 +28,14 @@ fn push_ch(api: &KrxApiTable, st: &mut VfoState) {
 #[inline(always)]
 fn open_sq(st: &mut VfoState) {
     st.nav_prev = UI_VFO;
-    st.ui_mode = UI_POPOVER;
-    st.pop_kind = POP_SLIDER;
-    let v = active_ch(st).squelch_level as i32;
-    st.pop_val = v;
-    st.sel_y_q4 = if st.anim_speed == 0 { ((v as i16) * 13 + ((v as i16) >> 3)) << 4 } else { 0 };
-    st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+    st.ui_mode = UI_FLOAT_MENU;
+    st.menu_expanded = 1;
+    st.menu_sel = 3;
+    st.menu_top = 0;
+    st.menu_editing = 1;
+    st.menu_x_q4 = 0;
+    st.menu_target_x_q4 = 0;
+    q(st, PAGE_FLOAT_MENU, CMD_MENU_OPEN, 1);
 }
 
 #[inline(always)]
@@ -154,9 +156,11 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             key::BAND => cycle_layout(st),
             key::VM => {
                 st.nav_prev = UI_VFO;
-                st.ui_mode = UI_POPOVER; st.pop_kind = POP_FONT;
-                st.pop_val = st.cfg.digit_font_id as i32;
-                st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
+                st.ui_mode = UI_SETTINGS;
+                st.set_sel = 3;
+                st.set_top = 0;
+                st.menu_editing = 1;
+                q(st, PAGE_SETTINGS, CMD_SET_OPEN, 1);
             }
             key::EXIT => {
                 if st.entry_len > 0 {

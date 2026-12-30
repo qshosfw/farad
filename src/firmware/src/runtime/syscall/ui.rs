@@ -1,6 +1,6 @@
 //! UI & OS Compositor System Call Handlers (`Op::UiModal`, `Op::UiWidget`, domain `0x7`).
 
-use super::{ptr_ref, str_or_default};
+use super::{active_canvas_mut, parse_str, ptr_ref, str_or_default};
 use kernel::proc::abi::*;
 
 #[inline(always)]
@@ -60,10 +60,64 @@ unsafe fn show_modal_req(req: *const KrxModalReq) {
     modal_mut().show_confirm_copied(r.tag, title, msg, ok, cancel);
 }
 
-/// High-level widgets live in the caller-side SDK (`KrxApiTable::draw_menu_item_widget`)
-/// built directly on orthogonal `Op::GfxDraw` / `Op::GfxText` primitives (`0 B` kernel ROM).
-pub unsafe fn op_ui_widget(_a0: usize, _a1: usize, _a2: usize) -> usize {
-    ::abi::Status::Unsupported.to_raw()
+unsafe fn widget_str(p: *const u8, len: u16) -> &'static str {
+    unsafe { parse_str(p, len as usize) }.unwrap_or("")
+}
+
+/// Smooth toggle-thumb slide state for the active selected menu row: `(row_y, thumb_pos 0..=7)`.
+static mut TOGGLE_ANIM_Y: i16 = 0;
+static mut TOGGLE_ANIM_POS: u8 = 0;
+
+unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
+    use gfx::elements::*;
+    let row_h = if d.h >= 12 { 13 } else { 10 };
+    let s0 = unsafe { widget_str(d.p0, d.len0) };
+    let s1 = unsafe { widget_str(d.p1, d.len1) };
+    let is_sel = (d.a & ROW_SELECTED) != 0;
+    let is_toggle = (d.a & ROW_TOGGLE) != 0;
+    let chevron_dx = if is_toggle && is_sel {
+        let target = if (d.a & ROW_TOGGLE_ON) != 0 { 7u8 } else { 0u8 };
+        unsafe {
+            if d.extra == 0 || TOGGLE_ANIM_Y != d.y {
+                TOGGLE_ANIM_Y = d.y;
+                TOGGLE_ANIM_POS = target;
+            } else if TOGGLE_ANIM_POS < target {
+                TOGGLE_ANIM_POS = (TOGGLE_ANIM_POS + 2).min(target);
+            } else if TOGGLE_ANIM_POS > target {
+                TOGGLE_ANIM_POS = TOGGLE_ANIM_POS.saturating_sub(2);
+            }
+            (TOGGLE_ANIM_POS + 1) as i8
+        }
+    } else if is_sel && d.extra != 0 {
+        let phase = ((d.extra >> 1) & 3) as i8;
+        if phase == 3 { 1 } else { phase }
+    } else {
+        0
+    };
+    let mut ext = [0u8; 8];
+    let mut spec = ListRowSpec::new(2, d.y, 120, row_h, s0);
+    spec.flags = d.a;
+    spec.value = s1;
+    spec.icon = if d.b == 0 || d.b == kernel::proc::abi::KRX_ICON_NONE {
+        None
+    } else if d.b == 0xFE {
+        Some(&gfx::icons::ICON_NONE)
+    } else {
+        Some(gfx::icons::resolve_icon_8_or_unknown(d.b, &mut ext))
+    };
+    spec.chevron_dx = chevron_dx;
+    draw_list_row(canvas, &spec);
+}
+
+pub unsafe fn op_ui_widget(a0: usize, a1: usize, _a2: usize) -> usize {
+    if a0 as u8 != KRX_WIDGET_MENU_ITEM {
+        return ::abi::Status::Unsupported.to_raw();
+    }
+    let Some(d) = (unsafe { ptr_ref(a1 as *const KrxWidget) }) else {
+        return ::abi::Status::InvalidArg.to_raw();
+    };
+    unsafe { draw_menu_item_widget(active_canvas_mut(), d) };
+    0
 }
 
 pub unsafe fn op_ui_modal(a0: usize, a1: usize, a2: usize) -> usize {

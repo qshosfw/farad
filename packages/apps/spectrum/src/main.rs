@@ -337,6 +337,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                                     CMD_INPUT_KEY | ((k as u32) << 8),
                                 );
                             }
+                            st.held_key = 0;
                         }
                         update_status_bar(api, st);
                         1

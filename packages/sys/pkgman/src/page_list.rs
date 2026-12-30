@@ -5,8 +5,7 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KRX_WIDGET_MENU_ITEM, KrxApiTable, KrxWidget, Op, icon,
-    krx_entry,
+    COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, icon, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -65,63 +64,77 @@ fn page_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         return 0;
     }
     let st = unsafe { &*(param as *const State) };
-    let (total, _, _) = filtered_lookup(st, u16::MAX);
-
-    if total == 0 {
-        let msg: &[u8] = if st.scan_done == 0 { b"Scanning /apps..." } else { b"No packages" };
-        api.draw_text(64, 36, msg, FONT_TOMTHUMB, COLOR_FILL, 1);
-        return 0;
-    }
-
     let n = (st.dir_total as usize).min(CACHE_CAP);
+    let show_sep = st.filter == 0;
+    let mut y_acc = 0i16;
+    let mut prev_grp = 0xFFu8;
     let mut vis_idx = 0u16;
     let mut i = 0usize;
     while i < n {
         let it = unsafe { st.items.get_unchecked(i) };
         if matches_filter(it.exec_type, st.filter) {
-            let y = LIST_TOP_Y + (vis_idx as i16) * ROW_STEP_Y - st.cur_y;
+            if show_sep {
+                let g = pkg_group(it.exec_type);
+                if g != prev_grp {
+                    let sy = LIST_TOP_Y + y_acc - st.cur_y;
+                    if sy > -SEP_STEP_Y && sy < 64 {
+                        api.draw_text(
+                            4,
+                            sy + 6,
+                            nth_packed_slice(b"APPS\0MODULES\0DRIVERS\0DAEMONS\0", g),
+                            FONT_TOMTHUMB,
+                            COLOR_FILL,
+                            0,
+                        );
+                        api.draw_line(4, sy + 8, 121, sy + 8, COLOR_FILL);
+                    }
+                    y_acc += SEP_STEP_Y;
+                    prev_grp = g;
+                }
+            }
+            let y = LIST_TOP_Y + y_acc - st.cur_y;
             if y > -ROW_STEP_Y && y < 64 {
                 let mut sz = [0u8; 10];
                 let sp = push_size_short(&mut sz, 0, it.size);
                 let lbl = cstr(&it.name);
-                let ic = if it.icon_id != 0 {
+                let is_sel = vis_idx == st.sel;
+                let has8 = it.icon_id == 0xFE;
+                let ic = if has8 {
+                    0xFE
+                } else if it.icon_id != 0 {
                     it.icon_id
                 } else if it.exec_type >= 2 {
                     icon::GEAR
                 } else {
                     icon::APPS
                 };
-                let widget = KrxWidget {
-                    p0: lbl.as_ptr(),
-                    p1: sz.as_ptr(),
-                    x: 2,
-                    y,
-                    len0: lbl.len() as u16,
-                    len1: sp as u16,
-                    extra: 0,
-                    w: 120,
-                    h: 13,
-                    a: u8::from(vis_idx == st.sel),
-                    b: ic,
-                    _pad: [0; 2],
-                };
-                let _ = api.call_op(Op::UiWidget, KRX_WIDGET_MENU_ITEM as usize, &raw const widget as usize, 0);
+                api.draw_menu_item(y, lbl, subslice(&sz, 0, sp), ic, u8::from(is_sel));
+                if has8 && y >= 7 && y + 10 <= 64 {
+                    api.draw_bitmap_color(
+                        5,
+                        y + 2,
+                        8,
+                        8,
+                        &it.icon_8,
+                        if is_sel { COLOR_CLEAR } else { COLOR_FILL },
+                    );
+                }
             }
+            y_acc += ROW_STEP_Y;
             vis_idx += 1;
         }
         i += 1;
     }
+    if vis_idx == 0 {
+        let msg: &[u8] = if st.scan_done == 0 { b"Scanning /apps..." } else { b"No packages" };
+        api.draw_text(64, 36, msg, FONT_TOMTHUMB, COLOR_FILL, 1);
+        return 0;
+    }
     api.fill_rect(0, 0, 128, 9, COLOR_CLEAR);
     api.fill_rect(0, 62, 128, 2, COLOR_CLEAR);
-    if total > WINDOW_ROWS as u16 {
-        api.draw_scrollbar(
-            125,
-            10,
-            52,
-            st.cur_y.max(0) as u16,
-            (total as u16) * (ROW_STEP_Y as u16),
-            (WINDOW_ROWS as u16) * (ROW_STEP_Y as u16),
-        );
+    let view_h = (WINDOW_ROWS as i16) * ROW_STEP_Y;
+    if y_acc > view_h {
+        api.draw_scrollbar(125, 10, 52, st.cur_y.max(0) as u16, y_acc as u16, view_h as u16);
     }
     0
 }

@@ -138,12 +138,14 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 }
                 KRX_EV_ENCODER => {
                     let k = if (ev.payload as i32) < 0 { key::UP } else { key::DOWN };
-                    if s.view == VIEW_CFG {
+                    let rc = if s.view == VIEW_CFG {
                         s.op_arg = k as u16;
                         call_paged(api, PAGE_CFG, s, 1)
                     } else {
                         handle_hud_key(api, s, k, true)
-                    }
+                    };
+                    s.rep.clear();
+                    rc
                 }
                 KRX_EV_TICK => {
                     let dt = (ev.payload as u16).max(16);

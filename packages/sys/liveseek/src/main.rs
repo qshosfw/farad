@@ -152,7 +152,6 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 row += 1;
             }
             api.draw_scrollbar(125, 10, 52, s.top as u16, 5, 4);
-            api.commit();
             1
         }
         KRX_OP_EVENT if !arg.is_null() => {
@@ -166,7 +165,9 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     }
                 }
                 KRX_EV_ENCODER if ev.payload != 0 => {
-                    handle_key(api, s, if (ev.payload as i32) > 0 { key::DOWN } else { key::UP })
+                    let rc = handle_key(api, s, if (ev.payload as i32) > 0 { key::DOWN } else { key::UP });
+                    s.rep.clear();
+                    rc
                 }
                 KRX_EV_KEY => {
                     if ev.payload == key::STATE_RELEASED {

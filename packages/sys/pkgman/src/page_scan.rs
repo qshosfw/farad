@@ -35,6 +35,41 @@ fn short_name<'a>(raw: &'a [u8]) -> &'a [u8] {
 }
 
 #[inline(never)]
+fn find_asset_off(api: &KrxApiTable, full: &[u8], soff: u32, body_len: usize, want_kind: u8) -> u32 {
+    let want_sz = if want_kind == 1 { 8usize } else { 32usize };
+    let mut aoff = 0usize;
+    while aoff + 4 <= body_len {
+        let mut ah = [0u8; 4];
+        if read_at(api, full, soff + 4 + aoff as u32, &mut ah, 4) < 4 {
+            break;
+        }
+        let sz = byte_at(&ah, 3) as usize;
+        if byte_at(&ah, 0) == want_kind && sz == want_sz && aoff + 4 + sz <= body_len {
+            return soff + 8 + aoff as u32;
+        }
+        if sz == 0 {
+            break;
+        }
+        aoff += (4 + sz + 3) & !3;
+    }
+    0
+}
+
+#[inline(never)]
+fn read_pkg_name(api: &KrxApiTable, full: &[u8], name_off: u32, dst: &mut [u8]) {
+    if name_off < 24 {
+        return;
+    }
+    let mut tmp = [0u8; 16];
+    let nn = read_at(api, full, name_off, &mut tmp, dst.len().min(15));
+    let nm = cstr(subslice(&tmp, 0, nn));
+    if !nm.is_empty() {
+        fill_bytes(dst, 0);
+        let _ = copy_bytes(dst, 0, nm);
+    }
+}
+
+#[inline(never)]
 fn scan_detail(api: &KrxApiTable, st: &mut State, dir_off: u16) {
     fill_bytes(
         unsafe {
@@ -109,36 +144,12 @@ fn scan_detail(api: &KrxApiTable, st: &mut State, dir_off: u16) {
                 }
             } else if sid == 8 {
                 st.detail.signed = 1;
-            } else if sid == 4 && n >= 4 {
-                let mut aoff = 0usize;
-                let body_len = slen - 4;
-                while aoff + 4 <= body_len {
-                    let mut ah = [0u8; 4];
-                    if read_at(api, full, soff + 4 + aoff as u32, &mut ah, 4) < 4 {
-                        break;
-                    }
-                    let kind = byte_at(&ah, 0);
-                    let sz = byte_at(&ah, 3) as usize;
-                    if kind == 2 && sz == 32 && aoff + 4 + 32 <= body_len {
-                        icon16_off = soff + 8 + aoff as u32;
-                        break;
-                    }
-                    if sz == 0 {
-                        break;
-                    }
-                    aoff += (4 + sz + 3) & !3;
-                }
+            } else if sid == 4 && n >= 4 && icon16_off == 0 {
+                icon16_off = find_asset_off(api, full, soff, slen - 4, 2);
             }
             soff += ((slen + 3) & !3) as u32;
         }
-        if name_off >= 24 {
-            let nn = read_at(api, full, name_off, &mut hdr, 15);
-            let nm = cstr(subslice(&hdr, 0, nn));
-            if !nm.is_empty() {
-                fill_bytes(&mut st.detail.name, 0);
-                let _ = copy_bytes(&mut st.detail.name, 0, nm);
-            }
-        }
+        read_pkg_name(api, full, name_off, &mut st.detail.name);
         if icon16_off >= 24 && api.read_file_at(full, icon16_off, &mut st.detail.icon16) == 32 {
             st.detail.has_icon16 = 1;
         }
@@ -180,7 +191,8 @@ fn scan_step(api: &KrxApiTable, st: &mut State, budget: u8) {
             let mut secs = rd16(&hdr, 6);
             let mut soff = 24u32;
             let mut name_off = 0u32;
-            while secs > 0 && soff < 512 {
+            let mut icon8_off = 0u32;
+            while secs > 0 && soff < 768 {
                 secs -= 1;
                 if read_at(api, full, soff, &mut hdr, 4) < 4 {
                     break;
@@ -199,16 +211,14 @@ fn scan_step(api: &KrxApiTable, st: &mut State, budget: u8) {
                     if ic < 255 {
                         slot.icon_id = ic as u8;
                     }
+                } else if sid == 4 && n >= 4 && icon8_off == 0 {
+                    icon8_off = find_asset_off(api, full, soff, slen - 4, 1);
                 }
                 soff += ((slen + 3) & !3) as u32;
             }
-            if name_off >= 24 {
-                let nn = read_at(api, full, name_off, &mut hdr, 15);
-                let nm = cstr(subslice(&hdr, 0, nn));
-                if !nm.is_empty() {
-                    fill_bytes(&mut slot.name, 0);
-                    let _ = copy_bytes(&mut slot.name, 0, nm);
-                }
+            read_pkg_name(api, full, name_off, &mut slot.name);
+            if icon8_off >= 24 && api.read_file_at(full, icon8_off, &mut slot.icon_8) == 8 {
+                slot.icon_id = 0xFE;
             }
         }
         st.dir_total += 1;
@@ -216,6 +226,35 @@ fn scan_step(api: &KrxApiTable, st: &mut State, budget: u8) {
     }
     if (st.dir_total as usize) >= CACHE_CAP {
         st.scan_done = 1;
+    }
+}
+
+#[inline(never)]
+fn sort_by_group(st: &mut State) {
+    let n = (st.dir_total as usize).min(CACHE_CAP);
+    let mut i = 1usize;
+    while i < n {
+        let mut j = i;
+        while j > 0 {
+            let ga = pkg_group(unsafe { st.items.get_unchecked(j - 1) }.exec_type);
+            let gb = pkg_group(unsafe { st.items.get_unchecked(j) }.exec_type);
+            if ga <= gb {
+                break;
+            }
+            let pa = unsafe { st.items.as_mut_ptr().add(j - 1) as *mut u32 };
+            let pb = unsafe { st.items.as_mut_ptr().add(j) as *mut u32 };
+            let mut w = 0usize;
+            while w < 7 {
+                unsafe {
+                    let va = pa.add(w).read();
+                    pa.add(w).write(pb.add(w).read());
+                    pb.add(w).write(va);
+                }
+                w += 1;
+            }
+            j -= 1;
+        }
+        i += 1;
     }
 }
 
@@ -228,6 +267,9 @@ fn page_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         scan_detail(api, st, (op >> 8) as u16);
     } else {
         scan_step(api, st, if st.dir_total == 0 { 8 } else { 10 });
+        if st.scan_done != 0 {
+            sort_by_group(st);
+        }
     }
     0
 }

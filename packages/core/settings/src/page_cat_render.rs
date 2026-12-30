@@ -305,12 +305,20 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 } else if p_or_a == ACT_SEC_PASSCODE {
                     vstr = if (sec & SEC_FLAG_IS_SET) != 0 { b"Set" } else { b"None" };
                 }
-                if p_or_a == ACT_SYS_TIME {
-                    ic = icon::CLOCK;
-                } else if p_or_a == ACT_SYS_USB {
-                    ic = icon::USB;
-                } else if p_or_a == ACT_SYS_BT {
-                    ic = icon::BLUETOOTH;
+                static SYS_ICONS: [[u8; 8]; 3] = [
+                    [0x3C, 0x42, 0x91, 0x91, 0x8D, 0x42, 0x3C, 0x00],
+                    [0x18, 0x3C, 0x18, 0x5A, 0x7E, 0x18, 0x3C, 0x00],
+                    [0x18, 0x54, 0x34, 0x18, 0x34, 0x54, 0x18, 0x00],
+                ];
+                let si = match p_or_a {
+                    ACT_SYS_TIME => 0usize,
+                    ACT_SYS_USB => 1,
+                    ACT_SYS_BT => 2,
+                    _ => 3,
+                };
+                if si < 3 {
+                    ic = 0xFE;
+                    bmp = SYS_ICONS[si].as_ptr();
                 }
             }
         }

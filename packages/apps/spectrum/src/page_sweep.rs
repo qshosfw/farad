@@ -16,22 +16,24 @@ fn sql_thr(st: &State) -> i16 {
 }
 
 #[inline(never)]
+fn set_p(api: &KrxApiTable, id: u8, v: u8) {
+    let _ = api.prop_set(id, v);
+}
+
+#[inline(never)]
 fn update_monitor(api: &KrxApiTable, st: &mut State, mode: u8) {
     let enable = mode != 0;
-    let _ = api.prop_set(prop::RF_MODULATION, st.cfg.mod_mode);
     if enable {
-        let freq = bin_freq_hz(st, st.cur_bin);
-        let bw_code = [2u8, 0, 1, 3][(st.cfg.bw_idx & 3) as usize] as usize;
-        let _ = api.prop_set(prop::RF_AGC, st.cfg.agc_on);
-        let _ = api.call_op(Op::RfTune, freq as usize, bw_code, active_tune_step(st) as usize);
+        let bw_code = ((0x3102u16 >> ((st.cfg.bw_idx & 3) << 2)) & 3) as usize;
+        set_p(api, prop::RF_AGC, st.cfg.agc_on);
+        let _ = api.call_op(Op::RfTune, bin_freq_hz(st, st.cur_bin) as usize, bw_code, active_tune_step(st) as usize);
+        set_p(api, prop::RF_MODULATION, st.cfg.mod_mode);
         st.mon_ctcss = 0;
         st.sweep_cnt = 0;
     }
-    let mon = enable && st.muted == 0;
-    let _ = api.prop_set(prop::RF_MONITOR, u8::from(mon));
-    if enable && st.muted != 0 {
-        let _ = api.prop_set(prop::RF_AF_MODE, 0);
-    }
+    let mon = u8::from(enable && st.muted == 0);
+    set_p(api, prop::RF_AF_MODE, mon);
+    set_p(api, prop::RF_MONITOR, mon);
     st.monitoring = mode;
 }
 
@@ -56,6 +58,9 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
         st.peak[idx] = v;
     }
 
+    if st.muted == 0 && st.cfg.sql_dbm > -128 {
+        set_p(api, prop::RF_MONITOR, u8::from(rssi >= st.cfg.sql_dbm as i16));
+    }
     if st.monitoring == 2 && st.cfg.auto_listen == 1 {
         if rssi >= sql_thr(st) - 3 {
             st.sweep_cnt = 0;
@@ -70,7 +75,7 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
 
 #[inline(never)]
 fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
-    let mask = (1u8 << st.cfg.wf_div.min(3)) - 1;
+    let mask = (1u8 << (st.cfg.wf_div & 3)) - 1;
     st.sweep_cnt = st.sweep_cnt.wrapping_add(1);
     if (st.sweep_cnt & mask) != 0 {
         return;
@@ -225,7 +230,7 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     st.peak_bin = pk_b;
     st.peak_val = pk_v;
 
-    let fm = st.cfg.floor_mode.min(4);
+    let fm = st.cfg.floor_mode;
     if fm == 0 {
         let target_nf = ((min_v as u16 * 3 + (sum >> 6) as u16) >> 2) as u8;
         if target_nf > st.nf_val {
@@ -236,7 +241,7 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     } else {
         st.nf_val = 25 + fm * 10;
     }
-    st.dyn_rng = 32 + st.cfg.range_idx.min(4) * 12;
+    st.dyn_rng = 32 + st.cfg.range_idx * 12;
 
     push_waterfall_row(api, st);
 

@@ -15,7 +15,7 @@ use shared::*;
 const ITEM_COUNT: u8 = 13;
 // Toggles: 9=Outline, 10=SQL Caret, 12=Auto DX
 const TOGGLE_MASK: u16 = (1 << 9) | (1 << 10) | (1 << 12);
-const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Ch Align\0Digit Font\0Name Style\0Digit Anim\0Meter\0TX Style\0RX Style\0Outline\0SQL Caret\0Watch\0Auto DX\0";
+const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Ch Align\0Digit Font\0Name Style\0Digit Anim\0Meter\0TX Style\0RX Style\0Font Halo\0SQL Caret\0Watch\0Auto DX\0";
 // Single flat value pool (zero per-table fat-pointer overhead):
 // 0..5 Layout, 5..11 ChDisp, 11..14 ChAlign, 14..23 Font, 23..27 NameStyle,
 // 27..30 Anim, 30..34 Meter, 34..37 TxStyle, 37..41 RxStyle, 41..46 Watch
@@ -80,7 +80,6 @@ fn render_settings(api: &KrxApiTable, st: &VfoState) {
         row += 1;
     }
     api.draw_scrollbar(125, 10, 52, st.set_top as u16, ITEM_COUNT as u16, 4);
-    api.commit();
 }
 
 #[inline(never)]

@@ -85,38 +85,33 @@ fn st_mut() -> &'static mut Bk1080State {
 }
 
 #[inline(never)]
+fn i2c_op(api: &KrxApiTable, addr: u32, tx: *const u8, rx: *mut u8, tlen: u16, rlen: u16) -> bool {
+    let req = KrxBusReq { addr, tx, rx, tx_len: tlen, rx_len: rlen };
+    api.call_op(Op::IoBus, sub::io_bus::I2C as usize, &req as *const _ as usize, 0) == 0
+}
+
+#[inline(never)]
 fn wr_reg(api: &KrxApiTable, reg: u8, val: u16) {
     let tx = [(val >> 8) as u8, val as u8];
-    let req = KrxBusReq {
-        addr: BK1080_ADDR | (((reg as u32) << 1) << 8),
-        tx: tx.as_ptr(),
-        rx: core::ptr::null_mut(),
-        tx_len: 2,
-        rx_len: 0,
-    };
-    let _ = api.call_op(Op::IoBus, sub::io_bus::I2C as usize, &req as *const _ as usize, 0);
+    let _ = i2c_op(api, BK1080_ADDR | (((reg as u32) << 1) << 8), tx.as_ptr(), core::ptr::null_mut(), 2, 0);
 }
 
 #[inline(never)]
 fn rd_reg_ok(api: &KrxApiTable, reg: u8, out: &mut u16) -> bool {
     let mut rx = [0u8; 2];
-    let req = KrxBusReq {
-        addr: BK1080_ADDR | ((((reg as u32) << 1) | 1) << 8) | I2C_FLAG_NO_RESTART,
-        tx: core::ptr::null(),
-        rx: rx.as_mut_ptr(),
-        tx_len: 0,
-        rx_len: 2,
-    };
-    if api.call_op(Op::IoBus, sub::io_bus::I2C as usize, &req as *const _ as usize, 0) == 0 {
-        *out = ((rx[0] as u16) << 8) | (rx[1] as u16);
-        true
-    } else {
-        *out = 0;
-        false
-    }
+    let ok = i2c_op(
+        api,
+        BK1080_ADDR | ((((reg as u32) << 1) | 1) << 8) | I2C_FLAG_NO_RESTART,
+        core::ptr::null(),
+        rx.as_mut_ptr(),
+        0,
+        2,
+    );
+    *out = if ok { ((rx[0] as u16) << 8) | (rx[1] as u16) } else { 0 };
+    ok
 }
 
-#[inline(never)]
+#[inline(always)]
 fn rd_reg(api: &KrxApiTable, reg: u8) -> u16 {
     let mut v = 0u16;
     let _ = rd_reg_ok(api, reg, &mut v);
@@ -208,19 +203,27 @@ fn poll_stc(api: &KrxApiTable, mut tries: u8, step_ms: usize) -> u16 {
 }
 
 #[inline(never)]
-fn write_channel(api: &KrxApiTable, st: &mut Bk1080State, freq_10khz: u16, force_mute: bool) {
-    wr_gpio(api, (st.saved_gpio & !0x000C) | 0x0004);
+fn tune_chan(api: &KrxApiTable, st: &mut Bk1080State, freq_10khz: u16, tries: u8, step_ms: usize) -> (u16, u16) {
     let (bmin, bmax) = lim(st.cfg.band);
     let f = freq_10khz.clamp(bmin, bmax);
     st.freq_10khz = f;
-    apply_cfg_hw(api, st, force_mute);
     let (_, step_10k) = step_info(st.cfg.step_10khz);
     let chan = udiv32(api, f.saturating_sub(band_base(st.cfg.band, f)) as u32, step_10k as u32) as u16 & 0x03FF;
     wr_reg(api, REG_CHANNEL, chan);
-    delay_ms(api, 10);
+    if step_ms >= 6 {
+        delay_ms(api, 10);
+    }
     wr_reg(api, REG_CHANNEL, chan | 0x8000);
-    let _ = poll_stc(api, 10, 6);
+    let _ = poll_stc(api, tries, step_ms);
     wr_reg(api, REG_CHANNEL, chan); // clear TUNE to release STC latch (datasheet v2.7 p.15)
+    (f, step_10k)
+}
+
+#[inline(never)]
+fn write_channel(api: &KrxApiTable, st: &mut Bk1080State, freq_10khz: u16, force_mute: bool) {
+    wr_gpio(api, (st.saved_gpio & !0x000C) | 0x0004);
+    apply_cfg_hw(api, st, force_mute);
+    let _ = tune_chan(api, st, freq_10khz, 10, 6);
 }
 
 #[inline(never)]
@@ -310,22 +313,13 @@ extern "C" fn svc_handler(op: u32, api: *const KrxApiTable, param: *const ()) ->
             found
         }
         TUNER_OP_SCAN_STEP => {
-            let f = param as usize as u16;
             if st.scanning == 0 {
                 st.scanning = 1;
                 st.last_scan_freq = 0;
                 st.last_scan_dev = 0;
                 apply_cfg_hw(api, st, true);
             }
-            let (bmin, bmax) = lim(st.cfg.band);
-            let f = f.clamp(bmin, bmax);
-            st.freq_10khz = f;
-            let (_, step_10k) = step_info(st.cfg.step_10khz);
-            let chan = udiv32(api, f.saturating_sub(band_base(st.cfg.band, f)) as u32, step_10k as u32) as u16 & 0x03FF;
-            wr_reg(api, REG_CHANNEL, chan);
-            wr_reg(api, REG_CHANNEL, chan | 0x8000);
-            let _ = poll_stc(api, 8, 3);
-            wr_reg(api, REG_CHANNEL, chan);
+            let (f, step_10k) = tune_chan(api, st, param as usize as u16, 8, 3);
             let (s1, s2) = rd_status(api);
             let impc = (rd_reg(api, REG_READCHAN) >> 10) & 0x0F;
             let dev = (s1 >> 4) & 0x0FFF;

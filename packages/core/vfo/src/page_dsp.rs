@@ -90,7 +90,6 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
         row += 1;
     }
     api.draw_scrollbar(125, 10, 52, st.dsp_top as u16, ITEM_COUNT as u16, 4);
-    api.commit();
 }
 
 #[inline(never)]

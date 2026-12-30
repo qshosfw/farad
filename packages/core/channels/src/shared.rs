@@ -421,7 +421,21 @@ pub fn to_upper(b: u8) -> u8 {
     if b >= b'a' && b <= b'z' { b - 32 } else { b }
 }
 
-/// Case-insensitive substring match against channel name OR MHz.kHz digits (`145`, `RPT`, etc.).
+#[inline(always)]
+fn t9_matches(ch: u8, q: u8) -> bool {
+    let uc = to_upper(ch);
+    let uq = to_upper(q);
+    if uc == uq {
+        return true;
+    }
+    if uq >= b'2' && uq <= b'9' && uc >= b'A' && uc <= b'Z' {
+        const T9: [u8; 26] = *b"22233344455566677778889999";
+        return T9[(uc - b'A') as usize] == uq;
+    }
+    false
+}
+
+/// Case-insensitive + T9 keypad substring match against channel name OR MHz.kHz digits (`145`, `767`->`PMR`, `RPT`).
 /// Uses `api.udivmod_rem` (hardware DIV) so `__aeabi_uidivmod` is never linked.
 #[inline(never)]
 pub fn rec_matches_search(api: &kern_sdk::KrxApiTable, rec: &ChannelRec, q: &[u8]) -> bool {
@@ -434,7 +448,7 @@ pub fn rec_matches_search(api: &kern_sdk::KrxApiTable, rec: &ChannelRec, q: &[u8
             let mut ok = true;
             let mut j = 0usize;
             while j < ql {
-                if to_upper(rec.name[i + j]) != to_upper(q[j]) { ok = false; break; }
+                if !t9_matches(rec.name[i + j], q[j]) { ok = false; break; }
                 j += 1;
             }
             if ok { return true; }

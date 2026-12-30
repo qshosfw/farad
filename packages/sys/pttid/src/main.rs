@@ -144,7 +144,11 @@ fn entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     if ev.payload != key::STATE_PRESSED { return 0; }
                     handle_key(api, s, ev.key)
                 }
-                KRX_EV_ENCODER => handle_key(api, s, if (ev.payload as i32) < 0 { key::UP } else { key::DOWN }),
+                KRX_EV_ENCODER => {
+                    let rc = handle_key(api, s, if (ev.payload as i32) < 0 { key::UP } else { key::DOWN });
+                    s.rep.clear();
+                    rc
+                }
                 KRX_EV_TICK => {
                     let dt = (ev.payload as u16).max(16);
                     let mut dirty = false;

@@ -7,7 +7,7 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, FONT_MUMATRIX,
-    FONT_TOMTHUMB, KrxApiTable, icon, krx_entry, nth_packed_slice,
+    FONT_TOMTHUMB, KrxApiTable, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
@@ -39,12 +39,7 @@ fn fmt_query(dst: *mut u8, prefix: &[u8], st: &ChState, max_q: usize, close: u8)
 
 #[inline(never)]
 fn sync_title(api: &KrxApiTable, st: &ChState) {
-    if st.search_len > 0 {
-        let mut t = core::mem::MaybeUninit::<[u8; 16]>::uninit();
-        let p = t.as_mut_ptr() as *mut u8;
-        let len = fmt_query(p, b"Find \"", st, 9, b'"');
-        api.set_status_title(unsafe { core::slice::from_raw_parts(p, len) });
-    } else if st.filter >= FILTER_ZONE_BASE {
+    if st.filter >= FILTER_ZONE_BASE {
         let zi = ((st.filter - FILTER_ZONE_BASE) as usize) & 15;
         let nl = name_len(&st.zone_names[zi]);
         api.set_status_title(if nl > 0 {
@@ -60,7 +55,7 @@ fn sync_title(api: &KrxApiTable, st: &ChState) {
 #[inline(never)]
 fn draw_code_icon(api: &KrxApiTable, x: i16, y: i16, code: u8, col: u8) {
     if code == 0 {
-        api.draw_icon(x, y, icon::CH, col);
+        api.draw_bitmap_color(x, y, 8, 8, &CUSTOM_ICONS[0], col);
         return;
     }
     let mut bits_u = core::mem::MaybeUninit::<[u8; 8]>::uninit();
@@ -115,7 +110,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let mut qbuf_u = core::mem::MaybeUninit::<[u8; 22]>::uninit();
     let qp = qbuf_u.as_mut_ptr() as *mut u8;
     if st.op_arg == 0 {
-        api.draw_icon(60, 18, icon::VFO, COLOR_FILL);
+        api.draw_bitmap_color(60, 18, 8, 8, &CUSTOM_ICONS[1], COLOR_FILL);
         let msg: &[u8] = if st.search_len > 0 {
             let len = fmt_query(qp, b"No match \"", st, 11, b'"');
             unsafe { core::slice::from_raw_parts(qp, len) }
@@ -126,7 +121,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         };
         api.draw_text(64, 38, msg, FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
         let sub: &[u8] = if st.search_len > 0 || st.filter != FILTER_ALL {
-            b"EXIT to clear"
+            b"Press E to clear"
         } else {
             b"Press M to add"
         };
@@ -147,25 +142,22 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             api.draw_scrollbar(126, 9, 53, st.cur_y.max(0) as u16, st.view_total.saturating_mul(13), 52);
         }
     }
-    // Floating Scripts-style live keypad search pill bar at the bottom with block cursor
+    // Floating live keypad/T9 search pill bar at the bottom with exact measured cursor & keycap badge
     if st.search_len > 0 {
         api.fill_rect(1, 51, 126, 13, COLOR_CLEAR);
         api.fill_rect(2, 52, 124, 11, COLOR_FILL);
         api.clear_corners(2, 52, 124, 11);
         let plen = fmt_query(qp, b"/ ", st, 12, 0);
-        api.draw_text(
-            6,
-            60,
-            unsafe { core::slice::from_raw_parts(qp, plen) },
-            FONT_MUMATRIX,
-            COLOR_CLEAR,
-            ALIGN_LEFT,
-        );
-        let cx = 6 + (plen as i16) * 6;
+        let qslice = unsafe { core::slice::from_raw_parts(qp, plen) };
+        api.draw_text(6, 60, qslice, FONT_MUMATRIX, COLOR_CLEAR, ALIGN_LEFT);
+        let cx = 6 + api.measure_text(qslice, FONT_MUMATRIX) + 1;
         if cx < 94 {
             api.fill_rect(cx, 54, 4, 7, COLOR_CLEAR);
         }
-        api.draw_text(122, 60, b"EXIT:Del", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT);
+        // Crisp inverted keycap badge `[E] Del` (never raw "EXIT:Del" text)
+        api.fill_rect(97, 54, 7, 7, COLOR_CLEAR);
+        api.draw_text(99, 60, b"E", FONT_TOMTHUMB, COLOR_FILL, ALIGN_LEFT);
+        api.draw_text(122, 60, b"Del", FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT);
     }
     1
 }

@@ -22,7 +22,7 @@ struct BandDef {
 const BUILTIN_BANDS: [BandDef; 10] = [
     BandDef { start_hz: 144_000_000, end_hz: 146_000_000, step_hz: 12_500, mod_mode: 0, bw_idx: 1, span_idx: 5, flags: 3, name: *b"2m Ham\0\0" },
     BandDef { start_hz: 430_000_000, end_hz: 440_000_000, step_hz: 12_500, mod_mode: 0, bw_idx: 1, span_idx: 7, flags: 3, name: *b"70cm Ham" },
-    BandDef { start_hz: 446_000_000, end_hz: 446_200_000, step_hz: 12_500, mod_mode: 0, bw_idx: 1, span_idx: 1, flags: 3, name: *b"PMR446\0\0" },
+    BandDef { start_hz: 446_006_250, end_hz: 446_193_750, step_hz: 12_500, mod_mode: 0, bw_idx: 1, span_idx: 1, flags: 3, name: *b"PMR446\0\0" },
     BandDef { start_hz: 462_550_000, end_hz: 467_725_000, step_hz: 12_500, mod_mode: 0, bw_idx: 1, span_idx: 6, flags: 3, name: *b"FRS/GMRS" },
     BandDef { start_hz: 118_000_000, end_hz: 137_000_000, step_hz: 25_000, mod_mode: 1, bw_idx: 2, span_idx: 8, flags: 1, name: *b"Airband\0" },
     BandDef { start_hz: 162_400_000, end_hz: 162_550_000, step_hz: 25_000, mod_mode: 0, bw_idx: 2, span_idx: 1, flags: 1, name: *b"NOAA WX\0" },

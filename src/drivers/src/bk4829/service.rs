@@ -242,7 +242,8 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfModulation for Bk4829<'a, B> {
                 for reg in REG_AGC_TABLE_0..=REG_AGC_TABLE_MIN {
                     self.update_reg_bits(reg, 0x03FF, word);
                 }
-                self.update_reg_bits(REG_AGC_CONFIG, 0x7000, (step as u16) << 12);
+                // BK4829 valid AGC table indices are 0..=3 (index 4 selects Table[-1] and skews REG_67 RSSI).
+                self.update_reg_bits(REG_AGC_CONFIG, 0x7000, (step.min(3) as u16) << 12);
             }
         }
         if p.af_filter == ::abi::RF_AF_FILT_BYPASS_ALL {

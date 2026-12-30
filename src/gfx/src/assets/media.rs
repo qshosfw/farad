@@ -1916,7 +1916,7 @@ mod tests {
         assert!(px(&canvas, 7, 7));
         assert!(!px(&canvas, 3, 0));
 
-        // Missing ID renders built-in EmptyBox tofu instead of leaving blank space
+        // Missing ID renders built-in crisp rounded `[?]` fallback instead of leaving blank space
         canvas.clear();
         assert!(!draw_pack_icon(
             &mut canvas,
@@ -1929,11 +1929,11 @@ mod tests {
             FallbackStyle::EmptyBox,
             Color::Fill
         ));
-        assert!(px(&canvas, 10, 0));
-        assert!(px(&canvas, 17, 6));
-        assert!(!px(&canvas, 13, 3));
+        assert!(!px(&canvas, 10, 0)); // rounded corner
+        assert!(px(&canvas, 11, 0)); // top edge
+        assert!(px(&canvas, 16, 6)); // bottom edge
 
-        // Missing pack (empty slice) renders built-in QuestionMark fallback
+        // Missing pack (empty slice) renders built-in rounded `[?]` fallback
         canvas.clear();
         assert!(!draw_pack_icon(
             &mut canvas,
@@ -1946,8 +1946,8 @@ mod tests {
             FallbackStyle::QuestionMark,
             Color::Fill
         ));
-        assert!(px(&canvas, 20, 0));
-        assert!(px(&canvas, 24, 5)); // '?' dot inside box
+        assert!(px(&canvas, 21, 0)); // top edge
+        assert!(px(&canvas, 23, 5)); // '?' dot inside rounded box
     }
 
     #[test]

@@ -11,8 +11,7 @@
 mod shared;
 
 use kern_sdk::{
-    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, HANDOFF_VFO, KrxApiTable, div_rem_10, icon, key,
-    krx_entry,
+    COLOR_CLEAR, COLOR_FILL, COLOR_INVERT, HANDOFF_VFO, KrxApiTable, div_rem_10, key, krx_entry,
 };
 use shared::*;
 
@@ -20,6 +19,7 @@ const ROW_SELECTED: u8 = 1 << 0;
 const ROW_CHEVRON: u8 = 1 << 1;
 
 const PLUS_GLYPH: [u8; 8] = [0x00, 0x18, 0x18, 0x7E, 0x7E, 0x18, 0x18, 0x00];
+const FOLDER_GLYPH: [u8; 8] = [0x60, 0x9E, 0x81, 0xFF, 0x81, 0x81, 0x7E, 0x00];
 
 fn render_zones(api: &KrxApiTable, st: &mut ChState) {
     let zcnt = st.zone_count;
@@ -68,18 +68,23 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
                     && api.read_file_at(ZONE_PATH, 16u32 + ((idx as u32) << 5) + 12, &mut zb) == 1
                     && zb[0] != 0
                     && (zb[0] & 0x80) == 0;
-                api.draw_menu_item(y, lbl, &cbuf[s..s + vlen], if has_custom { 0xFE } else { icon::FOLDER }, flags);
+                api.draw_menu_item(y, lbl, &cbuf[s..s + vlen], 0xFE, flags);
                 if is_act && y >= 7 && y + 10 <= 64 {
                     // Clean 3x3 active-filter dot indicator next to the right-aligned count (no `*`)
                     api.fill_rect(96, y + 5, 3, 3, if is_sel { COLOR_INVERT } else { COLOR_FILL });
                 }
-                if has_custom {
+                if y >= 7 && y + 10 <= 64 {
+                    let glyph = if has_custom {
+                        &CUSTOM_ICONS[(zb[0] as usize) & 15]
+                    } else {
+                        &FOLDER_GLYPH
+                    };
                     api.draw_bitmap_color(
                         5,
                         y + 2,
                         8,
                         8,
-                        &CUSTOM_ICONS[(zb[0] as usize) & 15],
+                        glyph,
                         if is_sel { COLOR_INVERT } else { COLOR_FILL },
                     );
                 }

@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, icon, krx_entry, nth_packed_slice};
+use kern_sdk::{KrxApiTable, krx_entry, nth_packed_slice};
 use shared::*;
 
 const ROW_CHEVRON: u8 = 1 << 1;
@@ -13,10 +13,6 @@ const ROW_TOGGLE: u8 = 1 << 3;
 const ROW_TOGGLE_ON: u8 = 1 << 4;
 
 const LABELS: &[u8] = b"Name\0Symbol\0Favorite\0RX Freq\0TX Freq\0Offset\0Mode\0Power\0BW\0Step\0TX Tone\0RX Tone\0";
-const ROW_ICONS: [u8; 12] = [
-    icon::EDIT, icon::APPS, icon::STAR, icon::VFO, icon::VFO, icon::SIGNAL,
-    icon::SPECTRUM, icon::SIGNAL, icon::LEVELS, icon::LEVELS, icon::BELL, icon::BELL,
-];
 
 #[inline(never)]
 fn fmt_tone(api: &KrxApiTable, raw: u16, out: &mut [u8; 7]) -> usize {
@@ -91,9 +87,9 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 &fb[..n]
             }
         };
-        let ico = unsafe { *ROW_ICONS.get_unchecked(idx as usize) };
-        api.draw_menu_item(y, nth_packed_slice(LABELS, idx), val, ico, flags);
-        if idx == 1 && (has_kit_tag(ch) || (has_user_tag(ch) && rec_icon_raw(ch) != 0)) {
+        let has_sym = idx == 1 && (has_kit_tag(ch) || (has_user_tag(ch) && rec_icon_raw(ch) != 0));
+        api.draw_menu_item(y, nth_packed_slice(LABELS, idx), val, if has_sym { 0xFE } else { 0xFF }, flags);
+        if has_sym {
             sym_y = (y as u8) | if is_sel { 0x80 } else { 0 };
         }
         row += 1;

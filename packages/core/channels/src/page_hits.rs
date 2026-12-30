@@ -5,8 +5,8 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable, Op, icon,
-    key, krx_entry, sub,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_MUMATRIX, FONT_TOMTHUMB, KrxApiTable, Op, key,
+    krx_entry, sub,
 };
 use shared::*;
 
@@ -25,7 +25,7 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
         0
     };
     if st.hit_count == 0 {
-        api.draw_icon(60, 18, icon::VFO, COLOR_FILL);
+        api.draw_bitmap_color(60, 18, 8, 8, &CUSTOM_ICONS[1], COLOR_FILL);
         api.draw_text(64, 38, b"No Scan Hits", FONT_MUMATRIX, COLOR_FILL, ALIGN_CENTER);
         api.draw_text(64, 49, b"Scan in VFO to log", FONT_TOMTHUMB, COLOR_FILL, ALIGN_CENTER);
         return;
@@ -40,7 +40,6 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
         let y = 10 + (idx as i16) * 13 - st.cur_y;
         let rec = unsafe { &mut *rec_u.as_mut_ptr() };
         if y >= -2 && y < 64 && read_hit(api, idx, rec) {
-            let ico = if (rec.flags & HIT_FLAG_LOCKED_OUT) != 0 { icon::LOCK } else { icon::SCAN };
             let mut fb = [b' '; 7];
             fmt_freq(api, rec.freq_hz, &mut fb);
             let mut s = 0usize;
@@ -52,7 +51,7 @@ fn render_hits(api: &KrxApiTable, st: &mut ChState) {
             } else {
                 b"Hit"
             };
-            api.draw_menu_item(y, &fb[s..7], tag, ico, u8::from(idx == st.hit_sel));
+            api.draw_menu_item(y, &fb[s..7], tag, 0xFF, u8::from(idx == st.hit_sel));
         }
         row += 1;
     }

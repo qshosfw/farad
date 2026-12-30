@@ -114,11 +114,11 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             y,
                             title,
                             unsafe { core::slice::from_raw_parts(vp, vlen) },
-                            if code != 0 { 0xFE } else { kern_sdk::icon::CH },
+                            0xFE,
                             u8::from(is_sel),
                         );
 
-                        if code != 0 && st.modal_len < 5 {
+                        if y >= 7 && y + 10 <= 64 && st.modal_len < 5 {
                             let base = (st.modal_len as usize) * 3;
                             st.modal_buf[base] = y as u8;
                             st.modal_buf[base + 1] = u8::from(is_sel);

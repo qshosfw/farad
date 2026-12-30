@@ -5,7 +5,7 @@
 mod shared;
 
 use kern_sdk::{
-    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, HANDOFF_VFO, KrxApiTable, Op, icon, key,
+    ALIGN_CENTER, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, HANDOFF_VFO, KrxApiTable, Op, key,
     krx_entry, sub,
 };
 use shared::*;
@@ -40,7 +40,6 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
         let y = 10 + (idx as i16) * 13 - st.cur_y;
         let rec = unsafe { &mut *rec_u.as_mut_ptr() };
         if y >= -2 && y < 64 && read_rng(api, idx, rec) {
-            let ico = if rec.modulation == 1 { icon::VFO } else { icon::CH };
             let nl = name_len(&rec.name);
             let mut sb = [b' '; 7];
             d3(api.udivmod(rec.start_freq_hz, 1_000_000) as u16, &mut sb[0..3], false);
@@ -48,7 +47,7 @@ fn render_bands(api: &KrxApiTable, st: &mut ChState) {
             d3(api.udivmod(rec.end_freq_hz, 1_000_000) as u16, &mut sb[4..7], false);
             let mut s = 0usize;
             while s < 2 && sb[s] == b' ' { s += 1; }
-            api.draw_menu_item(y, &rec.name[..nl.min(12)], &sb[s..7], ico, u8::from(idx == st.band_sel));
+            api.draw_menu_item(y, &rec.name[..nl.min(12)], &sb[s..7], 0xFF, u8::from(idx == st.band_sel));
         }
         row += 1;
     }

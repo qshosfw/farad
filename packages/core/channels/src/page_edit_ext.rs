@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, icon, krx_entry, nth_packed_slice};
+use kern_sdk::{KrxApiTable, krx_entry, nth_packed_slice};
 use shared::*;
 
 const ROW_CHEVRON: u8 = 1 << 1;
@@ -16,10 +16,6 @@ const ROW_ARROW_LEFT: u8 = 1 << 5;
 const ROW_ARROW_RIGHT: u8 = 1 << 6;
 
 const LABELS: &[u8] = b"Squelch\0Zone\0Scrambler\0Compander\0Roger\0STE\0Mic Gain\0Scan Skip\0TX Lock\0BCLO\0Reverse\0Delete\0";
-const ROW_ICONS: [u8; 12] = [
-    icon::LEVELS, icon::FOLDER, icon::LOCK, icon::LEVELS, icon::BELL, icon::SIGNAL,
-    icon::LEVELS, icon::SCAN, icon::LOCK, icon::SIGNAL, icon::VFO, icon::TRASH,
-];
 const TOGGLE_BITS: [u16; 4] = [CH_FLAG_SKIP, CH_FLAG_TX_INHIBIT, CH_FLAG_BCLO, CH_FLAG_REVERSE];
 
 fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -80,8 +76,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
             _ => b"Delete",
         };
-        let ico = unsafe { *ROW_ICONS.get_unchecked(sub as usize) };
-        api.draw_menu_item(y, nth_packed_slice(LABELS, sub), val, ico, flags);
+        api.draw_menu_item(y, nth_packed_slice(LABELS, sub), val, 0xFF, flags);
         row += 1;
     }
     1

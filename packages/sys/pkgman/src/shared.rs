@@ -3,10 +3,11 @@
 
 use kern_sdk::{ALIGN_LEFT, ALIGN_RIGHT, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable, div_rem_10_u16};
 
-pub const CACHE_CAP: usize = 24;
+pub const CACHE_CAP: usize = 20;
 pub const WINDOW_ROWS: usize = 4;
 pub const LIST_TOP_Y: i16 = 10;
 pub const ROW_STEP_Y: i16 = 13;
+pub const SEP_STEP_Y: i16 = 10;
 pub const MODAL_CONFIRM_DEL: u8 = 1;
 
 pub const CMD_SCAN_STEP: u32 = 0;
@@ -16,15 +17,17 @@ pub const CMD_SCAN_DETAIL: u32 = 1;
 pub const CAP_COUNT: usize = 14;
 pub const CAP_BITS: [u8; CAP_COUNT] = [0, 1, 2, 3, 4, 5, 6, 10, 12, 18, 19, 22, 24, 25];
 
-/// Compact cached row metadata (`24 B` × `24` = `576 B`): zero flash reads on scroll!
+/// Compact cached row metadata (`28 B` × `28` = `784 B`): zero flash reads on scroll!
+/// `icon_id == 0xFE` means `icon_8` holds the package's embedded `ASSET_ICON_8` bitmap.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct PkgSummary {
-    pub name: [u8; 16], // 16 B: NUL-terminated display title
+    pub name: [u8; 12], // 12 B: NUL-terminated display title
     pub size: u32,      // 4 B:  File size in bytes
     pub dir_off: u16,   // 2 B:  `/apps` directory index for on-demand detail read
     pub exec_type: u8,  // 1 B:  1=App, 2=Service, 3=Daemon, 4=Driver, 5=Module
-    pub icon_id: u8,    // 1 B:  8x8 SYSTEM_ICONS_8 glyph ID
+    pub icon_id: u8,    // 1 B:  8x8 glyph ID (`0xFE` = use embedded `icon_8`)
+    pub icon_8: [u8; 8],// 8 B:  Package-owned ASSET_ICON_8 bitmap
 }
 
 /// Full metadata loaded ONCE when opening `Detail` for a single package.
@@ -236,28 +239,65 @@ pub fn count_caps(caps: u32) -> u8 {
     c
 }
 
+/// Group order for dynamic section separators in `All` view:
+/// `0 = APPS`, `1 = KERNEL MODULES`, `2 = DRIVERS`, `3 = DAEMONS`.
 #[inline(always)]
-pub fn matches_filter(exec_type: u8, filter: u8) -> bool {
-    let is_mod = exec_type >= 2;
-    if filter == 1 { !is_mod } else if filter == 2 { is_mod } else { true }
+pub const fn pkg_group(exec_type: u8) -> u8 {
+    if exec_type <= 1 {
+        0
+    } else if exec_type == 5 {
+        1
+    } else if exec_type == 4 {
+        2
+    } else {
+        3
+    }
 }
 
-pub fn filtered_lookup(st: &State, target_pos: u16) -> (u16, Option<&PkgSummary>, u32) {
+#[inline(always)]
+pub fn matches_filter(exec_type: u8, filter: u8) -> bool {
+    match filter {
+        1 => exec_type <= 1,
+        2 => exec_type == 5 || exec_type == 2 || exec_type == 3,
+        3 => exec_type == 4,
+        _ => true,
+    }
+}
+
+/// Computes `(total_items, hit, sel_y_px, total_height_px)` accounting for section headers.
+#[inline(never)]
+pub fn filtered_layout(st: &State, target_pos: u16) -> (u16, Option<&PkgSummary>, i16, i16) {
     let n = (st.dir_total as usize).min(CACHE_CAP);
+    let show_sep = st.filter == 0;
+    let mut y = 0i16;
+    let mut sel_y = 0i16;
     let mut count = 0u16;
-    let mut bytes = 0u32;
+    let mut prev_grp = 0xFFu8;
     let mut hit: Option<&PkgSummary> = None;
     let mut i = 0usize;
     while i < n {
         let it = unsafe { st.items.get_unchecked(i) };
         if matches_filter(it.exec_type, st.filter) {
+            if show_sep {
+                let g = pkg_group(it.exec_type);
+                if g != prev_grp {
+                    y += SEP_STEP_Y;
+                    prev_grp = g;
+                }
+            }
             if count == target_pos {
+                sel_y = y;
                 hit = Some(it);
             }
+            y += ROW_STEP_Y;
             count += 1;
-            bytes = bytes.saturating_add(it.size);
         }
         i += 1;
     }
-    (count, hit, bytes)
+    (count, hit, sel_y, y)
+}
+
+pub fn filtered_lookup(st: &State, target_pos: u16) -> (u16, Option<&PkgSummary>, u32) {
+    let (c, h, _, _) = filtered_layout(st, target_pos);
+    (c, h, 0)
 }
