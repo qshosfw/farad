@@ -15,11 +15,15 @@ use kern_sdk::{
 use shared::*;
 
 const BASE_ITEMS: u8 = 15;
-const LABELS: &[u8] = b"VFO / Mem\0Zone\0Power\0Squelch\0Mode\0Step\0Bandwidth\0Watch\0Tone / DCS\0TX Shift\0Audio & DSP\0Save Ch\0Contacts\0Scan\0VFO Setup\0";
+// Streamlined from most-frequent live ops to deeper tools & full VFO Setup:
+// 0=Squelch(sheet), 1=Power, 2=Mode, 3=Step, 4=Bandwidth, 5=VFO/Mem, 6=Zone(sheet),
+// 7=Watch, 8=Tone/DCS(sheet), 9=TX Shift(sheet), 10=Scan, 11=Save Ch(sheet),
+// 12=Contacts(sheet), 13=Audio & DSP(full), 14=VFO Setup(full)
+const LABELS: &[u8] = b"Squelch\0Power\0Mode\0Step\0Bandwidth\0VFO / Mem\0Zone\0Watch\0Tone / DCS\0TX Shift\0Scan\0Save Ch\0Contacts\0Audio & DSP\0VFO Setup\0";
 const VALS: &[u8] = b"Off\0ON\0CT\0DN\0DI\0SMP\0SPL\0REV\0TLK\0VFO\0MEM\0";
 const ICONS: [u8; 15] = [
-    icon::CH, icon::FOLDER, icon::BATTERY, icon::AUDIO, icon::APP_RADIO, icon::GEAR, icon::VFO,
-    icon::DEVICE, icon::AUDIO, icon::SYSTEM, icon::AUDIO, icon::CH, icon::DEVICE, icon::VFO,
+    icon::AUDIO, icon::BATTERY, icon::APP_RADIO, icon::GEAR, icon::VFO, icon::CH, icon::FOLDER,
+    icon::DEVICE, icon::AUDIO, icon::SYSTEM, icon::VFO, icon::CH, icon::DEVICE, icon::AUDIO,
     icon::GEAR,
 ];
 
@@ -52,8 +56,16 @@ fn format_val<'a>(st: &'a VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
     let ch = active_ch(st);
     let s = (st.active_slot & 3) as usize;
     match idx {
-        0 => nth(VALS, if st.op_modes[s] != 0 { 10 } else { 9 }),
-        1 => {
+        0 => {
+            buf[0] = b'0' + ch.squelch_level.min(9);
+            &buf[..1]
+        }
+        1 => nth(PWR_NAMES, if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 }),
+        2 => nth(MOD_NAMES, ch.modulation),
+        3 => nth(STEP_NAMES, st.step_idx[s]),
+        4 => nth(BW_NAMES, ch_bw_idx(ch)),
+        5 => nth(VALS, if st.op_modes[s] != 0 { 10 } else { 9 }),
+        6 => {
             let z = st.active_zone[s];
             if z == 0 {
                 b"All"
@@ -66,14 +78,6 @@ fn format_val<'a>(st: &'a VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
                 &buf[..3]
             }
         }
-        2 => nth(PWR_NAMES, if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 }),
-        3 => {
-            buf[0] = b'0' + ch.squelch_level.min(9);
-            &buf[..1]
-        }
-        4 => nth(MOD_NAMES, ch.modulation),
-        5 => nth(STEP_NAMES, st.step_idx[s]),
-        6 => nth(BW_NAMES, ch_bw_idx(ch)),
         7 => nth(WATCH_NAMES, st.cfg.watch_mode),
         8 => {
             let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
@@ -90,7 +94,7 @@ fn format_val<'a>(st: &'a VfoState, idx: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
             else if ch.tx_frequency_hz != 0 && ch.tx_frequency_hz != ch.rx_frequency_hz { 6 }
             else { 5 },
         ),
-        13 => nth(VALS, u8::from(st.scanning != 0)),
+        10 => nth(VALS, u8::from(st.scanning != 0)),
         _ => b"",
     }
 }

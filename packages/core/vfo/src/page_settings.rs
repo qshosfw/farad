@@ -12,40 +12,40 @@ use kern_sdk::{
 };
 use shared::*;
 
-const ITEM_COUNT: u8 = 13;
-// Toggles: 9=Outline, 10=SQL Caret, 12=Auto DX
-const TOGGLE_MASK: u16 = (1 << 9) | (1 << 10) | (1 << 12);
-const ITEM_LABELS: &[u8] = b"Layout\0Ch Display\0Ch Align\0Digit Font\0Name Style\0Digit Anim\0Meter\0TX Style\0RX Style\0Font Halo\0SQL Caret\0Watch\0Auto DX\0";
+const ITEM_COUNT: u8 = 15;
+// Toggles: 2=Font Halo, 11=SQL Caret, 12=AFC Pip, 13=Live Tone, 14=Auto DX
+const TOGGLE_MASK: u16 = (1 << 2) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
+const ITEM_LABELS: &[u8] = b"Layout\0Digit Font\0Font Halo\0Ch Display\0Ch Align\0Name Style\0Meter\0RX Style\0TX Style\0Digit Anim\0Watch\0SQL Caret\0AFC Pip\0Live Tone\0Auto DX\0";
 // Single flat value pool (zero per-table fat-pointer overhead):
-// 0..5 Layout, 5..11 ChDisp, 11..14 ChAlign, 14..23 Font, 23..27 NameStyle,
-// 27..30 Anim, 30..34 Meter, 34..37 TxStyle, 37..41 RxStyle, 41..46 Watch
+// 0..5 Layout, 5..14 Font, 14..20 ChDisp, 20..23 ChAlign, 23..27 NameStyle,
+// 27..31 Meter, 31..35 RxStyle, 35..38 TxStyle, 38..41 Anim, 41..46 Watch
 const VAL_POOL: &[u8] = b"\
 Dual\0Mono\0Triple\0Scope\0DX/CW\0\
+Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
 Freq\0Name\0Name+Frq\0Frq+Name\0Name+Ch\0Ch+Frq\0\
 Center\0Left\0Right\0\
-Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
 Normal\0Bold\0Pill\0Box\0\
-Roll\0Slide\0Off\0\
 Segments\0Blocks\0Solid\0Slim\0\
-Invert\0Border\0Clean\0\
 Border\0Dither\0Invert\0Clean\0\
+Invert\0Border\0Clean\0\
+Roll\0Slide\0Off\0\
 Off\0Dual\0Prio\0Adap\0Trip\0";
-const VAL_BASE: [u8; 13] = [0, 5, 11, 14, 23, 27, 30, 34, 37, 0, 0, 41, 0];
+const VAL_BASE: [u8; 15] = [0, 5, 0, 14, 20, 23, 27, 31, 35, 38, 41, 0, 0, 0, 0];
 // Byte offset inside `VfoCfg` for simple u8 settings (0xFF = special/toggle)
-const CFG_OFF: [u8; 13] = [12, 0xFF, 0xFF, 15, 16, 58, 13, 57, 56, 0xFF, 0xFF, 18, 0xFF];
-const CFG_MAX: [u8; 13] = [LAYOUT_COUNT, CH_DISP_COUNT, CH_ALIGN_COUNT, FONT_COUNT, NAME_STYLE_COUNT, ANIM_COUNT, METER_COUNT, TX_STYLE_COUNT, RX_STYLE_COUNT, 0, 0, 5, 0];
+const CFG_OFF: [u8; 15] = [12, 15, 0xFF, 0xFF, 0xFF, 16, 13, 56, 57, 58, 18, 0xFF, 0xFF, 0xFF, 0xFF];
+// For toggle rows, CFG_MAX holds the CFG_FLAG_* bit index (0=Halo, 1=SQL Caret, 2=AFC Pip, 4=Live Tone, 3=Auto DX).
+const CFG_MAX: [u8; 15] = [LAYOUT_COUNT, FONT_COUNT, 0, CH_DISP_COUNT, CH_ALIGN_COUNT, NAME_STYLE_COUNT, METER_COUNT, RX_STYLE_COUNT, TX_STYLE_COUNT, ANIM_COUNT, 5, 1, 2, 4, 3];
 
-#[inline(never)]
+#[inline(always)]
 fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
     nth_packed_slice(tbl, i)
 }
 
 #[inline(always)]
 fn tog_mask(idx: u8) -> u16 {
-    if idx == 9 { CFG_FLAG_HALO } else if idx == 10 { CFG_FLAG_SQL_CARET } else { CFG_FLAG_AUTO_DX }
+    1u16 << unsafe { *CFG_MAX.as_ptr().add(idx as usize) }
 }
 
-#[inline(never)]
 fn render_settings(api: &KrxApiTable, st: &VfoState) {
     api.clear();
     let cfg_ptr = &st.cfg as *const VfoCfg as *const u8;
@@ -68,7 +68,7 @@ fn render_settings(api: &KrxApiTable, st: &VfoState) {
             let off = unsafe { *CFG_OFF.as_ptr().add(idx as usize) };
             let v = if off != 0xFF {
                 unsafe { *cfg_ptr.add(off as usize) }
-            } else if idx == 1 {
+            } else if idx == 3 {
                 ch_disp(st.cfg.ch_display_mode)
             } else {
                 ch_align(st.cfg.ch_display_mode)
@@ -98,11 +98,11 @@ fn adjust_setting(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
     let idx = st.set_sel;
     if ((TOGGLE_MASK >> idx) & 1) != 0 {
         st.cfg.flags ^= tog_mask(idx);
-    } else if idx == 1 {
+    } else if idx == 3 {
         let d = wrap(ch_disp(st.cfg.ch_display_mode), dir, CH_DISP_COUNT);
         st.cfg.ch_display_mode = pack_ch_disp(d, ch_align(st.cfg.ch_display_mode));
         st.marquee_px = 0;
-    } else if idx == 2 {
+    } else if idx == 4 {
         let a = wrap(ch_align(st.cfg.ch_display_mode), dir, CH_ALIGN_COUNT);
         st.cfg.ch_display_mode = pack_ch_disp(ch_disp(st.cfg.ch_display_mode), a);
         st.marquee_px = 0;
@@ -111,9 +111,9 @@ fn adjust_setting(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
         let max = unsafe { *CFG_MAX.as_ptr().add(idx as usize) };
         let p = unsafe { (&mut st.cfg as *mut VfoCfg as *mut u8).add(off as usize) };
         unsafe { *p = wrap(*p, dir, max); }
-        if idx == 3 {
+        if idx == 1 {
             queue_blk(st, PAGE_FONTS, 0, 0);
-        } else if idx == 11 {
+        } else if idx == 10 {
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
         }
     }
@@ -133,11 +133,7 @@ fn on_settings_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             adjust_setting(api, st, d);
         } else {
             st.set_sel = wrap(st.set_sel, d, ITEM_COUNT);
-            if st.set_sel < st.set_top {
-                st.set_top = st.set_sel;
-            } else if st.set_sel >= st.set_top + 4 {
-                st.set_top = st.set_sel - 3;
-            }
+            st.set_top = st.set_top.min(st.set_sel).max(st.set_sel.saturating_sub(3));
         }
         return 1;
     }
@@ -175,7 +171,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_SET_RENDER => render_settings(api, st),
         CMD_SET_KEY => return on_settings_key(api, st, st.op_arg),
         CMD_SET_OPEN => {
-            st.set_sel = if st.op_arg == 1 { 3 } else { 0 };
+            st.set_sel = if st.op_arg == 1 { 1 } else { 0 };
             st.set_top = 0;
             st.menu_editing = 0;
             api.set_status_title(b"VFO & Radio");

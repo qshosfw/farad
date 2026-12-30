@@ -169,7 +169,6 @@ fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     queue_blk(st, PAGE_FONTS, 0, 0);
 }
 
-#[inline(never)]
 fn call_contact(api: &KrxApiTable, st: &mut VfoState) {
     if st.ct_total == 0 {
         return;
@@ -180,20 +179,24 @@ fn call_contact(api: &KrxApiTable, st: &mut VfoState) {
         return;
     }
     let handled = SVC_PTT.available(api)
-        && matches!(
-            SVC_PTT.call_with(api, 9, unsafe { &*(raw.as_ptr() as *const [u8; 32]) }),
-            Some(v) if v != 0
-        );
+        && SVC_PTT
+            .call_with(api, 9, unsafe { &*(raw.as_ptr() as *const [u8; 32]) })
+            .unwrap_or(0)
+            != 0;
     if !handled && raw[14] <= 1 {
         let mut i = 0usize;
         while i < 8 && raw[i] != 0 {
             let ch = raw[i];
-            let code: u8 = match ch {
-                b'0'..=b'9' => ch - b'0',
-                b'A'..=b'D' => 10 + (ch - b'A'),
-                b'*' => 14,
-                b'#' => 15,
-                _ => 0xFF,
+            let code: u8 = if ch >= b'0' && ch <= b'9' {
+                ch - b'0'
+            } else if ch >= b'A' && ch <= b'D' {
+                ch - 55
+            } else if ch == b'*' {
+                14
+            } else if ch == b'#' {
+                15
+            } else {
+                0xFF
             };
             if code < 16 {
                 let _ = api.call_op(Op::RfTune, sub::rf_tune::DTMF as usize, code as usize, 80);

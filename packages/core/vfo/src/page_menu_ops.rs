@@ -9,9 +9,9 @@ use kern_sdk::{KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_OPEN, key, krx_entry
 use shared::*;
 
 const BASE_ITEMS: u8 = 15;
-// Bitmask of inline-editable items in BASE_ITEMS: 1=Zone, 2=Power, 4=Mode, 5=Step, 6=BW, 7=Watch
-// (3=Squelch morphs smoothly from the sidebar into the half-page inverted-tab sheet!)
-const EDITABLE_MASK: u16 = 0b0000_0000_1111_0110;
+// Bitmask of inline-editable items in BASE_ITEMS: 1=Power, 2=Mode, 3=Step, 4=BW, 7=Watch
+// (0=Squelch, 6=Zone, 8=Tone/DCS, 9=TX Shift, 11=Save Ch, 12=Contacts morph to inverted-tab sheets!)
+const EDITABLE_MASK: u16 = 0b0000_0000_1001_1110;
 
 #[inline(always)]
 fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
@@ -33,46 +33,34 @@ fn q(st: &mut VfoState, p: u8, c: u8, a: u8) {
 fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
     let s = (st.active_slot & 3).min(2) as usize;
     match idx {
-        0 => q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
         1 => {
-            let max_z = st.zone_total.max(1).min(16) + 1;
-            let next_z = wrap(st.active_zone[s], dir, max_z);
-            st.active_zone[s] = next_z;
-            if next_z > 0 && st.op_modes[s] == 0 {
-                st.shadow_freqs[s] = st.channels[s].rx_frequency_hz;
-                st.op_modes[s] = 1;
-            }
-            if st.op_modes[s] != 0 {
-                q(st, PAGE_MEMORY, CMD_STO_STEP_CH, 1);
-            }
-        }
-        2 => {
             let cur = if st.channels[s].power_mw >= 4000 { 2 } else if st.channels[s].power_mw >= 1500 { 1 } else { 0 };
             let next = wrap(cur, dir, 3);
             const MW: [u16; 3] = [500, 2000, 5000];
             st.channels[s].power_mw = MW[next as usize];
             let _ = api.prop_set(prop::RF_TX_POWER, next);
         }
-        4 => {
+        2 => {
             let next = wrap(st.channels[s].modulation, dir, 11);
             st.channels[s].modulation = next;
             let _ = api.prop_set(prop::RF_MODULATION, next);
         }
-        5 => {
+        3 => {
             st.step_idx[s] = wrap(st.step_idx[s], dir, 16);
             st.channels[s].step_hz_x10 = STEPS_10HZ[st.step_idx[s] as usize];
         }
-        6 => {
+        4 => {
             let next = wrap(ch_bw_idx(&st.channels[s]), dir, 4);
             set_ch_bw(&mut st.channels[s], next);
             push_channel_to_radio(api, st, st.active_slot);
         }
+        5 => q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0),
         7 => {
             st.cfg.watch_mode = wrap(st.cfg.watch_mode, dir, 5);
             select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
             q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
         }
-        13 => st.scanning ^= 1,
+        10 => st.scanning ^= 1,
         _ => {}
     }
     st.dirty_vfo_ticks = 60;
@@ -161,7 +149,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 if st.menu_editing != 0 {
                     st.menu_editing = 0;
                     let s = (st.active_slot & 3).min(2) as usize;
-                    if st.menu_sel == 4 && st.channels[s].modulation == 5 {
+                    if st.menu_sel == 2 && st.channels[s].modulation == 5 {
                         st.ui_mode = UI_VFO;
                         q(st, PAGE_BOOT, 3, 0);
                     }
@@ -169,28 +157,30 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                     st.menu_editing = 1;
                 } else {
                     st.nav_prev = UI_FLOAT_MENU;
+                    let s = (st.active_slot & 3).min(2) as usize;
                     match st.menu_sel {
-                        0 => {
+                        0 => open_pop(st, POP_SLIDER, active_ch(st).squelch_level as i32),
+                        5 => {
                             q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0);
                             st.ui_mode = UI_VFO;
                         }
-                        3 => open_pop(st, POP_SLIDER, active_ch(st).squelch_level as i32),
+                        6 => open_pop(st, POP_ZONE, st.active_zone[s] as i32),
                         8 => {
                             st.ui_mode = UI_TONE_DCS;
                             st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };
                             q(st, PAGE_TONE_DCS, CMD_MENU_OPEN, 0);
                         }
                         9 => open_pop(st, POP_OFFSET, 0),
-                        10 => {
-                            st.ui_mode = UI_DSP;
-                            q(st, PAGE_DSP, CMD_SET_OPEN, 0);
-                        }
+                        10 => st.scanning ^= 1,
                         11 => {
                             st.save_slot = st.ch_total.min(254);
                             open_pop(st, POP_SAVE_CH, 0);
                         }
                         12 => open_pop(st, POP_CONTACT, 0),
-                        13 => st.scanning ^= 1,
+                        13 => {
+                            st.ui_mode = UI_DSP;
+                            q(st, PAGE_DSP, CMD_SET_OPEN, 0);
+                        }
                         14 => {
                             st.ui_mode = UI_SETTINGS;
                             q(st, PAGE_SETTINGS, CMD_SET_OPEN, 0);
