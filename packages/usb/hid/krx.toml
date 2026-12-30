@@ -17,6 +17,11 @@ caps = [
 root = "main.rs"
 blocks = [
     "page_macro.rs",
+    "page_ui.rs",
+    "page_modes.rs",
+    "page_keys.rs",
+    "page_ui_pad.rs",
+    "page_t9.rs",
 ]
 
 icon_8 = """
@@ -57,7 +62,37 @@ label = "USB HID"
 [[action]]
 scope = ["HOOK"]
 hook = "usb.hid.open"
-label = "USB HID Engine"
+label = "USB HID"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.kbd"
+label = "HID Kbd"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.mouse"
+label = "HID Mouse"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.media"
+label = "HID Media"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.sys"
+label = "HID Sys"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.gamepad"
+label = "HID Pad"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.report"
+label = "HID Raw"
 
 [[action]]
 id = 1
