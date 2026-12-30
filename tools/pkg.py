@@ -40,6 +40,8 @@ import cli_ui  # noqa: E402
 import pack_krx  # noqa: E402
 import stackcheck  # noqa: E402
 
+cli_ui.init_console()
+
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 ROOT = os.path.join(REPO_ROOT, "packages")
 SDK = os.path.join(REPO_ROOT, "sdk")
@@ -779,8 +781,7 @@ def _hook_id(point: str) -> int:
     h = 2166136261
     for b in point.encode("utf-8"):
         h = ((h ^ b) * 16777619) & 0xFFFFFFFF
-    folded = (h ^ (h >> 16)) & 0xFFFF
-    return 1 if folded == 0 else folded
+    return 1 if h == 0 else h
 
 
 def _pack_fingerprint(plan: PackagePlan, unit_results: list[UnitResult]) -> str:
@@ -1020,9 +1021,9 @@ def _finalize_package(plan: PackagePlan, unit_results: list[UnitResult], *, forc
 
 
 def _print_errors(errors: list[UnitBuildError]) -> None:
-    cli_ui.err(f"{len(errors)} error(s) found:")
+    cli_ui.section(f"Build Failures ({len(errors)})", stream=sys.stderr)
     for e in errors:
-        head = f"  [{e.kind}] {e.pkg} :: {e.unit} ({e.file})"
+        head = f"  [{e.kind}] {cli_ui.bold(e.pkg)} :: {e.unit} {cli_ui.gray('(' + e.file + ')')}"
         print(cli_ui.red(head), file=sys.stderr)
         print(f"    {e.message}", file=sys.stderr)
         if e.detail:
@@ -1030,21 +1031,49 @@ def _print_errors(errors: list[UnitBuildError]) -> None:
                 print(f"    {cli_ui.gray(ln)}", file=sys.stderr)
 
 
+def _fmt_headroom(h: int | None) -> str:
+    if h is None:
+        return "—"
+    s = f"+{h:,} B" if h >= 0 else f"{h:,} B"
+    if h < 0:
+        return cli_ui.red(s)
+    if h <= 32:
+        return cli_ui.yellow(s)
+    return s
+
+
 def _print_verbose_package(res: dict[str, Any]) -> None:
     status_tag = cli_ui.green("built") if res["status"] == "built" else cli_ui.gray("cached")
-    print(f"==> {res['pkg']} ({status_tag} · {res['size']:,} B · {res['units_built']} built / {res['units_cached']} cached)")
+    cli_ui.section(f"{res['pkg']}  [{status_tag}]")
+    sz_str = f"{res['size']:,} B"
+    cli_ui.kv("Artifact", f"{res['output']} ({cli_ui.bold(sz_str)})")
+    cli_ui.kv("Units", f"{res['units_built']} built · {res['units_cached']} cached")
+    st = res.get("stack", {})
+    if st.get("worst_page") and st.get("combined_limit", 0) > 0:
+        print(cli_ui.memory_bar("STACK", int(st["combined_call"]), int(st["combined_limit"])))
+        print(
+            cli_ui.gray(
+                f"  root({st['root_call']} B) + {st['worst_page']}({st['worst_page_call']} B) "
+                f"= {st['combined_call']} / {st['combined_limit']} B · peak frame {st['max_frame']} B ({st['max_frame_unit']})"
+            )
+        )
+    elif st.get("max_frame", 0) > 0:
+        cli_ui.kv("Stack", f"frame <= {st['max_frame']} B ({st['max_frame_unit']}) · call <= {st['root_call']} B")
+    md = res.get("media", {})
+    media_parts = []
+    if md.get("icons"):
+        media_parts.append(f"icons={','.join(md['icons'])}")
+    if md.get("assets_count"):
+        media_parts.append(f"assets={md['assets_count']} ({md['assets_bytes']:,} B)")
+    if md.get("resources_count"):
+        media_parts.append(f"res={md['resources_count']} ({md['resources_bytes']:,} B)")
+    if md.get("strings_count"):
+        media_parts.append(f"strings={md['strings_count']} ({md['strings_bytes']:,} B)")
+    if media_parts:
+        cli_ui.kv("Media", " · ".join(media_parts))
     units = res.get("units", [])
     if units:
-        def _fmt_headroom(h: int | None) -> str:
-            if h is None:
-                return "—"
-            s = f"+{h:,} B" if h >= 0 else f"{h:,} B"
-            if h < 0:
-                return cli_ui.red(s)
-            if h <= 32:
-                return cli_ui.yellow(s)
-            return s
-
+        print()
         cli_ui.table(
             ("Unit", "Role", "Size / Limit", "Headroom", "Frame", "Call Stack", "Status"),
             (
@@ -1061,27 +1090,6 @@ def _print_verbose_package(res: dict[str, Any]) -> None:
             ),
             right_align=(2, 3, 4, 5),
         )
-    st = res.get("stack", {})
-    if st.get("worst_page"):
-        hr = int(st["combined_headroom"])
-        hr_str = cli_ui.red(f"{hr} B") if hr < 0 else (cli_ui.yellow(f"+{hr} B free") if hr <= 16 else f"+{hr} B free")
-        print(
-            f"  stack: root({st['root_call']}) + {st['worst_page']}({st['worst_page_call']}) "
-            f"= {st['combined_call']} / {st['combined_limit']} B ({hr_str})"
-        )
-    md = res.get("media", {})
-    media_parts = []
-    if md.get("icons"):
-        media_parts.append(f"icons={','.join(md['icons'])}")
-    if md.get("assets_count"):
-        media_parts.append(f"assets={md['assets_count']} ({md['assets_bytes']:,} B)")
-    if md.get("resources_count"):
-        media_parts.append(f"res={md['resources_count']} ({md['resources_bytes']:,} B)")
-    if md.get("strings_count"):
-        media_parts.append(f"strings={md['strings_count']} ({md['strings_bytes']:,} B)")
-    if media_parts:
-        print(f"  media: {' · '.join(media_parts)}")
-    print(f"  -> {res['output']} ({res['size']:,} B)")
 
 
 def build_package(
@@ -1184,8 +1192,11 @@ def _snapshot_pkg_inputs(names: list[str], pkg_map: dict[str, str]) -> dict[str,
 
 def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namespace) -> int:
     t_all = time.monotonic()
+    stages: list[tuple[str, float]] = []
     errors: list[UnitBuildError] = []
     plans: list[PackagePlan] = []
+
+    t_prep = time.monotonic()
     for name in names:
         try:
             plan = _prepare_package(name, pkg_map)
@@ -1195,6 +1206,7 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
             plans.append(plan)
         except UnitBuildError as exc:
             errors.append(exc)
+    stages.append(("prep", time.monotonic() - t_prep))
 
     if not plans and errors:
         if args.json:
@@ -1205,6 +1217,7 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
 
     any_rust = any(p.uses_rust for p in plans)
     sdk_info: tuple[str, str, str, str] | None = None
+    t_sdk = time.monotonic()
     if any_rust:
         try:
             sdk_info = ensure_rust_sdk_rlibs(force=args.force)
@@ -1215,17 +1228,27 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
             else:
                 _print_errors([err])
             return cli_ui.EXIT_ERR
+    stages.append(("sdk", time.monotonic() - t_sdk))
 
     all_units: list[UnitSpec] = [u for p in plans for u in p.units]
     unit_by_pkg: dict[str, list[UnitResult]] = {p.rel_name: [] for p in plans}
     failed_pkgs: set[str] = set()
     total_units = len(all_units)
     workers = max(1, min(args.jobs, total_units or 1))
+    silent = args.json or args.quiet
+
+    if not silent:
+        cli_ui.header(
+            "Farad KRX Package Builder",
+            f"{len(plans)} pkg · {total_units} units · {workers} jobs"
+            + (" · force" if args.force else ""),
+        )
 
     # Build ALL units (root + every page across every package) in ONE flat parallel pool!
+    t_units = time.monotonic()
     if total_units > 1 and workers > 1:
         done = 0
-        with cli_ui.LiveStep("PKG", f"Building {len(plans)} pkg(s) · {total_units} unit(s) ({workers} jobs)", quiet=(args.json or args.quiet)) as live:
+        with cli_ui.LiveStep("PKG", f"Compiling {total_units} unit(s) across {len(plans)} pkg(s) ({workers} jobs)", quiet=silent) as live:
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
                 futs = {
                     pool.submit(_compile_unit, u, force=args.force, sdk_info=sdk_info): u
@@ -1251,7 +1274,9 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
             except UnitBuildError as exc:
                 errors.append(exc)
                 failed_pkgs.add(exc.pkg)
+    stages.append(("units", time.monotonic() - t_units))
 
+    t_pack = time.monotonic()
     results: list[dict[str, Any]] = []
     for p in plans:
         if p.rel_name in failed_pkgs:
@@ -1262,6 +1287,7 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
         except UnitBuildError as exc:
             errors.append(exc)
             failed_pkgs.add(exc.pkg)
+    stages.append(("pack", time.monotonic() - t_pack))
 
     results.sort(key=lambda r: str(r["pkg"]))
     errors.sort(key=lambda e: (e.pkg, e.unit))
@@ -1294,6 +1320,19 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
             for r in results:
                 _print_verbose_package(r)
         elif results:
+            title = "Packages Ready" if not errors else f"Packages Built ({len(results)} ok, {len(failed_pkgs)} failed)"
+            cli_ui.section(title)
+
+            def _fmt_stack(r: dict[str, Any]) -> str:
+                st = r["stack"]
+                comb = f"{st['combined_call']}/{st['combined_limit']}"
+                hr = int(st.get("combined_headroom", 0))
+                if hr < 0:
+                    comb = cli_ui.red(comb)
+                elif hr <= 16:
+                    comb = cli_ui.yellow(comb)
+                return f"<= {int(r['max_stack'])} B / {comb}"
+
             cli_ui.table(
                 ("Package", "Status", "Units", "Size", "Stack (Frame / Comb)", "Media", "Output"),
                 (
@@ -1302,7 +1341,7 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
                         cli_ui.green("built") if r["status"] == "built" else cli_ui.gray("cached"),
                         f"{r['units_built']}b/{r['units_cached']}c",
                         f"{int(r['size']):,} B",
-                        f"<= {int(r['max_stack'])} B / {r['stack']['combined_call']}/{r['stack']['combined_limit']}",
+                        _fmt_stack(r),
                         _short_media(r["media"]),
                         r["output"],
                     )
@@ -1313,16 +1352,21 @@ def _build_many(names: list[str], pkg_map: dict[str, str], args: argparse.Namesp
 
     if errors:
         _print_errors(errors)
+        if not args.quiet:
+            print()
+            print(cli_ui.timing_strip(stages))
         return cli_ui.EXIT_ERR
 
     if not args.quiet:
+        print()
         print(
             cli_ui.gray(
                 f"  {len(results)} pkg ({built_pkgs} built, {cached_pkgs} cached) · "
                 f"{built_units + cached_units} units ({built_units} built, {cached_units} cached) · "
-                f"{total_bytes:,} B · peak frame <= {peak_stk} B · {total_s:.2f}s ({workers} jobs)"
+                f"{total_bytes:,} B · peak frame <= {peak_stk} B"
             )
         )
+        print(cli_ui.timing_strip(stages))
     return cli_ui.EXIT_OK
 
 
