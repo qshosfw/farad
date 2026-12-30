@@ -565,9 +565,9 @@ class KrxPackageBuilder:
         hdr_pad = (4 - (total_header_len % 4)) % 4
         total_header_len += hdr_pad
         assert total_header_len == tot_hdr, f"Precomputed header len {tot_hdr} != actual {total_header_len}"
-        if total_header_len > 768:
+        if total_header_len > 1024:
             raise ValueError(
-                f"KRX header too large: {total_header_len} B exceeds KrxPreamble::MAX_HEADER_SIZE (768 B); "
+                f"KRX header too large: {total_header_len} B exceeds KrxPreamble::MAX_HEADER_SIZE (1024 B); "
                 f"reduce paged leaf count or move bulk data to /user/."
             )
 
