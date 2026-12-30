@@ -1315,7 +1315,7 @@ class DockApp(Adw.Application):
                 self._active_toast.dismiss()
             except Exception:
                 pass
-        t = Adw.Toast.new(clean)
+        t = Adw.Toast.new(GLib.markup_escape_text(clean))
         t.set_timeout(timeout if not button_label else max(timeout, 4))
         if button_label and on_action is not None:
             t.set_button_label(button_label)

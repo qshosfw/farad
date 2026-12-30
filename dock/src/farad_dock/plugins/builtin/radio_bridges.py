@@ -332,7 +332,7 @@ class RadioBridgesPlugin:
             cmd_value: str = "",
             copy_label: str = "Copied",
         ) -> Adw.ExpanderRow:
-            row = Adw.ExpanderRow(title=title, subtitle=GLib.markup_escape_text(subtitle))
+            row = Adw.ExpanderRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(subtitle))
             row.add_prefix(Gtk.Image.new_from_icon_name(icon_name))
             sw = Gtk.Switch(valign=Gtk.Align.CENTER)
             sw.connect("notify::active", lambda w, _p: on_toggle(w.get_active()))
@@ -348,7 +348,7 @@ class RadioBridgesPlugin:
                 row.add_row(p_row)
                 self._widgets[f"{key}_port"] = p_row
 
-            cmd_row = Adw.ActionRow(title=cmd_title, subtitle=GLib.markup_escape_text(cmd_value), subtitle_selectable=True)
+            cmd_row = Adw.ActionRow(title=GLib.markup_escape_text(cmd_title), subtitle=GLib.markup_escape_text(cmd_value), subtitle_selectable=True)
             cmd_row.add_css_class("property")
             copy_b = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Copy to clipboard")
             copy_b.add_css_class("flat")

@@ -1561,7 +1561,7 @@ class _BootMediaPage:
                 name = str(e.get("name", ""))
                 full = f"{SPLASH_DIR}/{name}"
                 active = full == self._active_splash_path
-                row = Adw.ActionRow(title=name, subtitle=f"{e.get('size', 0)} B" + (" · Active" if active else ""))
+                row = Adw.ActionRow(title=self._GLib.markup_escape_text(name), subtitle=f"{e.get('size', 0)} B" + (" · Active" if active else ""))
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
                 b_ed = Gtk.Button(label="Edit")
                 b_ed.connect("clicked", lambda _b, p=full, n=name: self._load_radio_splash(p, n))
@@ -1590,7 +1590,7 @@ class _BootMediaPage:
                 name = str(e.get("name", ""))
                 full = f"{target_dir}/{name}"
                 active = full == active_path
-                row = Adw.ActionRow(title=name, subtitle=f"{e.get('size', 0)} B" + (" · Active" if active else ""))
+                row = Adw.ActionRow(title=self._GLib.markup_escape_text(name), subtitle=f"{e.get('size', 0)} B" + (" · Active" if active else ""))
                 box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, valign=Gtk.Align.CENTER)
                 b_pl = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text="Play preview")
                 b_pl.connect("clicked", lambda _b, p=full: self._play_radio_ton(p))
@@ -1611,7 +1611,12 @@ class _BootMediaPage:
     def _populate_empty_list(self, lb: Any, title: str, subtitle: str) -> None:
         while (c := lb.get_first_child()) is not None:
             lb.remove(c)
-        lb.append(self._Adw.ActionRow(title=title, subtitle=subtitle))
+        lb.append(
+            self._Adw.ActionRow(
+                title=self._GLib.markup_escape_text(title),
+                subtitle=self._GLib.markup_escape_text(subtitle),
+            )
+        )
 
     def _make_icn_preview_widget(self, path: Path) -> Any:
         try:
