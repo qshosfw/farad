@@ -87,10 +87,15 @@ fn reap_running_pkg(hw: &SystemHardware, path: &str, reload_home: bool) {
     if hw.orchestrator.active_app_id() < crate::AppRegistry::count() {
         return;
     }
-    let bit = if reload_home && crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg") {
+    let bit = if reload_home && crate::runtime::native_runner::active_pkg_matches("/apps/home.pkg")
+    {
         ACT_RELOAD_HOME
     } else if crate::runtime::native_runner::active_pkg_matches(path) {
-        if path == "/apps/home.pkg" { ACT_RELOAD_HOME } else { ACT_CLOSE_APP }
+        if path == "/apps/home.pkg" {
+            ACT_RELOAD_HOME
+        } else {
+            ACT_CLOSE_APP
+        }
     } else {
         return;
     };

@@ -405,10 +405,18 @@ def build_single_target(
     with ThreadPoolExecutor(max_workers=3) as pool:
         f_sec = pool.submit(toolchain.measure_elf_sections, elf_path)
         f_stk = pool.submit(stackcheck.analyze_elf, str(elf_path)) if run_stack else None
+        inv_cmd = [
+            sys.executable,
+            str(root_dir / "tools" / "check_firmware_invariants.py"),
+            "--elf",
+            str(elf_path),
+        ]
+        if board is not None and board.flash_limit > 0:
+            inv_cmd.extend(["--flash-limit", str(board.flash_limit)])
         f_inv = (
             pool.submit(
                 subprocess.run,
-                [sys.executable, str(root_dir / "tools" / "check_firmware_invariants.py")],
+                inv_cmd,
                 cwd=str(root_dir),
                 env=env,
                 capture_output=True,

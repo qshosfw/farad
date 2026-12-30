@@ -465,7 +465,7 @@ def check_protocol_id_sync():
     return errors
 
 
-def check_elf_sections(elf_path, strict_80k=False):
+def check_elf_sections(elf_path, strict_80k=False, hard_limit=None):
     warnings = []
     errors = []
     p = Path(elf_path)
@@ -476,7 +476,13 @@ def check_elf_sections(elf_path, strict_80k=False):
         return warnings, errors
 
     flash_bytes = sum(secs.get(s, 0) for s in (".vector_table", ".text", ".rodata", ".data"))
-    hard_limit = 120_832
+    if hard_limit is None:
+        try:
+            import boards as _boards
+            limits = [b.flash_limit for b in _boards.buildable_boards() if b.flash_limit > 0]
+            hard_limit = max(limits) if limits else 120_832
+        except Exception:
+            hard_limit = 120_832
     soft_target = 81_920  # 80 KB architectural goal
     if flash_bytes > hard_limit:
         errors.append(f"ELF Flash {flash_bytes} B exceeds physical bootloader limit {hard_limit} B")
@@ -512,6 +518,8 @@ def main():
         help="Optional path to compiled firmware ELF",
     )
     ap.add_argument("--strict-80k", action="store_true", help="Fail if ELF exceeds 80 KiB target")
+    ap.add_argument("--target", default=None, help="Optional board target name for board-specific ELF limits")
+    ap.add_argument("--flash-limit", type=int, default=None, help="Optional explicit physical Flash limit in bytes")
     ap.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON summary")
     args = ap.parse_args()
 
@@ -535,7 +543,16 @@ def main():
         all_errors.append(f"board.toml validator failed: {exc}")
     tx_errors, rf_debt_files = check_single_tx_gate_invariants()
     all_errors.extend(tx_errors)
-    warnings, elf_errors = check_elf_sections(args.elf, strict_80k=args.strict_80k)
+    hard_limit = args.flash_limit
+    if hard_limit is None and args.target:
+        try:
+            import boards as _boards
+            b = _boards.resolve_board(args.target)
+            if b is not None and b.flash_limit > 0:
+                hard_limit = b.flash_limit
+        except Exception:
+            pass
+    warnings, elf_errors = check_elf_sections(args.elf, strict_80k=args.strict_80k, hard_limit=hard_limit)
     all_errors.extend(elf_errors)
 
     if args.as_json:

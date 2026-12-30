@@ -1,0 +1,11 @@
+[package]
+name = "ap8048-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware Abstraction Layer for MVSilicon AP8048 (ARM Cortex-M3)"
+
+[dependencies]
+pac = { path = "../pac", package = "ap8048-pac" }
+cortex-m = { workspace = true }
+embedded-hal = { workspace = true }

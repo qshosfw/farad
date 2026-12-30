@@ -1019,8 +1019,16 @@ mod tests {
         // Inside capsule -> Clear (white on black); outside capsule -> Fill (black on white)
         let bit = 1u8 << (20 & 7);
         let page = 20 >> 3;
-        assert_eq!(canvas.buffer[page][30] & bit, 0, "inside capsule must invert to Clear");
-        assert_eq!(canvas.buffer[page][70] & bit, bit, "outside capsule must invert to Fill");
+        assert_eq!(
+            canvas.buffer[page][30] & bit,
+            0,
+            "inside capsule must invert to Clear"
+        );
+        assert_eq!(
+            canvas.buffer[page][70] & bit,
+            bit,
+            "outside capsule must invert to Fill"
+        );
         // All 4 corners of the capsule must be cleared
         for (cx, cy) in [(20usize, 10usize), (59, 10), (20, 34), (59, 34)] {
             assert_eq!(canvas.buffer[cy >> 3][cx] & (1u8 << (cy & 7)), 0);
@@ -1066,7 +1074,13 @@ mod tests {
             Color::LightGray,
         ];
         const BMP16: [u8; 32] = [0xAA; 32];
-        const TEXTS: [&str; 5] = ["", "Farad", "145.500 MHz", "Very Long Truncated Menu Title", "25°C"];
+        const TEXTS: [&str; 5] = [
+            "",
+            "Farad",
+            "145.500 MHz",
+            "Very Long Truncated Menu Title",
+            "25°C",
+        ];
 
         let mut canvas = Canvas::new();
         let mut rng: u32 = 0x6F78_CAFE;
@@ -1091,8 +1105,22 @@ mod tests {
                 2 => canvas.clear_corners_i(x, y, w, h),
                 3 => canvas.fill_rect_dither_i(x, y, w, h, (r % 20) as u8),
                 4 => canvas.draw_pixel_i(x, y, col),
-                5 => crate::draw::draw_line(&mut canvas, x, y, x.wrapping_add(w - 60), y.wrapping_add(h - 30), col),
-                6 => crate::draw::draw_dotted_line_h(&mut canvas, x, x.wrapping_add(w), y, ((r % 5) + 1) as u8, col),
+                5 => crate::draw::draw_line(
+                    &mut canvas,
+                    x,
+                    y,
+                    x.wrapping_add(w - 60),
+                    y.wrapping_add(h - 30),
+                    col,
+                ),
+                6 => crate::draw::draw_dotted_line_h(
+                    &mut canvas,
+                    x,
+                    x.wrapping_add(w),
+                    y,
+                    ((r % 5) + 1) as u8,
+                    col,
+                ),
                 7 => crate::draw::draw_bitmap(&mut canvas, x, y, 16, 16, &BMP16, col),
                 8 => {
                     let s = TEXTS[(r as usize) % TEXTS.len()];
@@ -1109,8 +1137,15 @@ mod tests {
                 9 => {
                     let page0_before = canvas.buffer[0];
                     canvas.clear_content();
-                    assert_eq!(canvas.buffer[0], page0_before, "clear_content mutated status bar page 0 at step {step}");
-                    assert!(canvas.buffer[1..8].iter().all(|row| row.iter().all(|&b| b == 0)));
+                    assert_eq!(
+                        canvas.buffer[0], page0_before,
+                        "clear_content mutated status bar page 0 at step {step}"
+                    );
+                    assert!(
+                        canvas.buffer[1..8]
+                            .iter()
+                            .all(|row| row.iter().all(|&b| b == 0))
+                    );
                 }
                 _ => {
                     canvas.dirty = 0;

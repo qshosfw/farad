@@ -403,7 +403,8 @@ pub fn draw_status_bar_layout(
     if let Some(s) = config.title
         && !s.is_empty()
     {
-        left_x = text::draw_str_max_x(canvas, left_x, 4, s, &TOMTHUMB, Color::Fill, right_limit) + 2;
+        left_x =
+            text::draw_str_max_x(canvas, left_x, 4, s, &TOMTHUMB, Color::Fill, right_limit) + 2;
     }
     if let Some(raw) = config.left_badge
         && !raw.is_empty()
@@ -436,7 +437,9 @@ pub fn draw_status_bar_layout(
                     } else {
                         p[1]
                     };
-                    unsafe { *canvas.buffer[0].as_mut_ptr().add(ux) |= m; }
+                    unsafe {
+                        *canvas.buffer[0].as_mut_ptr().add(ux) |= m;
+                    }
                     ux += 1;
                 }
                 if style == 0 {

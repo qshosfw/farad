@@ -1,0 +1,11 @@
+[package]
+name = "bsp-tk11"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Board Support Package foundations for Quansheng TK11 (MVSilicon AP8048 + Dual BK4829/BK4819N + RDA5807)"
+
+[dependencies]
+ap8048-pac = { path = "../../mcu/ap8048/pac" }
+ap8048-hal = { path = "../../mcu/ap8048/hal" }
+kern-platform-traits = { path = "../../hal-traits" }

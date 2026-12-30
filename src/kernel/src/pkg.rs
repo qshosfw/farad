@@ -540,7 +540,9 @@ mod tests {
                 router.unregister_ino(ino);
             }
             // Invariant: every canonical intent ALWAYS resolves (at least to ROM fallback)
-            let best = router.resolve(id).expect("intent must always have fallback");
+            let best = router
+                .resolve(id)
+                .expect("intent must always have fallback");
             let mut all = [IntentBinding::empty(); 16];
             let n = router.collect(id, &mut all);
             assert!(n >= 1);

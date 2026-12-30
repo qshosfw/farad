@@ -353,7 +353,11 @@ pub unsafe fn op_rf_vfo(a0: usize, a1: usize, a2: usize) -> usize {
     }
 }
 
-pub unsafe fn op_rf_bulk(a0: usize, a1: usize, #[cfg_attr(not(feature = "rf_fsk"), allow(unused_variables))] a2: usize) -> usize {
+pub unsafe fn op_rf_bulk(
+    a0: usize,
+    a1: usize,
+    #[cfg_attr(not(feature = "rf_fsk"), allow(unused_variables))] a2: usize,
+) -> usize {
     use ::abi::sub::rf_bulk;
     let sub = a0 as u8;
     if sub == rf_bulk::FSK_SEND && !has_tx_cap() {

@@ -56,9 +56,7 @@ pub const fn guard_write(regions: &[ProtectedRegion], off: u32, len: u32) -> Res
 /// Compile-time fixed-size block-table backing array (`[u8; D::TOTAL_BLOCKS]`) so `KernFS`
 /// sizes itself declaratively from each board's `BlockDevice` (e.g. 512 B for 2 MB `PY25Q16`,
 /// 1024 B for 4 MB `PY25Q32`) with zero Cargo feature flags and zero heap allocation.
-pub trait BlockTableBuf:
-    core::ops::Index<usize, Output = u8> + core::ops::IndexMut<usize>
-{
+pub trait BlockTableBuf: core::ops::Index<usize, Output = u8> + core::ops::IndexMut<usize> {
     fn fill_erased(&mut self);
 }
 

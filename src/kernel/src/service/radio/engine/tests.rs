@@ -447,26 +447,54 @@ fn dual_and_tri_ptt_key_explicit_vfo_slots() {
 
     // Active VFO is A, but DualPtt targeting VfoB keys VFO B directly without swapping focus.
     assert_eq!(
-        r.handle_ptt_on_slot(Some(VfoSlot::VfoB), PttMode::DualPtt, true, 100, Actor::INPUT, &env),
+        r.handle_ptt_on_slot(
+            Some(VfoSlot::VfoB),
+            PttMode::DualPtt,
+            true,
+            100,
+            Actor::INPUT,
+            &env
+        ),
         PttOutcome::Started(TxRefusal::Granted)
     );
     assert!(r.is_slot_tx(VfoSlot::VfoB));
     assert_eq!(r.tx_slot(), VfoSlot::VfoB);
     assert_eq!(
-        r.handle_ptt_on_slot(Some(VfoSlot::VfoB), PttMode::DualPtt, false, 200, Actor::INPUT, &env),
+        r.handle_ptt_on_slot(
+            Some(VfoSlot::VfoB),
+            PttMode::DualPtt,
+            false,
+            200,
+            Actor::INPUT,
+            &env
+        ),
         PttOutcome::Stopped
     );
     assert!(!r.is_tx());
 
     // TriPtt targeting VfoC keys VFO C directly.
     assert_eq!(
-        r.handle_ptt_on_slot(Some(VfoSlot::VfoC), PttMode::TriPtt, true, 300, Actor::INPUT, &env),
+        r.handle_ptt_on_slot(
+            Some(VfoSlot::VfoC),
+            PttMode::TriPtt,
+            true,
+            300,
+            Actor::INPUT,
+            &env
+        ),
         PttOutcome::Started(TxRefusal::Granted)
     );
     assert!(r.is_slot_tx(VfoSlot::VfoC));
     assert_eq!(r.tx_slot(), VfoSlot::VfoC);
     assert_eq!(
-        r.handle_ptt_on_slot(Some(VfoSlot::VfoC), PttMode::TriPtt, false, 400, Actor::INPUT, &env),
+        r.handle_ptt_on_slot(
+            Some(VfoSlot::VfoC),
+            PttMode::TriPtt,
+            false,
+            400,
+            Actor::INPUT,
+            &env
+        ),
         PttOutcome::Stopped
     );
     assert!(!r.is_tx());

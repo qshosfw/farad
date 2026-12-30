@@ -1,8 +1,8 @@
 //! KernFS v2.1 Positional File Read, Write, Append, Encrypted, and Ring-Log I/O.
 
+use super::{Fd, KernFS};
 #[cfg(feature = "secure_fs")]
 use super::{SECURE_HDR_LEN, SECURE_NONCE_LEN, SECURE_TAG_LEN};
-use super::{Fd, KernFS};
 use crate::device::{BlockDevice, FsError};
 use crate::format::*;
 #[cfg(feature = "secure_fs")]

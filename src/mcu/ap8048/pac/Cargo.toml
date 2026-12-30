@@ -1,0 +1,9 @@
+[package]
+name = "ap8048-pac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal hand-rolled PAC for MVSilicon AP8048 (ARM Cortex-M3)"
+
+[dependencies]
+cortex-m = { workspace = true }

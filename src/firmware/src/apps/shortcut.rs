@@ -602,6 +602,32 @@ mod tests {
     use super::*;
     use crate::apps::launcher::catalog::{CatalogAction, PackageCatalogEntry};
 
+    /// Serializes unit tests that share the global `PICKER_SCRATCH` buffer (`#![no_std]`-safe).
+    struct PickerTestGuard;
+    static PICKER_TEST_LOCK: core::sync::atomic::AtomicBool =
+        core::sync::atomic::AtomicBool::new(false);
+    impl PickerTestGuard {
+        fn lock() -> Self {
+            while PICKER_TEST_LOCK
+                .compare_exchange_weak(
+                    false,
+                    true,
+                    core::sync::atomic::Ordering::Acquire,
+                    core::sync::atomic::Ordering::Relaxed,
+                )
+                .is_err()
+            {
+                core::hint::spin_loop();
+            }
+            Self
+        }
+    }
+    impl Drop for PickerTestGuard {
+        fn drop(&mut self) {
+            PICKER_TEST_LOCK.store(false, core::sync::atomic::Ordering::Release);
+        }
+    }
+
     #[test]
     fn sleep_shortcut_uses_moon_glyph() {
         let sleep = &BUILTIN_TARGETS[(TARGET_SLEEP - 1) as usize];
@@ -672,6 +698,7 @@ mod tests {
         assert_eq!(desc.as_str(), "Tasks:Sched");
         assert_eq!(icon.as_ptr(), gfx::icons::ICON_APP_DIAG.as_ptr());
 
+        let _guard = PickerTestGuard::lock();
         let sheet = build_picker_sheet("S1", id_act, &cat);
         assert_eq!(sheet.selected, sheet.options.len() - 1);
         assert_eq!(picker_target_at(sheet.selected), Some(id_act));
@@ -895,6 +922,7 @@ mod tests {
 
     #[test]
     fn picker_sheet_none_label_and_all_builtins_match() {
+        let _guard = PickerTestGuard::lock();
         let cat = PackageCatalog::new();
         let sheet = build_picker_sheet("S1", TARGET_NONE, &cat);
         assert_eq!(sheet.selected, 0);

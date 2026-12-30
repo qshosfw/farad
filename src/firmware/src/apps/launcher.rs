@@ -554,14 +554,12 @@ impl LauncherApp {
                 let _ = crate::services::post_event(sc.into());
             }
             LauncherTarget::Package(_pkg_idx) => {
-                {
-                    self.sync_window_and_icons();
-                    if let Some(pkg) = catalog::get_catalog().entry_at_global(_pkg_idx) {
-                        if !crate::orchestrator::launch_krx_shortcut(pkg.path.as_str()) {
-                            catalog::get_catalog().mark_dirty();
-                            catalog::get_catalog().scan(crate::services::storage_mut());
-                            self.refresh_after_reload();
-                        }
+                self.sync_window_and_icons();
+                if let Some(pkg) = catalog::get_catalog().entry_at_global(_pkg_idx) {
+                    if !crate::orchestrator::launch_krx_shortcut(pkg.path.as_str()) {
+                        catalog::get_catalog().mark_dirty();
+                        catalog::get_catalog().scan(crate::services::storage_mut());
+                        self.refresh_after_reload();
                     }
                 }
             }

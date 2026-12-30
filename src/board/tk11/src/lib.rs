@@ -164,8 +164,8 @@ pub mod rx0_gpio {
     pub const F430_RF1: u16 = 1 << 0; // GPIO0
     pub const TX_5T_EN: u16 = 1 << 1; // GPIO1 (never assert in RX)
     pub const RX_5R_EN: u16 = 1 << 2; // GPIO2
-    pub const RF_5UC: u16 = 1 << 3;   // GPIO3 (UHF varactor/rail)
-    pub const RF_5VC: u16 = 1 << 4;   // GPIO4 (VHF/RXV PIN-diode rail; required for ANT1 HF)
+    pub const RF_5UC: u16 = 1 << 3; // GPIO3 (UHF varactor/rail)
+    pub const RF_5VC: u16 = 1 << 4; // GPIO4 (VHF/RXV PIN-diode rail; required for ANT1 HF)
     pub const F150_RF1: u16 = 1 << 5; // GPIO5
     /// Output-disable mask for GPIO6 (`CDCSS` input): bit 14 = 1.
     pub const BASE_RX: u16 = 0xC000 | RX_5R_EN;
@@ -175,11 +175,11 @@ pub mod rx0_gpio {
 
 /// Verified `U200` (`BK4819N`, RX1) `REG_33` GPIO bit assignments (`tk11-v3sch.pdf`).
 pub mod rx1_gpio {
-    pub const F50_RC: u16 = 1 << 0;   // GPIO0
-    pub const F600_RC: u16 = 1 << 1;  // GPIO1
-    pub const RF_30EN: u16 = 1 << 2;  // GPIO2 (1.8–32 MHz HF path)
-    pub const F800_RC: u16 = 1 << 3;  // GPIO3
-    pub const SW_MW: u16 = 1 << 4;    // GPIO4 (< 1.8 MHz MW/LW path)
+    pub const F50_RC: u16 = 1 << 0; // GPIO0
+    pub const F600_RC: u16 = 1 << 1; // GPIO1
+    pub const RF_30EN: u16 = 1 << 2; // GPIO2 (1.8–32 MHz HF path)
+    pub const F800_RC: u16 = 1 << 3; // GPIO3
+    pub const SW_MW: u16 = 1 << 4; // GPIO4 (< 1.8 MHz MW/LW path)
     pub const F150_RF2: u16 = 1 << 5; // GPIO5
     pub const F430_RF2: u16 = 1 << 6; // GPIO6
     pub const BASE: u16 = 0x8000;
@@ -232,11 +232,7 @@ impl RfTopology for Tk11Topology {
         RfChainDescriptor {
             id: ChainId(0),
             kind: RfBackendKind::Transceiver,
-            caps: rf_cap::RX
-                | rf_cap::TX
-                | rf_cap::DUAL_RX
-                | rf_cap::HF_IF
-                | rf_cap::HIGH_POWER_PA,
+            caps: rf_cap::RX | rf_cap::TX | rf_cap::DUAL_RX | rf_cap::HF_IF | rf_cap::HIGH_POWER_PA,
             min_hz: 150_000,
             max_hz: 1_300_000_000,
             reserved: 0,
@@ -295,13 +291,34 @@ mod tests {
 
     #[test]
     fn rx1_filter_selection_matches_tinysa_boundaries() {
-        assert_eq!(select_rx1_filter_mask(1_000_000), rx1_gpio::BASE | rx1_gpio::SW_MW);
-        assert_eq!(select_rx1_filter_mask(7_100_000), rx1_gpio::BASE | rx1_gpio::RF_30EN);
-        assert_eq!(select_rx1_filter_mask(145_500_000), rx1_gpio::BASE | rx1_gpio::F600_RC);
-        assert_eq!(select_rx1_filter_mask(433_500_000), rx1_gpio::BASE | rx1_gpio::F50_RC);
-        assert_eq!(select_rx1_filter_mask(850_000_000), rx1_gpio::BASE | rx1_gpio::F800_RC);
-        assert_eq!(select_rx1_filter_mask(1_090_000_000), rx1_gpio::BASE | rx1_gpio::F50_RC);
-        assert_eq!(select_rx1_filter_mask(1_296_000_000), rx1_gpio::BASE | rx1_gpio::F800_RC);
+        assert_eq!(
+            select_rx1_filter_mask(1_000_000),
+            rx1_gpio::BASE | rx1_gpio::SW_MW
+        );
+        assert_eq!(
+            select_rx1_filter_mask(7_100_000),
+            rx1_gpio::BASE | rx1_gpio::RF_30EN
+        );
+        assert_eq!(
+            select_rx1_filter_mask(145_500_000),
+            rx1_gpio::BASE | rx1_gpio::F600_RC
+        );
+        assert_eq!(
+            select_rx1_filter_mask(433_500_000),
+            rx1_gpio::BASE | rx1_gpio::F50_RC
+        );
+        assert_eq!(
+            select_rx1_filter_mask(850_000_000),
+            rx1_gpio::BASE | rx1_gpio::F800_RC
+        );
+        assert_eq!(
+            select_rx1_filter_mask(1_090_000_000),
+            rx1_gpio::BASE | rx1_gpio::F50_RC
+        );
+        assert_eq!(
+            select_rx1_filter_mask(1_296_000_000),
+            rx1_gpio::BASE | rx1_gpio::F800_RC
+        );
     }
 
     #[test]

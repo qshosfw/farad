@@ -175,7 +175,11 @@ fn push_and_pull_roundtrip(
         let stat_tmp = fs.stat_info("/apps/.wire.tmp");
         let stat_dst = fs.stat_info(path);
         let fs_st = fs.stats();
-        panic!("close failed for {path} sz={} expected={expected_crc:#x} st={st:?} is_staged={} stat_tmp={stat_tmp:?} stat_dst={stat_dst:?} fs={fs_st:?}", payload.len(), t.is_staged);
+        panic!(
+            "close failed for {path} sz={} expected={expected_crc:#x} st={st:?} is_staged={} stat_tmp={stat_tmp:?} stat_dst={stat_dst:?} fs={fs_st:?}",
+            payload.len(),
+            t.is_staged
+        );
     }
     let actual_crc = u32::from_le_bytes(close_resp[2..6].try_into().unwrap());
     assert_eq!(actual_crc, expected_crc);
@@ -519,16 +523,43 @@ fn staged_app_update_preserves_live_pkg_on_abort_and_bad_crc_then_swaps_atomical
         &mut host,
     );
     assert_eq!(st, Status::Ok);
-    assert!(t.is_staged, "expected atomic staging for existing /apps/* update");
+    assert!(
+        t.is_staged,
+        "expected atomic staging for existing /apps/* update"
+    );
     let tid = u16::from_le_bytes([open_resp[0], open_resp[1]]);
     let mut creq = Vec::new();
     creq.extend_from_slice(&tid.to_le_bytes());
     creq.extend_from_slice(&0u32.to_le_bytes());
     creq.extend_from_slice(&256u16.to_le_bytes());
     creq.extend_from_slice(&partial[..256]);
-    assert_eq!(call(OP_TRANSFER_CHUNK, &creq, &mut fs, &mut t, &mut next_tid, 200, &mut host).0, Status::Ok);
+    assert_eq!(
+        call(
+            OP_TRANSFER_CHUNK,
+            &creq,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            200,
+            &mut host
+        )
+        .0,
+        Status::Ok
+    );
     let abort_req = [tid.to_le_bytes()[0], tid.to_le_bytes()[1], 0u8];
-    assert_eq!(call(OP_TRANSFER_ABORT, &abort_req, &mut fs, &mut t, &mut next_tid, 200, &mut host).0, Status::Ok);
+    assert_eq!(
+        call(
+            OP_TRANSFER_ABORT,
+            &abort_req,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            200,
+            &mut host
+        )
+        .0,
+        Status::Ok
+    );
 
     // Original `/apps/settings.pkg` must be 100% intact and `/apps/.wire.tmp` must be gone.
     assert!(!fs.exists("/apps/.wire.tmp"));
@@ -557,20 +588,52 @@ fn staged_app_update_preserves_live_pkg_on_abort_and_bad_crc_then_swaps_atomical
         req.extend_from_slice(&(off as u32).to_le_bytes());
         req.extend_from_slice(&(take as u16).to_le_bytes());
         req.extend_from_slice(&partial[off..off + take]);
-        assert_eq!(call(OP_TRANSFER_CHUNK, &req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0, Status::Ok);
+        assert_eq!(
+            call(
+                OP_TRANSFER_CHUNK,
+                &req,
+                &mut fs,
+                &mut t,
+                &mut next_tid,
+                300,
+                &mut host
+            )
+            .0,
+            Status::Ok
+        );
         off += take;
     }
     let mut bad_close = Vec::new();
     bad_close.extend_from_slice(&tid.to_le_bytes());
     bad_close.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
-    assert_eq!(call(OP_TRANSFER_CLOSE, &bad_close, &mut fs, &mut t, &mut next_tid, 300, &mut host).0, Status::CorruptData);
+    assert_eq!(
+        call(
+            OP_TRANSFER_CLOSE,
+            &bad_close,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            300,
+            &mut host
+        )
+        .0,
+        Status::CorruptData
+    );
     assert!(!fs.exists("/apps/.wire.tmp"));
     let mut readback2 = std::vec![0u8; orig.len()];
     assert_eq!(fs.read_file(path, &mut readback2).unwrap(), orig.len());
     assert_eq!(readback2, orig);
 
     // 3) Complete a valid staged update and verify atomic swap to the new payload.
-    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, path, &partial, 256);
+    push_and_pull_roundtrip(
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        &mut host,
+        path,
+        &partial,
+        256,
+    );
     assert!(!fs.exists("/apps/.wire.tmp"));
 }
 
@@ -584,7 +647,15 @@ fn stress_staging_buf_contention_and_recovery_across_ops() {
     let mut host = TestHost::new();
 
     let seed: Vec<u8> = (0..1024).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect();
-    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, "/apps/a.bin", &seed, 256);
+    push_and_pull_roundtrip(
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        &mut host,
+        "/apps/a.bin",
+        &seed,
+        256,
+    );
 
     // Simulate active `audio_dma` owning `KERNEL_IO_SCRATCH` with a 512 B canary pattern.
     let canary = [0xC3u8; 512];
@@ -606,17 +677,38 @@ fn stress_staging_buf_contention_and_recovery_across_ops() {
         Status::Busy
     );
     assert_eq!(
-        call(OP_TRANSFER_STAT, &req_path("/apps/a.bin"), &mut fs, &mut t, &mut next_tid, 100, &mut host).0,
+        call(
+            OP_TRANSFER_STAT,
+            &req_path("/apps/a.bin"),
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            100,
+            &mut host
+        )
+        .0,
         Status::Busy
     );
     let mut sh_req = Vec::new();
     sh_req.extend_from_slice(&0u16.to_le_bytes());
     sh_req.extend_from_slice(&req_path("/apps/a.bin"));
     assert_eq!(
-        call(OP_TRANSFER_SECTOR_HASH, &sh_req, &mut fs, &mut t, &mut next_tid, 100, &mut host).0,
+        call(
+            OP_TRANSFER_SECTOR_HASH,
+            &sh_req,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            100,
+            &mut host
+        )
+        .0,
         Status::Busy
     );
-    assert_eq!(host.staging, canary, "staging_buf was clobbered while audio_dma owned it");
+    assert_eq!(
+        host.staging, canary,
+        "staging_buf was clobbered while audio_dma owned it"
+    );
 
     // 2) Read-only streaming (`TRANSFER_MODE_READ`) does not touch staging_buf and must succeed.
     let (st, open_r) = call(
@@ -634,7 +726,15 @@ fn stress_staging_buf_contention_and_recovery_across_ops() {
     rchunk.extend_from_slice(&rtid.to_le_bytes());
     rchunk.extend_from_slice(&0u32.to_le_bytes());
     rchunk.extend_from_slice(&256u16.to_le_bytes());
-    let (st, rresp) = call(OP_TRANSFER_CHUNK, &rchunk, &mut fs, &mut t, &mut next_tid, 100, &mut host);
+    let (st, rresp) = call(
+        OP_TRANSFER_CHUNK,
+        &rchunk,
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        100,
+        &mut host,
+    );
     assert_eq!(st, Status::Ok);
     assert_eq!(&rresp[8..8 + 256], &seed[..256]);
     assert_eq!(host.staging, canary);
@@ -642,7 +742,15 @@ fn stress_staging_buf_contention_and_recovery_across_ops() {
     // 3) Release audio_dma scratch -> full 4 KiB write/stat/hash/read immediately succeeds.
     host.staging_busy = false;
     let big: Vec<u8> = (0..4096).map(|i| ((i * 53 + 11) & 0xFF) as u8).collect();
-    push_and_pull_roundtrip(&mut fs, &mut t, &mut next_tid, &mut host, "/apps/b.bin", &big, 256);
+    push_and_pull_roundtrip(
+        &mut fs,
+        &mut t,
+        &mut next_tid,
+        &mut host,
+        "/apps/b.bin",
+        &big,
+        256,
+    );
 
     // 4) Abandoned write transfer times out cleanly after 5 s so subsequent STAT/writes never wedge.
     let (st, _) = call(
@@ -656,11 +764,29 @@ fn stress_staging_buf_contention_and_recovery_across_ops() {
     );
     assert_eq!(st, Status::Ok);
     assert_eq!(
-        call(OP_TRANSFER_STAT, &req_path("/apps/b.bin"), &mut fs, &mut t, &mut next_tid, 2_000, &mut host).0,
+        call(
+            OP_TRANSFER_STAT,
+            &req_path("/apps/b.bin"),
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            2_000,
+            &mut host
+        )
+        .0,
         Status::Busy
     );
     assert_eq!(
-        call(OP_TRANSFER_STAT, &req_path("/apps/b.bin"), &mut fs, &mut t, &mut next_tid, 6_500, &mut host).0,
+        call(
+            OP_TRANSFER_STAT,
+            &req_path("/apps/b.bin"),
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            6_500,
+            &mut host
+        )
+        .0,
         Status::Ok
     );
 }
@@ -690,10 +816,17 @@ fn streaming_256b_fast_path_crosses_direct_l1_trailing_retry_and_abort() {
     fs.remove("/apps/big.pkg").unwrap();
 
     // 2) Duplicate / retried chunk mid-2 KiB batch flushes cleanly and produces exact CRC-32.
-    let retry_data: Vec<u8> = (0..5_000usize).map(|i| ((i * 29 + 3) & 0xFF) as u8).collect();
+    let retry_data: Vec<u8> = (0..5_000usize)
+        .map(|i| ((i * 29 + 3) & 0xFF) as u8)
+        .collect();
     let (st, open_r) = call(
         OP_TRANSFER_OPEN,
-        &req_open(TRANSFER_MODE_WRITE, retry_data.len() as u32, 256, "/user/retry.bin"),
+        &req_open(
+            TRANSFER_MODE_WRITE,
+            retry_data.len() as u32,
+            256,
+            "/user/retry.bin",
+        ),
         &mut fs,
         &mut t,
         &mut next_tid,
@@ -711,13 +844,31 @@ fn streaming_256b_fast_path_crosses_direct_l1_trailing_retry_and_abort() {
         req.extend_from_slice(&(take as u16).to_le_bytes());
         req.extend_from_slice(&retry_data[off..off + take]);
         assert_eq!(
-            call(OP_TRANSFER_CHUNK, &req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0,
+            call(
+                OP_TRANSFER_CHUNK,
+                &req,
+                &mut fs,
+                &mut t,
+                &mut next_tid,
+                300,
+                &mut host
+            )
+            .0,
             Status::Ok
         );
         // Re-send chunk at offset 768 (mid-batch) to verify idempotent flush + overwrite.
         if off == 768 {
             assert_eq!(
-                call(OP_TRANSFER_CHUNK, &req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0,
+                call(
+                    OP_TRANSFER_CHUNK,
+                    &req,
+                    &mut fs,
+                    &mut t,
+                    &mut next_tid,
+                    300,
+                    &mut host
+                )
+                .0,
                 Status::Ok
             );
         }
@@ -728,7 +879,16 @@ fn streaming_256b_fast_path_crosses_direct_l1_trailing_retry_and_abort() {
     close_req.extend_from_slice(&tid.to_le_bytes());
     close_req.extend_from_slice(&crc.to_le_bytes());
     assert_eq!(
-        call(OP_TRANSFER_CLOSE, &close_req, &mut fs, &mut t, &mut next_tid, 300, &mut host).0,
+        call(
+            OP_TRANSFER_CLOSE,
+            &close_req,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            300,
+            &mut host
+        )
+        .0,
         Status::Ok
     );
     let mut got = std::vec![0u8; retry_data.len()];
@@ -754,7 +914,16 @@ fn streaming_256b_fast_path_crosses_direct_l1_trailing_retry_and_abort() {
     chunk0.extend_from_slice(&256u16.to_le_bytes());
     chunk0.extend_from_slice(&[0xEEu8; 256]);
     assert_eq!(
-        call(OP_TRANSFER_CHUNK, &chunk0, &mut fs, &mut t, &mut next_tid, 400, &mut host).0,
+        call(
+            OP_TRANSFER_CHUNK,
+            &chunk0,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            400,
+            &mut host
+        )
+        .0,
         Status::Ok
     );
     assert_eq!(t.stream_cnt, 1);
@@ -762,7 +931,16 @@ fn streaming_256b_fast_path_crosses_direct_l1_trailing_retry_and_abort() {
     abort_req.extend_from_slice(&atid.to_le_bytes());
     abort_req.push(1);
     assert_eq!(
-        call(OP_TRANSFER_ABORT, &abort_req, &mut fs, &mut t, &mut next_tid, 400, &mut host).0,
+        call(
+            OP_TRANSFER_ABORT,
+            &abort_req,
+            &mut fs,
+            &mut t,
+            &mut next_tid,
+            400,
+            &mut host
+        )
+        .0,
         Status::Ok
     );
     assert_eq!(t.stream_cnt, 0);

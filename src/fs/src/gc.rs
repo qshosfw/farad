@@ -132,7 +132,10 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
     #[inline(never)]
     fn read_block_ec(&mut self, block: usize) -> u32 {
         self.invalidate_cache();
-        if self.dev.read(block * D::BLOCK_SIZE, &mut self.page_buf[..16]).is_ok()
+        if self
+            .dev
+            .read(block * D::BLOCK_SIZE, &mut self.page_buf[..16])
+            .is_ok()
             && u32::from_le_bytes([
                 self.page_buf[0],
                 self.page_buf[1],

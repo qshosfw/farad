@@ -14,9 +14,7 @@ pub const CALIB_PATH: &str = "/sys/calib.dat";
 /// hardware manifest files (`/sys/calib.*`, `/sys/hw.cfg`) remain strictly protected.
 #[inline]
 fn is_sys_media_path(path: &str) -> bool {
-    path == "/sys/icons.icn"
-        || path.starts_with("/sys/icons/")
-        || path.starts_with("/sys/fonts/")
+    path == "/sys/icons.icn" || path.starts_with("/sys/icons/") || path.starts_with("/sys/fonts/")
 }
 
 pub trait WireDataHost {
@@ -117,7 +115,11 @@ const STAGE_PATH: &str = "/apps/.wire.tmp";
 
 #[inline(always)]
 fn active_write_path(t: &ActiveTransfer) -> &str {
-    if t.is_staged { STAGE_PATH } else { t.path_str() }
+    if t.is_staged {
+        STAGE_PATH
+    } else {
+        t.path_str()
+    }
 }
 
 #[inline(never)]
@@ -329,16 +331,14 @@ fn op_transfer_chunk<D: kernfs::BlockDevice, H: WireDataHost>(
         if end > limit {
             return Err(Status::BadLength);
         }
-        if !t.is_calib && t.ino >= 2 && (off & 0xFF) == 0 && data.len() == 256 && t.stage_len == 0
-        {
+        if !t.is_calib && t.ino >= 2 && (off & 0xFF) == 0 && data.len() == 256 && t.stage_len == 0 {
             let lpage = (off >> 8) as u16;
             if t.stream_cnt > 0 {
                 let start = t.stream_start_lpage;
                 let expected = start.wrapping_add(t.stream_cnt as u16);
                 let same_l1 = (lpage >> 7) == (start >> 7);
-                let crosses_direct =
-                    (start as usize) < kernfs::format::MAX_L1_ROOTS
-                        && (lpage as usize) >= kernfs::format::MAX_L1_ROOTS;
+                let crosses_direct = (start as usize) < kernfs::format::MAX_L1_ROOTS
+                    && (lpage as usize) >= kernfs::format::MAX_L1_ROOTS;
                 if lpage != expected || !same_l1 || crosses_direct || t.stream_cnt >= 8 {
                     flush_stream_pages(fs, t, host)?;
                 }
@@ -356,10 +356,10 @@ fn op_transfer_chunk<D: kernfs::BlockDevice, H: WireDataHost>(
             st[idx * 2] = b[0];
             st[idx * 2 + 1] = b[1];
             t.stream_cnt = (idx + 1) as u8;
-            let flush_direct_boundary =
-                (t.stream_start_lpage as usize) < kernfs::format::MAX_L1_ROOTS
-                    && (t.stream_start_lpage as usize) + (t.stream_cnt as usize)
-                        == kernfs::format::MAX_L1_ROOTS;
+            let flush_direct_boundary = (t.stream_start_lpage as usize)
+                < kernfs::format::MAX_L1_ROOTS
+                && (t.stream_start_lpage as usize) + (t.stream_cnt as usize)
+                    == kernfs::format::MAX_L1_ROOTS;
             if t.stream_cnt >= 8 || flush_direct_boundary {
                 flush_stream_pages(fs, t, host)?;
             }

@@ -124,6 +124,58 @@ buildable = false
                 check_boards.ROOT = orig_root
             self.assertTrue(any("disagrees with platform.toml" in e for e in errs), errs)
 
+    def test_check_elf_sections_respects_per_board_flash_limit(self) -> None:
+        orig_measure = inv.toolchain.measure_elf_sections
+        orig_find = inv.toolchain.find_llvm_tool
+        try:
+            inv.toolchain.measure_elf_sections = lambda _p: {
+                ".vector_table": 192,
+                ".text": 114_536,
+                ".rodata": 6_104,
+                ".data": 248,
+            }
+            inv.toolchain.find_llvm_tool = lambda *_a, **_k: None
+            with tempfile.NamedTemporaryFile() as tf:
+                # 121,080 B exceeds UV-K1 (120,832 B) but fits UV-K10Pro (122,880 B)
+                _, errs_k1 = inv.check_elf_sections(tf.name, hard_limit=120_832)
+                self.assertTrue(any("exceeds physical bootloader limit 120832" in e for e in errs_k1), errs_k1)
+                _, errs_k10 = inv.check_elf_sections(tf.name, hard_limit=122_880)
+                self.assertEqual(errs_k10, [])
+                # Default (no explicit limit) derives from max buildable board flash_limit (>= 122,880)
+                _, errs_default = inv.check_elf_sections(tf.name)
+                self.assertEqual(errs_default, [])
+        finally:
+            inv.toolchain.measure_elf_sections = orig_measure
+            inv.toolchain.find_llvm_tool = orig_find
+
+    def test_ci_workflow_covers_all_buildable_targets_and_components(self) -> None:
+        ci_path = Path(inv.ROOT) / ".github" / "workflows" / "ci.yml"
+        self.assertTrue(ci_path.is_file(), "missing .github/workflows/ci.yml")
+        txt = ci_path.read_text(encoding="utf-8")
+        # Every buildable board's rust_target must be installed by ci.yml
+        for b in boards.buildable_boards():
+            self.assertIn(b.rust_target, txt, f"ci.yml missing target {b.rust_target} for {b.display}")
+        # Required Rust components & serialized host tests must be present
+        self.assertIn("components: rustfmt", txt)
+        self.assertIn("components: clippy", txt)
+        self.assertIn("RUST_TEST_THREADS", txt)
+        self.assertIn("./farad wire test", txt)
+        self.assertIn("./farad verify --suite fuzz", txt)
+
+    def test_workspace_members_are_tracked_in_git(self) -> None:
+        import subprocess
+        import tomllib
+
+        root = Path(inv.ROOT)
+        ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+        members = ws.get("workspace", {}).get("members", [])
+        self.assertTrue(members, "Cargo.toml workspace.members is empty")
+        tracked = set(
+            subprocess.check_output(["git", "ls-files"], cwd=str(root), text=True).splitlines()
+        )
+        missing = [m for m in members if f"{m}/Cargo.toml" not in tracked]
+        self.assertEqual(missing, [], f"Workspace members not tracked in git: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()

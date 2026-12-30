@@ -108,7 +108,12 @@ def suite_unit(**opts: object) -> SuiteResult:
     t0 = time.monotonic()
     target = toolchain.host_rust_target()
     extra = list(opts.get("extra_args") or [])
-    rc, out = _run(["cargo", "test", "--target", target, "--workspace", *extra])
+    # Bare-metal `#![no_std]` firmware tests share global hardware/UI singletons (modal, picker, key_sink);
+    # serialize test threads deterministically so host unit runs never race in CI.
+    rc, out = _run(
+        ["cargo", "test", "--target", target, "--workspace", *extra],
+        extra_env={"RUST_TEST_THREADS": "1"},
+    )
     dt = time.monotonic() - t0
     passed, failed, ignored, suites, failed_names = _parse_cargo_tests(out)
     metrics = {"passed": passed, "failed": failed, "ignored": ignored, "binaries": suites}

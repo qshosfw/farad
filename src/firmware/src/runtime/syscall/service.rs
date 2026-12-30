@@ -65,8 +65,7 @@ fn wake_and_peek_hook(hook_id: u16, op: u32) -> Option<(kernel::proc::Pid, usize
     if super::super::loader::is_loader_active()
         || (is_swap
             && (is_swap_wake_active()
-                || (op == ::abi::SWAP_OP_GET
-                    && !unsafe { *core::ptr::addr_of!(SWAP_EVER_PUT) })))
+                || (op == ::abi::SWAP_OP_GET && !unsafe { *core::ptr::addr_of!(SWAP_EVER_PUT) })))
         || kernel::sys::SystemDiagnostics::stack_margin_bytes() < 960
     {
         return None;

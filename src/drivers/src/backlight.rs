@@ -590,7 +590,11 @@ mod tests {
                 _ => {
                     set_rgb_color(
                         ((r >> 8) % 8) as u8,
-                        [((r >> 12) & 7) as u8, ((r >> 15) & 7) as u8, ((r >> 18) & 7) as u8],
+                        [
+                            ((r >> 12) & 7) as u8,
+                            ((r >> 15) & 7) as u8,
+                            ((r >> 18) & 7) as u8,
+                        ],
                     );
                     let d = current_rgb_duties();
                     assert!(d[0] <= 256 && d[1] <= 256 && d[2] <= 256);

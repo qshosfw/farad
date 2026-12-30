@@ -119,8 +119,10 @@ fn main() {
     emit_git_rerun_hints(&manifest_dir);
 
     // Capture Git commit hash & branch
-    let git_hash = git_cmd(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "release".to_string());
-    let git_branch = git_cmd(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "head".to_string());
+    let git_hash =
+        git_cmd(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "release".to_string());
+    let git_branch =
+        git_cmd(&["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "head".to_string());
     let git_dirty = Command::new("git")
         .args(["status", "--porcelain"])
         .output()

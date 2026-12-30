@@ -58,7 +58,8 @@ pub fn purge(api: &KrxApiTable, key: u8) -> bool {
 /// Purge all Tier-1 RAM slots and Tier-2 `/sys/swap/*.swp` files; returns removed file count.
 #[inline(always)]
 pub fn purge_all(api: &KrxApiTable) -> u32 {
-    SWAP.call(api, SWAP_OP_PURGE, 0xFFFFusize as *const ()).unwrap_or(0)
+    SWAP.call(api, SWAP_OP_PURGE, 0xFFFFusize as *const ())
+        .unwrap_or(0)
 }
 
 /// Query current swap policy (`SWAP_MODE_*`), or `None` if `swap.dmn` isn't installed.

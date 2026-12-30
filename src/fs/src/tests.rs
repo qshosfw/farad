@@ -1067,7 +1067,10 @@ fn stress_kernfs_oracle_gc_and_remount_torture() {
             );
             let mut got = vec![0u8; expected.len()];
             assert_eq!(fs.read_file(path, &mut got).unwrap(), expected.len());
-            assert_eq!(&got, expected, "remount cycle {cycle}: data mismatch for {path}");
+            assert_eq!(
+                &got, expected,
+                "remount cycle {cycle}: data mismatch for {path}"
+            );
         }
 
         for op in 0..45usize {
@@ -1124,7 +1127,10 @@ fn test_inline_identical_write_elision_and_4mb_declarative_flash() {
 
     // 1. Verify 4 MB (block 1023) and 16 MB (block 4095) physical page addressing never truncates.
     assert_eq!(split_phys_page(make_phys_page(1023, 15)), (1023, 15));
-    assert_eq!(page_flash_offset(make_phys_page(1023, 15)), 1023 * 4096 + 15 * 256);
+    assert_eq!(
+        page_flash_offset(make_phys_page(1023, 15)),
+        1023 * 4096 + 15 * 256
+    );
     assert_eq!(split_phys_page(make_phys_page(4095, 1)), (4095, 1));
 
     // 2. Declarative 4 MB BlockDevice (1,024 * 4 KB) mounts, formats, and writes with zero feature flags!
@@ -1152,7 +1158,8 @@ fn test_inline_identical_write_elision_and_4mb_declarative_flash() {
         let mut fs4 = KernFS::new(&mut dev4);
         fs4.format(None).unwrap();
         assert_eq!(fs4.stats().total_sectors, 1024);
-        fs4.write_file("/sys/swap/a47.swp", b"4mb-inline-ok").unwrap();
+        fs4.write_file("/sys/swap/a47.swp", b"4mb-inline-ok")
+            .unwrap();
         let mut out = [0u8; 24];
         assert_eq!(fs4.read_file("/sys/swap/a47.swp", &mut out).unwrap(), 13);
         assert_eq!(&out[..13], b"4mb-inline-ok");
@@ -1162,7 +1169,9 @@ fn test_inline_identical_write_elision_and_4mb_declarative_flash() {
     let mut dev = SmallFlash::new();
     let mut fs = KernFS::new(&mut dev);
     fs.format(None).unwrap();
-    let payload = [0x47u8, 0x01, 0x20, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x10, 0xAA, 0x55];
+    let payload = [
+        0x47u8, 0x01, 0x20, 0x00, 0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x10, 0xAA, 0x55,
+    ];
     fs.write_file("/sys/swap/a47.swp", &payload).unwrap();
     let ops_after_first = fs.dev.program_ops;
     let wear_after_first = fs.stats().wear_cycles;
@@ -1173,7 +1182,10 @@ fn test_inline_identical_write_elision_and_4mb_declarative_flash() {
     assert_eq!(fs.stats().wear_cycles, wear_after_first);
 
     let mut out = [0u8; 24];
-    assert_eq!(fs.read_file("/sys/swap/a47.swp", &mut out).unwrap(), payload.len());
+    assert_eq!(
+        fs.read_file("/sys/swap/a47.swp", &mut out).unwrap(),
+        payload.len()
+    );
     assert_eq!(&out[..payload.len()], &payload);
 }
 
@@ -1244,7 +1256,9 @@ fn test_streaming_512b_upload_under_fragmented_gc_no_corruption_or_spiral() {
 
     // Now stream a 48 KiB file in 512 B chunks (exact RigWire `flush_write_stage` pattern)
     // and assert both bounded per-chunk page programs (no GC death spiral!) and exact readback.
-    let upload: Vec<u8> = (0..49_152usize).map(|i| ((i * 37 + 13) & 0xFF) as u8).collect();
+    let upload: Vec<u8> = (0..49_152usize)
+        .map(|i| ((i * 37 + 13) & 0xFF) as u8)
+        .collect();
     fs.write_file("/user/bench.bin", &[]).unwrap();
     let mut max_prog_per_512b = 0usize;
     let total_prog_before = fs.dev.page_programs;
@@ -1277,5 +1291,8 @@ fn test_streaming_512b_upload_under_fragmented_gc_no_corruption_or_spiral() {
         assert_eq!(n, 512);
         off += n;
     }
-    assert_eq!(readback, upload, "48 KiB streaming upload corrupted under fragmented GC");
+    assert_eq!(
+        readback, upload,
+        "48 KiB streaming upload corrupted under fragmented GC"
+    );
 }

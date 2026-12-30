@@ -382,7 +382,10 @@ mod tests {
             inp[..len].copy_from_slice(&enc[..len]);
             let r1 = Cobs::decode(&enc[..len], &mut dec);
             let r2 = Cobs::decode_inplace(&mut inp, len);
-            assert_eq!(r1, r2, "decode vs decode_inplace diverged on malformed input");
+            assert_eq!(
+                r1, r2,
+                "decode vs decode_inplace diverged on malformed input"
+            );
             if let Ok(n) = r1 {
                 assert_eq!(&dec[..n], &inp[..n]);
             }

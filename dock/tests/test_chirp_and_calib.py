@@ -128,6 +128,8 @@ class TestChirpAndStockCalib(unittest.TestCase):
     def test_stock_calib_inspector_handles_real_calib_corpus(self):
         repo_root = Path(__file__).resolve().parents[2]
         dumps_dir = repo_root / "specs" / "impl" / "caldata"
+        if not dumps_dir.is_dir():
+            self.skipTest("local specs/impl/caldata corpus not present in clean checkout")
         dumps = sorted(dumps_dir.glob("*.bin"))
         assert len(dumps) >= 8
         for p in dumps:
@@ -338,7 +340,12 @@ class TestChirpAndStockCalib(unittest.TestCase):
         chirp_sdk = str(Path(__file__).resolve().parents[2] / "sdk" / "chirp")
         if chirp_sdk not in sys.path:
             sys.path.insert(0, chirp_sdk)
-        import farad_chirp as fc
+        prev_dwbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            import farad_chirp as fc
+        finally:
+            sys.dont_write_bytecode = prev_dwbc
 
         # Verify bit-for-bit table codec parity with dock/chirp.py
         recs = fc.unpack_channels_table(tbl)
@@ -533,7 +540,12 @@ class TestChirpAndStockCalib(unittest.TestCase):
         chirp_sdk = str(Path(__file__).resolve().parents[2] / "sdk" / "chirp")
         if chirp_sdk not in sys.path:
             sys.path.insert(0, chirp_sdk)
-        import farad_chirp as fc
+        prev_dwbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            import farad_chirp as fc
+        finally:
+            sys.dont_write_bytecode = prev_dwbc
 
         ztbl = fc.pack_zones_table([(1, "PMR446", 7), (2, "LPD433", 36)])
         z_parsed = fc.unpack_zones_table(ztbl)

@@ -28,7 +28,11 @@ pub fn nav_dir(k: u8, nav_layout: u8, editing: bool) -> i8 {
         key::DOWN | key::KEY8 | key::KEY6 => 1,
         _ => 0,
     };
-    if editing && ((nav_layout != 0 && (k == key::UP || k == key::DOWN)) || k == key::KEY2 || k == key::KEY8) {
+    if editing
+        && ((nav_layout != 0 && (k == key::UP || k == key::DOWN))
+            || k == key::KEY2
+            || k == key::KEY8)
+    {
         d = -d;
     }
     d

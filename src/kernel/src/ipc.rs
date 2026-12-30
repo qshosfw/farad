@@ -565,7 +565,11 @@ mod tests {
                 }
                 3 => {
                     mb.purge_pid(pid);
-                    assert_eq!(mb.poll(pid), None, "purge_pid({pid}) left stale IPC message");
+                    assert_eq!(
+                        mb.poll(pid),
+                        None,
+                        "purge_pid({pid}) left stale IPC message"
+                    );
                     last_seen[pid as usize] = 0;
                 }
                 _ => {

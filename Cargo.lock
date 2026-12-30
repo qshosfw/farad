@@ -7,6 +7,22 @@ name = "abi"
 version = "0.1.0"
 
 [[package]]
+name = "ap8048-hal"
+version = "0.1.0"
+dependencies = [
+ "ap8048-pac",
+ "cortex-m",
+ "embedded-hal 1.0.0",
+]
+
+[[package]]
+name = "ap8048-pac"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+]
+
+[[package]]
 name = "bare-metal"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22,7 +38,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46afbd2983a5d5a7bd740ccb198caf5b82f45c40c09c0eed36052d91cb92e719"
 
 [[package]]
-name = "bsp"
+name = "bsp-tk11"
+version = "0.1.0"
+dependencies = [
+ "ap8048-hal",
+ "ap8048-pac",
+ "kern-platform-traits",
+]
+
+[[package]]
+name = "bsp-uv-k1"
 version = "0.1.0"
 dependencies = [
  "calib",
@@ -30,13 +55,14 @@ dependencies = [
  "kern-platform-traits",
  "py32-hal",
  "py32f071-pac",
- "utils",
 ]
 
 [[package]]
 name = "bsp-uv-k10pro"
 version = "0.1.0"
 dependencies = [
+ "calib",
+ "cortex-m",
  "kern-platform-traits",
  "py32-hal",
  "py32f071-pac",
@@ -144,7 +170,6 @@ name = "firmware"
 version = "0.1.0"
 dependencies = [
  "abi",
- "bsp",
  "calib",
  "cortex-m",
  "cortex-m-rt",
@@ -156,6 +181,7 @@ dependencies = [
  "kernel",
  "kernfs",
  "py32-hal",
+ "py32-platform",
  "py32f071-pac",
  "utils",
 ]
@@ -251,6 +277,20 @@ dependencies = [
  "cortex-m",
  "embedded-hal 1.0.0",
  "py32f071-pac",
+]
+
+[[package]]
+name = "py32-platform"
+version = "0.1.0"
+dependencies = [
+ "bsp-uv-k1",
+ "bsp-uv-k10pro",
+ "calib",
+ "cortex-m",
+ "kern-platform-traits",
+ "py32-hal",
+ "py32f071-pac",
+ "utils",
 ]
 
 [[package]]

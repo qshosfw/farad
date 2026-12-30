@@ -10,7 +10,7 @@
 //!   waterfalls, and OTA wizards are drawn directly by `.mod` daemons and `.krx` apps via
 //!   [`UiOverlayLease`] — never hardcoded in the kernel.
 
-use crate::wire::header::{WireHeader, CH_COPROC, WIRE_IDENT_V2};
+use crate::wire::header::{CH_COPROC, WIRE_IDENT_V2, WireHeader};
 
 /// Standard version prefixes emitted by native, volatile-RAM, and custom coprocessor runtimes.
 pub const NATIVE_BANNER_PREFIX: &[u8] = b"native-";
@@ -485,8 +485,14 @@ mod tests {
             classify_banner(b"PHY6235SC-1.0.4\0"),
             CoprocMode::StockCompat
         );
-        assert_eq!(classify_banner(b"native-1.0\0\0\0\0\0\0"), CoprocMode::Native);
-        assert_eq!(classify_banner(b"ram-1.0\0\0\0\0\0\0\0\0\0"), CoprocMode::Native);
+        assert_eq!(
+            classify_banner(b"native-1.0\0\0\0\0\0\0"),
+            CoprocMode::Native
+        );
+        assert_eq!(
+            classify_banner(b"ram-1.0\0\0\0\0\0\0\0\0\0"),
+            CoprocMode::Native
+        );
         assert_eq!(
             classify_banner(b"custom-1.0\0\0\0\0\0\0"),
             CoprocMode::Homebrew

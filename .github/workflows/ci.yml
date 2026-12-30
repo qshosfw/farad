@@ -45,22 +45,17 @@ jobs:
       - name: Verify KRX ABI header sync
         run: ./farad abi --check
 
-      - name: Syntax-check Python tooling
-        run: python3 -m py_compile tools/*.py tools/verify/*.py
-
-      - name: Validate declarative board.toml descriptors
-        run: ./farad boards --check
+      - name: Run CLI, doctor, boards, provision & verify unit suite
+        run: ./farad verify --suite cli
 
       - name: Verify architectural, NDA, timing, P0-retirement & TX-gate invariants
+        run: python3 tools/check_firmware_invariants.py
+
+      - name: Run RigWire v2, .xfw & KernFS WebDAV selftests
         run: |
-          python3 tools/check_firmware_invariants.py
-          python3 -m unittest discover -s tools/verify -p "test_*.py" -v
-
-      - name: Run .xfw container & Ascon selftest
-        run: ./farad xfw selftest
-
-      - name: Run KernFS WebDAV mounter selftest
-        run: ./farad mount --selftest
+          ./farad wire test
+          ./farad xfw selftest
+          ./farad mount --selftest
 
       - name: Run sdk/flashcore C99 verification suite
         run: gcc -std=c99 -Wall -Wextra -Werror sdk/flashcore/flashcore.c sdk/flashcore/test_flashcore.c -o /tmp/test_flashcore && /tmp/test_flashcore && rm -f /tmp/test_flashcore
@@ -86,7 +81,11 @@ jobs:
             gir1.2-pango-1.0 gir1.2-gtk-4.0 gir1.2-adw-1 fonts-dejavu-core
 
       - name: Run Farad Dock headless selftest
-        run: /usr/bin/python3 tools/farad_cli.py dock --selftest
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          /usr/bin/python3 tools/farad_cli.py dock --selftest
+          test ! -d sdk/chirp/__pycache__
 
   host-tests:
     name: Host & Silicon-Twin Unit Tests
@@ -103,6 +102,7 @@ jobs:
         with:
           toolchain: nightly
           targets: x86_64-unknown-linux-gnu
+          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -110,7 +110,14 @@ jobs:
           key: host-tests
 
       - name: Run workspace unit & SIL RF safety tests
+        env:
+          RUST_TEST_THREADS: "1"
         run: ./farad test
+
+      - name: Run adversarial release fuzz harnesses (calib, kernel, kernfs)
+        env:
+          KERN_FUZZ_SCALE: "10"
+        run: ./farad verify --suite fuzz
 
       - name: Run emulator silicon twin unit tests & clippy
         run: |
@@ -190,7 +197,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly
-          targets: thumbv6m-none-eabi
+          targets: thumbv6m-none-eabi, thumbv7m-none-eabi
           components: rust-src, llvm-tools-preview
 
       - name: Cache Cargo artifacts

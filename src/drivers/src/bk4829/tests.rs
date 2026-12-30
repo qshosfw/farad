@@ -122,7 +122,10 @@ fn bk4829_init_rx_switch_fm_tx_dev_and_mic_gain_registers() {
         (800, 0x7E28),       // 40.0 kHz Open
     ] {
         bk.set_filter_bandwidth_50hz(bw50);
-        assert_eq!(bk.bus.regs[REG_FILTER_BW as usize], expected, "bw_50hz={bw50}");
+        assert_eq!(
+            bk.bus.regs[REG_FILTER_BW as usize], expected,
+            "bw_50hz={bw50}"
+        );
     }
 
     // 7. Band jump must pulse REG_30 VCO calibration (0x0000 -> SYS_POWER_RX).
@@ -348,7 +351,13 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
         rng
     };
 
-    const FREQS: [u32; 5] = [118_500_000, 145_500_000, 223_500_000, 433_500_000, 446_006_250];
+    const FREQS: [u32; 5] = [
+        118_500_000,
+        145_500_000,
+        223_500_000,
+        433_500_000,
+        446_006_250,
+    ];
     let mut ext_claims: u8 = 0;
 
     for step in 0..2000usize {
@@ -356,7 +365,11 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
         match r % 12 {
             0 => {
                 // Toggle external DAC/EXT PA claims — BK4829 must NEVER clobber them!
-                let bit = if (r & 0x100) != 0 { pa_owner::DAC } else { pa_owner::EXT };
+                let bit = if (r & 0x100) != 0 {
+                    pa_owner::DAC
+                } else {
+                    pa_owner::EXT
+                };
                 if (ext_claims & bit) != 0 {
                     ext_claims &= !bit;
                     bk.bus.release(bit);
@@ -369,7 +382,10 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
                 let vol = ((r >> 8) % 11) as u8;
                 bk.set_volume_level(vol);
                 if vol == 0 {
-                    assert!(!bk.bus.is_held_by(pa_owner::RX), "vol=0 leaked RX PA at step {step}");
+                    assert!(
+                        !bk.bus.is_held_by(pa_owner::RX),
+                        "vol=0 leaked RX PA at step {step}"
+                    );
                 }
             }
             2 => {
@@ -381,7 +397,10 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
                 let mute = (r & 0x100) != 0;
                 bk.mute_audio(mute);
                 if mute {
-                    assert!(!bk.bus.is_held_by(pa_owner::RX), "mute leaked RX PA at step {step}");
+                    assert!(
+                        !bk.bus.is_held_by(pa_owner::RX),
+                        "mute leaked RX PA at step {step}"
+                    );
                 }
             }
             4 => {
@@ -392,7 +411,10 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
                 bk.mute_tone_note();
                 bk.prepare_tone_teardown();
                 bk.finish_tone_teardown(pwr);
-                assert!(!bk.bus.is_held_by(pa_owner::TONE), "TONE PA leaked at step {step}");
+                assert!(
+                    !bk.bus.is_held_by(pa_owner::TONE),
+                    "TONE PA leaked at step {step}"
+                );
             }
             5 => {
                 // Full TX prepare -> ramp -> conclude cycle
@@ -408,7 +430,11 @@ fn stress_bk4829_shadow_tone_tx_and_pa_invariants() {
                 // Volatile register read must observe external bus mutations (never stale shadow)
                 let val = (r >> 16) as u16;
                 bk.bus.regs[REG_STATUS as usize] = val;
-                assert_eq!(bk.read_reg(REG_STATUS), val, "stale volatile REG_STATUS at step {step}");
+                assert_eq!(
+                    bk.read_reg(REG_STATUS),
+                    val,
+                    "stale volatile REG_STATUS at step {step}"
+                );
             }
             8 => {
                 // Non-volatile register write + shadow readback coherence

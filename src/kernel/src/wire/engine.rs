@@ -549,7 +549,8 @@ mod tests {
         let mut enc = WireSession::new();
         enc.begin_session(0x5249_4732, MAX_PAYLOAD_LEN as u16);
         let mut drv = WireEngine::new(NakCdcPort::new());
-        drv.session.begin_session(0x5249_4732, MAX_PAYLOAD_LEN as u16);
+        drv.session
+            .begin_session(0x5249_4732, MAX_PAYLOAD_LEN as u16);
 
         let mut raw = [0u8; MAX_RAW_BUF_LEN];
         let mut wire = [0u8; MAX_WIRE_BUF_LEN];
@@ -582,7 +583,15 @@ mod tests {
                     };
                 }
                 let n = enc
-                    .frame_record_raw(ch, op, FLAG_ACK_REQ, seq, &payload[..plen], &mut raw, &mut wire)
+                    .frame_record_raw(
+                        ch,
+                        op,
+                        FLAG_ACK_REQ,
+                        seq,
+                        &payload[..plen],
+                        &mut raw,
+                        &mut wire,
+                    )
                     .unwrap();
                 assert!(n <= MAX_WIRE_BUF_LEN);
                 drv.port.queue_host(&wire[..n]);
@@ -610,17 +619,24 @@ mod tests {
                     // Overwrite `rx_buf` in-place for the reply while next frame sits in `rx_stage`.
                     let reply_len = if hdr.channel == CH_DATA { 8 } else { 4 };
                     unsafe {
-                        let out = core::slice::from_raw_parts_mut(drv.rx_payload_out_ptr(), reply_len);
+                        let out =
+                            core::slice::from_raw_parts_mut(drv.rx_payload_out_ptr(), reply_len);
                         out.fill(0x5A);
                     }
-                    assert!(drv.send_response_from_rx(&hdr, Status::Ok, reply_len).is_ok());
+                    assert!(
+                        drv.send_response_from_rx(&hdr, Status::Ok, reply_len)
+                            .is_ok()
+                    );
                     got += 1;
                     total_decoded += 1;
                 } else if got == 4 {
                     break;
                 }
             }
-            assert_eq!(got, 4, "round {round}: lost pipelined frame under 128 B NAK CDC");
+            assert_eq!(
+                got, 4,
+                "round {round}: lost pipelined frame under 128 B NAK CDC"
+            );
         }
         assert_eq!(total_decoded, 120);
         assert_eq!(drv.port.tx_frames, 120);
@@ -666,7 +682,8 @@ mod tests {
         let mut enc = WireSession::new();
         enc.begin_session(0x5041_4D21, MAX_PAYLOAD_LEN as u16);
         let mut drv = WireEngine::new(FloodPort::new());
-        drv.session.begin_session(0x5041_4D21, MAX_PAYLOAD_LEN as u16);
+        drv.session
+            .begin_session(0x5041_4D21, MAX_PAYLOAD_LEN as u16);
 
         let mut raw = [0u8; MAX_RAW_BUF_LEN];
         let mut wire = [0u8; MAX_WIRE_BUF_LEN];
@@ -674,9 +691,9 @@ mod tests {
 
         for round in 0..40u16 {
             match round % 5 {
-                0 => drv.port.push(&[0u8; 128]),            // 0x00 delimiter flood
+                0 => drv.port.push(&[0u8; 128]), // 0x00 delimiter flood
                 1 => {
-                    drv.port.push(&[0xAAu8; 340]);          // >MAX_WIRE_BUF_LEN overflow spam
+                    drv.port.push(&[0xAAu8; 340]); // >MAX_WIRE_BUF_LEN overflow spam
                     drv.port.push(&[0x00]);
                 }
                 2 => {
@@ -689,7 +706,15 @@ mod tests {
                 3 => {
                     // Valid frame with corrupted CRC byte
                     let n = enc
-                        .frame_record_raw(CH_CORE, 0x02, FLAG_ACK_REQ, 0, b"PING", &mut raw, &mut wire)
+                        .frame_record_raw(
+                            CH_CORE,
+                            0x02,
+                            FLAG_ACK_REQ,
+                            0,
+                            b"PING",
+                            &mut raw,
+                            &mut wire,
+                        )
                         .unwrap();
                     wire[n - 2] ^= 0xFF;
                     drv.port.push(&wire[..n]);
@@ -700,7 +725,15 @@ mod tests {
             let seq = round + 1;
             let body = seq.to_le_bytes();
             let n = enc
-                .frame_record_raw(CH_CONTROL, 0x01, FLAG_ACK_REQ, seq, &body, &mut raw, &mut wire)
+                .frame_record_raw(
+                    CH_CONTROL,
+                    0x01,
+                    FLAG_ACK_REQ,
+                    seq,
+                    &body,
+                    &mut raw,
+                    &mut wire,
+                )
                 .unwrap();
             drv.port.push(&wire[..n]);
             valid_count += 1;

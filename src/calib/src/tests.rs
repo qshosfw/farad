@@ -398,7 +398,14 @@ fn monkey_test_factory_calib_parser_and_tx_power_bounds() {
         rng ^= rng << 5;
         rng
     };
-    const FREQS: [u32; 6] = [18_000_000, 52_000_000, 145_500_000, 223_500_000, 435_000_000, 1_296_000_000];
+    const FREQS: [u32; 6] = [
+        18_000_000,
+        52_000_000,
+        145_500_000,
+        223_500_000,
+        435_000_000,
+        1_296_000_000,
+    ];
 
     for step in 0..1000usize {
         let mut raw = [0u8; 512];

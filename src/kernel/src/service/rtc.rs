@@ -416,8 +416,9 @@ impl KernelClock {
     /// Current Unix UTC seconds derived from drift-compensated monotonic `uptime_ms`.
     #[inline]
     pub const fn now_unix(&self, uptime_ms: u32) -> u32 {
-        self.base_unix
-            .wrapping_add(utils::math::div1000_u32(self.adjusted_elapsed_ms(uptime_ms)))
+        self.base_unix.wrapping_add(utils::math::div1000_u32(
+            self.adjusted_elapsed_ms(uptime_ms),
+        ))
     }
 
     /// Current sub-second milliseconds (`0..=999`).

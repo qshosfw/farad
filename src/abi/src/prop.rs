@@ -244,8 +244,7 @@ pub const fn lookup_bounds(id: u8) -> Option<(u8, u8, u8)> {
 /// Canonical NUL-separated choice option lists and timing lookup tables for OS properties.
 pub mod options {
     pub const BACKLIGHT_TIME: &str = "Off\05s\010s\030s\01m\0Always On\0";
-    pub const BACKLIGHT_COLOR: &str =
-        "Amber\0Warm White\0Daylight\0Gold\0Coral\0Night Red\0Emerald\0Mint\0Ice Cyan\0Cobalt\0Violet\0Rose\0Custom\0";
+    pub const BACKLIGHT_COLOR: &str = "Amber\0Warm White\0Daylight\0Gold\0Coral\0Night Red\0Emerald\0Mint\0Ice Cyan\0Cobalt\0Violet\0Rose\0Custom\0";
     pub const SHADING: &str = "Grayscale\0Dither\0Monochrome\0";
     pub const ANIMATION: &str = "Off\0Fast\0Normal\0Smooth\0";
 
@@ -256,7 +255,8 @@ pub mod options {
     pub const AUDIO_FILTER: &str = "Standard\0Flat Data\0Bright\0Deep Bass\0Raw Disc\0";
     pub const SQUELCH_TAIL: &str = "Off\055Hz STE\0120 Deg\0180 Deg\0240 Deg\0";
 
-    pub const PTT_MODE: &str = "Momentary\0Toggle / Latch\02x Press Latch\0Dual PTT (A/B)\0Tri PTT (A/B/C)\0";
+    pub const PTT_MODE: &str =
+        "Momentary\0Toggle / Latch\02x Press Latch\0Dual PTT (A/B)\0Tri PTT (A/B/C)\0";
     pub const HOLD_DELAY: &str = "250ms\0350ms\0500ms\0750ms\0";
     pub const REPEAT_RATE: &str = "30ms (Turbo)\050ms (Fast)\080ms (Norm)\0120ms (Slow)\0";
     pub const F_KEY_TIMEOUT: &str = "Toggle\01s\02s\03s\05s\0";

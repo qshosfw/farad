@@ -530,7 +530,11 @@ impl<const K: usize> FontAnchors<K> {
     }
 
     /// Populate `K` quantile anchors from a streaming `.fnt` pack using bit-shifts (0 division).
-    pub fn warm(&mut self, hdr: &FontPackHeader, read_at: &mut dyn FnMut(usize, &mut [u8]) -> usize) {
+    pub fn warm(
+        &mut self,
+        hdr: &FontPackHeader,
+        read_at: &mut dyn FnMut(usize, &mut [u8]) -> usize,
+    ) {
         self.clear();
         let cnt = hdr.glyph_count as usize;
         if !hdr.is_valid() || cnt <= K + 8 {
@@ -868,7 +872,14 @@ impl<const N: usize> FontGlyphCache<N> {
     where
         F: FnMut(usize, &mut [u8]) -> usize,
     {
-        self.fetch_range(pack_id, hdr, read_at, codepoint, 0, hdr.glyph_count as usize)
+        self.fetch_range(
+            pack_id,
+            hdr,
+            read_at,
+            codepoint,
+            0,
+            hdr.glyph_count as usize,
+        )
     }
 }
 

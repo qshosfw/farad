@@ -82,7 +82,11 @@ pub fn clear_badge(api: &KrxApiTable, pkg_stem: &[u8]) -> bool {
 #[inline(always)]
 pub fn get_badge(api: &KrxApiTable, pkg_stem: &[u8]) -> u8 {
     SERVICE
-        .call(api, NOTIFY_OP_BADGE_GET, badge_hash(pkg_stem) as usize as *const ())
+        .call(
+            api,
+            NOTIFY_OP_BADGE_GET,
+            badge_hash(pkg_stem) as usize as *const (),
+        )
         .unwrap_or(0) as u8
 }
 

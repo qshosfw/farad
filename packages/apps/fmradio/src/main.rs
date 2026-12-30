@@ -62,6 +62,11 @@ fn run_page(api: &KrxApiTable, st: &mut FmState, page: u8, op: u8, arg: u8) {
 }
 
 #[inline(never)]
+fn run_act(api: &KrxApiTable, st: &mut FmState, arg: u8) {
+    run_page(api, st, PAGE_ACTIONS, 0, arg);
+}
+
+#[inline(never)]
 fn step_dir(api: &KrxApiTable, st: &mut FmState, up: bool) {
     if st.view_mode == VIEW_SETTINGS {
         run_page(api, st, PAGE_MENU, MENU_STEP, u8::from(!up));
@@ -131,7 +136,8 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 if st.input_len > 0 && (st.tick_div & 3) == 0 {
                     dirty = true;
                 }
-                if st.hold_dir != 0 && st.scanning == 0 && st.spec_scanning == 0 {
+                let idle = st.scanning == 0 && st.spec_scanning == 0;
+                if st.hold_dir != 0 && idle {
                     if st.hold_dwell > 0 {
                         st.hold_dwell -= 1;
                     } else if (st.tick_div & 1) == 0 {
@@ -145,7 +151,7 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                 if st.view_mode == VIEW_SETTINGS {
                     return u32::from(dirty);
                 }
-                if st.scanning != 0 || st.spec_scanning != 0 {
+                if !idle {
                     run_page(api, st, PAGE_OPS, if st.scanning != 0 { OPS_SCAN_STEP } else { OPS_SPEC_STEP }, 0);
                     dirty = true;
                 }
@@ -158,20 +164,22 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     finish_deferred(api, st);
                     dirty = true;
                 }
-                if st.has_drv != 0 && st.standby_en != 0 && st.scanning == 0 && st.spec_scanning == 0 && (st.tick_div & 3) == 0 {
-                    if call_paged(api, PAGE_VIEWS, st, VIEWS_STANDBY_TICK) != 0 {
+                if st.has_drv != 0 && idle {
+                    if st.standby_en != 0 && (st.tick_div & 3) == 0
+                        && call_paged(api, PAGE_VIEWS, st, VIEWS_STANDBY_TICK) != 0
+                    {
                         finish_deferred(api, st);
                         dirty = true;
                     }
-                }
-                if st.has_drv != 0 && st.scanning == 0 && st.spec_scanning == 0 && (st.poll_mode != 0 || st.view_mode == VIEW_SIGNAL) {
-                    if (st.tick_div & 7) == 0 {
-                        poll_status(api, st);
-                        dirty = true;
-                    }
-                    if st.rds_on != 0 && (st.tick_div & 3) == 0 {
-                        let _ = call_paged(api, PAGE_RDS, st, 2);
-                        dirty = true;
+                    if st.poll_mode != 0 || st.view_mode == VIEW_SIGNAL {
+                        if (st.tick_div & 7) == 0 {
+                            poll_status(api, st);
+                            dirty = true;
+                        }
+                        if st.rds_on != 0 && (st.tick_div & 3) == 0 {
+                            let _ = call_paged(api, PAGE_RDS, st, 2);
+                            dirty = true;
+                        }
                     }
                 }
                 return u32::from(dirty);
@@ -230,7 +238,7 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                         if st.input_len > 0 {
                             run_page(api, st, PAGE_OPS, OPS_DIGIT, 10);
                         } else if ev.payload == 2 {
-                            run_page(api, st, PAGE_ACTIONS, 0, 6);
+                            run_act(api, st, 6);
                         } else if st.view_mode == VIEW_SIGNAL {
                             let _ = call_paged(api, PAGE_RDS_CTL, st, 1);
                         } else {
@@ -251,7 +259,7 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     }
                     _ if st.view_mode == VIEW_SETTINGS => {}
                     key::SIDE1 | key::SIDE2 => {
-                        run_page(api, st, PAGE_ACTIONS, 0, if ev.key == key::SIDE1 { 9 } else { 10 });
+                        run_act(api, st, if ev.key == key::SIDE1 { 9 } else { 10 });
                         return 1;
                     }
                     key::STAR | key::HASH => {
@@ -266,12 +274,12 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                             } else {
                                 7 + u8::from(is_h)
                             };
-                            run_page(api, st, PAGE_ACTIONS, 0, act);
+                            run_act(api, st, act);
                         }
                         return 1;
                     }
                     key::KEY0 if ev.payload == 2 => {
-                        run_page(api, st, PAGE_ACTIONS, 0, 11);
+                        run_act(api, st, 11);
                         return 1;
                     }
                     k @ key::KEY0..=key::KEY9 if ev.payload == 0 => {

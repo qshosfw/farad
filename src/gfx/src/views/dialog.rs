@@ -188,7 +188,15 @@ pub fn draw_lock_sheet(
     if let Some(pct) = hold_pct {
         crate::icons::draw_icon(canvas, 6, sheet_y + 11, icon, Color::Fill);
         text::draw_str(canvas, 17, sheet_y + 17, msg, &TOMTHUMB, Color::Fill);
-        draw_progress_bar(canvas, 4, sheet_y + 23, screen_w.saturating_sub(8), 6, pct, true);
+        draw_progress_bar(
+            canvas,
+            4,
+            sheet_y + 23,
+            screen_w.saturating_sub(8),
+            6,
+            pct,
+            true,
+        );
     } else if unlock_hint {
         text::draw_str_align(
             canvas,
@@ -292,7 +300,15 @@ pub fn draw_text_screen(
     canvas.clear();
     if !title.is_empty() {
         canvas.fill_rect(0, 0, screen_w, 10, Color::Fill);
-        text::draw_str_align(canvas, center_x, 7, title, &TOMTHUMB, Color::Clear, Align::Center);
+        text::draw_str_align(
+            canvas,
+            center_x,
+            7,
+            title,
+            &TOMTHUMB,
+            Color::Clear,
+            Align::Center,
+        );
     }
     for line in lines {
         let font = match line.font {

@@ -326,13 +326,7 @@ fn poll_ring_half(
     half_samples: usize,
 ) -> Option<*mut u16> {
     let second = poll_dma_half(ch, overruns)?;
-    Some(unsafe {
-        if second {
-            base.add(half_samples)
-        } else {
-            base
-        }
-    })
+    Some(unsafe { if second { base.add(half_samples) } else { base } })
 }
 
 /// Poll `DMA1_Ch1` half/full transfer flags and return the ready `128`-sample RX slice.

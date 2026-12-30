@@ -89,11 +89,33 @@ impl<B: CommandDisplayBus> St7565<B> {
         // fold at compile time into a 27-byte `.rodata` table identical to a static array.
         let init_seq: &[u8; 27] = const {
             &[
-                1, 0xE2, B::RESET_DELAY_MS, // Software Reset
-                9, 0xA2, 0xC0, 0xA1, 0xA6, 0xA4, 0x24, 0x81, 31, 0x2B, 1, // Bias..power step 1
-                1, 0x2E, 1, // VB=1, VR=1, VF=0
-                4, 0x2F, 0x2F, 0x2F, 0x2F, B::BOOSTER_DELAY_MS, // VB=1, VR=1, VF=1 x4
-                2, 0x40, 0xAF, 0, // Start line 0 & ON
+                1,
+                0xE2,
+                B::RESET_DELAY_MS, // Software Reset
+                9,
+                0xA2,
+                0xC0,
+                0xA1,
+                0xA6,
+                0xA4,
+                0x24,
+                0x81,
+                31,
+                0x2B,
+                1, // Bias..power step 1
+                1,
+                0x2E,
+                1, // VB=1, VR=1, VF=0
+                4,
+                0x2F,
+                0x2F,
+                0x2F,
+                0x2F,
+                B::BOOSTER_DELAY_MS, // VB=1, VR=1, VF=1 x4
+                2,
+                0x40,
+                0xAF,
+                0, // Start line 0 & ON
             ]
         };
         let mut i = 0usize;
@@ -485,7 +507,10 @@ mod tests {
                     fb.dirty = 0xFF;
                     lcd.bus.data_bytes = 0;
                     lcd.blit(&mut fb);
-                    assert_eq!(lcd.bus.data_bytes, 0, "tile-diff sent redundant bytes on identical frame");
+                    assert_eq!(
+                        lcd.bus.data_bytes, 0,
+                        "tile-diff sent redundant bytes on identical frame"
+                    );
                 }
                 4 => lcd.set_contrast((r >> 8) as u8),
                 5 => lcd.set_inverted((r & 0x100) != 0),

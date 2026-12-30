@@ -1,0 +1,16 @@
+PROVIDE(GPIO = DefaultHandler);
+PROVIDE(RTC = DefaultHandler);
+PROVIDE(IR = DefaultHandler);
+PROVIDE(FUART = DefaultHandler);
+PROVIDE(BUART = DefaultHandler);
+PROVIDE(PWC = DefaultHandler);
+PROVIDE(TIMER0 = DefaultHandler);
+PROVIDE(USB = DefaultHandler);
+PROVIDE(DMA_CH0 = DefaultHandler);
+PROVIDE(DMA_CH1 = DefaultHandler);
+PROVIDE(DECODER = DefaultHandler);
+PROVIDE(SPIS = DefaultHandler);
+PROVIDE(SD = DefaultHandler);
+PROVIDE(SPIM = DefaultHandler);
+PROVIDE(TIMER1 = DefaultHandler);
+PROVIDE(WATCHDOG = DefaultHandler);

@@ -781,7 +781,11 @@ mod tests {
             };
             let prof = PROFILES[((r >> 16) as usize) % PROFILES.len()];
             let snap = bat.sample(raw_adc, vdda, temp, &load, prof);
-            assert!(snap.percentage <= 100, "battery percentage {} > 100", snap.percentage);
+            assert!(
+                snap.percentage <= 100,
+                "battery percentage {} > 100",
+                snap.percentage
+            );
         }
     }
 }

@@ -1476,8 +1476,14 @@ mod tests {
         set_slot_status_bar(&sb);
 
         assert!(slot_preserves_bg());
-        assert!(take_bg_dim_needed(), "first render must dim preserved backdrop");
-        assert!(!take_bg_dim_needed(), "subsequent renders must not re-dim dialog");
+        assert!(
+            take_bg_dim_needed(),
+            "first render must dim preserved backdrop"
+        );
+        assert!(
+            !take_bg_dim_needed(),
+            "subsequent renders must not re-dim dialog"
+        );
 
         init_native_slot();
         assert!(!slot_preserves_bg());
