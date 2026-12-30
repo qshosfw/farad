@@ -111,7 +111,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
         }
         KRX_OP_RENDER => {
-            if st.ui_mode == UI_SETTINGS {
+            if st.ui_mode == UI_SETTINGS && (st.return_to_settings != 0 || st.menu_editing == 0) {
                 run_root(api, st, PAGE_SETTINGS, CMD_SET_RENDER, 0)
             } else if st.ui_mode == UI_DSP {
                 run_root(api, st, PAGE_DSP, CMD_SET_RENDER, 0)
@@ -135,17 +135,18 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             PAGE_SCOPE_HUD,
                             PAGE_SCOPE_HUD,
                         ];
-                        let bi = (st.cfg.layout_id.saturating_sub(1) as usize).min(3);
-                        run_root(api, st, ALT_BLK[bi], 0, 0);
+                        run_root(api, st, ALT_BLK[((st.cfg.layout_id - 1) & 3) as usize], 0, 0);
                     }
                 }
-                if st.ui_mode == UI_FLOAT_MENU {
-                    run_root(api, st, PAGE_FLOAT_MENU, CMD_MENU_RENDER, 0);
-                } else if st.ui_mode == UI_TONE_DCS {
-                    run_root(api, st, PAGE_TONE_DCS, CMD_MENU_RENDER, 0);
-                } else if st.ui_mode == UI_POPOVER {
-                    let pg = if st.pop_kind >= POP_ZONE { PAGE_POP_KEY } else { PAGE_POPOVER };
-                    run_root(api, st, pg, CMD_MENU_RENDER, 0);
+                match st.ui_mode {
+                    UI_FLOAT_MENU => { run_root(api, st, PAGE_FLOAT_MENU, CMD_MENU_RENDER, 0); }
+                    UI_TONE_DCS => { run_root(api, st, PAGE_TONE_DCS, CMD_MENU_RENDER, 0); }
+                    UI_SETTINGS => { run_root(api, st, PAGE_SETTINGS, CMD_SET_RENDER, 1); }
+                    UI_POPOVER => {
+                        let pg = if st.pop_kind >= POP_ZONE { PAGE_POP_KEY } else { PAGE_POPOVER };
+                        run_root(api, st, pg, CMD_MENU_RENDER, 0);
+                    }
+                    _ => {}
                 }
                 1
             }

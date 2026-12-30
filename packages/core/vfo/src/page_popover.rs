@@ -7,11 +7,10 @@ mod shared;
 
 use kern_sdk::{
     ALIGN_CENTER, ALIGN_LEFT, ALIGN_RIGHT, COLOR_CLEAR, COLOR_FILL, FONT_TOMTHUMB, KrxApiTable,
-    KrxTextReq, Op, div_rem_10, krx_entry, nth_packed_slice,
+    div_rem_10, krx_entry, nth_packed_slice,
 };
 use shared::*;
 
-const TEXT_MEASURE: u8 = 1;
 const TITLES: &[u8] = b"TONE\0SQUELCH\0TX SHIFT\0FONT\0SAVE CH\0MIC GAIN\0RF AFC\0";
 const SHIFT_LBLS: &[u8] =
     b"SIMPLEX\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0REVERSE\0TALKAROUND\0";
@@ -19,7 +18,7 @@ const KEY_TXT: &[u8] = b"Set\0Shift\0Font\0Slot\0";
 const SQ_LBLS: &[u8] = b"0 OPEN\01 LOW\02 LOW\03 LOW\04 MID\05 MID\06 MID\07 HI\08 HI\09 MAX\0";
 
 #[inline(never)]
-fn nth(tbl: &'static [u8], i: u8) -> &'static [u8] {
+fn nth(tbl: &[u8], i: u8) -> &[u8] {
     nth_packed_slice(tbl, i)
 }
 
@@ -34,22 +33,6 @@ fn txt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], col: u8, align: i16) {
 }
 
 #[inline(never)]
-fn measure(api: &KrxApiTable, s: &[u8]) -> i16 {
-    let req = KrxTextReq {
-        text: s.as_ptr(),
-        x: 0,
-        y: 0,
-        len: s.len() as u16,
-        arg: 0,
-        font: FONT_TOMTHUMB,
-        color: COLOR_FILL,
-        flags: TEXT_MEASURE,
-        _pad: 0,
-    };
-    api.call_op(Op::GfxText, &raw const req as usize, 0, 0) as i16
-}
-
-#[inline(never)]
 fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
     while x <= end {
         rect(api, x, y, 1, 1, col);
@@ -60,9 +43,8 @@ fn dots(api: &KrxApiTable, mut x: i16, end: i16, y: i16, step: i16, col: u8) {
 /// Inverted-round ("flared") upside-down hanging tab fused organically into top divider `y0`.
 #[inline(never)]
 fn hang_tab(api: &KrxApiTable, y0: i16, title: &[u8]) {
-    let tw = (measure(api, title) + 5) as i16;
+    let tw = (title.len() as i16) * 4 + 5;
     rect(api, 5, y0 + 1, tw as u8, 8, COLOR_FILL);
-    // Concave top fillets fusing tab into y0 divider + convex rounded bottom corners.
     dots(api, 4, 5 + tw, y0 + 1, tw + 1, COLOR_FILL);
     dots(api, 5, 4 + tw, y0 + 8, tw - 1, COLOR_CLEAR);
     txt(api, 8, y0 + 6, title, COLOR_CLEAR, ALIGN_LEFT);
@@ -104,12 +86,15 @@ fn soft_key(api: &KrxApiTable, x: i16, y0: i16, k: u8, lbl: &[u8]) {
 
 #[inline(never)]
 fn render_sheet(api: &KrxApiTable, st: &VfoState) {
+    let is_set = st.op_arg == 1;
+    let io: &[u8] = &st.io_buf;
     let y0 = 34 + (st.menu_x_q4 >> 4);
     rect(api, 0, y0, 128, 1, COLOR_FILL);
     rect(api, 0, y0 + 1, 128, 30, COLOR_CLEAR);
 
-    let pk = st.pop_kind.min(6);
-    hang_tab(api, y0, nth(TITLES, pk));
+    // POP_TONE (0) is unused here, so mapping is_set -> 0 reuses non-slider, non-font layout for free!
+    let pk = if is_set { 0 } else { st.pop_kind };
+    hang_tab(api, y0, if is_set { nth(io, 0) } else { nth(TITLES, pk) });
 
     let is_slider = pk == POP_SLIDER || pk >= POP_MIC_GAIN;
     if is_slider {
@@ -154,7 +139,9 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
         let sb = [b'C', b'H', b' ', b'0' + d2, b'0' + d1, b'0' + r];
         let fb_idx = [b'1' + st.cfg.digit_font_id.min(FONT_COUNT - 1), b'/', b'0' + FONT_COUNT];
         let vb = [b'V', b'F', b'O', b' ', b'A' + (st.active_slot & 3).min(2)];
-        let (hdr, val): (&[u8], &[u8]) = if pk == POP_FONT {
+        let (hdr, val): (&[u8], &[u8]) = if is_set {
+            (b"", nth(io, 1))
+        } else if pk == POP_FONT {
             (&fb_idx, nth(FONT_NAMES, st.cfg.digit_font_id))
         } else if pk == POP_SAVE_CH {
             (&vb, &sb)
