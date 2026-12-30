@@ -146,10 +146,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     st.nav_layout = api.prop_get(prop::NAV_LAYOUT);
     queue_blk(st, PAGE_STORAGE, CMD_STO_BOOT, 0);
     queue_blk(st, PAGE_TUNING, CMD_TUN_BAND, 0xC0);
-    if hval == settings_radio_hook() || hval == settings_display_hook() || hflag == 1 || hflag == 2 {
+    let sa32 = sa as u32;
+    if sa32 == settings_radio_hook() || sa32 == settings_display_hook() || hflag == 1 || hflag == 2 {
         st.return_to_settings = 1;
         st.ui_mode = UI_SETTINGS;
-        let sub_cat = u8::from(hflag == 2 || hval == settings_display_hook());
+        let sub_cat = u8::from(hflag == 2 || sa32 == settings_display_hook());
         queue_blk(st, PAGE_SETTINGS, CMD_SET_OPEN, sub_cat);
     } else {
         st.return_to_settings = 0;

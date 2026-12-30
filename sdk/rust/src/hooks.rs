@@ -17,10 +17,10 @@ use crate::{KrxApiTable, KrxDirEntry, scope};
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct KrxHookEntry {
-    pub path: [u8; 28],
-    pub label: [u8; 12],
+    pub path: [u8; 22],
+    pub label: [u8; 16],
     pub icon_8: [u8; 8],
-    pub hook_id: u16,
+    pub hook_id: u32,
     pub arg: u8,
     pub icon_id: u8,
     pub path_len: u8,
@@ -34,8 +34,8 @@ pub struct KrxHookEntry {
 impl KrxHookEntry {
     pub const fn empty() -> Self {
         Self {
-            path: [0; 28],
-            label: [0; 12],
+            path: [0; 22],
+            label: [0; 16],
             icon_8: [0; 8],
             hook_id: 0,
             arg: 0,
@@ -108,10 +108,18 @@ fn rd_u16_le(buf: &[u8], off: usize) -> u16 {
     (byte_at(buf, off) as u16) | ((byte_at(buf, off + 1) as u16) << 8)
 }
 
+#[inline(always)]
+fn rd_u32_le(buf: &[u8], off: usize) -> u32 {
+    (byte_at(buf, off) as u32)
+        | ((byte_at(buf, off + 1) as u32) << 8)
+        | ((byte_at(buf, off + 2) as u32) << 16)
+        | ((byte_at(buf, off + 3) as u32) << 24)
+}
+
 /// Scan `/apps` for installed `.pkg`/`.mod` packages declaring `scope::HOOK` matching
 /// `target_hook_id` (or ALL hooks if `target_hook_id == 0`).
 #[inline]
-pub fn scan_hooks(api: &KrxApiTable, target_hook_id: u16, out: &mut [KrxHookEntry]) -> usize {
+pub fn scan_hooks(api: &KrxApiTable, target_hook_id: u32, out: &mut [KrxHookEntry]) -> usize {
     scan_hooks_window(api, target_hook_id, 0, out).0
 }
 
@@ -120,7 +128,7 @@ pub fn scan_hooks(api: &KrxApiTable, target_hook_id: u16, out: &mut [KrxHookEntr
 #[inline]
 pub fn scan_hook_first_buf(
     api: &KrxApiTable,
-    target_hook_id: u16,
+    target_hook_id: u32,
     out: &mut KrxHookEntry,
     hbuf: &mut [u8],
 ) -> bool {
@@ -140,7 +148,7 @@ pub fn scan_hook_first_buf(
 /// Fast-path single-hook lookup: stops scanning `/apps` as soon as the first match is found.
 /// Skips `SECTION_IDENTITY` / `SECTION_ASSETS` icon parsing for minimal code size and stack.
 #[inline]
-pub fn scan_hook_first(api: &KrxApiTable, target_hook_id: u16, out: &mut KrxHookEntry) -> bool {
+pub fn scan_hook_first(api: &KrxApiTable, target_hook_id: u32, out: &mut KrxHookEntry) -> bool {
     let mut hbuf = core::mem::MaybeUninit::<[u8; 48]>::uninit();
     let hbuf = unsafe { hbuf.assume_init_mut() };
     scan_hook_first_buf(api, target_hook_id, out, hbuf)
@@ -154,7 +162,7 @@ pub fn scan_hook_first(api: &KrxApiTable, target_hook_id: u16, out: &mut KrxHook
 #[inline]
 pub fn scan_hooks_window(
     api: &KrxApiTable,
-    target_hook_id: u16,
+    target_hook_id: u32,
     skip: usize,
     out: &mut [KrxHookEntry],
 ) -> (usize, usize) {
@@ -168,7 +176,7 @@ pub fn scan_hooks_window(
 #[inline(always)]
 pub fn scan_hooks_buf(
     api: &KrxApiTable,
-    target_hook_id: u16,
+    target_hook_id: u32,
     skip: usize,
     out: &mut [KrxHookEntry],
     hbuf: &mut [u8],
@@ -181,7 +189,7 @@ pub fn scan_hooks_buf(
 #[inline(always)]
 pub fn scan_hooks_step(
     api: &KrxApiTable,
-    target_hook_id: u16,
+    target_hook_id: u32,
     skip: usize,
     out: &mut [KrxHookEntry],
     hbuf: &mut [u8],
@@ -204,7 +212,7 @@ pub fn scan_hooks_step(
 #[inline(never)]
 fn scan_hooks_step_impl<const WITH_ICONS: bool>(
     api: &KrxApiTable,
-    target_hook_id: u16,
+    target_hook_id: u32,
     skip: usize,
     out: &mut [KrxHookEntry],
     hbuf: &mut [u8],
@@ -286,7 +294,7 @@ fn scan_hooks_step_impl<const WITH_ICONS: bool>(
                 if byte_at(hbuf, lo + 4) == 1 && byte_at(hbuf, lo + 7) == 8 {
                     icon8_off = off + 8;
                 }
-            } else if sid == 0x000B && slen >= 20 {
+            } else if sid == 0x000B && slen >= 36 {
                 act_off = off + 4;
                 act_end = off + slen;
                 break;
@@ -295,18 +303,18 @@ fn scan_hooks_step_impl<const WITH_ICONS: bool>(
         }
 
         let mut pos = act_off;
-        while act_off != 0 && pos + 16 <= act_end {
-            if pos < win_off || pos + 16 > win_off + win_len {
+        while act_off != 0 && pos + 32 <= act_end {
+            if pos < win_off || pos + 32 > win_off + win_len {
                 win_off = pos;
                 win_len = api.read_ino_at(ino, pos as u32, hbuf);
-                if win_len < 16 {
+                if win_len < 32 {
                     break;
                 }
             }
             let lo = pos - win_off;
-            let aid = rd_u16_le(hbuf, lo);
-            let smask = byte_at(hbuf, lo + 2);
-            let flags = byte_at(hbuf, lo + 3);
+            let aid = rd_u32_le(hbuf, lo);
+            let smask = byte_at(hbuf, lo + 4);
+            let flags = byte_at(hbuf, lo + 5);
             if (smask & scope::HOOK) != 0 && (target_hook_id == 0 || aid == target_hook_id) {
                 if total >= skip && found < out.len() {
                     let dst = unsafe { out.get_unchecked_mut(found) };
@@ -314,13 +322,14 @@ fn scan_hooks_step_impl<const WITH_ICONS: bool>(
                         dst as *mut KrxHookEntry as *mut u8,
                         core::mem::size_of::<KrxHookEntry>(),
                     );
+                    let pn = nlen.min(dst.path.len() - 6);
                     copy_raw(&mut dst.path, 0, b"/apps/");
-                    copy_raw(&mut dst.path, 6, slice_at(&ent.name, 0, nlen));
-                    dst.path_len = (6 + nlen) as u8;
+                    copy_raw(&mut dst.path, 6, slice_at(&ent.name, 0, pn));
+                    dst.path_len = (6 + pn) as u8;
                     let mut llen = 0usize;
-                    while llen < 12 && byte_at(hbuf, lo + 4 + llen) != 0 {
+                    while llen < 16 && byte_at(hbuf, lo + 8 + llen) != 0 {
                         unsafe {
-                            *dst.label.as_mut_ptr().add(llen) = byte_at(hbuf, lo + 4 + llen);
+                            *dst.label.as_mut_ptr().add(llen) = byte_at(hbuf, lo + 8 + llen);
                         }
                         llen += 1;
                     }

@@ -137,7 +137,7 @@ pub(super) fn poll_power_switch(hw: &mut SystemHardware) {
 fn suspend_peripherals(hw: &mut SystemHardware, turn_off_lcd: bool) {
     #[cfg(feature = "krx_native")]
     let _ = crate::runtime::syscall::service::dispatch_kernel_hook(
-        ::abi::hook::POWER_POLICY,
+        ::abi::fold_hook_16(::abi::hook::POWER_POLICY),
         if turn_off_lcd { 2 } else { 0 },
         core::ptr::null(),
     );
@@ -174,7 +174,7 @@ fn resume_peripherals(hw: &mut SystemHardware) {
     hw.usb.init();
     #[cfg(feature = "krx_native")]
     let _ = crate::runtime::syscall::service::dispatch_kernel_hook(
-        ::abi::hook::POWER_POLICY,
+        ::abi::fold_hook_16(::abi::hook::POWER_POLICY),
         1,
         core::ptr::null(),
     );

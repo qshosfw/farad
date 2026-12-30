@@ -11,7 +11,7 @@ mod shared;
 use kern_sdk::{KrxApiTable, hook_id, krx_entry, scan_hooks_step};
 use shared::*;
 
-const CAT_HOOK_IDS: [u16; 16] = [
+const CAT_HOOK_IDS: [u32; 16] = [
     hook_id(b"settings.display"),
     hook_id(b"settings.audio"),
     hook_id(b"settings.buttons"),
@@ -31,7 +31,7 @@ const CAT_HOOK_IDS: [u16; 16] = [
 ];
 
 #[inline(always)]
-fn cat_hook_id(idx: u8) -> u16 {
+fn cat_hook_id(idx: u8) -> u32 {
     unsafe { *CAT_HOOK_IDS.get_unchecked((idx & 15) as usize) }
 }
 

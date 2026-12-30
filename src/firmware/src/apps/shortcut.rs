@@ -283,8 +283,8 @@ fn find_dynamic<'a>(
         }
         for act in cat.actions.as_slice() {
             if let Some(e) = cat.entries.get(act.pkg_idx as usize) {
-                if e.is_valid && hash_app_action(e.path.as_str(), act.action_id) == id {
-                    return Some((e, act.action_id, act.label_str()));
+                if e.is_valid && hash_app_action(e.path.as_str(), act.action_id as u16) == id {
+                    return Some((e, act.action_id as u16, act.label_str()));
                 }
             }
         }
@@ -358,18 +358,18 @@ pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
                 if slen < 4 || off + slen > hdr_len {
                     break;
                 }
-                if sid == 0x000B && slen >= 20 {
+                if sid == 0x000B && slen >= 36 {
                     let mut pos = off + 4;
                     let end = off + slen;
-                    while pos + 16 <= end && rd(pos, &mut hdr[..16]) {
-                        let aid = rd16(&hdr, 0);
+                    while pos + 32 <= end && rd(pos, &mut hdr[..8]) {
+                        let aid = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u16;
                         if aid != 0
-                            && (hdr[2] & ::abi::scope::SHORTCUT) != 0
+                            && (hdr[4] & ::abi::scope::SHORTCUT) != 0
                             && ::abi::hash_app_action(full, aid) == id
                         {
                             return Some((plen, aid));
                         }
-                        pos += 16;
+                        pos += 32;
                     }
                     break;
                 }
@@ -565,7 +565,7 @@ pub fn build_picker_sheet(
         push_entry(hash_app(p), icon, t, "");
         for act in catalog.actions.iter() {
             if act.pkg_idx as usize == pkg_idx && (act.scope_mask & ::abi::scope::SHORTCUT) != 0 {
-                push_entry(hash_app_action(p, act.action_id), icon, t, act.label_str());
+                push_entry(hash_app_action(p, act.action_id as u16), icon, t, act.label_str());
             }
         }
     }
@@ -667,12 +667,13 @@ mod tests {
             is_valid: true,
             icon_8: [0; 8],
         });
-        let mut label = [0u8; 12];
+        let mut label = [0u8; 24];
         label[..5].copy_from_slice(b"Sched");
         let _ = cat.actions.push(CatalogAction {
             pkg_idx: 0,
             scope_mask: ::abi::scope::SHORTCUT,
             action_id: 1,
+            reserved: 0,
             label,
         });
 
@@ -757,7 +758,7 @@ mod tests {
 
     fn make_krx_with_actions(actions: &[(u16, u8, &[u8])]) -> heapless::Vec<u8, 512> {
         let mut img = heapless::Vec::<u8, 512>::new();
-        let sec_len = 4 + actions.len() * 16;
+        let sec_len = 4 + actions.len() * 32;
         let hdr_len = 24 + sec_len;
         let _ = img.resize(hdr_len.max(64), 0);
         // KRX preamble: format_id = 0xDEC0, version = 0xFE01, header_len at +8
@@ -768,11 +769,11 @@ mod tests {
         img[24..26].copy_from_slice(&0x000Bu16.to_le_bytes());
         img[26..28].copy_from_slice(&(sec_len as u16).to_le_bytes());
         for (i, &(aid, smask, lbl)) in actions.iter().enumerate() {
-            let off = 28 + i * 16;
-            img[off..off + 2].copy_from_slice(&aid.to_le_bytes());
-            img[off + 2] = smask;
-            let n = lbl.len().min(12);
-            img[off + 4..off + 4 + n].copy_from_slice(&lbl[..n]);
+            let off = 28 + i * 32;
+            img[off..off + 4].copy_from_slice(&(aid as u32).to_le_bytes());
+            img[off + 4] = smask;
+            let n = lbl.len().min(24);
+            img[off + 8..off + 8 + n].copy_from_slice(&lbl[..n]);
         }
         img
     }
@@ -811,12 +812,12 @@ mod tests {
         // Mirror vfo.pkg: 2 HOOK actions followed by 10 SHORTCUT|DRAWER actions (12 total)
         let vfo_actions: [(u16, u8, &[u8]); 12] = [
             (
-                ::abi::hook_id(b"settings.radio"),
+                ::abi::fold_hook_16(::abi::hook_id(b"settings.radio")),
                 ::abi::scope::HOOK,
                 b"VFO & Radio",
             ),
             (
-                ::abi::hook_id(b"settings.display"),
+                ::abi::fold_hook_16(::abi::hook_id(b"settings.display")),
                 ::abi::scope::HOOK,
                 b"VFO Fonts",
             ),
@@ -891,7 +892,10 @@ mod tests {
         }
 
         // 3. HOOK-only entries must NOT resolve as shortcuts
-        let hook_h = hash_app_action("/apps/vfo.pkg", ::abi::hook_id(b"settings.radio"));
+        let hook_h = hash_app_action(
+            "/apps/vfo.pkg",
+            ::abi::fold_hook_16(::abi::hook_id(b"settings.radio")),
+        );
         assert_eq!(resolve_dynamic_on_flash(&mut fs, hook_h, &mut pbuf), None);
 
         // 4. `.mod` plain launch is excluded, but its declared SHORTCUT action resolves

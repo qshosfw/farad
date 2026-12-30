@@ -7,6 +7,7 @@
 
 pub mod bluetooth;
 pub mod gnss;
+pub mod hid;
 pub mod hooks;
 pub mod iconpicker;
 pub mod modal;

@@ -208,14 +208,14 @@ pub const fn hash_app_action(path: &[u8], action_id: u16) -> u16 {
     ((h ^ (h >> 15)) as u16) | 0x8000
 }
 
-/// Canonical 16-bit FNV-1a extension-point identifier for generic inter-app hooks
+/// Canonical 32-bit FNV-1a extension-point identifier for generic inter-app hooks
 /// (`scope::HOOK`).
 ///
 /// Any app defines its own extension points purely by name (e.g. `"settings.battery"`,
 /// `"vfo.menu"`, `"explorer.open"`) with zero central registry and zero resident Flash overhead.
 /// Stored in `KrxActionDecl.action_id` when `scope_mask` includes `scope::HOOK`.
 #[inline(always)]
-pub const fn hook_id(point: &[u8]) -> u16 {
+pub const fn hook_id(point: &[u8]) -> u32 {
     let mut h = 2_166_136_261u32;
     let mut i = 0usize;
     let ptr = point.as_ptr();
@@ -224,8 +224,14 @@ pub const fn hook_id(point: &[u8]) -> u16 {
         h = h.wrapping_mul(16_777_619);
         i += 1;
     }
-    let folded = (h ^ (h >> 16)) as u16;
-    if folded == 0 { 1 } else { folded }
+    if h == 0 { 1 } else { h }
+}
+
+/// Fold a 32-bit FNV-1a `hook_id` into a 16-bit `ServiceRegistry` slot ID.
+#[inline(always)]
+pub const fn fold_hook_16(id: u32) -> u16 {
+    let f = (id ^ (id >> 16)) as u16;
+    if f == 0 { 1 } else { f }
 }
 
 /// Where a declared action (`SECTION_ACTIONS`) is surfaced by the OS or host apps.
@@ -249,22 +255,22 @@ pub mod scope {
 pub mod intent {
     use super::hook_id;
 
-    pub const OS_HOME: u16 = hook_id(b"os.home");
-    pub const OS_RADIO: u16 = hook_id(b"os.radio");
-    pub const OS_SETTINGS: u16 = hook_id(b"os.settings");
-    pub const OS_TEXTINPUT: u16 = hook_id(b"os.textinput");
-    pub const OS_PKGMAN: u16 = hook_id(b"os.pkgman");
-    pub const OS_DFU: u16 = hook_id(b"os.dfu");
-    pub const OS_RECOVERY: u16 = hook_id(b"os.recovery");
-    pub const OS_PANIC: u16 = hook_id(b"os.panic");
-    pub const OS_CALIB: u16 = hook_id(b"os.calib");
-    pub const OS_VIEW_CHAN: u16 = hook_id(b"os.view.CHAN");
-    pub const OS_VIEW_HITS: u16 = hook_id(b"os.view.HITS");
-    pub const OS_VIEW_BIN: u16 = hook_id(b"os.view.BIN ");
+    pub const OS_HOME: u32 = hook_id(b"os.home");
+    pub const OS_RADIO: u32 = hook_id(b"os.radio");
+    pub const OS_SETTINGS: u32 = hook_id(b"os.settings");
+    pub const OS_TEXTINPUT: u32 = hook_id(b"os.textinput");
+    pub const OS_PKGMAN: u32 = hook_id(b"os.pkgman");
+    pub const OS_DFU: u32 = hook_id(b"os.dfu");
+    pub const OS_RECOVERY: u32 = hook_id(b"os.recovery");
+    pub const OS_PANIC: u32 = hook_id(b"os.panic");
+    pub const OS_CALIB: u32 = hook_id(b"os.calib");
+    pub const OS_VIEW_CHAN: u32 = hook_id(b"os.view.CHAN");
+    pub const OS_VIEW_HITS: u32 = hook_id(b"os.view.HITS");
+    pub const OS_VIEW_BIN: u32 = hook_id(b"os.view.BIN ");
 
     /// Compute a typed file/table viewer intent ID for any 4-byte FourCC (`os.view.<fourcc>`).
     #[inline(always)]
-    pub const fn for_fourcc(fourcc: [u8; 4]) -> u16 {
+    pub const fn for_fourcc(fourcc: [u8; 4]) -> u32 {
         hook_id(&[
             b'o', b's', b'.', b'v', b'i', b'e', b'w', b'.', fourcc[0], fourcc[1], fourcc[2],
             fourcc[3],
@@ -272,7 +278,7 @@ pub mod intent {
     }
 }
 
-/// Canonical 16-bit system kernel hook identifiers (`hook_id("sys.*")`) published through
+/// Canonical 32-bit system kernel hook identifiers (`hook_id("sys.*")`) published through
 /// `Op::ProcCtl(SVC_REG)` on the unified `ServiceRegistry` (`0 B` resident Flash overhead).
 ///
 /// Resident driver/service `.mod`s register a Thumb-1 handler for any hook point; the kernel
@@ -282,27 +288,27 @@ pub mod hook {
     use super::hook_id;
 
     /// RigWire `OP_HANDLE_STREAM` extension (e.g. IMA ADPCM/u-law/PCM16 serial audio on `FACET_SYS_AUDIO`).
-    pub const WIRE_STREAM: u16 = hook_id(b"sys.wire.stream");
+    pub const WIRE_STREAM: u32 = hook_id(b"sys.wire.stream");
     /// RigWire `CH_CONTROL` fallback extension for custom domains/facets (`GET`/`SET`/`INVOKE`).
-    pub const WIRE_CONTROL: u16 = hook_id(b"sys.wire.control");
+    pub const WIRE_CONTROL: u32 = hook_id(b"sys.wire.control");
     /// RigWire custom channel handler (`CH >= 0x04`, e.g. real-time audio/telemetry channels).
-    pub const WIRE_CHANNEL: u16 = hook_id(b"sys.wire.channel");
+    pub const WIRE_CHANNEL: u32 = hook_id(b"sys.wire.channel");
     /// Pluggable baseband audio codec (`IMA ADPCM` / `u-law` / `Codec2`).
-    pub const AUDIO_CODEC: u16 = hook_id(b"sys.audio.codec");
+    pub const AUDIO_CODEC: u32 = hook_id(b"sys.audio.codec");
     /// Secondary/external RF receiver driver (`Si4732` HF/SSB, `BK1080` FM).
-    pub const RF_EXT_TUNER: u16 = hook_id(b"sys.rf.tuner");
+    pub const RF_EXT_TUNER: u32 = hook_id(b"sys.rf.tuner");
     /// Sleep/wake/soft-off power policy hook (`op = 0` pre-sleep, `1` post-wake, `2` pre-soft-off).
-    pub const POWER_POLICY: u16 = hook_id(b"sys.power.policy");
+    pub const POWER_POLICY: u32 = hook_id(b"sys.power.policy");
     /// Global keypad / F-key drawer / shortcut filter hook.
-    pub const INPUT_FILTER: u16 = hook_id(b"sys.input.filter");
+    pub const INPUT_FILTER: u32 = hook_id(b"sys.input.filter");
     /// Custom boot splash / animation module hook.
-    pub const BOOT_SPLASH: u16 = hook_id(b"sys.boot.splash");
+    pub const BOOT_SPLASH: u32 = hook_id(b"sys.boot.splash");
     /// Composite USB class driver hook (`MSC` / `UAC1` / `HID`).
-    pub const USB_CLASS: u16 = hook_id(b"sys.usb.class");
+    pub const USB_CLASS: u32 = hook_id(b"sys.usb.class");
 
     /// `(name, id)` of every canonical system kernel hook point for host-side SDK generators.
     #[cfg(feature = "describe")]
-    pub const NAMES: &[(&str, u16)] = &[
+    pub const NAMES: &[(&str, u32)] = &[
         ("WIRE_STREAM", WIRE_STREAM),
         ("WIRE_CONTROL", WIRE_CONTROL),
         ("WIRE_CHANNEL", WIRE_CHANNEL),

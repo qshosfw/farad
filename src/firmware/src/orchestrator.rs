@@ -621,7 +621,7 @@ impl Orchestrator {
                 | ((state as u32) << 8)
                 | (u32::from(self.lock_mgr.is_f_active) << 16);
             if crate::runtime::syscall::service::dispatch_kernel_hook(
-                ::abi::hook::INPUT_FILTER,
+                ::abi::fold_hook_16(::abi::hook::INPUT_FILTER),
                 op,
                 core::ptr::null(),
             ) == Some(1)

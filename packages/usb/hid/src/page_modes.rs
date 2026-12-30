@@ -120,7 +120,7 @@ fn build_pad(st: &mut HidState) {
 
 #[inline(never)]
 fn handle_ipc_hook(api: &KrxApiTable, st: &mut HidState) {
-    let mut buf = [0u8; 16];
+    let mut buf = [0u8; MACRO_LEN];
     let n = api.ipc_handoff_take(HANDOFF_HID_CMD, &mut buf);
     if n == 0 {
         return;
@@ -166,6 +166,19 @@ fn handle_ipc_hook(api: &KrxApiTable, st: &mut HidState) {
         }
         HOOK_REPORT => {
             let _ = ring_push(st, subslice(&buf, 0, n.min(TX_SLOT_LEN)));
+        }
+        HOOK_TYPE => {
+            fill_bytes(&mut st.type_buf, 0);
+            let _ = copy_bytes(&mut st.type_buf, 0, subslice(&buf, 0, n.min(MACRO_LEN - 1)));
+            st.type_pos = 0;
+            st.type_release = 0;
+            st.type_wait_ms = 0;
+            st.mode = MODE_MACRO;
+            st.typing = 1;
+        }
+        HOOK_MACRO => {
+            st.type_pos = byte_at(&buf, 0);
+            st.mode = MODE_MACRO;
         }
         _ => {}
     }

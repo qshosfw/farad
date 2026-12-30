@@ -13,24 +13,26 @@ Verifies every package under `packages/`:
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import re
 import struct
 import sys
+import time
 import tomllib
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "tools"))
+import cli_ui  # noqa: E402
 import pack_krx  # noqa: E402
 import pkg as pkg_tool  # noqa: E402
 
 
-def fnv1a_16(point: str) -> int:
+def fnv1a_32(point: str) -> int:
     h = 2166136261
     for b in point.encode("utf-8"):
         h = ((h ^ b) * 16777619) & 0xFFFFFFFF
-    folded = (h ^ (h >> 16)) & 0xFFFF
-    return 1 if folded == 0 else folded
+    return 1 if h == 0 else h
 
 
 KRX_IDENT = b"\xC0\xDE\x01\xFE"
@@ -50,16 +52,16 @@ def check_hooks_binary(krx_path: str, expected_hooks: list[tuple[str, str]]) -> 
             break
         if sid == 0x000B:
             pos = off + 4
-            while pos + 16 <= off + slen:
-                aid, smask, _flags = struct.unpack_from("<HBB", data, pos)
-                lbl = data[pos + 4 : pos + 16].split(b"\x00", 1)[0].decode("utf-8", "replace")
+            while pos + 32 <= off + slen:
+                aid, smask, _flags, _res = struct.unpack_from("<IBBH", data, pos)
+                lbl = data[pos + 8 : pos + 32].split(b"\x00", 1)[0].decode("utf-8", "replace")
                 found.append((aid, smask, lbl))
-                pos += 16
+                pos += 32
         off += slen
     for point, label in expected_hooks:
-        want_id = fnv1a_16(point)
-        if not any(aid == want_id and (sm & 16) != 0 and lbl == label[:12] for aid, sm, lbl in found):
-            errs.append(f"{krx_path}: missing HOOK action point='{point}' (0x{want_id:04X}) label='{label}'")
+        want_id = fnv1a_32(point)
+        if not any(aid == want_id and (sm & 16) != 0 and lbl == label[:24] for aid, sm, lbl in found):
+            errs.append(f"{krx_path}: missing HOOK action point='{point}' (0x{want_id:08X}) label='{label}'")
     return errs
 
 
@@ -83,6 +85,27 @@ def check_source_invariants() -> list[str]:
                 errs.append(
                     f"{rel}: paged block calls call_paged() directly (overwrites active 2048 B page window when cache_blocks = 0; trampoline through main.rs)"
                 )
+    return errs
+
+
+def check_hook_id_collisions(unique_dirs: list[str]) -> list[str]:
+    """Verify no two distinct `hook = "..."` names across all packages collide on fnv1a_32."""
+    errs: list[str] = []
+    by_id: dict[int, dict[str, list[str]]] = {}
+    for pdir in unique_dirs:
+        rel = os.path.relpath(pdir, os.path.join(REPO_ROOT, "packages"))
+        with open(os.path.join(pdir, "krx.toml"), "rb") as f:
+            m = tomllib.load(f)
+        for a in m.get("action", []):
+            hook = a.get("hook")
+            if not hook:
+                continue
+            hid = fnv1a_32(hook)
+            by_id.setdefault(hid, {}).setdefault(hook, []).append(rel)
+    for hid, names in sorted(by_id.items()):
+        if len(names) > 1:
+            detail = ", ".join(f"'{h}' ({','.join(ps)})" for h, ps in sorted(names.items()))
+            errs.append(f"fnv1a_32 hook ID collision 0x{hid:08X}: {detail}")
     return errs
 
 
@@ -141,15 +164,22 @@ def check_p0_retired() -> list[str]:
 
 
 def main() -> int:
+    t0 = time.monotonic()
     pkg_map = pkg_tool.discover_packages()
     unique_dirs = sorted(set(pkg_map.values()))
     errors: list[str] = []
 
-    print(f"=== Farad Standard KRX Package Suite ({len(unique_dirs)} packages) ===")
+    cli_ui.header(f"Farad KRX Package Verification Suite ({len(unique_dirs)} packages)")
     errors.extend(check_p0_retired())
-    for pdir in unique_dirs:
+    errors.extend(check_hook_id_collisions(unique_dirs))
+
+    # Pre-warm Rust SDK rlibs once before parallel package fan-out
+    pkg_tool.ensure_rust_sdk_rlibs()
+
+    def _verify_one(pdir: str) -> tuple[str, str, list[str]]:
         rel = os.path.relpath(pdir, os.path.join(REPO_ROOT, "packages"))
-        pkg_tool.build_package(rel, pkg_map)
+        errs: list[str] = []
+        res = pkg_tool.build_package(rel, pkg_map, quiet=True)
         with open(os.path.join(pdir, "krx.toml"), "rb") as f:
             m = tomllib.load(f)
         out_path = os.path.join(pdir, m["output"])
@@ -159,21 +189,40 @@ def main() -> int:
             pack_krx.PROFILE_N1_PIC,
             pack_krx.PROFILE_P1_PAGED,
         ):
-            errors.append(f"{rel}: unexpected runtime profile 0x{info['profile']:02X}")
+            errs.append(f"{rel}: unexpected runtime profile 0x{info['profile']:02X}")
         hooks = [(a["hook"], a["label"]) for a in m.get("action", []) if "hook" in a]
         if hooks:
-            errors.extend(check_hooks_binary(out_path, hooks))
+            errs.extend(check_hooks_binary(out_path, hooks))
+        return rel, str(res.get("status", "built")), errs
+
+    workers = min(os.cpu_count() or 4, 8)
+    built_n = cached_n = 0
+    with cli_ui.LiveStep("KRX", f"Building & verifying {len(unique_dirs)} packages ({workers} jobs)") as live:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = {pool.submit(_verify_one, pdir): pdir for pdir in unique_dirs}
+            done = 0
+            for fut in concurrent.futures.as_completed(futs):
+                rel, st, errs = fut.result()
+                done += 1
+                if st == "built":
+                    built_n += 1
+                else:
+                    cached_n += 1
+                errors.extend(errs)
+                live.update(f"{done}/{len(unique_dirs)} · {rel} ({st})")
+        live.finish(len(errors) == 0, f"{len(unique_dirs)} packages verified ({built_n} built, {cached_n} cached)")
 
     errors.extend(check_source_invariants())
 
     if errors:
-        print("\nFAILURES:")
+        cli_ui.section("Failures")
         for e in errors:
-            print(f"  - {e}")
+            cli_ui.err(e)
         return 1
-    print(f"\nOK: All {len(unique_dirs)} packages passed build, PIC, CRC-32, stack-ceiling, hook, and source invariants.")
+    dt = time.monotonic() - t0
+    print(f"OK: All {len(unique_dirs)} packages passed build, PIC, CRC-32, stack-ceiling, hook, and source invariants ({dt:.2f}s).")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    cli_ui.run_main(main)

@@ -8,7 +8,7 @@ use crate::svc::Service;
 use abi::{KrxApiTable, hook_id};
 
 /// Service hook ID published by `modald.dmn`.
-pub const SVC_MODAL: u16 = hook_id(b"sys.modal.ui");
+pub const SVC_MODAL: u16 = abi::fold_hook_16(hook_id(b"sys.modal.ui"));
 /// Widget drawing operation on `SVC_MODAL`.
 pub const MODAL_OP_WIDGET: u32 = 2;
 

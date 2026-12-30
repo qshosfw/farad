@@ -186,7 +186,7 @@ impl<'a, 'b> WireDataHost for FirmwareDataHost<'a, 'b> {
 
 #[inline(never)]
 pub(super) fn dispatch_wire_hook(
-    hook_id: u16,
+    hook_id: u32,
     ch_op: u16,
     handle: ResourceHandle,
     c: &mut WireCursor<'_>,
@@ -207,7 +207,7 @@ pub(super) fn dispatch_wire_hook(
         out_ptr: unsafe { c.out.as_mut_ptr().add(c.pos) },
     };
     let raw = crate::runtime::syscall::service::dispatch_kernel_hook(
-        hook_id,
+        ::abi::fold_hook_16(hook_id),
         op as u32,
         &raw mut args as *const (),
     )?;

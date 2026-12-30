@@ -119,7 +119,7 @@ pub fn radio_prop_get(id: u8) -> usize {
             #[cfg(feature = "krx_native")]
             {
                 super::service::dispatch_kernel_hook(
-                    ::abi::hook::RF_EXT_TUNER,
+                    ::abi::fold_hook_16(::abi::hook::RF_EXT_TUNER),
                     id as u32,
                     core::ptr::null(),
                 )
@@ -208,7 +208,7 @@ pub fn radio_prop_set(id: u8, val: usize) -> usize {
         }
         #[cfg(feature = "krx_native")]
         prop::FM_RSSI..=prop::FM_MUTE => super::service::dispatch_kernel_hook(
-            ::abi::hook::RF_EXT_TUNER,
+            ::abi::fold_hook_16(::abi::hook::RF_EXT_TUNER),
             0x100 | (id as u32),
             val as *const (),
         )

@@ -121,22 +121,23 @@ pub const MAX_CATALOG_ACTIONS: usize = 0;
 #[cfg(any(not(feature = "krx_native"), test))]
 pub const MAX_CATALOG_ACTIONS: usize = 2;
 
-/// Cached declared action from a KRX app's `SECTION_ACTIONS` (16 B, wire-identical to `KrxActionDecl`
+/// Cached declared action from a KRX app's `SECTION_ACTIONS` (32 B, wire-identical to `KrxActionDecl`
 /// with `flags` byte repurposed as `pkg_idx` for zero-unpacking copy).
 #[derive(Debug, Clone, Copy)]
 #[repr(C)]
 pub struct CatalogAction {
-    pub action_id: u16,
+    pub action_id: u32,
     pub scope_mask: u8,
     pub pkg_idx: u8,
-    pub label: [u8; 12],
+    pub reserved: u16,
+    pub label: [u8; 24],
 }
 
-const _: () = assert!(core::mem::size_of::<CatalogAction>() == 16);
+const _: () = assert!(core::mem::size_of::<CatalogAction>() == 32);
 
 impl CatalogAction {
     pub fn label_str(&self) -> &str {
-        let len = self.label.iter().position(|&b| b == 0).unwrap_or(12);
+        let len = self.label.iter().position(|&b| b == 0).unwrap_or(24);
         utils::format::ascii_str(&self.label[..len]).unwrap_or("")
     }
 }

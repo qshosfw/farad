@@ -938,10 +938,10 @@ mod tests {
     fn service_registry_kernel_hooks_lifecycle_and_dedup() {
         let reg = service_registry_mut();
         let hooks = [
-            ::abi::hook::INPUT_FILTER,
-            ::abi::hook::POWER_POLICY,
-            ::abi::hook::RF_EXT_TUNER,
-            ::abi::hook::WIRE_STREAM,
+            ::abi::fold_hook_16(::abi::hook::INPUT_FILTER),
+            ::abi::fold_hook_16(::abi::hook::POWER_POLICY),
+            ::abi::fold_hook_16(::abi::hook::RF_EXT_TUNER),
+            ::abi::fold_hook_16(::abi::hook::WIRE_STREAM),
             ::abi::SVC_NOTIFY,
             crate::orchestrator::compositor::SVC_MODAL,
         ];

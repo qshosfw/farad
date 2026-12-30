@@ -283,12 +283,19 @@ fn on_event(api: &KrxApiTable, st: &mut HidState, ev: &KrxEvent) -> u32 {
         return u32::from(pump_hid(api, st, (ev.payload as u16).clamp(1, 50)));
     }
     if ev.kind == KRX_EV_IPC && ev.flags == KRX_IPC_ACTION_FLAG {
-        let hook = ev.payload as u16;
+        let hook = ev.payload;
         if hook == HOOK_OPEN {
+            return 1;
+        }
+        if hook == HOOK_STOP {
+            release_all(api, st);
             return 1;
         }
         st.ipc_hook = hook;
         dispatch_paged_ring(api, st, 2, PCMD_IPC);
+        if hook == HOOK_MACRO {
+            dispatch_paged_ring(api, st, 0, PCMD_MACRO);
+        }
         return 1;
     }
     if ev.kind == KRX_EV_ENCODER {

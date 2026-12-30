@@ -16,6 +16,7 @@ Audits any `.pkg` or `.mod` binary (or `--all` across `packages/`):
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import glob
 import json
 import os
@@ -26,6 +27,7 @@ from dataclasses import asdict, dataclass
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO_ROOT, "tools"))
+import cli_ui  # noqa: E402
 import pack_krx  # noqa: E402
 
 CRITICAL_CAPS = {
@@ -158,11 +160,11 @@ def audit_file(path: str) -> AuditReport:
             cap_mask |= struct.unpack_from("<I", body, 8)[0]
         elif sid == pack_krx.SEC_ACTIONS:
             pos = 0
-            while pos + 16 <= len(body):
-                _aid, smask, _flags = struct.unpack_from("<HBB", body, pos)
+            while pos + 32 <= len(body):
+                _aid, smask, _flags, _res = struct.unpack_from("<IBBH", body, pos)
                 if (smask & 16) != 0:
                     hook_count += 1
-                pos += 16
+                pos += 32
         elif sid == pack_krx.SEC_ASSETS:
             pos = 0
             while pos + 8 <= len(body):
@@ -242,24 +244,46 @@ def format_markdown(reports: list[AuditReport]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_table(reports: list[AuditReport]) -> str:
-    lines = [
-        f"{'Package':24} {'Type':7} {'Runtime':15} {'Size':8} {'Seal':8} {'Risk':8} {'Caps'}",
-        "-" * 96,
-    ]
+def _color_risk(tier: str) -> str:
+    if tier in ("CRITICAL", "INVALID"):
+        return cli_ui.red(tier)
+    if tier == "HIGH":
+        return cli_ui.yellow(tier)
+    if tier == "MEDIUM":
+        return cli_ui.cyan(tier)
+    return cli_ui.green(tier)
+
+
+def print_rich_table(reports: list[AuditReport]) -> None:
+    total_b = sum(r.size_bytes for r in reports)
+    signed_n = sum(1 for r in reports if r.signed)
+    cli_ui.header(
+        f"KRX Zero-Trust Security Audit ({len(reports)} packages)",
+        f"Total {total_b:,} B · {signed_n} signed · {len(reports) - signed_n} unsigned",
+    )
+    rows = []
     for r in reports:
-        seal = "Signed" if r.signed else "Unsigned"
+        seal = cli_ui.green("Signed") if r.signed else cli_ui.gray("Unsigned")
         caps_str = ", ".join(r.caps) if r.caps else "(none)"
-        if len(caps_str) > 36:
-            caps_str = caps_str[:33] + "..."
-        lines.append(
-            f"{(r.name or r.path)[:24]:24} {r.exec_type[:7]:7} {r.runtime[:15]:15} {r.size_bytes:6} B {seal:8} {r.risk_tier:8} {caps_str}"
-        )
-    return "\n".join(lines)
+        if len(caps_str) > 38:
+            caps_str = caps_str[:35] + "…"
+        rows.append((
+            (r.name or r.path)[:22],
+            r.exec_type[:7],
+            r.runtime[:15],
+            f"{r.size_bytes:,} B",
+            seal,
+            _color_risk(r.risk_tier),
+            caps_str,
+        ))
+    cli_ui.table(("Package", "Type", "Runtime", "Size", "Seal", "Risk", "Capabilities"), rows, right_align=(3,))
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Static zero-trust security & quality auditor for Farad KRX packages.")
+    ap = argparse.ArgumentParser(
+        prog="farad audit",
+        description="Static zero-trust security & quality auditor for Farad KRX packages.",
+    )
     ap.add_argument("files", nargs="*", help="Path(s) to .pkg/.mod package files")
     ap.add_argument("--all", action="store_true", help="Audit all built packages under packages/")
     ap.add_argument("--json", action="store_true", help="Emit JSON output")
@@ -271,24 +295,30 @@ def main(argv: list[str] | None = None) -> int:
     if args.all or not targets:
         targets = discover_built_packages()
     if not targets:
-        print("No built KRX packages found.", file=sys.stderr)
-        return 1
+        cli_ui.err("No built KRX packages found (run `./farad pkg` first).")
+        return cli_ui.EXIT_ERR
 
-    reports = [audit_file(p) for p in targets]
+    if len(targets) > 4:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(os.cpu_count() or 4, 8)) as pool:
+            reports = list(pool.map(audit_file, targets))
+    else:
+        reports = [audit_file(p) for p in targets]
+
     if args.json:
         print(json.dumps([asdict(r) for r in reports], indent=2))
     elif args.markdown:
         print(format_markdown(reports), end="")
     else:
-        print(format_table(reports))
+        print_rich_table(reports)
 
     bad = [r for r in reports if not r.valid]
     if bad:
-        return 1
+        cli_ui.err(f"{len(bad)} package(s) failed KRX integrity verification.")
+        return cli_ui.EXIT_ERR
     if args.strict_unsigned_critical and any(r.risk_tier == "CRITICAL" and not r.signed for r in reports):
         return 2
-    return 0
+    return cli_ui.EXIT_OK
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    cli_ui.run_main(main)

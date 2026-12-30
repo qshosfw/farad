@@ -95,6 +95,21 @@ hook = "usb.hid.report"
 label = "HID Raw"
 
 [[action]]
+scope = ["HOOK"]
+hook = "usb.hid.type"
+label = "HID Type"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.macro"
+label = "HID Macro"
+
+[[action]]
+scope = ["HOOK"]
+hook = "usb.hid.stop"
+label = "HID Stop"
+
+[[action]]
 id = 1
 scope = ["SHORTCUT"]
 label = "USB HID"

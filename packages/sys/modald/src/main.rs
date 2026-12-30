@@ -22,7 +22,11 @@ use kern_sdk::{
     div_rem_10, hook_id, krx_entry, sub,
 };
 
-const SVC_MODAL: u16 = hook_id(b"sys.modal.ui");
+const SVC_MODAL: u16 = {
+    let h = hook_id(b"sys.modal.ui");
+    let f = (h ^ (h >> 16)) as u16;
+    if f == 0 { 1 } else { f }
+};
 const MODAL_HOOK_OP_RENDER: u32 = 1;
 const MODAL_HOOK_OP_WIDGET: u32 = 2;
 const ANIM_MAX: i16 = 32;

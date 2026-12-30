@@ -523,12 +523,12 @@ pub fn spring_step(cur: i16, target: i16, speed: u8) -> i16 {
 }
 
 #[inline(always)]
-pub fn settings_radio_hook() -> u16 {
+pub fn settings_radio_hook() -> u32 {
     hook_id(b"settings.radio")
 }
 
 #[inline(always)]
-pub fn settings_display_hook() -> u16 {
+pub fn settings_display_hook() -> u32 {
     hook_id(b"settings.display")
 }
 

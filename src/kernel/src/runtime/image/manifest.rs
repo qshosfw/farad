@@ -186,47 +186,50 @@ impl KrxConfigItem {
 
 const _: () = assert!(core::mem::size_of::<KrxConfigItem>() == 16);
 
-/// Declared App Action Entry (`SECTION_ACTIONS = 0x000B`, 16 bytes)
+/// Declared App Action Entry (`SECTION_ACTIONS = 0x000B`, 32 bytes, `2^5`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct KrxActionDecl {
-    /// App-local action ID passed to `entry(event)` via launch args (0 = default launch)
-    pub action_id: u16,
-    /// Scope mask of `abi::scope` bits: where the OS surfaces this action
+    /// 32-bit FNV-1a hook ID (when `scope::HOOK` is set) or app-local action ID (`0` = default launch).
+    pub action_id: u32,
+    /// Scope mask of `abi::scope` bits: where the OS surfaces this action.
     pub scope_mask: u8,
     pub flags: u8,
-    /// ASCII NUL-terminated label
-    pub label: [u8; 12],
+    pub reserved: u16,
+    /// ASCII NUL-terminated label (24 B — fits every package label without truncation).
+    pub label: [u8; 24],
 }
 
+const _: () = assert!(core::mem::size_of::<KrxActionDecl>() == 32);
+
 impl KrxActionDecl {
-    pub const SIZE: usize = 16;
+    pub const SIZE: usize = 32;
 
     #[inline(always)]
     pub const fn count(body: &[u8]) -> usize {
-        body.len() >> 4
+        body.len() >> 5
     }
 
     pub fn parse(body: &[u8], idx: usize) -> Option<Self> {
-        let off = idx << 4;
+        let off = idx << 5;
         if off + Self::SIZE > body.len() {
             return None;
         }
         let s = &body[off..off + Self::SIZE];
-        let mut label = [0u8; 12];
-        label.copy_from_slice(&s[4..16]);
+        let mut label = [0u8; 24];
+        label.copy_from_slice(&s[8..32]);
         Some(Self {
-            action_id: u16::from_le_bytes([s[0], s[1]]),
-            scope_mask: s[2],
-            flags: s[3],
+            action_id: u32::from_le_bytes([s[0], s[1], s[2], s[3]]),
+            scope_mask: s[4],
+            flags: s[5],
+            reserved: u16::from_le_bytes([s[6], s[7]]),
             label,
         })
     }
 
     pub fn label_str(&self) -> &str {
-        let len = self.label.iter().position(|&b| b == 0).unwrap_or(12);
+        let len = self.label.iter().position(|&b| b == 0).unwrap_or(24);
         utils::format::ascii_str(&self.label[..len]).unwrap_or("")
     }
 }
 
-const _: () = assert!(core::mem::size_of::<KrxActionDecl>() == 16);

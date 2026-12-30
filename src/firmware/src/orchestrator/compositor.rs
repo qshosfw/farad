@@ -15,7 +15,11 @@ use super::keypad_lock::KeypadLockManager;
 /// Kernel hook ID for the optional rich animated modal/sheet daemon (`modald.dmn`, same pattern
 /// as `SVC_NOTIFY` in `notifyd.dmn`). When absent or unbound, `ModalCompositor` falls back
 /// seamlessly to its lean built-in kernel UI with zero state loss.
-pub const SVC_MODAL: u16 = ::abi::hook_id(b"sys.modal.ui");
+pub const SVC_MODAL: u16 = {
+    let h = ::abi::hook_id(b"sys.modal.ui");
+    let f = (h ^ (h >> 16)) as u16;
+    if f == 0 { 1 } else { f }
+};
 /// Render active modal/sheet via `modald.dmn`:
 /// `op = 1 | (kind << 8) | (seq << 16) | (anim_en << 24)`, `param = &LeanDialog | &LeanSheet`.
 /// Returns `0` (fallback), `1` (settled), `2` (animating).

@@ -35,14 +35,17 @@ pub const TX_SLOT_LEN: usize = 10;
 pub const CFG_DESC_LEN: usize = 107;
 pub const REP_DESC_LEN: usize = 229;
 
-/// Callable `HOOK` IDs (`fnv1a_16`).
-pub const HOOK_OPEN: u16 = 0xE7A2;
-pub const HOOK_KBD: u16 = 0x852C;
-pub const HOOK_MOUSE: u16 = 0x9E7E;
-pub const HOOK_MEDIA: u16 = 0xC213;
-pub const HOOK_SYS: u16 = 0xDFF1;
-pub const HOOK_PAD: u16 = 0xC46E;
-pub const HOOK_REPORT: u16 = 0xEB55;
+/// Callable `HOOK` IDs (`fnv1a_32`).
+pub const HOOK_OPEN: u32 = 0x7D06_9AA4;
+pub const HOOK_KBD: u32 = 0x4607_C32B;
+pub const HOOK_MOUSE: u32 = 0x7C39_E247;
+pub const HOOK_MEDIA: u32 = 0x769B_B488;
+pub const HOOK_SYS: u32 = 0xB184_6E75;
+pub const HOOK_PAD: u32 = 0xD151_153F;
+pub const HOOK_REPORT: u32 = 0x4673_AD26;
+pub const HOOK_TYPE: u32 = 0x24CD_876C;
+pub const HOOK_MACRO: u32 = 0x132D_2960;
+pub const HOOK_STOP: u32 = 0xC7D8_1B4C;
 
 /// Dedicated `ipc_handoff` slots for callable `usb.hid.*` hook payloads and T9 macro editing.
 pub const HANDOFF_HID_CMD: u8 = 0x1A;
@@ -112,7 +115,7 @@ pub struct HidState {
     pub last_media: u16,
     pub last_sys: u8,
     pub last_kbd0: u8,
-    pub ipc_hook: u16,
+    pub ipc_hook: u32,
     pub tx_head: u8,
     pub tx_tail: u8,
     pub tx_len: [u8; TX_RING_CAP],

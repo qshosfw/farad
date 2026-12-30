@@ -259,7 +259,7 @@ class KrxPackageBuilder:
         self.service_exports.append((interface_id, abi_version, vtable_offset, flags))
 
     def add_action(self, action_id: int, scope_mask: int, label: str, flags: int = 0):
-        self.actions.append((action_id & 0xFFFF, scope_mask & 0xFF, flags & 0xFF, label.encode("utf-8")[:12]))
+        self.actions.append((action_id & 0xFFFFFFFF, scope_mask & 0xFF, flags & 0xFF, label.encode("utf-8")[:24]))
 
     def add_setting(self, offset: int, kind: int, default_v: int, min_v: int, max_v: int, step: int, label: str, aux: str = "", flags: int = 0):
         self.settings.append((offset & 0xFF, kind & 0xFF, flags & 0xFF, step & 0xFF, default_v, min_v, max_v, label, aux))
@@ -362,7 +362,7 @@ class KrxPackageBuilder:
         if self.service_exports:
             sec_sizes.append(4 + len(self.service_exports) * 16)
         if self.actions:
-            sec_sizes.append(4 + len(self.actions) * 16)
+            sec_sizes.append(4 + len(self.actions) * 32)
         priv_mask = 0
         cap_tbl = sdk_names("KRX_CAP")
         for pname in PRIVILEGED_CAP_NAMES:
@@ -510,13 +510,13 @@ class KrxPackageBuilder:
                 cfg_body.extend(struct.pack("<BBBBhhhHHH", s[0], s[1], s[2], s[3], s[4], s[5], s[6], 0, 0, 0))
             sections.append((SEC_CONFIG, cfg_body))
 
-        # 9. Actions Section (if present, 16 bytes per entry)
+        # 9. Actions Section (if present, 32 bytes per entry: u32 id, u8 scope, u8 flags, u16 res, 24 B label)
         if self.actions:
             act_body = bytearray()
             for action_id, scope_mask, aflags, label_bytes in self.actions:
-                act_body.extend(struct.pack("<HBB", action_id, scope_mask, aflags))
-                act_body.extend(label_bytes.ljust(12, b"\x00")[:12])
-            assert len(act_body) % 16 == 0
+                act_body.extend(struct.pack("<IBBH", action_id & 0xFFFFFFFF, scope_mask, aflags, 0))
+                act_body.extend(label_bytes.ljust(24, b"\x00")[:24])
+            assert len(act_body) % 32 == 0
             sections.append((SEC_ACTIONS, act_body))
 
         # 9b. Cryptographic Capability & Payload Seal (`SEC_SEAL = 0x0008`, 32 bytes)
