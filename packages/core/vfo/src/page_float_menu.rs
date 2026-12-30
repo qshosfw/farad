@@ -101,14 +101,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd as u8 == CMD_MENU_OPEN {
-        if st.op_arg == 0 {
-            st.menu_editing = 0;
-        }
-        st.menu_expanded = 1;
+        st.menu_editing = 0;
         st.plugin_menu_count =
             SVC_MENU.call(api, VFO_MENU_OP_COUNT, core::ptr::null()).unwrap_or(0).min(6) as u8;
-        st.menu_target_x_q4 = 0;
-        st.menu_x_q4 = 0;
+        let tx = if st.menu_expanded != 0 { 0 } else { 46 << 4 };
+        st.menu_target_x_q4 = tx;
+        st.menu_x_q4 = if st.anim_speed == 0 { tx } else { 96 << 4 };
         return 1;
     }
 

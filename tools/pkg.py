@@ -59,6 +59,12 @@ DEFAULT_STACK_MAX = 288
 DEFAULT_CALL_STACK_MAX = 544
 DEFAULT_BG_CALL_STACK_MAX = 320
 DEFAULT_COMBINED_STACK_MAX = 768
+TRANSIENT_ARENA_BYTES = 6144
+ZONE_A_MAX_BYTES = 4096
+# Foreground + resident driver pairs that MUST coexist simultaneously inside TRANSIENT_ARENA.
+COEXIST_PAIRS: tuple[tuple[str, str], ...] = (
+    ("apps/fmradio", "sys/bk1080"),
+)
 
 TYPES = {
     "app": pack_krx.EXEC_APP,
@@ -806,12 +812,147 @@ def _pack_fingerprint(plan: PackagePlan, unit_results: list[UnitResult]) -> str:
     return h.hexdigest()
 
 
+def _krx_arena_bytes(krx_path: str) -> tuple[int, bool] | None:
+    """Measure exact runtime SRAM arena footprint from a built KRX2 binary header."""
+    if not os.path.isfile(krx_path):
+        return None
+    data = open(krx_path, "rb").read()
+    if len(data) < 24 or data[:4] != b"\xC0\xDE\x01\xFE":
+        return None
+    sec_cnt, hdr_len = struct.unpack_from("<HH", data, 6)
+    off = 24
+    is_bg = False
+    exec_bytes: bytes | None = None
+    for _ in range(sec_cnt):
+        if off + 4 > hdr_len:
+            break
+        sid, slen = struct.unpack_from("<HH", data, off)
+        if slen < 4 or off + slen > hdr_len:
+            break
+        if sid == 9 and slen >= 5:
+            is_bg = data[off + 4] in (2, 3, 4)
+        elif sid == 2 and slen >= 32:
+            exec_bytes = data[off + 4 : off + 32]
+        off += (slen + 3) & ~3
+    if exec_bytes is None:
+        return None
+    # SectionExecution: entry(4), page_size(2), cache_blocks(1), flags(1), min_heap(4), payload_sz(4), min_stack(2), rpin(2), got_off(4), ...
+    page_sz, cache_blks = struct.unpack_from("<HB", exec_bytes, 4)
+    min_heap, pay_sz = struct.unpack_from("<II", exec_bytes, 8)
+    got_off = struct.unpack_from("<I", exec_bytes, 20)[0]
+    prof = exec_bytes[26]
+    if is_bg:
+        slot = max(pay_sz, got_off + 16) + min_heap
+        return ((slot + 7) & ~7), True
+    if prof == pack_krx.PROFILE_P1_PAGED:
+        root_end = (got_off + 7) & ~7
+        return root_end + (page_sz or 2048) * max(cache_blks, 1), False
+    return (((max(pay_sz, got_off + 16) + min_heap) + 7) & ~7), False
+
+
+def _check_source_safety_gates(plan: PackagePlan) -> None:
+    """Refuse to build non-example packages with raw 'EXIT:' text or premature api.commit() in render."""
+    if plan.rel_name.startswith("examples/"):
+        return
+    src_root = os.path.join(plan.pkg_dir, plan.manifest.get("src", "src"))
+    if not os.path.isdir(src_root):
+        return
+    for dp, _, fns in os.walk(src_root):
+        for fn in fns:
+            if not fn.endswith(".rs"):
+                continue
+            full = os.path.join(dp, fn)
+            rel = os.path.relpath(full, REPO_ROOT)
+            txt = open(full, "r", encoding="utf-8", errors="replace").read()
+            lines = txt.splitlines()
+            for lineno, line in enumerate(lines, 1):
+                code = line.split("//", 1)[0]
+                if "EXIT:" in code:
+                    raise UnitBuildError(
+                        "UI_BADGE", plan.rel_name, fn, rel,
+                        f"line {lineno}: raw 'EXIT:' text forbidden — use keycap badge widget",
+                    )
+            # Detect premature `api.commit()` inside KRX_OP_RENDER (causes status-bar blank flicker)
+            if "KRX_OP_RENDER" in txt and "api.commit()" in txt:
+                in_render = False
+                depth = 0
+                for lineno, line in enumerate(lines, 1):
+                    code = line.split("//", 1)[0]
+                    if "KRX_OP_RENDER" in code:
+                        in_render = True
+                        depth = code.count("{") - code.count("}")
+                        continue
+                    if in_render:
+                        depth += code.count("{") - code.count("}")
+                        if "api.commit()" in code:
+                            raise UnitBuildError(
+                                "RENDER_COMMIT", plan.rel_name, fn, rel,
+                                f"line {lineno}: premature api.commit() inside KRX_OP_RENDER flushes blank status bar",
+                            )
+                        if depth <= 0 and "=>" in code:
+                            in_render = False
+
+
 def _finalize_package(plan: PackagePlan, unit_results: list[UnitResult], *, force: bool = False) -> dict[str, Any]:
     t0 = time.monotonic()
     m = plan.manifest
     rel_name = plan.rel_name
+    _check_source_safety_gates(plan)
     root_res = next((u for u in unit_results if u.role == "root"), None)
     block_res = sorted((u for u in unit_results if u.role == "block"), key=lambda u: u.block_id or 0)
+
+    # Hard Zone A / Zone B RAM & coexistence budget gate (prevents L7 InsufficientRam at build time)
+    is_bg = m.get("type", "app") in ("driver", "daemon", "service")
+    root_sz = root_res.size if root_res else 0
+    if is_bg:
+        arena_used = ((root_sz + 16) + 7) & ~7
+        arena_limit = ZONE_A_MAX_BYTES
+    elif plan.profile == pack_krx.PROFILE_P1_PAGED:
+        arena_used = ((root_sz + 7) & ~7) + plan.page_size * max(int(m.get("cache_blocks", 1)), 1)
+        arena_limit = TRANSIENT_ARENA_BYTES
+    else:
+        arena_used = ((root_sz + 16) + 7) & ~7
+        arena_limit = TRANSIENT_ARENA_BYTES
+
+    if arena_used > arena_limit:
+        raise UnitBuildError(
+            "ARENA_RAM", rel_name, m["output"],
+            os.path.relpath(os.path.join(plan.pkg_dir, "krx.toml"), REPO_ROOT),
+            f"arena footprint {arena_used:,} / {arena_limit:,} B (+{arena_used - arena_limit:,} B over {'Zone A' if is_bg else 'TRANSIENT_ARENA'})",
+        )
+
+    coexist_info: dict[str, Any] | None = None
+    for fg_pkg, drv_pkg in COEXIST_PAIRS:
+        if rel_name in (fg_pkg, drv_pkg):
+            peer = drv_pkg if rel_name == fg_pkg else fg_pkg
+            peer_toml = os.path.join(REPO_ROOT, "packages", peer, "krx.toml")
+            if os.path.isfile(peer_toml):
+                pm = tomllib.loads(Path(peer_toml).read_text(encoding="utf-8"))
+                peer_out = os.path.join(REPO_ROOT, "packages", peer, pm["output"])
+                peer_meas = _krx_arena_bytes(peer_out)
+                if peer_meas is not None:
+                    peer_used, _ = peer_meas
+                    comb = arena_used + peer_used
+                    coexist_info = {
+                        "peer": peer,
+                        "combined": comb,
+                        "limit": TRANSIENT_ARENA_BYTES,
+                        "free": TRANSIENT_ARENA_BYTES - comb,
+                    }
+                    if comb > TRANSIENT_ARENA_BYTES:
+                        raise UnitBuildError(
+                            "ARENA_COEXIST", rel_name, m["output"],
+                            os.path.relpath(os.path.join(plan.pkg_dir, "krx.toml"), REPO_ROOT),
+                            f"coexistence overflow with {peer}: {arena_used:,} + {peer_used:,} = {comb:,} / {TRANSIENT_ARENA_BYTES:,} B (+{comb - TRANSIENT_ARENA_BYTES:,} B over -> would fail with L7 InsufficientRam)",
+                        )
+
+    arena_summary = {
+        "used": arena_used,
+        "limit": arena_limit,
+        "free": arena_limit - arena_used,
+        "zone": "Zone A" if is_bg else "Zone B",
+        "coexist": coexist_info,
+    }
 
     peak_frame = max((u.max_frame for u in unit_results), default=0)
     peak_frame_u = max(unit_results, key=lambda u: u.max_frame, default=None)
@@ -860,6 +1001,7 @@ def _finalize_package(plan: PackagePlan, unit_results: list[UnitResult], *, forc
                     "size": sz,
                     "max_stack": peak_frame,
                     "stack": stack_summary,
+                    "arena": arena_summary,
                     "media": plan.media_info,
                     "units_built": 0,
                     "units_cached": units_cached,
@@ -1011,6 +1153,7 @@ def _finalize_package(plan: PackagePlan, unit_results: list[UnitResult], *, forc
         "size": len(image),
         "max_stack": peak_frame,
         "stack": stack_summary,
+        "arena": arena_summary,
         "media": plan.media_info,
         "units_built": units_built,
         "units_cached": units_cached,
@@ -1059,6 +1202,19 @@ def _print_verbose_package(res: dict[str, Any]) -> None:
         )
     elif st.get("max_frame", 0) > 0:
         cli_ui.kv("Stack", f"frame <= {st['max_frame']} B ({st['max_frame_unit']}) · call <= {st['root_call']} B")
+    ar = res.get("arena", {})
+    if ar.get("limit", 0) > 0:
+        co = ar.get("coexist")
+        if co:
+            print(cli_ui.memory_bar("ARENA", int(co["combined"]), int(co["limit"])))
+            print(
+                cli_ui.gray(
+                    f"  {ar['zone']}({ar['used']:,} B) + {co['peer']}({co['combined'] - ar['used']:,} B) "
+                    f"= {co['combined']:,} / {co['limit']:,} B ({co['free']:+,} B free)"
+                )
+            )
+        else:
+            print(cli_ui.memory_bar("ARENA", int(ar["used"]), int(ar["limit"])))
     md = res.get("media", {})
     media_parts = []
     if md.get("icons"):

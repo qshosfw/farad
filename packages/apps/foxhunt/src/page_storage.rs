@@ -184,7 +184,7 @@ fn log_bearing(api: &KrxApiTable, st: &mut State) {
         snr: st.snr,
         noise: st.noise,
         ant_cfg: (st.cfg.ant_type & 0x0F) | ((st.cfg.ant_offset_idx & 0x03) << 4) | (has_gnss << 7),
-        agc_lock: st.cfg.agc_lock.min(5),
+        agc_lock: st.cfg.agc_lock.min(6),
         flags: (st.carrier & 1) | (u8::from(st.cur_dbm >= -62) << 1),
         _res: 0,
         lat_e6,

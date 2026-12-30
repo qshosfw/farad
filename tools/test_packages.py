@@ -8,7 +8,7 @@ Verifies every package under `packages/`:
   3. Verifies `packages/core/settings` has zero hardcoded `/apps/*.mod` paths (all system
      modules must hook declaratively via `scope::HOOK`).
   4. Verifies every package declaring `[[action]] hook = "..."` emits a valid `SECTION_ACTIONS`
-     (`0x000B`) entry with `scope & 16 != 0` and exact `fnv1a_16(hook)` action_id.
+     (`0x000B`) entry with `scope & 16 != 0` and exact `fnv1a_32(hook)` action_id.
 """
 
 from __future__ import annotations
@@ -84,6 +84,30 @@ def check_source_invariants() -> list[str]:
             if fn.startswith("page_") and re.search(r"\bcall_paged\s*\(", code):
                 errs.append(
                     f"{rel}: paged block calls call_paged() directly (overwrites active 2048 B page window when cache_blocks = 0; trampoline through main.rs)"
+                )
+            if not rel.startswith("packages/examples/") and "EXIT:" in code:
+                errs.append(f"{rel}: raw 'EXIT:' text forbidden — use keycap badge widget")
+    return errs
+
+
+def check_arena_coexistence() -> list[str]:
+    """Verify every foreground + driver pair fits simultaneously inside TRANSIENT_ARENA (6,144 B)."""
+    errs: list[str] = []
+    for fg_pkg, drv_pkg in pkg_tool.COEXIST_PAIRS:
+        fg_toml = os.path.join(REPO_ROOT, "packages", fg_pkg, "krx.toml")
+        drv_toml = os.path.join(REPO_ROOT, "packages", drv_pkg, "krx.toml")
+        if not (os.path.isfile(fg_toml) and os.path.isfile(drv_toml)):
+            continue
+        fg_m = tomllib.load(open(fg_toml, "rb"))
+        drv_m = tomllib.load(open(drv_toml, "rb"))
+        fg_meas = pkg_tool._krx_arena_bytes(os.path.join(REPO_ROOT, "packages", fg_pkg, fg_m["output"]))
+        drv_meas = pkg_tool._krx_arena_bytes(os.path.join(REPO_ROOT, "packages", drv_pkg, drv_m["output"]))
+        if fg_meas and drv_meas:
+            comb = fg_meas[0] + drv_meas[0]
+            if comb > pkg_tool.TRANSIENT_ARENA_BYTES:
+                errs.append(
+                    f"ARENA_COEXIST: {fg_pkg} ({fg_meas[0]} B) + {drv_pkg} ({drv_meas[0]} B) = "
+                    f"{comb} B > {pkg_tool.TRANSIENT_ARENA_BYTES} B (would fail with L7 InsufficientRam)"
                 )
     return errs
 
@@ -213,6 +237,7 @@ def main() -> int:
         live.finish(len(errors) == 0, f"{len(unique_dirs)} packages verified ({built_n} built, {cached_n} cached)")
 
     errors.extend(check_source_invariants())
+    errors.extend(check_arena_coexistence())
 
     if errors:
         cli_ui.section("Failures")

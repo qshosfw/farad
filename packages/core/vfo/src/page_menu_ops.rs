@@ -9,8 +9,9 @@ use kern_sdk::{KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_OPEN, key, krx_entry
 use shared::*;
 
 const BASE_ITEMS: u8 = 15;
-// Bitmask of inline-editable items in BASE_ITEMS: 1=Zone, 2=Power, 3=Squelch, 4=Mode, 5=Step, 6=BW, 7=Watch
-const EDITABLE_MASK: u16 = 0b0000_0000_1111_1110;
+// Bitmask of inline-editable items in BASE_ITEMS: 1=Zone, 2=Power, 4=Mode, 5=Step, 6=BW, 7=Watch
+// (3=Squelch morphs smoothly from the sidebar into the half-page inverted-tab sheet!)
+const EDITABLE_MASK: u16 = 0b0000_0000_1111_0110;
 
 #[inline(always)]
 fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
@@ -51,11 +52,6 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
             const MW: [u16; 3] = [500, 2000, 5000];
             st.channels[s].power_mw = MW[next as usize];
             let _ = api.prop_set(prop::RF_TX_POWER, next);
-        }
-        3 => {
-            let next = wrap(st.channels[s].squelch_level.min(9), dir, 10);
-            st.channels[s].squelch_level = next;
-            let _ = api.prop_set(prop::RF_SQUELCH, next);
         }
         4 => {
             let next = wrap(st.channels[s].modulation, dir, 11);
@@ -178,6 +174,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                             q(st, PAGE_MEMORY, CMD_STO_TOGGLE_VM, 0);
                             st.ui_mode = UI_VFO;
                         }
+                        3 => open_pop(st, POP_SLIDER, active_ch(st).squelch_level as i32),
                         8 => {
                             st.ui_mode = UI_TONE_DCS;
                             st.menu_x_q4 = if st.anim_speed == 0 { 0 } else { 30 << 4 };

@@ -89,7 +89,7 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 i += 1;
             }
             lo = (dlo - 4).max(DBM_FLOOR);
-            hi = (dhi + 4).min(DBM_CEIL);
+            hi = (dhi + 4).min(-21);
             if hi - lo < 16 {
                 lo -= 8;
                 hi += 8;

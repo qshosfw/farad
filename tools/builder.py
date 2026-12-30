@@ -540,10 +540,11 @@ def build_single_target(
         sys.exit(cli_ui.EXIT_ERR)
 
     if stack_info is not None:
-        if stack_info["free"] < 0:
+        if stack_info["free"] < 64:
+            kind = "OVERFLOW" if stack_info["free"] < 0 else "CRITICAL LOW MARGIN (< 64 B)"
             msg = (
-                f"Static stack OVERFLOW by {-stack_info['free']:,} B "
-                f"(worst {stack_info['worst']:,} B > room {stack_info['stack_room']:,} B; run `./farad stack --top 10`)!"
+                f"Static stack {kind}: {stack_info['free']:+d} B free "
+                f"(worst {stack_info['worst']:,} B / room {stack_info['stack_room']:,} B; run `./farad stack --top 10`)!"
             )
             if args.allow_stack_overflow or args.size:
                 cli_ui.warn(msg)

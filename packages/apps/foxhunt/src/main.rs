@@ -464,6 +464,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             let _ = call_block(api, BLK_ADV, ADV_RESTORE_FREQ, st as *const State);
             let _ = api.call_op(Op::RfTune, sub::rf_tune::PROFILE as usize, 0, 0);
             let _ = api.prop_set(prop::RF_AGC, 1);
+            let _ = api.prop_set(prop::RF_AF_MODE, 1);
             let _ = api.prop_set(prop::RF_MONITOR, 0);
             1
         }

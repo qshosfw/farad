@@ -127,8 +127,8 @@ fn handle_wire_frame(api: &KrxApiTable, st: &mut State, f: &mut HuntWireFrame) -
             }
         }
         WIRE_CMD_SET_GAIN => {
-            st.cfg.agc_lock = (f.flags & 0x07).min(5);
-            let _ = api.prop_set(prop::RF_AGC, u8::from(st.cfg.agc_lock == 0));
+            st.cfg.agc_lock = (f.flags & 0x07).min(6);
+            let _ = api.prop_set(prop::RF_AGC, u8::from(st.cfg.agc_lock <= 1));
         }
         WIRE_CMD_SET_HEADING => {
             let mut d = f.heading_deg;

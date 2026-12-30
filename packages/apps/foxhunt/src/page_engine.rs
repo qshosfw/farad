@@ -47,21 +47,16 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
     // Smart Auto-ATT: automatically step BK4829 hardware attenuation as transmitter gets close
     // so RSSI never saturates at S9+40, with hysteresis to prevent gain-step chatter.
     if st.cfg.agc_lock == 0 {
-        if raw >= -60 && st.att_step < 4 {
+        let up = raw >= -60 && st.att_step < 4;
+        let dn = raw <= -98 && st.att_step > 0;
+        if up || dn {
             st.att_hold = st.att_hold.saturating_add(1);
-            if st.att_hold >= 3 {
-                st.att_step += 1;
+            if st.att_hold >= if up { 3 } else { 12 } {
+                st.att_step = if up { st.att_step + 1 } else { st.att_step - 1 };
                 st.att_hold = 0;
                 st.att_settle = 2;
-                apply_rf_mode(api, st);
-                return;
-            }
-        } else if raw <= -98 && st.att_step > 0 {
-            st.att_hold = st.att_hold.saturating_add(1);
-            if st.att_hold >= 12 {
-                st.att_step -= 1;
-                st.att_hold = 0;
-                st.att_settle = 2;
+                st.med_fill = 0;
+                st.ema_x16 = 0;
                 apply_rf_mode(api, st);
                 return;
             }
@@ -79,7 +74,7 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
     let comp = (raw as i32 + att_db as i32).clamp(-145, 30) as i16;
 
     // 3-sample median pre-filter kills multipath spike glitches
-    let idx = if st.med_idx < 3 { st.med_idx as usize } else { 0 };
+    let idx = st.med_idx as usize;
     unsafe { *st.med_buf.get_unchecked_mut(idx) = comp };
     st.med_idx = if idx >= 2 { 0 } else { (idx + 1) as u8 };
     let med = if st.med_fill < 3 {
@@ -90,7 +85,7 @@ fn read_rf(api: &KrxApiTable, st: &mut State) {
     };
 
     // Snappy EMA multipath damping: Fast (raw median), Balanced (>>1), Heavy (>>2)
-    let shift = st.cfg.smooth_mode.min(2) as i32;
+    let shift = st.cfg.smooth_mode as i32;
     let target = (med as i32) << 4;
     if st.ema_x16 == 0 || shift == 0 {
         st.ema_x16 = target;
@@ -116,15 +111,9 @@ fn apply_rf_mode(api: &KrxApiTable, st: &mut State) {
         RF_AGC_MANUAL_0 + (4 - st.att_step.min(4))
     };
     let station = st.cfg.audio_mode == 1;
-    let mut prof_raw = core::mem::MaybeUninit::<KrxRfProfile>::uninit();
+    let mut prof_raw = [0u32; 4];
     let prof = unsafe {
-        let p = prof_raw.as_mut_ptr() as *mut u8;
-        let mut i = 0usize;
-        while i < 16 {
-            core::ptr::write_volatile(p.add(i), 0);
-            i += 1;
-        }
-        let r = &mut *prof_raw.as_mut_ptr();
+        let r = &mut *(prof_raw.as_mut_ptr() as *mut KrxRfProfile);
         r.mode = 0xFF; // RF_MODE_KEEP
         r.agc = agc;
         if !station {
@@ -144,6 +133,9 @@ fn apply_rf_mode(api: &KrxApiTable, st: &mut State) {
 
 #[inline(never)]
 fn reset_hunt(api: &KrxApiTable, st: &mut State) {
+    st.cur_dbm = DBM_FLOOR as i16;
+    st.med_fill = 0;
+    st.ema_x16 = 0;
     read_rf(api, st);
     st.peak_dbm = st.cur_dbm;
     st.min_dbm = st.cur_dbm;
@@ -202,6 +194,11 @@ fn update_polar(st: &mut State) {
 /// - At max `-70 dB` ATT if raw silicon RSSI still saturates (`raw_dbm >= -56`), blends
 ///   inverted BK4829 ex-noise (`127 - noise`) so close-in nulls still read cleanly.
 #[inline(never)]
+fn dbm_x(api: &KrxApiTable, v: i16, lo: i32, span: i32) -> u8 {
+    (5 + udiv32(api, ((v as i32 - lo).clamp(0, span) as u32) * 117, span as u32).min(117)) as u8
+}
+
+#[inline(never)]
 fn pinpoint_permille(api: &KrxApiTable, st: &mut State) -> i16 {
     let cur = st.cur_dbm as i32;
     let (lo, span) = if st.cfg.pinpoint_zoom != 0 && (cur >= -70 || st.att_step > 0) {
@@ -211,8 +208,8 @@ fn pinpoint_permille(api: &KrxApiTable, st: &mut State) -> i16 {
     } else {
         (DBM_FLOOR, DBM_SPAN)
     };
-    st.peak_x = (5 + udiv32(api, ((st.peak_dbm as i32 - lo).clamp(0, span) as u32) * 117, span as u32).min(117)) as u8;
-    st.min_x = (5 + udiv32(api, ((st.min_dbm as i32 - lo).clamp(0, span) as u32) * 117, span as u32).min(117)) as u8;
+    st.peak_x = dbm_x(api, st.peak_dbm, lo, span);
+    st.min_x = dbm_x(api, st.min_dbm, lo, span);
     if st.att_step >= 4 && st.raw_dbm >= -56 {
         return (1007 - (st.noise.min(127) as i16)).clamp(0, 1000);
     }
@@ -235,7 +232,7 @@ fn tick_geiger(api: &KrxApiTable, st: &mut State) {
     let frac_permille = if zoomed {
         st.bar_tgt.clamp(0, 1000) as i32
     } else {
-        let g_lo = dbm_to_permille(api, gate) as i32;
+        let g_lo = udiv32(api, ((gate - DBM_FLOOR).clamp(0, DBM_SPAN) as u32) * 1000, DBM_SPAN as u32) as i32;
         udiv32(
             api,
             ((st.bar_tgt as i32 - g_lo).max(0) as u32) * 1000,
@@ -270,8 +267,7 @@ fn tick_geiger(api: &KrxApiTable, st: &mut State) {
                 3 => (240, 1),
                 _ => ((440 + ((frac_permille * 1210) >> 10)).clamp(440, 1650) as u32, 14),
             };
-            let a0 = (sub::aud::DAC_TONE as usize) | ((freq as usize) << 8);
-            let _ = api.call_op(Op::Aud, a0, dur, 0);
+            let _ = api.call_op(Op::Aud, (sub::aud::DAC_TONE as usize) | ((freq as usize) << 8), dur, 0);
             st.tone_wait_ticks = 1;
         }
     }
@@ -307,8 +303,7 @@ fn tick_50ms(api: &KrxApiTable, st: &mut State) {
             && (st.cur_dbm as i32) >= (st.cfg.gate_dbm as i32)
             && st.cur_dbm >= st.peak_dbm + 2
         {
-            let a0 = (sub::aud::DAC_TONE as usize) | (2600usize << 8);
-            let _ = api.call_op(Op::Aud, a0, 18, 0);
+            let _ = api.call_op(Op::Aud, (sub::aud::DAC_TONE as usize) | (2600usize << 8), 18, 0);
             st.tone_wait_ticks = 1;
         }
         st.peak_dbm = st.cur_dbm;
