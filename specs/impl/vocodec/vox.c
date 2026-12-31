@@ -25,6 +25,23 @@ static int32_t clamp32(int64_t v) {
     if (v < -2147483647LL - 1) return -2147483647 - 1;
     return (int32_t)v;
 }
+/* Exact 32-bit-split multiply helpers for ARMv6-M (no UMULL instruction;
+ * int64 multiplies become __aeabi_lmul calls). Bit-identical to the int64
+ * products. mul16x32 requires |a| <= 32768. */
+static int64_t mul16x32(int32_t a, int32_t b) {
+    int32_t blo = (int32_t)((uint32_t)b & 0xFFFFu);
+    int32_t bhi = b >> 16;
+    return ((int64_t)(a * bhi) << 16) + (int32_t)a * blo;
+}
+static int64_t mul32x32(int32_t a, int32_t b) {
+    int32_t ahi = a >> 16, bhi = b >> 16;
+    uint32_t alo = (uint32_t)a & 0xFFFFu;
+    uint32_t blo = (uint32_t)b & 0xFFFFu;
+    return (int64_t)(alo * blo) +
+           (((int64_t)(ahi * (int32_t)blo) +
+             (int64_t)((int32_t)alo * bhi)) << 16) +
+           ((int64_t)(ahi * bhi) << 32);
+}
 /* integer sqrt of uint64, floor */
 static uint32_t isqrt64(uint64_t x) {
     uint64_t r = 0;
@@ -191,52 +208,86 @@ static int64_t lsf_eval(const int32_t c[12], uint32_t w16, int sine_form) {
     int i;
     for (i = 0; i <= 11; i++) {
         int32_t m = 11 - 2 * i;
-        uint16_t ang = (uint16_t)(((int64_t)m * (int64_t)w16) >> 1);
+        uint16_t ang = (uint16_t)(((int32_t)m * (int32_t)w16) >> 1);
         int32_t tv = sine_form ? sin_q16(ang) : cos_q16(ang);
-        acc += (int64_t)c[i] * tv;
+        acc += (int64_t)(tv * c[i]); /* |tv|<=32767, |c|<=65536: fits int32 */
     }
     return acc;
 }
-/* LPC (Q13) -> LSF w16 angles. Encoder-only. */
+/* Exact cos_q16 for angles that are multiples of 64 (f==0): direct table
+ * index, no interpolation. Used by the LSF scan at multiples of 256. */
+static int32_t cos_tab(uint16_t ang) {
+    uint32_t idx = (uint32_t)ang >> 6;
+    uint32_t quad = idx >> 8;
+    uint32_t ii = idx & 255u;
+    int32_t v = COSQ257[(quad & 1u) ? (256u - ii) : ii];
+    return (quad == 1u || quad == 2u) ? -v : v;
+}
+static int64_t lsf_eval_fast(const int32_t c[12], uint32_t w16, int sine_form) {
+    int64_t acc = 0;
+    int i;
+    uint32_t ang = (11u * w16) >> 1;
+    for (i = 0; i <= 11; i++) {
+        int32_t tv = sine_form ? cos_tab((uint16_t)(ang - 16384u))
+                               : cos_tab((uint16_t)ang);
+        acc += (int64_t)(tv * c[i]);
+        ang -= w16;
+    }
+    return acc;
+}
+/* LPC (Q13) -> LSF w16 angles. Encoder-only. Coarse 256-step sign scan
+ * with bisection; falls back to the dense 64-step scan if the valid root
+ * count is not 10 (paired roots inside one coarse cell). */
 static void lpc_to_lsf(const int16_t a_q13[11], uint16_t w_out[10]) {
     int32_t aa[12];
     int32_t Pc[12], Qc[12];
     uint16_t roots[2][6];
     int nroots[2];
-    int i, par;
+    int i, par, attempt;
     for (i = 0; i < 11; i++) aa[i] = a_q13[i];
     aa[11] = 0;
     for (i = 0; i <= 11; i++) {
         Pc[i] = aa[i] + aa[11 - i];
         Qc[i] = aa[i] - aa[11 - i];
     }
-    for (par = 0; par < 2; par++) {
-        const int32_t *c = (par == 0) ? Pc : Qc;
-        int sine_form = par;
-        int64_t vprev = lsf_eval(c, 64, sine_form); /* w = pi/512 */
-        int cnt = 0;
-        uint32_t j;
-        /* trivial roots: F1 at pi, F2 at 0 - excluded by range/skip below */
-        for (j = 2; j <= 512; j++) {
-            uint32_t w16 = j * 64u;
-            int64_t vcur = lsf_eval(c, w16, sine_form);
-            int cross = (vprev > 0 && vcur <= 0) || (vprev < 0 && vcur >= 0);
-            if (cross && vprev != 0) {
-                uint32_t lo = w16 - 64, hi = w16;
-                int it;
-                int64_t vlo = vprev;
-                for (it = 0; it < 6; it++) {
-                    uint32_t mid = (lo + hi) >> 1;
-                    int64_t vm = lsf_eval(c, mid, sine_form);
-                    if ((vlo > 0 && vm <= 0) || (vlo < 0 && vm >= 0)) {
-                        hi = mid;
-                    } else { lo = mid; vlo = vm; }
+    for (attempt = 0; attempt < 2; attempt++) {
+        uint32_t step = attempt ? 64u : 256u;
+        int niter = 4;
+        uint32_t jmax = 32768u / step;
+        int nvalid = 0;
+        for (par = 0; par < 2; par++) {
+            const int32_t *c = (par == 0) ? Pc : Qc;
+            int sine_form = par;
+            int64_t vprev = attempt ? lsf_eval(c, step, sine_form)
+                                    : lsf_eval_fast(c, step, sine_form);
+            int cnt = 0;
+            uint32_t j;
+            /* trivial roots: F1 at pi, F2 at 0 - excluded by range/skip below */
+            for (j = 2; j <= jmax; j++) {
+                uint32_t w16 = j * step;
+                int64_t vcur = attempt ? lsf_eval(c, w16, sine_form)
+                                       : lsf_eval_fast(c, w16, sine_form);
+                int cross = (vprev > 0 && vcur <= 0) || (vprev < 0 && vcur >= 0);
+                if (cross && vprev != 0) {
+                    uint32_t lo = w16 - step, hi = w16;
+                    int it;
+                    int64_t vlo = vprev;
+                    for (it = 0; it < niter; it++) {
+                        uint32_t mid = (lo + hi) >> 1;
+                        int64_t vm = lsf_eval(c, mid, sine_form);
+                        if ((vlo > 0 && vm <= 0) || (vlo < 0 && vm >= 0)) {
+                            hi = mid;
+                        } else { lo = mid; vlo = vm; }
+                    }
+                    if (cnt < 6) roots[par][cnt++] = (uint16_t)((lo + hi) >> 1);
                 }
-                if (cnt < 6) roots[par][cnt++] = (uint16_t)((lo + hi) >> 1);
+                vprev = vcur;
             }
-            vprev = vcur;
+            nroots[par] = cnt;
+            for (i = 0; i < cnt; i++)
+                if (roots[par][i] < 32440 && roots[par][i] > 40) nvalid++;
         }
-        nroots[par] = cnt;
+        if (nvalid == 10 || attempt == 1) break;
     }
     /* Merge: expected 5 odd (F1) + 5 even (F2), interleaved. Drop a root that
      * sits at the trivial locations (near 0 for F2 is already skipped by the
@@ -294,7 +345,7 @@ static void lpc_analyze(const int16_t xp[160], int16_t a_q13[11]) {
     }
     for (i = 0; i <= 10; i++) {
         int64_t acc = 0;
-        for (j = 0; j + i < 160; j++) acc += (int64_t)xw[j] * xw[j + i];
+        for (j = 0; j + i < 160; j++) acc += (int32_t)xw[j] * xw[j + i];
         r[i] = acc;
     }
     if (r[0] <= 0) return;
@@ -363,18 +414,42 @@ static void ybuf_init(int16_t *ybuf, const int16_t syn_hist[10]) {
     int k;
     for (k = 0; k < 10; k++) ybuf[k] = syn_hist[9 - k];
 }
+#define ACC10(acc, yb, i, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10) \
+    do { \
+        acc -= (int64_t)(c1 * (int32_t)(yb)[i + 9]); \
+        acc -= (int64_t)(c2 * (int32_t)(yb)[i + 8]); \
+        acc -= (int64_t)(c3 * (int32_t)(yb)[i + 7]); \
+        acc -= (int64_t)(c4 * (int32_t)(yb)[i + 6]); \
+        acc -= (int64_t)(c5 * (int32_t)(yb)[i + 5]); \
+        acc -= (int64_t)(c6 * (int32_t)(yb)[i + 4]); \
+        acc -= (int64_t)(c7 * (int32_t)(yb)[i + 3]); \
+        acc -= (int64_t)(c8 * (int32_t)(yb)[i + 2]); \
+        acc -= (int64_t)(c9 * (int32_t)(yb)[i + 1]); \
+        acc -= (int64_t)(c10 * (int32_t)(yb)[i]); \
+    } while (0)
 /* Filter excitation x[160] in place through 1/A(z), zero initial state.
  * Coefficients switch from a1 to a2 at sample 80 (mid-frame interp). */
 static void resp_filter_inplace(int16_t *x, const int16_t a1[11],
                                 const int16_t a2[11]) {
     int16_t yb[170];
-    int i, k;
+    int i;
+    int32_t b1 = a1[1], b2 = a1[2], b3 = a1[3], b4 = a1[4], b5 = a1[5];
+    int32_t b6 = a1[6], b7 = a1[7], b8 = a1[8], b9 = a1[9], b10 = a1[10];
+    int32_t c1 = a2[1], c2 = a2[2], c3 = a2[3], c4 = a2[4], c5 = a2[5];
+    int32_t c6 = a2[6], c7 = a2[7], c8 = a2[8], c9 = a2[9], c10 = a2[10];
     for (i = 0; i < 10; i++) yb[i] = 0;
-    for (i = 0; i < 160; i++) {
-        const int16_t *a = (i < 80) ? a1 : a2;
+    for (i = 0; i < 80; i++) {
         int64_t acc = (int64_t)x[i] << 13;
         int32_t v;
-        for (k = 1; k <= 10; k++) acc -= (int64_t)a[k] * yb[i - k + 10];
+        ACC10(acc, yb, i, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10);
+        v = clamp16(clamp32(acc >> 13));
+        yb[i + 10] = v;
+        x[i] = v;
+    }
+    for (i = 80; i < 160; i++) {
+        int64_t acc = (int64_t)x[i] << 13;
+        int32_t v;
+        ACC10(acc, yb, i, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
         v = clamp16(clamp32(acc >> 13));
         yb[i + 10] = v;
         x[i] = v;
@@ -386,12 +461,21 @@ static void zero_state_resp(int16_t *out, const int16_t a1[11],
                             const int16_t a2[11],
                             const int16_t syn_hist[10]) {
     int16_t yb[170];
-    int i, k;
+    int i;
+    int32_t b1 = a1[1], b2 = a1[2], b3 = a1[3], b4 = a1[4], b5 = a1[5];
+    int32_t b6 = a1[6], b7 = a1[7], b8 = a1[8], b9 = a1[9], b10 = a1[10];
+    int32_t c1 = a2[1], c2 = a2[2], c3 = a2[3], c4 = a2[4], c5 = a2[5];
+    int32_t c6 = a2[6], c7 = a2[7], c8 = a2[8], c9 = a2[9], c10 = a2[10];
     ybuf_init(yb, syn_hist);
-    for (i = 0; i < 160; i++) {
-        const int16_t *a = (i < 80) ? a1 : a2;
+    for (i = 0; i < 80; i++) {
         int64_t acc = 0;
-        for (k = 1; k <= 10; k++) acc -= (int64_t)a[k] * yb[i - k + 10];
+        ACC10(acc, yb, i, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10);
+        yb[i + 10] = clamp16(clamp32(acc >> 13));
+        out[i] = yb[i + 10];
+    }
+    for (i = 80; i < 160; i++) {
+        int64_t acc = 0;
+        ACC10(acc, yb, i, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
         yb[i + 10] = clamp16(clamp32(acc >> 13));
         out[i] = yb[i + 10];
     }
@@ -463,8 +547,8 @@ static int32_t fit_gain(const int16_t *tgt, const int16_t *resp) {
     int64_t num = 0, den = 0;
     int i;
     for (i = 0; i < 160; i++) {
-        num += (int64_t)tgt[i] * resp[i];
-        den += (int64_t)resp[i] * resp[i];
+        num += (int32_t)tgt[i] * resp[i];
+        den += (int32_t)resp[i] * resp[i];
     }
     if (den <= 0) return 0;
     return (int32_t)((num << 15) / den);
@@ -472,7 +556,7 @@ static int32_t fit_gain(const int16_t *tgt, const int16_t *resp) {
 static int64_t energy160(const int16_t *x) {
     int64_t acc = 0;
     int i;
-    for (i = 0; i < 160; i++) acc += (int64_t)x[i] * x[i];
+    for (i = 0; i < 160; i++) acc += (int32_t)x[i] * x[i];
     return acc;
 }
 /* Kappa: ratio of RMS(err0) to RMS(pred) in Q15, clamped to [1.0, 3.0].
@@ -563,7 +647,9 @@ void vox_dec_init(vox_dec_t *st, vox_tier_t tier) {
 }
 
 /* Synthesize one 20 ms frame (pre-de-emphasis output into st->synth_in). */
-static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
+static void dec_synth_frame_a(vox_dec_t *st, const vox_params_t *p,
+                              int erasure, const int16_t *a_mid_in,
+                              const int16_t *a_cur_in) {
     int16_t a_mid[11], a_cur[11];
     uint16_t w_eff[10];
     int16_t buf[480];
@@ -573,7 +659,11 @@ static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
     int i, k;
     for (i = 0; i < 10; i++)
         w_eff[i] = p->has_lsf ? p->lsf_w16[i] : st->lsf_prev[i];
-    lsf_interp_lpc(st->lsf_prev, w_eff, a_mid, a_cur);
+    if (a_mid_in) {
+        for (i = 0; i < 11; i++) { a_mid[i] = a_mid_in[i]; a_cur[i] = a_cur_in[i]; }
+    } else {
+        lsf_interp_lpc(st->lsf_prev, w_eff, a_mid, a_cur);
+    }
     if (p->mode == VOX_MODE_UNVOICED) {
         ng = NG_LEVELS16[p->ng_idx & 15];
     } else if (voiced) {
@@ -589,11 +679,11 @@ static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
                 8589, 8192, 8192, 8192, 8192};
             int32_t decay = plc_decay[st->plc_run <= 10 ? st->plc_run : 10];
             int32_t nf;
-            pg = (int32_t)(((int64_t)pg * decay) >> 15);
+            pg = (int32_t)(((int32_t)pg * decay) >> 15);
             lg = (lg * decay) >> 15;
             nf = 10 + 3 * (int)st->plc_run;
             if (nf > 20) nf = 20;
-            ng = (int32_t)(((int64_t)ng * nf) / 10);
+            ng = (ng * nf) / 10;
         }
     }
     /* PRNG advances every frame regardless of mode (sync contract). */
@@ -609,9 +699,50 @@ static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
     }
     for (i = 0; i < 320; i++) buf[i] = st->exc_hist[i];
     if (voiced && lg) {
-        /* recursive pitch comb over history (gain inside the recursion) */
-        for (i = 0; i < 160; i++)
-            buf[320 + i] = clamp16((ltp_at(buf, p->lag, p->frac_q8, i) * lg) >> 15);
+        /* recursive pitch comb over history (gain inside the recursion);
+         * same values as the ltp_at loop for transmitted fracs */
+        if (p->frac_q8 == 0) {
+            int lag2 = p->lag;
+            for (i = 0; i < lag2; i++)
+                buf[320 + i] = clamp16((buf[320 - lag2 + i] * lg) >> 15);
+            for (i = lag2; i < 160; i++)
+                buf[320 + i] = clamp16((buf[320 + i - lag2] * lg) >> 15);
+        } else if (p->frac_q8 == 128) {
+            int lag2 = p->lag;
+            for (i = 0; i < lag2; i++) {
+                int base = 320 - lag2 + i;
+                int32_t v = (((int32_t)buf[base] + buf[base - 1]) >> 1);
+                buf[320 + i] = clamp16((v * lg) >> 15);
+            }
+            {
+                int32_t v = (((int32_t)buf[320] + buf[319]) >> 1);
+                buf[320 + lag2] = clamp16((v * lg) >> 15);
+            }
+            for (i = lag2 + 1; i < 160; i++) {
+                int32_t v = (((int32_t)buf[320 + i - lag2] +
+                              buf[320 + i - lag2 - 1]) >> 1);
+                buf[320 + i] = clamp16((v * lg) >> 15);
+            }
+        } else if (p->frac_q8 == -128) {
+            int lag2 = p->lag;
+            for (i = 0; i < lag2 - 1; i++) {
+                int base = 320 - lag2 + i;
+                int32_t v = (((int32_t)buf[base] + buf[base + 1]) >> 1);
+                buf[320 + i] = clamp16((v * lg) >> 15);
+            }
+            {
+                int32_t v = (((int32_t)buf[319] + buf[320]) >> 1);
+                buf[320 + lag2 - 1] = clamp16((v * lg) >> 15);
+            }
+            for (i = lag2; i < 160; i++) {
+                int32_t v = (((int32_t)buf[320 + i - lag2] +
+                              buf[320 + i - lag2 + 1]) >> 1);
+                buf[320 + i] = clamp16((v * lg) >> 15);
+            }
+        } else {
+            for (i = 0; i < 160; i++)
+                buf[320 + i] = clamp16((ltp_at(buf, p->lag, p->frac_q8, i) * lg) >> 15);
+        }
     } else {
         for (i = 0; i < 160; i++) buf[320 + i] = 0;
     }
@@ -619,7 +750,7 @@ static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
         int64_t v = 0;
         int pi;
         if (voiced) {
-            v += ((int64_t)train[i] * pg) >> 15;
+            v += (mul16x32(train[i], pg)) >> 15;
             v += buf[320 + i];
         }
         for (pi = 0; pi < p->npulses; pi++)
@@ -629,7 +760,7 @@ static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
     }
     if (ng) {
         for (i = 0; i < 160; i++)
-            st->white[i] = clamp16((int32_t)(((int64_t)st->white[i] * ng) >> 15));
+            st->white[i] = clamp16((int32_t)((mul16x32(st->white[i], ng)) >> 15));
     } else {
         for (i = 0; i < 160; i++) st->white[i] = 0;
     }
@@ -637,12 +768,25 @@ static void dec_synth_frame(vox_dec_t *st, const vox_params_t *p, int erasure) {
     /* synthesis filter: first half a_mid, second half a_cur */
     {
         int16_t yb[170];
+        int32_t b1 = a_mid[1], b2 = a_mid[2], b3 = a_mid[3], b4 = a_mid[4];
+        int32_t b5 = a_mid[5], b6 = a_mid[6], b7 = a_mid[7], b8 = a_mid[8];
+        int32_t b9 = a_mid[9], b10 = a_mid[10];
+        int32_t c1 = a_cur[1], c2 = a_cur[2], c3 = a_cur[3], c4 = a_cur[4];
+        int32_t c5 = a_cur[5], c6 = a_cur[6], c7 = a_cur[7], c8 = a_cur[8];
+        int32_t c9 = a_cur[9], c10 = a_cur[10];
         ybuf_init(yb, st->syn_hist);
-        for (i = 0; i < 160; i++) {
-            const int16_t *a = (i < 80) ? a_mid : a_cur;
+        for (i = 0; i < 80; i++) {
             int64_t acc = (int64_t)((int32_t)st->exc[i] + st->white[i]) << 13;
             int32_t v;
-            for (k = 1; k <= 10; k++) acc -= (int64_t)a[k] * yb[i - k + 10];
+            ACC10(acc, yb, i, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10);
+            v = clamp16(clamp32(acc >> 13));
+            yb[i + 10] = v;
+            st->synth_in[i] = v;
+        }
+        for (i = 80; i < 160; i++) {
+            int64_t acc = (int64_t)((int32_t)st->exc[i] + st->white[i]) << 13;
+            int32_t v;
+            ACC10(acc, yb, i, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
             v = clamp16(clamp32(acc >> 13));
             yb[i + 10] = v;
             st->synth_in[i] = v;
@@ -657,15 +801,17 @@ static void dec_output(vox_dec_t *st, const int16_t *yn, int16_t *out) {
     int i;
     int32_t s = st->de_state;
     for (i = 0; i < 160; i++) {
-        int32_t v = (int32_t)yn[i] + (int32_t)(((int64_t)s * PRE_Q15) >> 15);
+        int32_t v = (int32_t)yn[i] + (int32_t)((mul16x32(PRE_Q15, s)) >> 15);
         s = v;
         out[i] = clamp16(v);
     }
     st->de_state = clamp32(s);
 }
 
-void vox_dec_apply(vox_dec_t *st, const vox_params_t *p, int erasure,
-                   int16_t out_pcm[VOX_FRAME_SAMPLES]) {
+static void vox_dec_apply_a(vox_dec_t *st, const vox_params_t *p, int erasure,
+                            int16_t out_pcm[VOX_FRAME_SAMPLES],
+                            const int16_t *a_mid_in,
+                            const int16_t *a_cur_in) {
     vox_params_t use;
     if (erasure) {
         use = st->last;
@@ -679,9 +825,14 @@ void vox_dec_apply(vox_dec_t *st, const vox_params_t *p, int erasure,
         st->last = *p;
         st->have_last = 1;
     }
-    dec_synth_frame(st, &use, erasure);
+    dec_synth_frame_a(st, &use, erasure, a_mid_in, a_cur_in);
     dec_output(st, st->synth_in, out_pcm);
     st->frame_count++;
+}
+
+void vox_dec_apply(vox_dec_t *st, const vox_params_t *p, int erasure,
+                   int16_t out_pcm[VOX_FRAME_SAMPLES]) {
+    vox_dec_apply_a(st, p, erasure, out_pcm, NULL, NULL);
 }
 
 int vox_dec_frame(vox_dec_t *st, const uint8_t *wire, int erasure,
@@ -891,7 +1042,7 @@ static void gen_basis(vox_enc_t *st, int kind, int lag, int32_t frac_q8,
 static void sub_basis(int16_t *work, const int16_t *resp, int32_t g_q15) {
     int i;
     for (i = 0; i < 160; i++) {
-        int64_t v = (int64_t)work[i] - (((int64_t)resp[i] * g_q15) >> 15);
+        int64_t v = (int64_t)work[i] - ((mul16x32(resp[i], g_q15)) >> 15);
         work[i] = clamp16(clamp32(v));
     }
 }
@@ -908,13 +1059,26 @@ static void synth_frame_state(const int16_t *exc, const int16_t *a_mid,
                               const int16_t *a_cur,
                               const int16_t syn_hist[10], int16_t *out) {
     int16_t yb[170];
-    int i, k;
+    int i;
+    int32_t b1 = a_mid[1], b2 = a_mid[2], b3 = a_mid[3], b4 = a_mid[4];
+    int32_t b5 = a_mid[5], b6 = a_mid[6], b7 = a_mid[7], b8 = a_mid[8];
+    int32_t b9 = a_mid[9], b10 = a_mid[10];
+    int32_t c1 = a_cur[1], c2 = a_cur[2], c3 = a_cur[3], c4 = a_cur[4];
+    int32_t c5 = a_cur[5], c6 = a_cur[6], c7 = a_cur[7], c8 = a_cur[8];
+    int32_t c9 = a_cur[9], c10 = a_cur[10];
     ybuf_init(yb, syn_hist);
-    for (i = 0; i < 160; i++) {
-        const int16_t *a = (i < 80) ? a_mid : a_cur;
+    for (i = 0; i < 80; i++) {
         int64_t acc = (int64_t)exc[i] << 13;
         int32_t v;
-        for (k = 1; k <= 10; k++) acc -= (int64_t)a[k] * yb[i - k + 10];
+        ACC10(acc, yb, i, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10);
+        v = clamp16(clamp32(acc >> 13));
+        yb[i + 10] = v;
+        out[i] = v;
+    }
+    for (i = 80; i < 160; i++) {
+        int64_t acc = (int64_t)exc[i] << 13;
+        int32_t v;
+        ACC10(acc, yb, i, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10);
         v = clamp16(clamp32(acc >> 13));
         yb[i + 10] = v;
         out[i] = v;
@@ -923,12 +1087,14 @@ static void synth_frame_state(const int16_t *exc, const int16_t *a_mid,
 /* Zero-state single-filter IIR over n samples, in place. */
 static void filter_len_inplace(int16_t *x, const int16_t a[11], int n) {
     int16_t yb[170];
-    int i, k;
+    int i;
+    int32_t b1 = a[1], b2 = a[2], b3 = a[3], b4 = a[4], b5 = a[5];
+    int32_t b6 = a[6], b7 = a[7], b8 = a[8], b9 = a[9], b10 = a[10];
     for (i = 0; i < 10; i++) yb[i] = 0;
     for (i = 0; i < n; i++) {
         int64_t acc = (int64_t)x[i] << 13;
         int32_t v;
-        for (k = 1; k <= 10; k++) acc -= (int64_t)a[k] * yb[i - k + 10];
+        ACC10(acc, yb, i, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10);
         v = clamp16(clamp32(acc >> 13));
         yb[i + 10] = v;
         x[i] = v;
@@ -937,38 +1103,112 @@ static void filter_len_inplace(int16_t *x, const int16_t a[11], int n) {
 /* Exact decoder pitch comb (gain inside recursion) over history320. */
 static void gen_comb_ltp(const int16_t *hist320, int lag, int32_t frac_q8,
                          int32_t lg_q15, int16_t *out) {
-    int16_t buf[480];
     int i;
-    for (i = 0; i < 320; i++) buf[i] = hist320[i];
-    for (i = 0; i < 160; i++) {
-        buf[320 + i] = clamp16((ltp_at(buf, lag, frac_q8, i) * lg_q15) >> 15);
-        out[i] = buf[320 + i];
+    if (frac_q8 == 0) {
+        for (i = 0; i < lag; i++)
+            out[i] = clamp16((hist320[320 - lag + i] * lg_q15) >> 15);
+        for (i = lag; i < 160; i++)
+            out[i] = clamp16((out[i - lag] * lg_q15) >> 15);
+    } else if (frac_q8 == 128) {
+        for (i = 0; i < lag; i++) {
+            int base = 320 - lag + i;
+            int32_t v = (((int32_t)hist320[base] + hist320[base - 1]) >> 1);
+            out[i] = clamp16((v * lg_q15) >> 15);
+        }
+        {
+            int32_t v = (((int32_t)out[0] + hist320[319]) >> 1);
+            out[lag] = clamp16((v * lg_q15) >> 15);
+        }
+        for (i = lag + 1; i < 160; i++) {
+            int32_t v = (((int32_t)out[i - lag] + out[i - lag - 1]) >> 1);
+            out[i] = clamp16((v * lg_q15) >> 15);
+        }
+    } else if (frac_q8 == -128) {
+        for (i = 0; i < lag - 1; i++) {
+            int base = 320 - lag + i;
+            int32_t v = (((int32_t)hist320[base] + hist320[base + 1]) >> 1);
+            out[i] = clamp16((v * lg_q15) >> 15);
+        }
+        {
+            int32_t v = (((int32_t)hist320[319] + out[0]) >> 1);
+            out[lag - 1] = clamp16((v * lg_q15) >> 15);
+        }
+        for (i = lag; i < 160; i++) {
+            int32_t v = (((int32_t)out[i - lag] + out[i - lag + 1]) >> 1);
+            out[i] = clamp16((v * lg_q15) >> 15);
+        }
+    } else {
+        int16_t buf[480];
+        for (i = 0; i < 320; i++) buf[i] = hist320[i];
+        for (i = 0; i < 160; i++) {
+            buf[320 + i] = clamp16((ltp_at(buf, lag, frac_q8, i) * lg_q15) >> 15);
+            out[i] = buf[320 + i];
+        }
     }
 }
 
 /* Zero-state LTI response through 1/A(z) in int32 domain (no saturation);
  * search-time equivalent of the float prototype's resp_fast convolution. */
 static void resp32_filter(int32_t *x, const int16_t a[11]) {
-    int32_t yb[170];
-    int i, k;
+    int16_t yb[170];
+    int i;
+    int32_t a1 = a[1], a2 = a[2], a3 = a[3], a4 = a[4], a5 = a[5];
+    int32_t a6 = a[6], a7 = a[7], a8 = a[8], a9 = a[9], a10 = a[10];
     for (i = 0; i < 170; i++) yb[i] = 0;
     for (i = 0; i < 160; i++) {
         int64_t acc = (int64_t)x[i] << 13;
-        for (k = 1; k <= 10; k++) acc -= (int64_t)a[k] * yb[i - k + 10];
-        yb[i + 10] = (int32_t)(acc >> 13);
+        acc -= (int64_t)(a1 * (int32_t)yb[i + 9]);
+        acc -= (int64_t)(a2 * (int32_t)yb[i + 8]);
+        acc -= (int64_t)(a3 * (int32_t)yb[i + 7]);
+        acc -= (int64_t)(a4 * (int32_t)yb[i + 6]);
+        acc -= (int64_t)(a5 * (int32_t)yb[i + 5]);
+        acc -= (int64_t)(a6 * (int32_t)yb[i + 4]);
+        acc -= (int64_t)(a7 * (int32_t)yb[i + 3]);
+        acc -= (int64_t)(a8 * (int32_t)yb[i + 2]);
+        acc -= (int64_t)(a9 * (int32_t)yb[i + 1]);
+        acc -= (int64_t)(a10 * (int32_t)yb[i]);
+        yb[i + 10] = clamp16(clamp32(acc >> 13));
         x[i] = yb[i + 10];
     }
+}
+static int64_t dot32_16s(const int32_t *a, const int32_t *b) {
+    /* both operands int32 storage but |values| <= 32768: int32 products */
+    int64_t sum = 0;
+    int i;
+    for (i = 0; i < 160; i++) sum += (int64_t)(a[i] * b[i]);
+    return sum;
+}
+static int64_t dot32_i16s(const int16_t *a, const int32_t *b) {
+    /* a int16, b int32 storage with |values| <= 32768: int32 products */
+    int64_t sum = 0;
+    int i;
+    for (i = 0; i < 160; i++) sum += (int64_t)(a[i] * b[i]);
+    return sum;
+}
+static int64_t dot32_x16(const int32_t *b32, const int32_t *x16) {
+    /* x16 values |.| <= 32768 (mul16x32 first operand) */
+    int64_t sum = 0;
+    int i;
+    for (i = 0; i < 160; i++) sum += mul16x32(x16[i], b32[i]);
+    return sum;
+}
+static int64_t mul_sq24(int32_t x) {
+    /* exact x*x for |x| <= 2^24 (residual clamp range) */
+    uint32_t u = x < 0 ? (uint32_t)(-(int64_t)x) : (uint32_t)x;
+    uint32_t lo = u & 0xFFFu, hi = u >> 12;
+    return (int64_t)(lo * lo) + ((int64_t)(2u * lo * hi) << 12) +
+           ((int64_t)(hi * hi) << 24);
 }
 static int64_t dot32_i16(const int16_t *a, const int32_t *b) {
     int64_t s = 0;
     int i;
-    for (i = 0; i < 160; i++) s += (int64_t)a[i] * b[i];
+    for (i = 0; i < 160; i++) s += mul16x32(a[i], b[i]);
     return s;
 }
 static int64_t dot32_32(const int32_t *a, const int32_t *b) {
     int64_t s = 0;
     int i;
-    for (i = 0; i < 160; i++) s += (int64_t)a[i] * b[i];
+    for (i = 0; i < 160; i++) s += mul32x32(a[i], b[i]);
     return s;
 }
 /* Gram solve by scaled Gaussian elimination (partial pivoting, Q20
@@ -1058,14 +1298,285 @@ static void solve_gains(const int64_t *G, const int64_t *rhs, int nb,
         g_q15[i] = (int32_t)v;
     }
 }
-/* Full closed-loop candidate search (float-prototype parity): every
- * (lag, frac, phase) candidate is joint-fit scored in the speech domain
- * with LTI basis responses. Returns best triple + joint gains (Q15). */
+/* ---------------- closed-loop candidate search ----------------
+ * Two-stage search sized for the ARMv6-M cycle budget (the exhaustive
+ * float-parity search costs ~75M instructions/frame on Cortex-M0+):
+ * stage A ranks every (lag, frac, phase) candidate by a diagonal
+ * explained-energy score from precomputed correlations with the
+ * zero-state impulse response h of 1/A_cur (the pulse basis is the
+ * superposition of h at the impulse positions, so rhs_p and Gpp follow
+ * from the err0 x h correlation and the h autocorrelation); stage B
+ * evaluates the top few candidates with the exact joint gain solve and
+ * residual energy of the float-prototype search. Silence keeps the
+ * exact float-parity winner (first candidate; all scores equal). */
 typedef struct { int lag; int32_t frac; int phase; int32_t gains[3]; int64_t e; } vox_scand_t;
+
+static int collect_positions(uint32_t phase_q32, uint32_t inc_q32, int16_t *pos) {
+    uint32_t ph = phase_q32;
+    int i, n = 0;
+    for (i = 0; i < 160; i++) {
+        uint32_t nph = ph + inc_q32;
+        if (nph < ph && n < 16) pos[n++] = (int16_t)i;
+        ph = nph;
+    }
+    return n;
+}
+/* Pulse-train basis by impulse-response superposition (LTI; differs from
+ * resp32_filter(train) only in >>13 truncation placement). */
+static void build_bp_super(vox_enc_t *st, int lag, int32_t frac, int phase,
+                           int32_t *bp) {
+    int16_t pos[16];
+    uint32_t ph = st->dec.phase_q32 + phase_offset_q32(st->tier, phase);
+    int np = collect_positions(ph, lag_inc_q32(lag, frac), pos);
+    int i, j;
+    for (i = 0; i < 160; i++) bp[i] = 0;
+    for (j = 0; j < np; j++)
+        for (i = pos[j]; i < 160; i++)
+            bp[i] = (int32_t)((uint32_t)bp[i] +
+                              (uint32_t)st->sb_h[i - pos[j]]);
+}
+typedef struct {
+    int lag;
+    int32_t frac;
+    int valid;
+    int32_t *bl; /* into sb_ch/sb_hh scratch (dead after Stage A) */
+    int64_t Gll, rhs_l, Gln;
+} blcache_t;
+static void ltp_fill_3(const int16_t *hist320, int lag, int32_t frac_q8,
+                       int16_t *dst);
+static void blcache_fill(vox_enc_t *st, blcache_t *c, int lag, int32_t frac,
+                         int has_n, const int32_t *bn32) {
+    int16_t ltp16[160];
+    int i;
+    ltp_fill_3(st->dec.exc_hist, lag, frac, ltp16);
+    for (i = 0; i < 160; i++) c->bl[i] = ltp16[i];
+    resp32_filter(c->bl, st->a_cur);
+    c->Gll = dot32_16s(c->bl, c->bl); /* bl values are int16-range */
+    c->rhs_l = dot32_i16s(st->err0, c->bl);
+    c->Gln = has_n ? dot32_16s(c->bl, bn32) : 0; /* bn32 int16-range too */
+    c->lag = lag;
+    c->frac = frac;
+    c->valid = 1;
+}
+/* Exact stage-B evaluation: joint gain solve + direct residual energy.
+ * Gains out in float basis order (pulse, ltp, noise), Q15. */
+static int64_t eval_cand(vox_enc_t *st, int mode, int has_p, int has_l,
+                         int has_n, int gp, int gl, int gn, int nb,
+                         const int32_t *bn32, int64_t Gnn, int64_t rhs_n,
+                         blcache_t *caches, int *cache_rr, int lag,
+                         int32_t frac, int phase, int32_t *gains_out) {
+    int64_t G[9], rhs[3];
+    int32_t gg[3] = {0, 0, 0};
+    int32_t bp32[160];
+    int64_t Gpp = 0, Gpl = 0, Gpn = 0, rhs_p = 0;
+    blcache_t *cache = NULL;
+    if (has_l) {
+        int ci;
+        for (ci = 0; ci < 2; ci++)
+            if (caches[ci].valid && caches[ci].lag == lag &&
+                caches[ci].frac == frac) { cache = &caches[ci]; break; }
+        if (!cache) {
+            ci = (caches[0].valid && caches[1].valid)
+                     ? *cache_rr
+                     : (caches[0].valid ? 1 : 0);
+            *cache_rr = ci ^ 1;
+            cache = &caches[ci];
+            blcache_fill(st, cache, lag, frac, has_n, bn32);
+        }
+    }
+    if (has_p) {
+        build_bp_super(st, lag, frac, phase, bp32);
+        Gpp = dot32_32(bp32, bp32);
+        rhs_p = dot32_i16(st->err0, bp32);
+        if (has_n) Gpn = dot32_x16(bp32, bn32);
+        if (has_l) Gpl = dot32_x16(bp32, cache->bl);
+    }
+    if (nb == 1) {
+        G[0] = Gnn; rhs[0] = rhs_n;
+    } else if (mode == VOX_MODE_VOICED) {
+        G[0] = Gpp; G[1] = Gpl; G[2] = Gpl; G[3] = cache->Gll;
+        rhs[0] = rhs_p; rhs[1] = cache->rhs_l;
+    } else if (mode == VOX_MODE_UNVOICED) {
+        G[0] = Gpp; G[1] = Gpn; G[2] = Gpn; G[3] = Gnn;
+        rhs[0] = rhs_p; rhs[1] = rhs_n;
+    } else { /* MIXED */
+        G[0] = Gpp; G[1] = Gpl; G[2] = Gpn;
+        G[3] = Gpl; G[4] = cache->Gll; G[5] = cache->Gln;
+        G[6] = Gpn; G[7] = cache->Gln; G[8] = Gnn;
+        rhs[0] = rhs_p; rhs[1] = cache->rhs_l; rhs[2] = rhs_n;
+    }
+    solve_gains(G, rhs, nb, gg);
+    gains_out[0] = gg[0];
+    gains_out[1] = gg[1];
+    gains_out[2] = gg[2];
+    {
+        int64_t acc = 0;
+        int si;
+        for (si = 0; si < 160; si++) {
+            int64_t pred = 0, r;
+            if (gp >= 0) pred += mul32x32(gg[gp], bp32[si]);
+            if (gl >= 0) pred += mul32x32(gg[gl], cache->bl[si]);
+            if (gn >= 0) pred += mul32x32(gg[gn], bn32[si]);
+            r = (((int64_t)st->err0[si] << 15) - pred) >> 15;
+            if (r > (1 << 24)) r = (1 << 24);
+            if (r < -(1 << 24)) r = -(1 << 24);
+            acc += mul_sq24((int32_t)r);
+        }
+        return acc;
+    }
+}
+/* Encoder LTP fill for the three transmitted frac values; exact same
+ * values as ltp_at over a 480-sample history+current buffer (frac=+-128
+ * averages the two neighbouring slots, which is ltp_at's linear interp
+ * at f=+-16384). hist320 = dec.exc_hist (most recent at [319]). */
+static void ltp_fill_3(const int16_t *hist320, int lag, int32_t frac_q8,
+                       int16_t *dst) {
+    int i;
+    if (frac_q8 == 0) {
+        for (i = 0; i < lag; i++) dst[i] = hist320[320 - lag + i];
+        for (i = lag; i < 160; i++) dst[i] = dst[i - lag];
+    } else if (frac_q8 == 128) {
+        for (i = 0; i < lag; i++) {
+            int base = 320 - lag + i;
+            dst[i] = (int16_t)(((int32_t)hist320[base] + hist320[base - 1]) >> 1);
+        }
+        dst[lag] = (int16_t)(((int32_t)dst[0] + hist320[319]) >> 1);
+        for (i = lag + 1; i < 160; i++)
+            dst[i] = (int16_t)(((int32_t)dst[i - lag] + dst[i - lag - 1]) >> 1);
+    } else if (frac_q8 == -128) {
+        for (i = 0; i < lag - 1; i++) {
+            int base = 320 - lag + i;
+            dst[i] = (int16_t)(((int32_t)hist320[base] + hist320[base + 1]) >> 1);
+        }
+        dst[lag - 1] = (int16_t)(((int32_t)hist320[319] + dst[0]) >> 1);
+        for (i = lag; i < 160; i++)
+            dst[i] = (int16_t)(((int32_t)dst[i - lag] + dst[i - lag + 1]) >> 1);
+    } else { /* unreachable for transmitted fracs; exact fallback */
+        int16_t buf[480];
+        for (i = 0; i < 320; i++) buf[i] = hist320[i];
+        for (i = 0; i < 160; i++) {
+            buf[320 + i] = clamp16(ltp_at(buf, lag, frac_q8, i));
+            dst[i] = buf[320 + i];
+        }
+    }
+}
+/* Stage-A per-(lag,frac) terms: base (phase-0) impulse positions, pulse
+ * Gram denominator (Gpp>>42 scale via sb_hh), and the diagonal LTP terms
+ * rhs_l ~= sum_j ltp[j] * (err0 x h)[j] / 32767, Gll from the periodic
+ * approximation E_ltp * (hh0 + 2*sum_m hh[m*lag]) / 32767^2. */
+static int64_t muldiv_recip(int64_t prod, uint64_t inv) {
+    uint64_t p = (uint64_t)prod;
+    uint64_t ph = p >> 28, pl = p & 0x0FFFFFFFu;
+    uint64_t ih = inv >> 21, il = inv & 0x1FFFFFu;
+    return (int64_t)((mul32x32((int32_t)ph, (int32_t)ih) << 9) +
+                     (mul32x32((int32_t)ph, (int32_t)il) >> 12) +
+                     (mul32x32((int32_t)pl, (int32_t)ih) >> 19) +
+                     (mul32x32((int32_t)pl, (int32_t)il) >> 40));
+}
+static void sa_pair_terms(vox_enc_t *st, int lag, int32_t frac, int has_p,
+                          int has_l, uint64_t *inv_p, uint64_t *inv_l,
+                          int64_t *rhs_l, int16_t *base, int *nbase) {
+    uint32_t stepq = (uint32_t)((lag << 16) + (frac << 8));
+    uint64_t num = ((uint64_t)1 << 32) - st->dec.phase_q32;
+    uint32_t p0q = (uint32_t)((num * (uint64_t)stepq) >> 32);
+    p0q = p0q > 65536u ? p0q - 65536u : 0;
+    int n = 0, j, k, i;
+    int64_t denom_p = 1, denom_l = 1;
+    *rhs_l = 0;
+    for (j = 0; j < 16; j++) {
+        uint32_t pj = (p0q + (uint32_t)j * stepq) >> 16;
+        if (pj >= 160) break;
+        base[n++] = (int16_t)pj;
+    }
+    *nbase = n;
+    if (has_p) {
+        int64_t Gpp24 = (int64_t)n * st->sb_hh[0];
+        for (j = 0; j < n; j++)
+            for (k = j + 1; k < n; k++) {
+                int dd = base[k] - base[j];
+                if (dd < 0) dd = -dd;
+                Gpp24 += 2 * (int64_t)st->sb_hh[dd];
+            }
+        denom_p = Gpp24 >> 18;
+        if (denom_p < 1) denom_p = 1;
+    }
+    if (has_l) {
+        int16_t ltp16[160];
+        int64_t Eltp = 0, term24;
+        int m2;
+        ltp_fill_3(st->dec.exc_hist, lag, frac, ltp16);
+        for (i = 0; i < 160; i += 4) {
+            *rhs_l += 4 * mul16x32(ltp16[i], st->sb_ch[i] >> 3);
+            Eltp += 4 * (int64_t)((int32_t)ltp16[i] * ltp16[i]);
+        }
+        term24 = st->sb_hh[0];
+        for (m2 = 1; m2 <= 7; m2++) {
+            int dd = m2 * lag;
+            if (dd > 159) break;
+            term24 += 2 * (int64_t)st->sb_hh[dd];
+        }
+        if (term24 < 1) term24 = 1;
+        {
+            int64_t gs = mul32x32((int32_t)(Eltp >> 8), (int32_t)(term24 >> 8));
+            denom_l = gs >> 40;
+            if (denom_l < 1) denom_l = 1;
+        }
+    }
+    *inv_p = (uint64_t)(((uint64_t)1 << 40) / (uint64_t)denom_p);
+    *inv_l = (uint64_t)(((uint64_t)1 << 40) / (uint64_t)denom_l);
+}
+/* Stage-A diagonal explained-energy score (common scale ~E * 2^6).
+ * Phase shifts impulse positions by phase*lag_frac/nphase samples. */
+static int64_t sa_phase_score(vox_enc_t *st, int lag, int32_t frac, int phase,
+                              const int16_t *base, int nbase,
+                              uint64_t inv_p, uint64_t inv_l, int64_t rhs_l,
+                              int has_l) {
+    int off = (st->tier == VOX_TIER_B)
+        ? (int)((phase * (256 * lag + frac) + 2048) >> 12)
+        : (int)((phase * (256 * lag + frac) + 1024) >> 11);
+    int64_t rhs_s = 0;
+    int j, last = -1000;
+    for (j = 0; j < nbase; j++) {
+        int pp = base[j] - off;
+        if (pp >= 0 && pp < 160) { rhs_s += st->sb_ch[pp]; last = pp; }
+    }
+    if (last >= 0) {
+        int nx = last + lag;
+        while (nx < 160) { rhs_s += st->sb_ch[nx]; nx += lag; }
+    }
+    if (rhs_s > (1LL << 33)) rhs_s = 1LL << 33;
+    if (rhs_s < -(1LL << 33)) rhs_s = -(1LL << 33);
+    {
+        int64_t sc = muldiv_recip(mul32x32((int32_t)(rhs_s >> 6),
+                                           (int32_t)(rhs_s >> 6)), inv_p);
+        if (has_l) {
+            int64_t sq = mul32x32((int32_t)(rhs_l >> 22),
+                                  (int32_t)(rhs_l >> 22));
+            sc += muldiv_recip(sq, inv_l);
+        }
+        return sc;
+    }
+}
+typedef struct { int64_t sc; int lag; int32_t frac; int phase; } sa_t;
+static void sa_insert(sa_t *sa, int *nsa, int64_t sc, int lag, int32_t frac,
+                      int phase) {
+    if (*nsa < 12 || sc > sa[11].sc) {
+        int ins = (*nsa < 12) ? (*nsa)++ : 11;
+        while (ins > 0 && sa[ins - 1].sc < sc) {
+            sa[ins] = sa[ins - 1];
+            ins--;
+        }
+        sa[ins].sc = sc;
+        sa[ins].lag = lag;
+        sa[ins].frac = frac;
+        sa[ins].phase = phase;
+    }
+}
 static int search_best(vox_enc_t *st, int mode, int det_lag,
                        vox_scand_t *top, int ntop_max) {
-    static const int mult_num[5] = {1, 2, 1, 3, 2};
-    static const int mult_den[5] = {2, 3, 1, 2, 1};
+    static const int mult_num[3] = {1, 1, 2};
+    static const int mult_den[3] = {2, 1, 1};
+    static const int mult_rad[3] = {1, 2, 1};
     static const int32_t fracsB[3] = {-128, 0, 128};
     static const int32_t fracsA[1] = {0};
     const int32_t *fracs = (st->tier == VOX_TIER_B) ? fracsB : fracsA;
@@ -1076,7 +1587,6 @@ static int search_best(vox_enc_t *st, int mode, int det_lag,
     int has_n = (mode == VOX_MODE_MIXED || mode == VOX_MODE_UNVOICED ||
                  mode == VOX_MODE_SILENCE);
     int nb = (has_p ? 1 : 0) + (has_l ? 1 : 0) + (has_n ? 1 : 0);
-    /* basis -> gain index mapping (float order: pulse, ltp, noise) */
     int gp = -1, gl = -1, gn = -1;
     if (mode == VOX_MODE_VOICED) { gp = 0; gl = 1; }
     else if (mode == VOX_MODE_MIXED) { gp = 0; gl = 1; gn = 2; }
@@ -1085,18 +1595,23 @@ static int search_best(vox_enc_t *st, int mode, int det_lag,
     int nphase = voiced ? (st->tier == VOX_TIER_B ? 16 : 8) : 1;
     int cand_lags[64];
     int ncand = 0;
-    int mi, di, fi, pi2, bi, i, q;
-    int32_t bn32[160], bl32[160], bp32[160];
-    int16_t train16[160], ltp16[160];
-    int64_t Gnn = 0, rhs_n = 0, Ell;
+    int mi, di, i, q;
+    int32_t bn32[160];
+    int64_t Gnn = 0, rhs_n = 0;
+    blcache_t caches[2];
+    int cache_rr = 0;
+    caches[0].bl = st->sb_ch;
+    caches[0].valid = 0;
+    caches[1].bl = st->sb_hh;
+    caches[1].valid = 0;
     /* candidate lags: det_lag x {0.5,0.67,1,1.5,2} +-2, sorted ascending
      * (float-prototype order; bases collapse to det_lag only) */
-    for (mi = 0; mi < 5; mi++) {
+    for (mi = 0; mi < 3; mi++) {
         int num = det_lag * mult_num[mi];
         int den = mult_den[mi];
         int v = num / den, r = num % den;
         if (2 * r > den || (2 * r == den && (v & 1))) v++; /* round-half-even */
-        for (di = -2; di <= 2; di++) {
+        for (di = -mult_rad[mi]; di <= mult_rad[mi]; di++) {
             int L = v + di;
             int dup = 0;
             if (L < 20 || L > 147) continue;
@@ -1105,107 +1620,206 @@ static int search_best(vox_enc_t *st, int mode, int det_lag,
             if (!dup && ncand < 64) cand_lags[ncand++] = L;
         }
     }
-    for (bi = 1; bi < ncand; bi++) {
-        int v = cand_lags[bi];
-        q = bi - 1;
+    for (i = 1; i < ncand; i++) {
+        int v = cand_lags[i];
+        q = i - 1;
         while (q >= 0 && cand_lags[q] > v) {
             cand_lags[q + 1] = cand_lags[q];
             q--;
         }
         cand_lags[q + 1] = v;
     }
-    Ell = energy160(st->err0);
-    (void)Ell; /* candidate scoring uses direct residuals */
     if (has_n) {
         uint32_t s2 = st->dec.prng_state;
         int16_t w16[160];
         fill_white(&s2, w16);
         for (i = 0; i < 160; i++) bn32[i] = w16[i];
         resp32_filter(bn32, st->a_cur);
-        Gnn = dot32_32(bn32, bn32);
-        rhs_n = dot32_i16(st->err0, bn32);
+        Gnn = dot32_16s(bn32, bn32); /* bn32 values int16-range */
+        rhs_n = dot32_i16s(st->err0, bn32);
     }
     for (q = 0; q < ntop_max; q++) top[q].e = -1;
-    for (bi = 0; bi < ncand; bi++) {
-        int lag = cand_lags[bi];
-        for (fi = 0; fi < nfracs; fi++) {
-            int32_t frac = fracs[fi];
-            int64_t Gpp = 0, Gpl = 0, Gpn = 0, Gll = 0, Gln = 0;
-            int64_t rhs_p = 0, rhs_l = 0;
-            if (has_l) {
-                int16_t buf[480];
-                for (i = 0; i < 320; i++) buf[i] = st->dec.exc_hist[i];
-                for (i = 0; i < 160; i++)
-                    buf[320 + i] = clamp16(ltp_at(buf, lag, frac, i));
-                for (i = 0; i < 160; i++) ltp16[i] = buf[320 + i];
-                for (i = 0; i < 160; i++) bl32[i] = ltp16[i];
-                resp32_filter(bl32, st->a_cur);
-                Gll = dot32_32(bl32, bl32);
-                rhs_l = dot32_i16(st->err0, bl32);
-                if (has_n) Gln = dot32_32(bl32, bn32);
-            }
-            for (pi2 = 0; pi2 < nphase; pi2++) {
-                int64_t G[9], rhs[3];
-                int32_t gg[3];
-                int64_t e;
-                if (has_p) {
-                    uint32_t ph = st->dec.phase_q32 +
-                                  phase_offset_q32(st->tier, pi2);
-                    gen_pulse_train(ph, lag_inc_q32(lag, frac), train16);
-                    for (i = 0; i < 160; i++) bp32[i] = train16[i];
-                    resp32_filter(bp32, st->a_cur);
-                    Gpp = dot32_32(bp32, bp32);
-                    Gpn = dot32_32(bp32, bn32);
-                    rhs_p = dot32_i16(st->err0, bp32);
-                    if (has_l) Gpl = dot32_32(bp32, bl32);
-                }
-                /* assemble in float basis order: pulse, ltp, noise */
-                if (nb == 1) {
-                    G[0] = Gnn; rhs[0] = rhs_n;
-                } else if (mode == VOX_MODE_VOICED) {
-                    G[0] = Gpp; G[1] = Gpl; G[2] = Gpl; G[3] = Gll;
-                    rhs[0] = rhs_p; rhs[1] = rhs_l;
-                } else if (mode == VOX_MODE_UNVOICED) {
-                    G[0] = Gpp; G[1] = Gpn; G[2] = Gpn; G[3] = Gnn;
-                    rhs[0] = rhs_p; rhs[1] = rhs_n;
-                } else { /* MIXED */
-                    G[0] = Gpp; G[1] = Gpl; G[2] = Gpn;
-                    G[3] = Gpl; G[4] = Gll; G[5] = Gln;
-                    G[6] = Gpn; G[7] = Gln; G[8] = Gnn;
-                    rhs[0] = rhs_p; rhs[1] = rhs_l; rhs[2] = rhs_n;
-                }
-                solve_gains(G, rhs, nb, gg);
-                /* residual energy from the basis responses directly:
-                 * e = sum (err0 - sum_k gg_k basis_k / 2^15)^2 (int64) */
-                {
+    {
+        int fin_lag[8];
+        int32_t fin_frac[8];
+        int fin_phase[8];
+        int nfin = 0;
+        if (nb == 1) {
+            /* silence: all candidates score identically; the float-parity
+             * winner (and phase advance) is the first candidate. */
+            fin_lag[0] = cand_lags[0];
+            fin_frac[0] = fracs[0];
+            fin_phase[0] = 0;
+            nfin = 1;
+        } else {
+            sa_t sa[12];
+            int nsa = 0, ii;
+            for (ii = 0; ii < 12; ii++) sa[ii].sc = -1;
+            /* stage-A precompute: h, hh (>>24), ch (>>12) */
+            {
+                int32_t *h = st->sb_h;
+                int t, d2;
+                for (i = 0; i < 160; i++) h[i] = 0;
+                h[0] = 32767;
+                resp32_filter(h, st->a_cur);
+                for (d2 = 0; d2 < 160; d2++) {
                     int64_t acc = 0;
-                    int si;
-                    for (si = 0; si < 160; si++) {
-                        int64_t pred = 0, r;
-                        if (gp >= 0) pred += (int64_t)gg[gp] * bp32[si];
-                        if (gl >= 0) pred += (int64_t)gg[gl] * bl32[si];
-                        if (gn >= 0) pred += (int64_t)gg[gn] * bn32[si];
-                        r = (((int64_t)st->err0[si] << 15) - pred) >> 15;
-                        if (r > (1 << 24)) r = (1 << 24);
-                        if (r < -(1 << 24)) r = -(1 << 24);
-                        acc += r * r;
-                    }
-                    e = acc;
+                    int imax = 127 - d2;
+                    if (imax > 47) imax = 47;
+                    for (i = 0; i <= imax; i++)
+                        acc += (int64_t)(h[i] * h[i + d2]); /* |h| <= 32767 */
+                    if (acc > (1LL << 62)) acc = 1LL << 62;
+                    if (acc < -(1LL << 62)) acc = -(1LL << 62);
+                    st->sb_hh[d2] = clamp32(acc >> 24);
                 }
-                if (e < top[ntop_max - 1].e || top[ntop_max - 1].e < 0) {
-                    int ins = ntop_max - 1;
-                    while (ins > 0 && (top[ins - 1].e < 0 || top[ins - 1].e > e)) {
-                        top[ins] = top[ins - 1];
-                        ins--;
-                    }
-                    top[ins].lag = lag;
-                    top[ins].frac = frac;
-                    top[ins].phase = pi2;
-                    top[ins].gains[0] = gg[0];
-                    top[ins].gains[1] = gg[1];
-                    top[ins].gains[2] = gg[2];
-                    top[ins].e = e;
+                for (t = 0; t < 160; t++) {
+                    int64_t acc = 0;
+                    int imax = t + 47;
+                    if (imax > 159) imax = 159;
+                    for (i = t; i <= imax; i++)
+                        acc += (int64_t)(st->err0[i] * h[i - t]);
+                    st->sb_ch[t] = clamp32(acc >> 12);
                 }
+            }
+            /* stage A1: frac=0 for all lags, then other fracs for top lags */
+            {
+                int bi;
+                int64_t lagbest[64];
+                int f0 = (nfracs > 1) ? 1 : 0; /* fracsB[1] == 0 */
+                for (bi = 0; bi < ncand; bi++) {
+                    int lag = cand_lags[bi];
+                    uint64_t inv_p, inv_l;
+                    int64_t rhs_l;
+                    int16_t base[16];
+                    int nbase, ph;
+                    int64_t lb = -1;
+                    sa_pair_terms(st, lag, fracs[f0], has_p, has_l, &inv_p,
+                                  &inv_l, &rhs_l, base, &nbase);
+                    for (ph = 0; ph < nphase; ph += (nphase > 1 ? 2 : 1)) {
+                        int64_t sc = sa_phase_score(st, lag, fracs[f0], ph,
+                                                    base, nbase, inv_p, inv_l,
+                                                    rhs_l, has_l);
+                        sa_insert(sa, &nsa, sc, lag, fracs[f0], ph);
+                        if (sc > lb) lb = sc;
+                    }
+                    lagbest[bi] = lb;
+                }
+                if (nfracs > 1) {
+                    int keep[5];
+                    int nkeep = ncand < 5 ? ncand : 5;
+                    int u, v;
+                    for (u = 0; u < nkeep; u++) {
+                        int besti = -1;
+                        for (v = 0; v < ncand; v++) {
+                            int used = 0, w;
+                            for (w = 0; w < u; w++)
+                                if (keep[w] == v) used = 1;
+                            if (!used && (besti < 0 ||
+                                          lagbest[v] > lagbest[besti]))
+                                besti = v;
+                        }
+                        keep[u] = besti;
+                    }
+                    for (u = 0; u < nkeep; u++) {
+                        int lag = cand_lags[keep[u]];
+                        for (v = 0; v < nfracs; v++) {
+                            uint64_t inv_p, inv_l;
+                            int64_t rhs_l;
+                            int16_t base[16];
+                            int nbase, ph;
+                            if (v == f0) continue;
+                            sa_pair_terms(st, lag, fracs[v], has_p, has_l,
+                                          &inv_p, &inv_l, &rhs_l, base,
+                                          &nbase);
+                            for (ph = 0; ph < nphase;
+                                 ph += (nphase > 1 ? 2 : 1)) {
+                                int64_t sc = sa_phase_score(st, lag, fracs[v],
+                                                            ph, base, nbase,
+                                                            inv_p, inv_l,
+                                                            rhs_l, has_l);
+                                sa_insert(sa, &nsa, sc, lag, fracs[v], ph);
+                            }
+                        }
+                    }
+                }
+            }
+            /* stage A2: odd phases for the top-3 distinct (lag,frac) */
+            if (nphase > 1) {
+                int pairs_lag[3];
+                int32_t pairs_frac[3];
+                int npairs = 0, idx, u;
+                for (idx = 0; idx < nsa && npairs < 3; idx++) {
+                    int dup = 0;
+                    for (u = 0; u < npairs; u++)
+                        if (pairs_lag[u] == sa[idx].lag &&
+                            pairs_frac[u] == sa[idx].frac) dup = 1;
+                    if (!dup) {
+                        pairs_lag[npairs] = sa[idx].lag;
+                        pairs_frac[npairs] = sa[idx].frac;
+                        npairs++;
+                    }
+                }
+                for (idx = 0; idx < npairs; idx++) {
+                    uint64_t inv_p, inv_l;
+                    int64_t rhs_l;
+                    int16_t base[16];
+                    int nbase, ph;
+                    sa_pair_terms(st, pairs_lag[idx], pairs_frac[idx], has_p,
+                                  has_l, &inv_p, &inv_l, &rhs_l, base,
+                                  &nbase);
+                    for (ph = 1; ph < nphase; ph += 2) {
+                        int64_t sc = sa_phase_score(st, pairs_lag[idx],
+                                                    pairs_frac[idx], ph, base,
+                                                    nbase, inv_p, inv_l,
+                                                    rhs_l, has_l);
+                        sa_insert(sa, &nsa, sc, pairs_lag[idx],
+                                  pairs_frac[idx], ph);
+                    }
+                }
+            }
+            nfin = nsa < 6 ? nsa : 6;
+            for (ii = 0; ii < nfin; ii++) {
+                fin_lag[ii] = sa[ii].lag;
+                fin_frac[ii] = sa[ii].frac;
+                fin_phase[ii] = sa[ii].phase;
+            }
+        }
+        for (i = 1; i < nfin; i++) { /* group (lag,frac) for cache hits */
+            int tl = fin_lag[i];
+            int32_t tf = fin_frac[i];
+            int tp = fin_phase[i];
+            q = i - 1;
+            while (q >= 0 && (fin_lag[q] > tl ||
+                              (fin_lag[q] == tl && fin_frac[q] > tf))) {
+                fin_lag[q + 1] = fin_lag[q];
+                fin_frac[q + 1] = fin_frac[q];
+                fin_phase[q + 1] = fin_phase[q];
+                q--;
+            }
+            fin_lag[q + 1] = tl;
+            fin_frac[q + 1] = tf;
+            fin_phase[q + 1] = tp;
+        }
+        for (i = 0; i < nfin; i++) {
+            int32_t gg[3];
+            int64_t e = eval_cand(st, mode, has_p, has_l, has_n, gp, gl, gn,
+                                  nb, bn32, Gnn, rhs_n, caches, &cache_rr,
+                                  fin_lag[i],
+                                  fin_frac[i], fin_phase[i], gg);
+            if (e < top[ntop_max - 1].e || top[ntop_max - 1].e < 0) {
+                int ins = ntop_max - 1;
+                while (ins > 0 &&
+                       (top[ins - 1].e < 0 || top[ins - 1].e > e)) {
+                    top[ins] = top[ins - 1];
+                    ins--;
+                }
+                top[ins].lag = fin_lag[i];
+                top[ins].frac = fin_frac[i];
+                top[ins].phase = fin_phase[i];
+                top[ins].gains[0] = gg[0];
+                top[ins].gains[1] = gg[1];
+                top[ins].gains[2] = gg[2];
+                top[ins].e = e;
             }
         }
     }
@@ -1260,71 +1874,161 @@ static int64_t refit_candidate(vox_enc_t *st, int lag, int32_t frac,
 static int64_t find_pulse(vox_tier_t tier, const int16_t *seg_err,
                           const int16_t *hresp, int *pos_out,
                           int32_t *amp_out) {
-    int64_t best_sc = -1;
+    int64_t best_cs2 = -1, best_ns = 1;
     int best_j = -1;
     int32_t best_amp = 0;
+    int64_t hn[81];
     int j, k;
-    for (j = 0; j < 80; j++) {
-        int64_t cor = 0, norm = 0, sc;
-        int32_t amp_opt;
-        for (k = 0; k < 80 - j; k++) {
-            cor += (int64_t)seg_err[j + k] * hresp[k];
-            norm += (int64_t)hresp[k] * hresp[k];
-        }
-        if (norm <= 0) continue;
-        {
-            int64_t Cs = cor >> 12;
-            int64_t Ns = norm >> 12;
-            sc = (Cs >= 0 ? Cs * Cs : -Cs * Cs) / (Ns > 0 ? Ns : 1);
-        }
-        if (sc > best_sc) {
-            int32_t a;
-            amp_opt = (int32_t)((cor * 32767) / norm);
-            if (amp_opt == 0) continue;
-            a = amp_level(tier, amp_nearest_mag(tier,
+    hn[0] = 0;
+    for (k = 0; k < 80; k++)
+        hn[k + 1] = hn[k] + (int32_t)hresp[k] * hresp[k];
+    {
+        int pass;
+        for (pass = 0; pass < 2; pass++) {
+            int j0 = (pass == 0) ? 0 : (best_j > 0 ? best_j - 1 : 0);
+            int j1 = (pass == 0) ? 80 : (best_j + 2 <= 80 ? best_j + 2 : 80);
+            int jstep = (pass == 0) ? 2 : 1;
+            if (pass == 1 && best_j < 0) break;
+            for (j = j0; j < j1; j += jstep) {
+                int64_t cor = 0, norm = hn[80 - j];
+                int64_t Cs, cs2;
+                int32_t amp_opt;
+                if (pass == 1 && (j & 1) == 0) continue;
+                for (k = 0; k < 80 - j; k++)
+                    cor += (int32_t)seg_err[j + k] * hresp[k];
+                if (norm <= 0) continue;
+                Cs = cor >> 20;
+                cs2 = Cs * Cs;
+                if (cs2 * (norm >> 12) <= best_cs2 * best_ns) continue;
+                amp_opt = (int32_t)((cor * 32767) / norm);
+                if (amp_opt == 0) continue;
+                {
+                    int32_t a = amp_level(tier, amp_nearest_mag(tier,
                                                   amp_opt < 0 ? -amp_opt : amp_opt));
-            best_sc = sc;
-            best_j = j;
-            best_amp = amp_opt < 0 ? -a : a;
+                    best_cs2 = cs2;
+                    best_ns = norm >> 12;
+                    best_j = j;
+                    best_amp = amp_opt < 0 ? -a : a;
+                }
+            }
         }
     }
     if (best_j < 0) return -1;
     if (best_amp < 128 && best_amp > -128) return -1; /* < 0.0039 FS */
     *pos_out = best_j;
     *amp_out = best_amp;
-    return best_sc;
+    return best_cs2;
 }
 
 /* Pitch: pick2 rules over fixed-length NCCF of the current frame against
  * the previous frame (320-sample sliding window), correlations in Q15. */
-static int pitch_pick2(const vox_enc_t *st, int *nc_out) {
-    int32_t nc[128];
-    int64_t e_cur = energy160(st->xp_cur);
-    int lag, i, mx = 0, cand = 60;
-    for (lag = 20; lag <= 147; lag++) {
-        int64_t C = 0, E = 0;
-        int base = 160 - lag;
-        int32_t v = 0;
-        for (i = 0; i < 160; i++) {
-            int32_t seg = (base + i < 160) ? st->xp_hist[base + i]
-                                           : st->xp_cur[base + i - 160];
-            C += (int64_t)(int32_t)st->xp_cur[i] * seg;
-            E += (int64_t)seg * seg;
+/* Squared-ratio helpers for pitch_pick2: cs = C>>20, es = E>>16.
+ * csq_es(a,b) = Ca^2 * Eb (<= 2^56 in int64) via 9/11-bit limb products. */
+static int64_t csq_es(const int32_t *cs, const int32_t *es, int a, int b) {
+    uint32_t Ca = (uint32_t)cs[a];
+    uint32_t Eb = (uint32_t)es[b];
+    uint32_t ca0 = Ca & 511u, ca1 = Ca >> 9;
+    uint32_t eb0 = Eb & 2047u, eb1 = Eb >> 11;
+    int64_t t = (int64_t)((ca0 * ca0) * eb0);
+    t += ((int64_t)((2u * ca0 * ca1) * eb0)) << 9;
+    t += ((int64_t)((ca0 * ca0) * eb1)) << 11;
+    t += ((int64_t)((ca1 * ca1) * eb0)) << 18;
+    t += ((int64_t)((2u * ca0 * ca1) * eb1)) << 20;
+    t += ((int64_t)((ca1 * ca1) * eb1)) << 29;
+    return t;
+}
+static int ratio_gt(const int32_t *cs, const int32_t *es, int a, int b) {
+    return csq_es(cs, es, a, b) > csq_es(cs, es, b, a);
+}
+/* ratio_a >= (num/den)^2 * ratio_b */
+static int ratio_ge_frac(const int32_t *cs, const int32_t *es, int a, int b,
+                         int num, int den) {
+    int64_t lhs = csq_es(cs, es, a, b) * (den * den);
+    int64_t rhs = csq_es(cs, es, b, a) * (num * num);
+    return lhs >= rhs;
+}
+static int32_t pitch_nc_exact(const vox_enc_t *st, int lag, int64_t e_cur) {
+    int64_t C = 0, E = 0;
+    int base = 160 - lag;
+    {
+        const int16_t *hp = &st->xp_hist[base];
+        const int16_t *cp = st->xp_cur;
+        int i2;
+        for (i2 = 0; i2 < lag; i2++) {
+            int32_t seg = hp[i2];
+            C += (int32_t)cp[i2] * seg;
+            E += (int32_t)seg * seg;
         }
-        if (E > 0 && e_cur > 0 && C > 0) {
-            int64_t den = (int64_t)isqrt64((uint64_t)(E >> 8) *
-                                           (uint64_t)(e_cur >> 8));
-            int64_t ncv = den > 0 ? ((((C >> 8)) << 15) / den) : 0;
-            if (ncv > 32767) ncv = 32767;
-            v = (int32_t)ncv;
+        for (i2 = lag; i2 < 160; i2++) {
+            int32_t seg = cp[i2 - lag];
+            C += (int32_t)cp[i2] * seg;
+            E += (int32_t)seg * seg;
         }
-        nc[lag - 20] = v;
-        if (v > mx) mx = v;
     }
-    /* first lag reaching 90% of max */
+    if (E > 0 && e_cur > 0 && C > 0) {
+        int64_t den = (int64_t)isqrt64((uint64_t)(E >> 8) *
+                                       (uint64_t)(e_cur >> 8));
+        int64_t ncv = den > 0 ? ((((C >> 8)) << 15) / den) : 0;
+        if (ncv > 32767) ncv = 32767;
+        return (int32_t)ncv;
+    }
+    return 0;
+}
+/* Pitch: pick2 rules over fixed-length NCCF of the current frame against
+ * the previous frame (320-sample sliding window). Lag comparisons use
+ * squared normalized correlations (C^2/E; e_cur cancels) to avoid 128
+ * software sqrt/divide calls; the winner's exact Q15 nc is computed once
+ * so mode thresholds are unchanged. */
+static int pitch_pick2(const vox_enc_t *st, int *nc_out) {
+    int32_t cs[128], es[128];
+    int64_t e_cur = energy160(st->xp_cur);
+    int lag, cand = 60, m = 20;
+    int32_t ncc;
+    {
+        int64_t Ecur = 0;
+        int ii;
+        for (ii = 140; ii < 160; ii++) {
+            int64_t xv = st->xp_hist[ii];
+            Ecur += xv * xv;
+        }
+        for (ii = 0; ii < 140; ii++) {
+            int64_t xv = st->xp_cur[ii];
+            Ecur += xv * xv;
+        }
+        for (lag = 20; lag <= 147; lag++) {
+            int64_t C = 0;
+            int base = 160 - lag;
+        {
+            const int16_t *hp = &st->xp_hist[base];
+            const int16_t *cp = st->xp_cur;
+            int i2;
+            for (i2 = 0; i2 < lag; i2++) {
+                int32_t seg = hp[i2];
+                C += (int32_t)cp[i2] * seg;
+            }
+            for (i2 = lag; i2 < 160; i2++) {
+                int32_t seg = cp[i2 - lag];
+                C += (int32_t)cp[i2] * seg;
+            }
+        }
+            es[lag - 20] = (int32_t)(Ecur >> 16);
+            cs[lag - 20] = (C > 0 && es[lag - 20] > 0) ? (int32_t)(C >> 20) : 0;
+            {   /* slide window [160-lag,320-lag) -> lag+1 */
+                int ko = 319 - lag, kn = 159 - lag;
+                int32_t xo = st->xp_cur[ko - 160];
+                int32_t xn = st->xp_hist[kn];
+                Ecur += (int64_t)xn * xn - (int64_t)xo * xo;
+            }
+        }
+    }
+    /* max squared-correlation lag */
+    m = 20;
+    for (lag = 21; lag <= 147; lag++)
+        if (ratio_gt(cs, es, lag - 20, m - 20)) m = lag;
+    /* first lag reaching 90% of max nc (81% of max ratio) */
     cand = 147;
     for (lag = 20; lag <= 147; lag++) {
-        if ((int64_t)nc[lag - 20] * 10 >= (int64_t)mx * 9) { cand = lag; break; }
+        if (ratio_ge_frac(cs, es, lag - 20, m - 20, 9, 10)) { cand = lag; break; }
     }
     if (st->prev_voiced && st->prev_lag) {
         int lo = (st->prev_lag * 72 + 50) / 100;
@@ -1334,8 +2038,8 @@ static int pitch_pick2(const vox_enc_t *st, int *nc_out) {
         if (hi > 147) hi = 147;
         pl = lo;
         for (lag = lo; lag <= hi; lag++)
-            if (nc[lag - 20] > nc[pl - 20]) pl = lag;
-        if ((int64_t)nc[pl - 20] * 5 >= (int64_t)mx * 4) cand = pl;
+            if (ratio_gt(cs, es, lag - 20, pl - 20)) pl = lag;
+        if (ratio_ge_frac(cs, es, pl - 20, m - 20, 4, 5)) cand = pl;
     }
     /* subharmonic preference (divide by 2, then 3; local +-3 search) */
     {
@@ -1347,20 +2051,25 @@ static int pitch_pick2(const vox_enc_t *st, int *nc_out) {
                 int hi = ss + 3 > 147 ? 147 : ss + 3;
                 int bl = lo;
                 for (lag = lo; lag <= hi; lag++)
-                    if (nc[lag - 20] > nc[bl - 20]) bl = lag;
-                if ((int64_t)nc[bl - 20] * 10 >= (int64_t)nc[cand - 20] * 9)
+                    if (ratio_gt(cs, es, lag - 20, bl - 20)) bl = lag;
+                if (ratio_ge_frac(cs, es, bl - 20, cand - 20, 9, 10))
                     cand = bl;
             }
         }
     }
+    /* lag < 28 guard uses the exact Q15 nc (as before); then final nc */
+    ncc = pitch_nc_exact(st, cand, e_cur);
     if (cand < 28 && !(st->prev_voiced && st->prev_lag < 32) &&
-        nc[cand - 20] < 24576) {
+        ncc < 24576) {
         int bl = 28;
         for (lag = 29; lag <= 147; lag++)
-            if (nc[lag - 20] > nc[bl - 20]) bl = lag;
-        if ((int64_t)nc[bl - 20] * 4 >= (int64_t)nc[cand - 20] * 3) cand = bl;
+            if (ratio_gt(cs, es, lag - 20, bl - 20)) bl = lag;
+        if (ratio_ge_frac(cs, es, bl - 20, cand - 20, 3, 4)) {
+            cand = bl;
+            ncc = pitch_nc_exact(st, cand, e_cur);
+        }
     }
-    *nc_out = nc[cand - 20];
+    *nc_out = ncc;
     return cand;
 }
 
@@ -1407,8 +2116,9 @@ static void enc_pulses(vox_enc_t *st, int16_t *etot, vox_params_t *prm) {
                 prm->pulses[prm->npulses].amp = clamp16(amp);
                 prm->npulses++;
                 etot[pos] = clamp16((int32_t)etot[pos] + amp);
-                synth_frame_state(etot, st->a_mid, st->a_cur,
-                                  st->dec.syn_hist, ycur);
+                if (sub == 0)
+                    synth_frame_state(etot, st->a_mid, st->a_cur,
+                                      st->dec.syn_hist, ycur);
             }
         }
     } else {
@@ -1477,7 +2187,7 @@ int vox_enc_frame(vox_enc_t *st, const int16_t pcm[VOX_FRAME_SAMPLES],
     /* pre-emphasis */
     for (i = 0; i < 160; i++) {
         int32_t v = (int32_t)pcm[i] -
-                    (int32_t)(((int64_t)st->pre_state * PRE_Q15) >> 15);
+                    (int32_t)((mul16x32(PRE_Q15, st->pre_state)) >> 15);
         st->pre_state = pcm[i];
         st->xp_cur[i] = clamp16(v);
     }
@@ -1551,9 +2261,9 @@ int vox_enc_frame(vox_enc_t *st, const int16_t pcm[VOX_FRAME_SAMPLES],
             gen_pulse_train(ph, lag_inc_q32(best_lag, best_frac), train);
             fill_white(&s2, st->resp); /* temp copy of the frame noise */
             for (i = 0; i < 160; i++) {
-                int64_t v = ((int64_t)train[i] * pg_val) >> 15;
+                int64_t v = (mul16x32(train[i], pg_val)) >> 15;
                 v += eltp[i];
-                v += ((int64_t)st->resp[i] * ng_val) >> 15;
+                v += (mul16x32(st->resp[i], ng_val)) >> 15;
                 etot[i] = clamp16(clamp32(v));
             }
             enc_pulses(st, etot, &prm);
@@ -1577,8 +2287,8 @@ int vox_enc_frame(vox_enc_t *st, const int16_t pcm[VOX_FRAME_SAMPLES],
             int i2;
             fill_white(&s2, st->resp); /* temp copy of the frame noise */
             for (i2 = 0; i2 < 160; i2++)
-                etot[i2] = clamp16((int32_t)(((int64_t)st->resp[i2] *
-                                              ng_val) >> 15));
+                etot[i2] = clamp16((int32_t)((mul16x32(st->resp[i2],
+                                              ng_val)) >> 15));
             enc_pulses(st, etot, &prm);
         }
     } else {
@@ -1598,7 +2308,7 @@ int vox_enc_frame(vox_enc_t *st, const int16_t pcm[VOX_FRAME_SAMPLES],
     /* closed-loop commit through the mirrored decoder */
     {
         int16_t tmp_out[160];
-        vox_dec_apply(&st->dec, &prm, 0, tmp_out);
+        vox_dec_apply_a(&st->dec, &prm, 0, tmp_out, st->a_mid, st->a_cur);
     }
     if (mode == VOX_MODE_VOICED || mode == VOX_MODE_MIXED) {
         st->prev_voiced = 1;

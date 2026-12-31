@@ -136,6 +136,10 @@ typedef struct {
     int16_t resp[VOX_FRAME_SAMPLES];
     int16_t a_mid[VOX_ORDER + 1];
     int16_t a_cur[VOX_ORDER + 1];
+    /* closed-loop search scratch (stage-A correlations; see vox.c) */
+    int32_t sb_h[VOX_FRAME_SAMPLES];  /* zero-state impulse response of 1/A_cur */
+    int32_t sb_hh[VOX_FRAME_SAMPLES]; /* its autocorrelation (>>24) */
+    int32_t sb_ch[VOX_FRAME_SAMPLES]; /* err0 x h correlation (>>12) */
 } vox_enc_t;
 
 void vox_enc_init(vox_enc_t *st, vox_tier_t tier);
