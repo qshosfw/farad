@@ -422,9 +422,9 @@ pub fn draw_status_bar_layout(
         };
         let mut fg = Color::Fill;
         if style < 3 && left_x >= 0 {
-            let bw = (text::str_width(label, &TOMTHUMB) + 3).min(right_limit - left_x);
+            let bw = (text::str_width(label, &TOMTHUMB) + 4).min(right_limit - left_x);
             if bw >= 5 {
-                const PAT: [[u8; 2]; 3] = [[0x3E, 0x3F], [0x1F, 0x20], [0x15, 0x20]];
+                const PAT: [[u8; 2]; 3] = [[0x3E, 0x3F], [0x1F, 0x00], [0x15, 0x20]];
                 let ux0 = left_x as usize;
                 let ux1 = ((left_x + bw) as usize).min(screen_w as usize);
                 let p = unsafe { *PAT.get_unchecked(style as usize) };

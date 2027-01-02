@@ -111,8 +111,9 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             return 1;
         }
         if st.active_view < VIEW_SETTINGS && st.menu_open == 0 {
-            const HOLD_MAP: [(u8, u8); 6] = [
+            const HOLD_MAP: [(u8, u8); 7] = [
                 (key::SIDE1, 26), // Band Preset sheet
+                (key::BAND, 33),  // Cycle Scan Mode (Free / Band / MemCh)
                 (key::SIDE2, 28), // Found Hits browser
                 (key::KEY3, 24),  // Peak Reset
                 (key::KEY7, 25),  // Clear Spur Masks
@@ -264,6 +265,7 @@ fn handle_pressed(api: &KrxApiTable, st: &mut State, k: u8, is_repeat: bool) -> 
             st.menu_open = 1;
             1
         }
+        key::BAND => 1 | (26 << 8), // K10 Pro BAND key -> Band Preset sheet
         key::KEY1 => {
             if st.active_view == VIEW_SCOPE {
                 st.cfg.scope_gain = (st.cfg.scope_gain + 1) & 3;

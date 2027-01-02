@@ -259,7 +259,7 @@ def parse_icon_catalog(path: Path):
     return meta, icons
 
 
-def compile_icon_pack(src: Path, dst: Path) -> None:
+def compile_icon_pack(src: Path, dst: Path, style: str = "classic") -> None:
     meta, icons = parse_icon_catalog(src)
     cell_w, cell_h, stride = meta["cell_w"], meta["cell_h"], meta["stride"]
     base_id = meta["base_id"]
@@ -275,6 +275,8 @@ def compile_icon_pack(src: Path, dst: Path) -> None:
         w = len(rows[0])
         if w > cell_w:
             raise ValueError(f"Icon {name} width {w} exceeds cell_w {cell_w}")
+        if style != "classic" and cell_w == 8 and cell_h == 8 and w == 8:
+            rows = _transform_8x8_glyph(rows, style)
         rec = bytearray(stride)
         packed = pack_rows_msb(rows, w)
         if var_width:
@@ -1207,6 +1209,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ic = sub.add_parser("pack-icons", help="Compile ASCII icon catalog into .icn pack")
     p_ic.add_argument("src", type=Path)
     p_ic.add_argument("dst", type=Path)
+    p_ic.add_argument("--style", choices=[*SYS_ICON_STYLES, "all"], default="classic")
     p_sys = sub.add_parser("export-sys-icons", help="Export src/gfx/src/assets/icons/system.rs to /sys/icons.icn")
     p_sys.add_argument("src", type=Path, nargs="?", default=Path("src/gfx/src/assets/icons/system.rs"))
     p_sys.add_argument("dst", type=Path, nargs="?", default=Path("assets/media/sys_icons.icn"))
@@ -1247,7 +1250,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "list":
         return _cmd_list(args.dir, args.as_json)
     if args.cmd == "pack-icons":
-        compile_icon_pack(args.src, args.dst)
+        if args.style == "all":
+            out_dir = args.dst if args.dst.is_dir() else args.dst.parent
+            stem = args.src.stem if args.dst.is_dir() else args.dst.stem
+            for style in SYS_ICON_STYLES:
+                fname = f"{stem}.icn" if style == "classic" else f"{stem}_{style}.icn"
+                compile_icon_pack(args.src, out_dir / fname, style)
+        else:
+            compile_icon_pack(args.src, args.dst, args.style)
     elif args.cmd == "export-sys-icons":
         if args.style == "all":
             out_dir = args.dst.parent if args.dst.suffix == ".icn" else args.dst
