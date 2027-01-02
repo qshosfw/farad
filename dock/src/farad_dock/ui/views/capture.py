@@ -174,8 +174,8 @@ class CaptureView:
         self.timeline_area.add_controller(tl_d)
         dock.append(self.timeline_area)
 
-        tr = Adw.WrapBox(child_spacing=6, line_spacing=6, justify=Adw.JustifyMode.SPREAD)
-        tr.add_css_class("toolbar")
+        transport_row = Adw.WrapBox(child_spacing=6, line_spacing=6, justify=Adw.JustifyMode.SPREAD)
+        transport_row.add_css_class("toolbar")
         transport = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         edit_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
@@ -191,7 +191,7 @@ class CaptureView:
         self.next_btn.connect("clicked", lambda _b: self._step_pb(1))
         for w in (self.prev_btn, self.pb_btn, self.next_btn):
             transport.append(w)
-        tr.append(transport)
+        transport_row.append(transport)
 
         edit_g = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         edit_g.add_css_class("linked")
@@ -216,9 +216,9 @@ class CaptureView:
         self.clr_btn.add_css_class("flat")
         self.clr_btn.connect("clicked", lambda _b: self._discard())
         edit_tools.append(self.clr_btn)
-        tr.append(edit_tools)
+        transport_row.append(edit_tools)
 
-        dock.append(tr)
+        dock.append(transport_row)
         bot_wrap.append(dock)
         self.timeline_revealer.set_child(bot_wrap)
         view.add_bottom_bar(self.timeline_revealer)

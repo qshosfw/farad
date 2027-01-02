@@ -79,6 +79,12 @@ class TestDockPartners(unittest.TestCase):
             for py_file in (repo_root / "dock" / "src" / "farad_dock" / "ui").rglob("*.py"):
                 tree = ast.parse(py_file.read_bytes())
                 for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        for sub in ast.walk(node):
+                            if (isinstance(sub, ast.Name) and sub.id == "tr" and isinstance(sub.ctx, ast.Store)) or (
+                                isinstance(sub, ast.arg) and sub.arg == "tr"
+                            ):
+                                self.fail(f"{py_file.name}:{sub.lineno} shadows i18n helper 'tr' inside {node.name}()")
                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "tr" and node.args:
                         a0 = node.args[0]
                         if isinstance(a0, ast.Constant) and isinstance(a0.value, str):
