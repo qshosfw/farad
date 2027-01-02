@@ -227,6 +227,10 @@ unsafe fn fill_sys_info(out_info: *mut KrxSysInfo) -> usize {
             kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_BLUETOOTH
         } else {
             0
+        }) | (if caps.has_io(IoCaps::SIDE_KEY_3) {
+            kernel::proc::abi::KRX_SYS_INFO_FLAG_HAS_SIDE3
+        } else {
+            0
         })
     };
     out.flags |= HW_CAP_FLAGS;

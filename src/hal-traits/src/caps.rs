@@ -83,6 +83,8 @@ impl IoCaps {
     pub const EXTERNAL_POWER: Self = Self(1 << 10);
     /// MCU-controlled soft power-off / STOP retention.
     pub const SOFT_POWER_OFF: Self = Self(1 << 11);
+    /// Dedicated third programmable side key (e.g. blue APRS/function key).
+    pub const SIDE_KEY_3: Self = Self(1 << 12);
 
     #[inline(always)]
     pub const fn bits(self) -> u32 {

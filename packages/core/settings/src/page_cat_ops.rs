@@ -173,7 +173,7 @@ fn on_back(api: &KrxApiTable, st: &mut SharedState) -> u32 {
         VIEW_EQ | VIEW_EQ_CUSTOM => return chain_page(PAGE_EQ, CMD_EQ_BACK, 0),
         VIEW_SC_PICK => {
             st.sel = st.sc_slot.saturating_add(2);
-            scroll_adjust(st, st.sel, 21, false);
+            scroll_adjust(st, st.sel, st.sc_rows, false);
             enter_view(api, st, VIEW_SHORTCUTS, b"Shortcuts", -16);
             return 1;
         }

@@ -81,16 +81,20 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             }
         }
 
-        if all_def {
-            let info = unsafe { &mut *(st.raw_mut().as_mut_ptr() as *mut KrxSysInfo) };
-            if api.sys_info(info) {
-                let b4 = info.mac[4];
-                let b5 = info.mac[5];
-                set_byte(&mut st.str_fields[6], 0, hex_nib(b4 >> 4));
-                set_byte(&mut st.str_fields[6], 1, hex_nib(b4));
-                set_byte(&mut st.str_fields[6], 2, hex_nib(b5 >> 4));
-                set_byte(&mut st.str_fields[6], 3, hex_nib(b5));
-            }
+        let info = unsafe { &mut *(st.raw_mut().as_mut_ptr() as *mut KrxSysInfo) };
+        let has_si = api.sys_info(info);
+        st.sc_rows = if has_si && (info.flags & kern_sdk::KRX_SYS_INFO_FLAG_HAS_SIDE3) != 0 {
+            23
+        } else {
+            21
+        };
+        if all_def && has_si {
+            let b4 = info.mac[4];
+            let b5 = info.mac[5];
+            set_byte(&mut st.str_fields[6], 0, hex_nib(b4 >> 4));
+            set_byte(&mut st.str_fields[6], 1, hex_nib(b4));
+            set_byte(&mut st.str_fields[6], 2, hex_nib(b5 >> 4));
+            set_byte(&mut st.str_fields[6], 3, hex_nib(b5));
         }
     }
 

@@ -48,6 +48,7 @@ pub struct Orchestrator {
     lock_mgr: KeypadLockManager,
     side1_held: bool,
     side2_held: bool,
+    side3_held: bool,
     owned_key: Option<KeyCode>,
     active_app_id: usize,
     previous_app: Option<usize>,
@@ -913,7 +914,7 @@ impl Orchestrator {
                 return;
             }
             Event::Key {
-                code: code @ (KeyCode::Side1 | KeyCode::Side2),
+                code: code @ (KeyCode::Side1 | KeyCode::Side2 | KeyCode::Side3),
                 state,
             } => {
                 let ptt_mode = crate::services::config().keys.ptt_mode;
@@ -933,8 +934,15 @@ impl Orchestrator {
                 }
                 let (held, base_slot) = if code == KeyCode::Side1 {
                     (&mut self.side1_held, 0usize)
-                } else {
+                } else if code == KeyCode::Side2 {
                     (&mut self.side2_held, 2usize)
+                } else if bsp::BOARD_SPEC
+                    .hw_caps
+                    .has_io(kern_platform_traits::caps::IoCaps::SIDE_KEY_3)
+                {
+                    (&mut self.side3_held, 19usize)
+                } else {
+                    return;
                 };
                 let keys = &crate::services::config().keys;
                 let long = crate::apps::shortcut::resolve_slot(keys, base_slot + 1, cur_ctx);

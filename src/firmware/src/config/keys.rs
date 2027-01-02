@@ -24,8 +24,8 @@ pub struct KeyConfig {
     pub ptt_mode: u8,                       // 0=Momentary, 1=Toggle/Latch, 2=Double-press Latch
     pub f_drawer: u8,                       // 0=Off, 1=Slide-up F-shortcut badge drawer
     pub headless: u8, // 0=Panel UI, 1=Headless node (physical I/O locked; wire-only control)
-    pub actions: [u16; KEY_SHORTCUT_COUNT], // 38 B: 0..4 side/menu, 5..18 F+keys
-    pub ctx_rules: [CtxRule; 3], // 12 B: 3 contextual overrides
+    pub actions: [u16; KEY_SHORTCUT_COUNT], // 42 B: 0..4 side/menu, 5..18 F+keys, 19..20 S3/S3+
+    pub ctx_rules: [CtxRule; 2], // 8 B: 2 contextual overrides
     pub crc32: u32,   // offset 60 -> 64 B total (2^6)
 }
 
@@ -50,7 +50,7 @@ impl KeyConfig {
         let _ = TARGET_SLEEP;
 
         Self {
-            version: 3,
+            version: 4,
             nav_layout: 0,
             auto_lock: 0,
             f_key_timeout: 3,
@@ -65,7 +65,7 @@ impl KeyConfig {
                 slot: 0,
                 ctx: 0,
                 action: 0,
-            }; 3],
+            }; 2],
             crc32: 0,
         }
     }
@@ -87,4 +87,4 @@ impl KeyConfig {
     }
 }
 
-crate::config_block!(KeyConfig, "/pref/keys.cfg", 3);
+crate::config_block!(KeyConfig, "/pref/keys.cfg", 4);

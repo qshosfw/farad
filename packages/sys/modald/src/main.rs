@@ -92,8 +92,8 @@ struct KernelCtxRule {
 #[repr(C)]
 struct KernelKeyConfig {
     _hdr: [u8; 10],
-    actions: [u16; 19],
-    ctx_rules: [KernelCtxRule; 3],
+    actions: [u16; 21],
+    ctx_rules: [KernelCtxRule; 2],
     _crc32: u32,
 }
 
@@ -605,7 +605,7 @@ fn render_f_drawer(api: &KrxApiTable, kc: &KernelKeyConfig, y_ctx: u16) {
         let mut id = unsafe { *kc.actions.as_ptr().add(sl) };
         let mut ovr = false;
         let mut r = 0usize;
-        while r < 3 {
+        while r < 2 {
             let cr = unsafe { &*kc.ctx_rules.as_ptr().add(r) };
             if cr.ctx == cur_ctx && cr.slot as usize == sl {
                 id = cr.action;

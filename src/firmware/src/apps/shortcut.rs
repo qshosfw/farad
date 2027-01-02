@@ -14,11 +14,12 @@ use kernel::ipc::SysEvent;
 #[cfg(any(test, not(feature = "krx_native")))]
 use kernel::runtime::KrxExecType;
 
-pub const KEY_SHORTCUT_COUNT: usize = 19;
+pub const KEY_SHORTCUT_COUNT: usize = 21;
 pub const F_DRAWER_START_SLOT: usize = 5;
+pub const F_DRAWER_END_SLOT: usize = 19;
 
 /// Packed trigger slot labels shared by settings lists, rule picker, and F-key drawer.
-pub const SLOT_OPTIONS: &str = "S1\0S1+\0S2\0S2+\0M+\0F+1\0F+2\0F+3\0F+4\0F+5\0F+6\0F+7\0F+8\0F+9\0F+0\0F+*\0F+M\0F+S1\0F+S2\0";
+pub const SLOT_OPTIONS: &str = "S1\0S1+\0S2\0S2+\0M+\0F+1\0F+2\0F+3\0F+4\0F+5\0F+6\0F+7\0F+8\0F+9\0F+0\0F+*\0F+M\0F+S1\0F+S2\0S3\0S3+\0";
 
 /// Packed context scope labels shared by settings selector, shortcut engine, and F-key drawer.
 pub const CTX_OPTIONS: &str = "Global\0VFO\0Home\0Prefs\0App\0";
@@ -83,7 +84,7 @@ pub fn collect_drawer_slots(keys: &KeyConfig, cur_ctx: u8) -> ([u8; 6], u8, u8) 
     let mut shown = 0usize;
     let mut total = 0u8;
 
-    for slot in F_DRAWER_START_SLOT..KEY_SHORTCUT_COUNT {
+    for slot in F_DRAWER_START_SLOT..F_DRAWER_END_SLOT {
         let (id, overridden) = resolve_slot_override(keys, slot, cur_ctx);
         if id == TARGET_NONE {
             continue;
@@ -565,7 +566,12 @@ pub fn build_picker_sheet(
         push_entry(hash_app(p), icon, t, "");
         for act in catalog.actions.iter() {
             if act.pkg_idx as usize == pkg_idx && (act.scope_mask & ::abi::scope::SHORTCUT) != 0 {
-                push_entry(hash_app_action(p, act.action_id as u16), icon, t, act.label_str());
+                push_entry(
+                    hash_app_action(p, act.action_id as u16),
+                    icon,
+                    t,
+                    act.label_str(),
+                );
             }
         }
     }

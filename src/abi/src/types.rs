@@ -2005,6 +2005,7 @@ pub const KRX_SYS_INFO_FLAG_HAS_SOFT_PWR: u16 = 1 << 5;
 pub const KRX_SYS_INFO_FLAG_HAS_GNSS: u16 = 1 << 6;
 pub const KRX_SYS_INFO_FLAG_HAS_SI4732: u16 = 1 << 7;
 pub const KRX_SYS_INFO_FLAG_HAS_BLUETOOTH: u16 = 1 << 8;
+pub const KRX_SYS_INFO_FLAG_HAS_SIDE3: u16 = 1 << 9;
 
 /// Universal service-call convention (`Op::ProcCtl(SVC_RES)` / `KrxApiTable::call_service`):
 /// op `0` is answered by every provider with its interface version (`>= 1`, availability probe).

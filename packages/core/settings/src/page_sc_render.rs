@@ -8,7 +8,7 @@ use kern_sdk::{KrxApiTable, KrxDirEntry, hash_app_action, icon, krx_entry, nth_p
 use shared::*;
 
 const SLOT_LABELS: &[u8] =
-    b"S1\0S1+\0S2\0S2+\0M+\0F+1\0F+2\0F+3\0F+4\0F+5\0F+6\0F+7\0F+8\0F+9\0F+0\0F+*\0F+M\0F+S1\0F+S2\0";
+    b"S1\0S1+\0S2\0S2+\0M+\0F+1\0F+2\0F+3\0F+4\0F+5\0F+6\0F+7\0F+8\0F+9\0F+0\0F+*\0F+M\0F+S1\0F+S2\0S3\0S3+\0";
 const CTX_NAMES: &[u8] = b"Global\0VFO\0Home\0Settings\0Apps\0";
 const BUILTIN_NAMES: &[u8] =
     b"None\0Torch\0Settings\0Lock Keys\0Home\0Sleep\0TX Lock\0Cycle Color\0";
@@ -129,22 +129,15 @@ fn sc_load(api: &KrxApiTable, st: &mut SharedState) {
     enter_view(api, st, VIEW_SHORTCUTS, b"Shortcuts", 16);
 }
 
-fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
-    if arg.is_null() {
-        return 0;
-    }
-    let st = unsafe { &mut *(arg as *mut SharedState) };
-    if cmd == 1 {
-        sc_load(api, st);
-        return 0;
-    }
+#[inline(never)]
+fn sc_render(api: &KrxApiTable, st: &mut SharedState) {
     let sy = st.cur_y;
     let sel = st.sel;
     let scope = st.sc_scope;
     let sc = unsafe { &*(st.sc() as *const ShortcutCache) };
     let app_n = (sc.app_n as usize).min(MAX_SC_APPS);
     let mut row = 0u8;
-    while row < 21 {
+    while row < st.sc_rows {
         let y = ROW_START_Y + (row as i16) * ROW_STEP_Y - sy;
         if y > -ROW_STEP_Y && y < 64 {
             let mut fl = u8::from(row == sel);
@@ -190,6 +183,18 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             draw_row(api, y, lbl, val, (ic as u16) | ((fl as u16) << 8), 0);
         }
         row += 1;
+    }
+}
+
+fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+    if arg.is_null() {
+        return 0;
+    }
+    let st = unsafe { &mut *(arg as *mut SharedState) };
+    if cmd == 1 {
+        sc_load(api, st);
+    } else {
+        sc_render(api, st);
     }
     0
 }

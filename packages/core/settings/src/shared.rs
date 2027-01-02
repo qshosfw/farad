@@ -357,6 +357,7 @@ pub struct SharedState {
     pub sc_scope: u8,
     pub sc_slot: u8,
     pub sc_target_count: u8,
+    pub sc_rows: u8,
     pub bp_count: u8,
     pub bp_sel: u8,
     pub modal_tag: u8,
@@ -422,6 +423,7 @@ impl SharedState {
             sc_scope: 0,
             sc_slot: 0,
             sc_target_count: 0,
+            sc_rows: 21,
             bp_count: 0,
             bp_sel: 0,
             modal_tag: 0,
@@ -756,8 +758,8 @@ pub fn hash_app_path(path: &[u8]) -> u16 {
 pub fn get_slot_action_override(keys_cfg: &[u8; 64], slot: u8, scope: u8) -> (u16, bool) {
     if scope != 0 {
         let mut i = 0usize;
-        while i < 3 {
-            let o = 48 + i * 4;
+        while i < 2 {
+            let o = 52 + i * 4;
             if byte_at(keys_cfg, o) == slot && byte_at(keys_cfg, o + 1) == scope {
                 return (rd16(keys_cfg, o + 2), true);
             }

@@ -21,7 +21,7 @@ fn cur_count(st: &SharedState) -> u8 {
         VIEW_HOME => st.visible_cats(),
         VIEW_CATEGORY => st.slice_count + st.hook_count,
         VIEW_SUBMENU => st.slice_count,
-        VIEW_SHORTCUTS => 21,
+        VIEW_SHORTCUTS => st.sc_rows,
         VIEW_BANDPLANS => st.bp_count,
         VIEW_SC_PICK => st.sc_target_count,
         VIEW_RGB => 13,

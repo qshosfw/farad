@@ -68,7 +68,8 @@ pub const HW_CAPS: HwCaps = HwCaps::new(
         .union(IoCaps::GNSS)
         .union(IoCaps::RGB_BACKLIGHT)
         .union(IoCaps::VBAT_RTC)
-        .union(IoCaps::SOFT_POWER_OFF),
+        .union(IoCaps::SOFT_POWER_OFF)
+        .union(IoCaps::SIDE_KEY_3),
 );
 
 /// Declarative 64-byte ABI target geometry owned by the UV-K10 Pro BSP.

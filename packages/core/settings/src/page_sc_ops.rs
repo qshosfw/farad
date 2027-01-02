@@ -188,7 +188,7 @@ fn sc_apply_pick(api: &KrxApiTable, st: &mut SharedState, pick: u8, mask: u8) ->
     } else {
         let clear = target == rd16(cfg, goff);
         let mut dst = 0usize;
-        let mut o = 48usize;
+        let mut o = 52usize;
         while o < 60 {
             let c = byte_at(cfg, o + 1);
             if byte_at(cfg, o) == slot && c == scope {
@@ -208,11 +208,11 @@ fn sc_apply_pick(api: &KrxApiTable, st: &mut SharedState, pick: u8, mask: u8) ->
             set_byte(cfg, dst + 3, b1);
             changed = true;
         } else if !clear {
-            api.show_toast(b"Max 3 rules", 1200);
+            api.show_toast(b"Max 2 rules", 1200);
         }
     }
     st.sel = slot + 2;
-    go_view(api, st, 21, VIEW_SHORTCUTS);
+    go_view(api, st, st.sc_rows, VIEW_SHORTCUTS);
     changed
 }
 

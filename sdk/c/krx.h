@@ -475,6 +475,7 @@ _Static_assert(sizeof(KrxGnssSat) == 4, "KrxGnssSat must be 4 bytes");
 #define KRX_SYS_INFO_FLAG_HAS_GNSS       (1u << 6)
 #define KRX_SYS_INFO_FLAG_HAS_SI4732     (1u << 7)
 #define KRX_SYS_INFO_FLAG_HAS_BLUETOOTH  (1u << 8)
+#define KRX_SYS_INFO_FLAG_HAS_SIDE3      (1u << 9)
 
 #define KRX_QS1_NONE       0u
 #define KRX_QS1_EMPTY      1u

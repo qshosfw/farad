@@ -1465,7 +1465,7 @@ mod tests {
         );
         assert_eq!(
             core::mem::offset_of!(crate::config::keys::KeyConfig, ctx_rules),
-            48
+            52
         );
     }
 
