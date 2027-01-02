@@ -148,7 +148,7 @@ pub(super) fn handle_core_service(
                 }
             }
             if op != OP_CORE_PING {
-                let us = py32_hal::delay::micros();
+                let us = bsp::time::micros();
                 c.wr_u32(us);
                 if op == OP_CORE_TIME_SYNC {
                     c.wr_u32(us);

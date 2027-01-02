@@ -179,7 +179,7 @@ fn on_handle_get(
                 let bk = bk_gpio.to_le_bytes();
                 let m = SysMetricsWire {
                     uptime_ms: now,
-                    sysclk_hz: py32_hal::rcc::sysclk_hz(),
+                    sysclk_hz: bsp::clk::sysclk_hz(),
                     batt_mv: pwr.battery_voltage_mv(),
                     fields: [
                         pwr.battery_percentage(),

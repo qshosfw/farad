@@ -153,7 +153,7 @@ unsafe fn serial_xfer(is_write: bool, ptr: usize, len: usize) -> usize {
         }
         #[cfg(feature = "uart")]
         {
-            let _ = py32_hal::uart::write_bytes(src);
+            let _ = bsp::uart::write_bytes(src);
             return len;
         }
         #[cfg(not(feature = "uart"))]
@@ -222,7 +222,7 @@ pub unsafe fn op_io_serial(a0: usize, a1: usize, a2: usize) -> usize {
             serial_xfer(sub == io_serial::WRITE, a1, (a2 as u16) as usize)
         },
         io_serial::FLUSH => {
-            py32_hal::uart::wait_tx_complete();
+            bsp::uart::wait_tx_complete();
             0
         }
         #[cfg(feature = "usb")]

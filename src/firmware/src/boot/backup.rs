@@ -12,7 +12,7 @@ static TEST_BACKUP_TAG: core::sync::atomic::AtomicU32 = core::sync::atomic::Atom
 /// Current tag (`BackupCrashTag::empty()` when the register holds no valid ident).
 pub fn read() -> BackupCrashTag {
     #[cfg(all(target_arch = "arm", not(test)))]
-    let raw = py32_hal::rtc::RealTimeClock::read_alarm_raw();
+    let raw = bsp::rtc::RealTimeClock::read_alarm_raw();
     #[cfg(not(all(target_arch = "arm", not(test))))]
     let raw = TEST_BACKUP_TAG.load(core::sync::atomic::Ordering::Relaxed);
     BackupCrashTag::decode(raw).unwrap_or(BackupCrashTag::empty())
@@ -20,7 +20,7 @@ pub fn read() -> BackupCrashTag {
 
 pub fn write(tag: BackupCrashTag) {
     #[cfg(all(target_arch = "arm", not(test)))]
-    py32_hal::rtc::RealTimeClock::write_alarm_raw(tag.encode());
+    bsp::rtc::RealTimeClock::write_alarm_raw(tag.encode());
     #[cfg(not(all(target_arch = "arm", not(test))))]
     TEST_BACKUP_TAG.store(tag.encode(), core::sync::atomic::Ordering::Relaxed);
 }

@@ -1,0 +1,16 @@
+[package]
+name = "ap8048-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Clean-room MVSilicon AP8048CNF2 platform glue (DMA SPIM, bit-band dual-RF, sigma-delta backlight, BootROM KernFS) for Quansheng TK11"
+
+[features]
+swd_debug = []
+
+[dependencies]
+ap8048-hal = { path = "../../mcu/ap8048/hal" }
+ap8048-pac = { path = "../../mcu/ap8048/pac" }
+bsp-tk11 = { path = "../../board/tk11" }
+cortex-m = { workspace = true }
+kern-platform-traits = { path = "../../hal-traits" }

@@ -26,7 +26,7 @@ pub fn has_pending_wire_io() -> bool {
     #[cfg(not(test))]
     {
         #[cfg(feature = "uart")]
-        if py32_hal::uart::is_readable() {
+        if bsp::uart::is_readable() {
             return true;
         }
         #[cfg(feature = "usb")]
@@ -49,7 +49,7 @@ pub fn is_wire_streaming() -> bool {
     #[cfg(not(test))]
     {
         let last = LAST_WIRE_ACTIVITY_MS.load(Ordering::Relaxed);
-        last != 0 && py32_hal::delay::millis().wrapping_sub(last) < 2_000
+        last != 0 && bsp::time::millis().wrapping_sub(last) < 2_000
     }
     #[cfg(test)]
     {
@@ -147,7 +147,7 @@ pub(super) fn is_remote_control_active(hw: &SystemHardware, now: u32) -> bool {
 pub fn sleep_block_now() -> SleepBlock {
     #[cfg(not(test))]
     {
-        sleep_block_for(crate::kern_hw(), py32_hal::delay::millis())
+        sleep_block_for(crate::kern_hw(), bsp::time::millis())
     }
     #[cfg(test)]
     {
@@ -162,7 +162,7 @@ pub fn sleep_block_now() -> SleepBlock {
 /// Hardened remote-control sleep guard: returns `true` if Deep Sleep must be aborted,
 /// surfacing a concise 128 px-safe toast and warning cue for attended operators.
 pub(super) fn guard_deep_sleep(hw: &mut SystemHardware) -> bool {
-    let block = sleep_block_for(hw, py32_hal::delay::millis());
+    let block = sleep_block_for(hw, bsp::time::millis());
     if block == SleepBlock::None {
         return false;
     }

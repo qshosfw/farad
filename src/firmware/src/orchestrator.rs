@@ -14,7 +14,7 @@ pub use procs::*;
 pub(super) fn tick_dt_ms(last_ms: &mut u32, max_dt: u16) -> u16 {
     #[cfg(target_arch = "arm")]
     let (now, dt) = {
-        let now = py32_hal::delay::millis();
+        let now = bsp::time::millis();
         let dt = if *last_ms == 0 {
             20
         } else {
@@ -280,7 +280,7 @@ impl Orchestrator {
     fn tick_background_services(&mut self) -> bool {
         #[cfg(all(feature = "krx_native", not(test)))]
         {
-            crate::runtime::background::BgManager::tick_system(py32_hal::delay::millis())
+            crate::runtime::background::BgManager::tick_system(bsp::time::millis())
         }
         #[cfg(not(all(feature = "krx_native", not(test))))]
         {

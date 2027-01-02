@@ -191,7 +191,7 @@ unsafe fn fill_sys_info(out_info: *mut KrxSysInfo) -> usize {
     };
     unsafe { core::ptr::write_bytes(out as *mut KrxSysInfo, 0, 1) };
 
-    out.flash_kb = py32_hal::uid::SystemInfo::flash_size_kb();
+    out.flash_kb = bsp::sysinfo::SystemInfo::flash_size_kb();
     out.sram_kb = bsp::BOARD_SPEC.sram_kb;
     if bsp::uid::is_mcu_read_protected() {
         out.flags |= KRX_SYS_INFO_FLAG_RDP_PROTECTED;
@@ -252,7 +252,7 @@ unsafe fn fill_sys_info(out_info: *mut KrxSysInfo) -> usize {
         crate::build_info::BUILD_DATE.as_bytes(),
     );
 
-    if let Some(cert) = py32_hal::uid::SystemInfo::factory_cert_slice() {
+    if let Some(cert) = bsp::sysinfo::SystemInfo::factory_cert_slice() {
         out.flags |= KRX_SYS_INFO_FLAG_HAS_CERT;
         if let Some(qs1) = bsp::uid::extract_qs1_slice(cert) {
             out.qs1_status = KRX_QS1_UNVERIFIED;
@@ -389,7 +389,7 @@ unsafe fn dispatch_sys_sec(sub: u8, a1: usize, a2: usize) -> usize {
                     ) else {
                         return 1;
                     };
-                    let t = py32_hal::delay::micros().to_le_bytes();
+                    let t = bsp::time::micros().to_le_bytes();
                     for i in 0..16 {
                         next.salt[i] = uid[i % 12] ^ t[i & 3] ^ (next.mono_counter as u8);
                     }
@@ -421,7 +421,7 @@ pub unsafe fn op_sys_query(a0: usize, a1: usize, a2: usize) -> usize {
             dst.copy_from_slice(&bsp::uid::read_mcu_uid());
             0
         }
-        sys_query::RTC_GET => crate::services::rtc::now_unix(py32_hal::delay::millis()) as usize,
+        sys_query::RTC_GET => crate::services::rtc::now_unix(bsp::time::millis()) as usize,
         sys_query::CRC32 => {
             let Some(s) = (unsafe { ptr_slice(a1 as *const u8, (a2 as u16) as usize) }) else {
                 return 0;
@@ -434,7 +434,7 @@ pub unsafe fn op_sys_query(a0: usize, a1: usize, a2: usize) -> usize {
             }
             let ok = crate::services::rtc::sync_clock(
                 a1 as u32,
-                py32_hal::delay::millis(),
+                bsp::time::millis(),
                 kernel::service::rtc::TimeSource::Manual,
             );
             usize::from(!ok)
@@ -470,13 +470,13 @@ pub unsafe fn op_sys_ctl(a0: usize, a1: usize, a2: usize) -> usize {
                 let step = rem.min(8);
                 bsp::Board::wdt_feed();
                 crate::kern_hw().backlight.tick(step as u16);
-                py32_hal::delay::delay_ms(step);
+                bsp::time::delay_ms(step);
                 rem -= step;
             }
             0
         }
         sys_ctl::DELAY_US => {
-            py32_hal::delay::delay_us(a1 as u32);
+            bsp::time::delay_us(a1 as u32);
             0
         }
         sys_ctl::EVENT => {
@@ -504,7 +504,7 @@ pub unsafe fn op_sys_ctl(a0: usize, a1: usize, a2: usize) -> usize {
 }
 
 pub unsafe fn op_sys_div(a0: usize, a1: usize, a2: usize) -> usize {
-    let (q, r) = py32_hal::div::udivmod(a0 as u32, a1 as u32);
+    let (q, r) = bsp::div::udivmod(a0 as u32, a1 as u32);
     if let Some(dst) = unsafe { ptr_ref_mut(a2 as *mut u32) } {
         *dst = r;
     }

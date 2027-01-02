@@ -23,6 +23,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ap8048-platform"
+version = "0.1.0"
+dependencies = [
+ "ap8048-hal",
+ "ap8048-pac",
+ "bsp-tk11",
+ "cortex-m",
+ "kern-platform-traits",
+]
+
+[[package]]
 name = "bare-metal"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"

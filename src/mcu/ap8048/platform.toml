@@ -7,7 +7,7 @@ family = "ap8048"
 core = "cortex-m3"
 isa = "armv7m"
 rust_target = "thumbv7m-none-eabi"
-platform_crate = ""
+platform_crate = "ap8048-platform"
 max_clock_hz = 96_000_000
 nominal_clock_hz = 48_000_000
 
@@ -19,8 +19,9 @@ erase_bytes = 4_096
 xip_external = true
 
 [sram]
+# Hardware-verified 128 KiB SRAM (64 KiB XMEM + 32 KiB VMEM + 32 KiB PMEM).
 base = 0x2000_0000
-bytes = 65_536
+bytes = 131_072
 
 [peripherals]
 hw_div = true

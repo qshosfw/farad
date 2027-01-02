@@ -16,6 +16,7 @@ members = [
     "src/mcu/ap8048/pac",
     "src/mcu/ap8048/hal",
     "src/platform/py32f071",
+    "src/platform/ap8048",
     "src/board/uv-k1",
     "src/board/uv-k10pro",
     "src/board/tk11",

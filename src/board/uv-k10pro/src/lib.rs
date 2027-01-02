@@ -22,6 +22,9 @@ use kern_platform_traits::coproc::{
 };
 use kern_platform_traits::display::BacklightOutput;
 use kern_platform_traits::power::{BatteryChemistry, PowerSource, PowerSpec};
+use kern_platform_traits::radio::{
+    ChainId, RfBackendKind, RfChainDescriptor, RfTopology, rf_cap,
+};
 use py32_hal::gpio::Pin;
 use py32_pac::gpio;
 
@@ -68,6 +71,43 @@ pub const HW_CAPS: HwCaps = HwCaps::new(
         .union(IoCaps::VBAT_RTC)
         .union(IoCaps::SOFT_POWER_OFF),
 );
+
+/// Zero-sized platform-agnostic RF topology descriptor for Quansheng UV-K10 Pro.
+///
+/// Advertises `BK4829` (VHF/UHF TX/RX + freq counter), `Si4732` (wideband HF/SSB/WFM),
+/// and `BK1080` (broadcast WFM) with 0 B Flash overhead on single-chain boards.
+pub struct UvK10ProTopology;
+
+impl RfTopology for UvK10ProTopology {
+    const CHAINS: &'static [RfChainDescriptor] = &[
+        RfChainDescriptor {
+            id: ChainId(0),
+            kind: RfBackendKind::Transceiver,
+            caps: rf_cap::RX | rf_cap::TX | rf_cap::FREQ_COUNTER | rf_cap::HIGH_POWER_PA,
+            min_hz: 18_000_000,
+            max_hz: 1_300_000_000,
+            reserved: 0,
+        },
+        RfChainDescriptor {
+            id: ChainId(1),
+            kind: RfBackendKind::WidebandHf,
+            caps: rf_cap::RX | rf_cap::WIDEBAND_HF | rf_cap::WFM,
+            min_hz: 150_000,
+            max_hz: 108_000_000,
+            reserved: 0,
+        },
+        RfChainDescriptor {
+            id: ChainId(2),
+            kind: RfBackendKind::BroadcastFm,
+            caps: rf_cap::RX | rf_cap::WFM,
+            min_hz: 64_000_000,
+            max_hz: 108_000_000,
+            reserved: 0,
+        },
+    ];
+    const SIMULTANEOUS_RX: bool = false;
+    const HAS_AUX_LO: bool = false;
+}
 
 pub const LCD_A0: Pin = Pin::new(gpio::GPIOF_BASE, 2);
 pub const PTT: Pin = Pin::new(gpio::GPIOC_BASE, 13);

@@ -169,7 +169,7 @@ fn resume_peripherals(hw: &mut SystemHardware) {
     crate::master_config().hw_dirty = 0x1F;
     hw.apply_dirty_configs();
     #[cfg(feature = "uart")]
-    py32_hal::uart::clear_errors();
+    bsp::uart::clear_errors();
     #[cfg(feature = "usb")]
     hw.usb.init();
     #[cfg(feature = "krx_native")]
@@ -190,11 +190,11 @@ fn fade_out_backlight(hw: &mut SystemHardware) {
         return;
     }
     hw.backlight.start_fade_off();
-    let start = py32_hal::delay::millis();
+    let start = bsp::time::millis();
     let mut last = start;
-    while hw.backlight.is_fading() && py32_hal::delay::millis().wrapping_sub(start) < 220 {
-        py32_hal::wdt::Watchdog::feed();
-        let now = py32_hal::delay::millis();
+    while hw.backlight.is_fading() && bsp::time::millis().wrapping_sub(start) < 220 {
+        bsp::wdt::Watchdog::feed();
+        let now = bsp::time::millis();
         #[cfg(any(test, not(target_arch = "arm")))]
         crate::services::tick_tones_on(&mut hw.radio, now);
         let dt = now.wrapping_sub(last);
@@ -235,13 +235,13 @@ pub(super) fn handle_deep_sleep_mode(hw: &mut SystemHardware) {
 
     // 5. Downclock to direct 16 MHz HSI, shut off analog PLL, and set flash to 0WS
     // (automatically resynchronizes USART1 BRR to 16 MHz).
-    py32_hal::rcc::set_sysclk_16mhz();
+    bsp::clk::set_sysclk_16mhz();
 
     // 6. Park peripheral/matrix pins and arm LPTIM1 + EXTI15 (Exit) [+ EXTI10 UART] for true STOP mode
     run_stop_sleep_cycle();
 
     resume_peripherals(hw);
-    crate::services::rtc::resync_from_hw(py32_hal::delay::millis());
+    crate::services::rtc::resync_from_hw(bsp::time::millis());
     #[cfg(any(feature = "uart", feature = "usb_cdc"))]
     hw.wire.reset_collector();
 
@@ -317,7 +317,7 @@ fn run_stop_sleep_cycle() {
     let mut exit_hold_steps: u8 = 0;
 
     'sleep_loop: loop {
-        py32_hal::wdt::Watchdog::feed();
+        bsp::wdt::Watchdog::feed();
 
         let wake_flags = WAKE_EXTI_FLAGS.load(core::sync::atomic::Ordering::Acquire);
         let mut exit_held = bsp::pins::is_exit_held_parked();
@@ -342,7 +342,7 @@ fn run_stop_sleep_cycle() {
             py32_hal::pwr::enter_stop();
         });
 
-        py32_hal::wdt::Watchdog::feed();
+        bsp::wdt::Watchdog::feed();
 
         #[cfg(feature = "soft_power_off")]
         if POWER_SENSE_SEEN_HIGH.load(core::sync::atomic::Ordering::Relaxed)
@@ -357,8 +357,8 @@ fn run_stop_sleep_cycle() {
 
         #[cfg(feature = "uart")]
         if (WAKE_EXTI_FLAGS.load(core::sync::atomic::Ordering::Acquire) & (1 << 10)) != 0 {
-            py32_hal::delay::delay_ms(2);
-            if py32_hal::uart::is_readable() {
+            bsp::time::delay_ms(2);
+            if bsp::uart::is_readable() {
                 break 'sleep_loop;
             }
         }
@@ -382,16 +382,16 @@ pub(super) fn handle_critical_battery_cutoff(hw: &mut SystemHardware, adc: &Adc)
         hw.radio.stop_tx_now();
     }
     suspend_peripherals(hw, true);
-    py32_hal::rcc::set_sysclk_16mhz();
+    bsp::clk::set_sysclk_16mhz();
     bsp::set_status_led(bsp::StatusLed::Red);
 
-    let mut check_ms = py32_hal::delay::millis();
+    let mut check_ms = bsp::time::millis();
     while {
         let pwr = crate::power_service();
         pwr.is_critical() && !pwr.is_charging()
     } {
-        py32_hal::wdt::Watchdog::feed();
-        let cur = py32_hal::delay::millis();
+        bsp::wdt::Watchdog::feed();
+        let cur = bsp::time::millis();
 
         let led = if ((cur >> 8) & 0x07) == 0 {
             bsp::StatusLed::Red
@@ -410,7 +410,7 @@ pub(super) fn handle_critical_battery_cutoff(hw: &mut SystemHardware, adc: &Adc)
     }
 
     resume_peripherals(hw);
-    crate::services::rtc::resync_from_hw(py32_hal::delay::millis());
+    crate::services::rtc::resync_from_hw(bsp::time::millis());
     hw.lcd.init();
     if is_headless() {
         hw.lcd.enter_sleep();
@@ -483,7 +483,7 @@ pub(super) fn handle_one_second_tick(hw: &mut SystemHardware, low_batt_warning_t
     }
 
     let is_plugged = is_plugged_in(hw);
-    let now = py32_hal::delay::millis();
+    let now = bsp::time::millis();
     let is_remote = is_remote_control_active(hw, now);
     super::remote::enforce_tx_failsafe(hw, now);
     if is_plugged

@@ -1,8 +1,6 @@
 //! System Telemetry and Periodic ADC Battery / Temperature Sampling.
 
-use py32_hal::adc::Adc;
-
-pub fn sample_battery_and_system(adc: &Adc, audio_active: bool) {
+pub fn sample_battery_and_system(adc: &bsp::telemetry::SystemAdc, audio_active: bool) {
     let (raw_adc, vdda_mv, mcu_temp) = adc.sample_injected_telemetry();
     crate::services::trng::feed(
         crypto::trng::EntropySource::AdcThermal,

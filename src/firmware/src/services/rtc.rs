@@ -26,12 +26,12 @@ fn clock_mut() -> &'static mut KernelClock {
 /// Zero Flash cost on power-cut targets without `vbat_rtc`.
 #[cfg(all(not(test), feature = "vbat_rtc"))]
 pub fn init_clock(uptime_ms: u32) {
-    let src = py32_hal::rtc::RealTimeClock::init_with_source(true);
+    let src = bsp::rtc::RealTimeClock::init_with_source(true);
     RTC_IS_LSE.store(
-        src == py32_hal::rtc::RtcClockSource::Lse,
+        src == bsp::rtc::RtcClockSource::Lse,
         core::sync::atomic::Ordering::Relaxed,
     );
-    let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
+    let hw_secs = bsp::rtc::RealTimeClock::get_seconds();
     clock_mut().seed_from_vbat_rtc(hw_secs, uptime_ms);
 }
 
@@ -43,8 +43,8 @@ pub fn init_clock(_uptime_ms: u32) {}
 /// waking from `PWR Stop` (where `SysTick` `uptime_ms` was halted).
 #[cfg(all(not(test), feature = "vbat_rtc"))]
 pub fn resync_from_hw(uptime_ms: u32) {
-    py32_hal::rtc::RealTimeClock::sync_after_wake();
-    let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
+    bsp::rtc::RealTimeClock::sync_after_wake();
+    let hw_secs = bsp::rtc::RealTimeClock::get_seconds();
     clock_mut().reanchor_from_hw(hw_secs, uptime_ms);
 }
 
@@ -68,7 +68,7 @@ pub fn sync_clock(unix_secs: u32, uptime_ms: u32, source: TimeSource) -> bool {
         || (source != TimeSource::Unsynced && (source == TimeSource::Manual || source >= prev));
     #[cfg(all(not(test), feature = "vbat_rtc"))]
     if persist_hw {
-        py32_hal::rtc::RealTimeClock::set_seconds(unix_secs);
+        bsp::rtc::RealTimeClock::set_seconds(unix_secs);
     }
     accepted
 }
@@ -95,7 +95,7 @@ pub fn now_civil(uptime_ms: u32) -> CivilDateTime {
 #[inline]
 pub fn now_civil_live() -> CivilDateTime {
     #[cfg(target_arch = "arm")]
-    let now_ms = py32_hal::delay::millis();
+    let now_ms = bsp::time::millis();
     #[cfg(not(target_arch = "arm"))]
     let now_ms = 0u32;
     now_civil(now_ms)
@@ -110,7 +110,7 @@ pub fn now_unix(uptime_ms: u32) -> u32 {
     if RTC_IS_LSE.load(core::sync::atomic::Ordering::Relaxed)
         && clock().source() != TimeSource::Unsynced
     {
-        let hw_secs = py32_hal::rtc::RealTimeClock::get_seconds();
+        let hw_secs = bsp::rtc::RealTimeClock::get_seconds();
         if hw_secs >= kernel::service::rtc::MIN_VALID_UNIX {
             return hw_secs;
         }

@@ -9,9 +9,9 @@ use kernel::boot::BackupCrashTag;
 
 /// Classify the previous reset and update the crash ledger accordingly.
 pub fn check_reset_cause() {
-    let raw_csr = py32_hal::wdt::Watchdog::raw_reset_flags();
-    let reset_cause = py32_hal::wdt::Watchdog::reset_cause();
-    py32_hal::wdt::Watchdog::clear_reset_flags();
+    let raw_csr = bsp::wdt::Watchdog::raw_reset_flags();
+    let reset_cause = bsp::wdt::Watchdog::reset_cause();
+    bsp::wdt::Watchdog::clear_reset_flags();
 
     let mut tag = backup::read();
     let clean_reboot = (tag.flags & BackupCrashTag::FLAG_CLEAN_REBOOT) != 0;
@@ -27,10 +27,10 @@ pub fn check_reset_cause() {
     let existing = crate::panic::BOOT_RECORD.get().latest_valid_slot();
     let is_watchdog_reset = matches!(
         reset_cause,
-        py32_hal::wdt::ResetCause::IndependentWatchdog | py32_hal::wdt::ResetCause::WindowWatchdog
+        bsp::wdt::ResetCause::IndependentWatchdog | bsp::wdt::ResetCause::WindowWatchdog
     );
-    let is_brownout = matches!(reset_cause, py32_hal::wdt::ResetCause::PowerOn)
-        && ((raw_csr & py32_pac::rcc::CSR_PWRRSTF) != 0 || tag.reason_code != 0);
+    let is_brownout = matches!(reset_cause, bsp::wdt::ResetCause::PowerOn)
+        && (bsp::wdt::is_power_on_flag(raw_csr) || tag.reason_code != 0);
 
     if is_watchdog_reset && existing.is_none_or(|s| s.crash_count == 0) {
         let slot = crate::panic::BOOT_RECORD.get_mut().begin_write();

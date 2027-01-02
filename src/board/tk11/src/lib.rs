@@ -19,6 +19,9 @@
 pub use ap8048_hal as hal;
 pub use ap8048_pac as pac;
 
+pub mod factory;
+pub mod safety;
+
 use ap8048_hal::gpio::{Pin, Port};
 use ap8048_pac::Ap8048BootHeader;
 use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
@@ -105,6 +108,27 @@ pub const RDA5807_I2C_ADDR: u8 = 0x11;
 
 /// `U14` (`LN4898`) speaker audio amplifier enable.
 pub const AUDIO_PA_EN: Pin = Pin::new(Port::C, 11);
+/// MCU-to-mic audio coupling gate (must be driven output-low during TX or BK4829 `REG_64` is dead).
+pub const MIC_AUDIO_MUX: Pin = Pin::new(Port::C, 12);
+
+/// Protected 104-byte bootloader AES-128 chip signature sector (`0x1FF000..0x1FFFFF`).
+pub const SIG_REGION_START: u32 = 0x1F_F000;
+
+/// Hardware write-fence table passed to [`ap8048_hal::flash::ProtectedFlash`].
+/// Guarantees KernFS v2.1 can never overwrite the bootloader, stock channels/calibration,
+/// or the bootloader's `0x1FF000` AES-128 chip signature.
+pub const PROTECTED_FLASH_RANGES: &[(u32, u32)] = &[
+    (0x00_0000, BOOTLOADER_SIZE_BYTES), // Bootloader (32 KiB)
+    (0x08_0000, CAL_REGION_END),        // Stock 999 channels + factory calibration
+    (SIG_REGION_START, 0x20_0000),      // Bootloader AES-128 chip signature (4 KiB)
+];
+
+/// Split-chip hardware frequency counter assignment:
+/// - `U201` (`BK4829`, `REG_00 = 0x4829`) executes `REG_32`/`REG_0D`/`REG_0E` counter scans.
+/// - `U200` (`BK4819N`, `REG_00 = 0x4839`) performs simultaneous RSSI-delta (`+200 kHz`) confirmation
+///   because its hardware counter engine (`REG_0D<15>`) never completes on `0x4839` silicon.
+pub const FREQ_COUNTER_CHAIN: ChainId = ChainId(0);
+pub const COUNTER_VERIFY_CHAIN: ChainId = ChainId(1);
 
 /// Status & flashlight LEDs (shared with SWD — release SWD via `GpioSwIoConfig(0xFF)` first).
 pub const RX_LED: Pin = Pin::new(Port::C, 13);
@@ -159,65 +183,106 @@ impl BkChip {
     }
 }
 
-/// Verified `U201` (`BK4829`, RX0) `REG_33` GPIO bit assignments (`tk11-v3sch.pdf`).
+/// Silicon-verified `U201` (`BK4829`, RX0) `REG_33` GPIO bit assignments.
+///
+/// Package pins map identically on BK4819 and BK4829 (`Pin 28 = bit 6`, ..., `Pin 2 = bit 0`,
+/// i.e. `0x40 >> sch_gpio_n` relative to `tk11-v3sch.pdf` old BK4819 labels), verified against
+/// `BK4829-BEKEN.pdf` pp. 16-17 and stock 5.00.19 disassembly.
 pub mod rx0_gpio {
-    pub const F430_RF1: u16 = 1 << 0; // GPIO0
-    pub const TX_5T_EN: u16 = 1 << 1; // GPIO1 (never assert in RX)
-    pub const RX_5R_EN: u16 = 1 << 2; // GPIO2
-    pub const RF_5UC: u16 = 1 << 3; // GPIO3 (UHF varactor/rail)
-    pub const RF_5VC: u16 = 1 << 4; // GPIO4 (VHF/RXV PIN-diode rail; required for ANT1 HF)
-    pub const F150_RF1: u16 = 1 << 5; // GPIO5
-    /// Output-disable mask for GPIO6 (`CDCSS` input): bit 14 = 1.
-    pub const BASE_RX: u16 = 0xC000 | RX_5R_EN;
-    /// HF superhet RX0 `REG_33` state (`RF_5VC + 5R_EN` biases ANT1 PIN diodes D55/D15).
-    pub const HF_IF_RX: u16 = 0x8000 | RF_5VC | RX_5R_EN;
+    pub const F430_RF1: u16 = 1 << 6; // Pin 28 (sch GPIO0 / BK4829 GPIO6)
+    pub const TX_5T_EN: u16 = 1 << 5; // Pin 29 (sch GPIO1 / BK4829 GPIO5 — NEVER assert in RX!)
+    pub const RX_5R_EN: u16 = 1 << 4; // Pin 30 (sch GPIO2 / BK4829 GPIO4)
+    pub const RF_5UC: u16 = 1 << 3; // Pin 31 (sch GPIO3 / BK4829 GPIO3, UHF varactor/rail)
+    pub const RF_5VC: u16 = 1 << 2; // Pin 32 (sch GPIO4 / BK4829 GPIO2, VHF/RXV PIN-diode rail)
+    pub const F150_RF1: u16 = 1 << 1; // Pin 1  (sch GPIO5 / BK4829 GPIO1)
+    pub const CDCSS: u16 = 1 << 0; // Pin 2  (sch GPIO6 / BK4829 GPIO0, input)
+    /// Base `REG_33` word (bit 15 set, outputs enabled; bit 8 disables `CDCSS` output driver if desired).
+    pub const BASE: u16 = 0x8000;
+    /// Stock RX base (`5R_EN` asserted).
+    pub const BASE_RX: u16 = BASE | RX_5R_EN;
+    /// HF superhet RX0 `REG_33` state for ANT1 BNC (`RF_5VC + 5R_EN` biases PIN diodes D55/D15).
+    pub const HF_IF_RX_ANT1: u16 = BASE | RX_5R_EN | RF_5VC;
 }
 
-/// Verified `U200` (`BK4819N`, RX1) `REG_33` GPIO bit assignments (`tk11-v3sch.pdf`).
+/// Silicon-verified `U200` (`BK4819N`, RX1) `REG_33` GPIO bit assignments (`0x40 >> sch_gpio_n`).
+/// Note: RX1's `REG_33` GPIOs remain active even while RX1 is in sleep mode (`REG_30 = 0`).
 pub mod rx1_gpio {
-    pub const F50_RC: u16 = 1 << 0; // GPIO0
-    pub const F600_RC: u16 = 1 << 1; // GPIO1
-    pub const RF_30EN: u16 = 1 << 2; // GPIO2 (1.8–32 MHz HF path)
-    pub const F800_RC: u16 = 1 << 3; // GPIO3
-    pub const SW_MW: u16 = 1 << 4; // GPIO4 (< 1.8 MHz MW/LW path)
-    pub const F150_RF2: u16 = 1 << 5; // GPIO5
-    pub const F430_RF2: u16 = 1 << 6; // GPIO6
+    pub const F50_RC: u16 = 1 << 6; // Pin 28 (sch GPIO0)
+    pub const F600_RC: u16 = 1 << 5; // Pin 29 (sch GPIO1)
+    pub const RF_30EN: u16 = 1 << 4; // Pin 30 (sch GPIO2, 1.8-32 MHz HF mixer/path)
+    pub const F800_RC: u16 = 1 << 3; // Pin 31 (sch GPIO3)
+    pub const SW_MW: u16 = 1 << 2; // Pin 32 (sch GPIO4, < 1.8 MHz MW/LW path)
+    pub const F150_RF2: u16 = 1 << 1; // Pin 1  (sch GPIO5)
+    pub const F430_RF2: u16 = 1 << 0; // Pin 2  (sch GPIO6)
     pub const BASE: u16 = 0x8000;
     /// HF superhet LO `REG_33` state (`RF_30EN + SW/MW`).
-    pub const HF_LO: u16 = BASE | RF_30EN | SW_MW;
+    pub const HF_LO_MW: u16 = BASE | RF_30EN | SW_MW;
 }
 
-/// Recommended RX1 (`U200`) front-end filter bit based on empirical tinySA sweeps (`tk11-hardware.md`).
+/// Stock 5.00.19-verified `(rx0_reg33, rx1_reg33)` front-end switch pair for VFO A (`U201` RX0 / TX).
+///
+/// For TX on prohibited bands (`< 18 MHz` or `>= 580 MHz`), returns `(BASE, BASE)` with `5T_EN` cleared.
 #[inline]
-pub const fn select_rx1_filter_mask(freq_hz: u32) -> u16 {
-    if freq_hz < 1_800_000 {
-        rx1_gpio::BASE | rx1_gpio::SW_MW
-    } else if freq_hz < 32_000_000 {
-        rx1_gpio::BASE | rx1_gpio::RF_30EN
-    } else if freq_hz < 255_000_000 {
-        rx1_gpio::BASE | rx1_gpio::F600_RC
-    } else if freq_hz < 590_000_000 {
-        rx1_gpio::BASE | rx1_gpio::F50_RC
+pub const fn select_frontend_masks(freq_hz: u32, tx: bool) -> (u16, u16) {
+    if tx {
+        if freq_hz < 18_000_000 || freq_hz >= 580_000_000 {
+            return (rx0_gpio::BASE, rx1_gpio::BASE);
+        } else if freq_hz < 32_000_000 {
+            (
+                rx0_gpio::BASE | rx0_gpio::TX_5T_EN,
+                rx1_gpio::BASE | rx1_gpio::F50_RC | rx1_gpio::RF_30EN,
+            )
+        } else if freq_hz < 76_000_000 {
+            (
+                rx0_gpio::BASE | rx0_gpio::TX_5T_EN,
+                rx1_gpio::BASE | rx1_gpio::F50_RC,
+            )
+        } else if freq_hz < 280_000_000 {
+            (
+                rx0_gpio::BASE | rx0_gpio::TX_5T_EN | rx0_gpio::RF_5VC,
+                rx1_gpio::BASE,
+            )
+        } else {
+            (
+                rx0_gpio::BASE | rx0_gpio::TX_5T_EN | rx0_gpio::RF_5UC,
+                rx1_gpio::BASE,
+            )
+        }
+    } else if freq_hz < 1_800_000 {
+        (rx0_gpio::BASE_RX, rx1_gpio::HF_LO_MW)
+    } else if freq_hz < 18_000_000 {
+        (rx0_gpio::BASE_RX, rx1_gpio::BASE | rx1_gpio::RF_30EN)
+    } else if freq_hz < 76_000_000 {
+        (rx0_gpio::BASE_RX, rx1_gpio::BASE | rx1_gpio::F50_RC)
+    } else if freq_hz < 280_000_000 {
+        (
+            rx0_gpio::BASE_RX | rx0_gpio::RF_5VC | rx0_gpio::F150_RF1,
+            rx1_gpio::BASE,
+        )
+    } else if freq_hz < 580_000_000 {
+        (
+            rx0_gpio::BASE_RX | rx0_gpio::RF_5UC | rx0_gpio::F430_RF1,
+            rx1_gpio::BASE,
+        )
     } else if freq_hz < 760_000_000 {
-        rx1_gpio::BASE | rx1_gpio::F600_RC
-    } else if freq_hz < 900_000_000 {
-        rx1_gpio::BASE | rx1_gpio::F800_RC
-    } else if freq_hz < 1_150_000_000 {
-        rx1_gpio::BASE | rx1_gpio::F50_RC
+        (
+            rx0_gpio::BASE_RX,
+            rx1_gpio::BASE | rx1_gpio::F600_RC | rx1_gpio::F800_RC,
+        )
     } else {
-        rx1_gpio::BASE | rx1_gpio::F800_RC
+        (rx0_gpio::BASE_RX, rx1_gpio::BASE | rx1_gpio::F800_RC)
     }
 }
 
 // ── Platform-Agnostic Multi-Chain & Superhet Topology ───────────────────────
 
 /// Default 600 MHz downconverter LO table (`start_hz`, `end_hz`, `lo_hz`),
-/// matching stock calibration table at `0x0A_0358`.
+/// matching stock calibration at `0x0A_0358` (conversion stops at `760 MHz` where stock switches filters).
 pub const F600M_DEFAULT_BANDS: [(u32, u32, u32); 4] = [
     (580_000_000, 630_000_000, 450_000_000),
     (630_000_000, 680_000_000, 500_000_000),
     (680_000_000, 730_000_000, 550_000_000),
-    (730_000_000, 780_000_000, 570_000_000),
+    (730_000_000, 760_000_000, 570_000_000),
 ];
 
 /// Zero-sized platform-agnostic RF topology descriptor for Quansheng TK11.
@@ -232,7 +297,12 @@ impl RfTopology for Tk11Topology {
         RfChainDescriptor {
             id: ChainId(0),
             kind: RfBackendKind::Transceiver,
-            caps: rf_cap::RX | rf_cap::TX | rf_cap::DUAL_RX | rf_cap::HF_IF | rf_cap::HIGH_POWER_PA,
+            caps: rf_cap::RX
+                | rf_cap::TX
+                | rf_cap::DUAL_RX
+                | rf_cap::HF_IF
+                | rf_cap::HIGH_POWER_PA
+                | rf_cap::FREQ_COUNTER,
             min_hz: 150_000,
             max_hz: 1_300_000_000,
             reserved: 0,
@@ -256,6 +326,9 @@ impl RfTopology for Tk11Topology {
     ];
     const SIMULTANEOUS_RX: bool = true;
     const HAS_AUX_LO: bool = true;
+    const DUAL_PTT: bool = true;
+    const FREQ_COUNTER_CHAIN: Option<ChainId> = Some(FREQ_COUNTER_CHAIN);
+    const COUNTER_VERIFY_CHAIN: Option<ChainId> = Some(COUNTER_VERIFY_CHAIN);
 
     #[inline]
     fn conversion_for(freq_hz: u32, hf_if_hz: u32) -> RfConversion {
@@ -290,35 +363,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rx1_filter_selection_matches_tinysa_boundaries() {
-        assert_eq!(
-            select_rx1_filter_mask(1_000_000),
-            rx1_gpio::BASE | rx1_gpio::SW_MW
-        );
-        assert_eq!(
-            select_rx1_filter_mask(7_100_000),
-            rx1_gpio::BASE | rx1_gpio::RF_30EN
-        );
-        assert_eq!(
-            select_rx1_filter_mask(145_500_000),
-            rx1_gpio::BASE | rx1_gpio::F600_RC
-        );
-        assert_eq!(
-            select_rx1_filter_mask(433_500_000),
-            rx1_gpio::BASE | rx1_gpio::F50_RC
-        );
-        assert_eq!(
-            select_rx1_filter_mask(850_000_000),
-            rx1_gpio::BASE | rx1_gpio::F800_RC
-        );
-        assert_eq!(
-            select_rx1_filter_mask(1_090_000_000),
-            rx1_gpio::BASE | rx1_gpio::F50_RC
-        );
-        assert_eq!(
-            select_rx1_filter_mask(1_296_000_000),
-            rx1_gpio::BASE | rx1_gpio::F800_RC
-        );
+    fn frontend_masks_match_stock_5_00_19() {
+        // RX bands (VFO A: RX0 + RX1)
+        assert_eq!(select_frontend_masks(1_000_000, false), (0x8010, 0x8014));
+        assert_eq!(select_frontend_masks(7_100_000, false), (0x8010, 0x8010));
+        assert_eq!(select_frontend_masks(50_100_000, false), (0x8010, 0x8040));
+        assert_eq!(select_frontend_masks(145_500_000, false), (0x8016, 0x8000));
+        assert_eq!(select_frontend_masks(433_500_000, false), (0x8058, 0x8000));
+        assert_eq!(select_frontend_masks(650_000_000, false), (0x8010, 0x8028));
+        assert_eq!(select_frontend_masks(850_000_000, false), (0x8010, 0x8008));
+
+        // TX bands (5T_EN = bit 5 = 0x20, never asserted on prohibited bands)
+        assert_eq!(select_frontend_masks(7_100_000, true), (0x8000, 0x8000));
+        assert_eq!(select_frontend_masks(27_200_000, true), (0x8020, 0x8050));
+        assert_eq!(select_frontend_masks(51_000_000, true), (0x8020, 0x8040));
+        assert_eq!(select_frontend_masks(145_500_000, true), (0x8024, 0x8000));
+        assert_eq!(select_frontend_masks(433_500_000, true), (0x8028, 0x8000));
+        assert_eq!(select_frontend_masks(650_000_000, true), (0x8000, 0x8000));
     }
 
     #[test]

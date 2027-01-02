@@ -215,13 +215,12 @@ pub fn prepare_next(
     Some((next, target_slot))
 }
 
-/// Read the active authentic vault from PY32F071 internal Flash (`SECVAULT_PAGE_A`/`B`).
+/// Read the active authentic vault from the platform's A/B security vault slots.
 pub fn read_active() -> Option<(SecVault, u8)> {
     #[cfg(all(not(test), target_arch = "arm"))]
     {
         let uid = bsp::uid::read_mcu_uid();
-        let page_a = unsafe { &*(py32_hal::flash::SECVAULT_PAGE_A as *const [u8; 128]) };
-        let page_b = unsafe { &*(py32_hal::flash::SECVAULT_PAGE_B as *const [u8; 128]) };
+        let (page_a, page_b) = bsp::vault::read_slots();
         select_latest(page_a, page_b, &uid)
     }
     #[cfg(not(all(not(test), target_arch = "arm")))]
@@ -230,21 +229,14 @@ pub fn read_active() -> Option<(SecVault, u8)> {
     }
 }
 
-/// Commit a new vault state to the opposite A/B internal Flash page with strict monotonic increment.
+/// Commit a new vault state to the opposite A/B platform vault slot with strict monotonic increment.
 pub fn commit_next(next: SecVault) -> Result<SecVault, ()> {
     #[cfg(all(not(test), target_arch = "arm"))]
     {
         let uid = bsp::uid::read_mcu_uid();
         let cur = read_active();
         let (sealed, target_slot) = prepare_next(cur, next, &uid).ok_or(())?;
-        let mut page = [0xFFu8; py32_hal::flash::FLASH_PAGE_SIZE];
-        page[..128].copy_from_slice(sealed.as_bytes());
-        let addr = if target_slot == 0 {
-            py32_hal::flash::SECVAULT_PAGE_A
-        } else {
-            py32_hal::flash::SECVAULT_PAGE_B
-        };
-        py32_hal::flash::InternalFlash::program_page(addr, &page).map_err(|_| ())?;
+        bsp::vault::program_slot(target_slot, sealed.as_bytes())?;
         Ok(sealed)
     }
     #[cfg(not(all(not(test), target_arch = "arm")))]

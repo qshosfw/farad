@@ -9,6 +9,9 @@ pub mod pins;
 
 use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
 use kern_platform_traits::power::{BatteryChemistry, PowerSource, PowerSpec};
+use kern_platform_traits::radio::{
+    ChainId, RfBackendKind, RfChainDescriptor, RfTopology, rf_cap,
+};
 
 pub const BOARD_NAME: &str = "Quansheng UV-K1";
 pub const HW_PROFILE_ID: u8 = 0x01;
@@ -46,3 +49,45 @@ pub const HW_CAPS: HwCaps = HwCaps::new(
         .union(IoCaps::TORCH)
         .union(IoCaps::VOLUME_POT),
 );
+
+/// Zero-sized platform-agnostic RF topology descriptor for Quansheng UV-K1 / UV-K5 v3.
+///
+/// Single `BK4829` transceiver + `BK1080` broadcast WFM tuner; compiles to 0 B Flash overhead.
+pub struct UvK1Topology;
+
+impl RfTopology for UvK1Topology {
+    const CHAINS: &'static [RfChainDescriptor] = &[
+        RfChainDescriptor {
+            id: ChainId(0),
+            kind: RfBackendKind::Transceiver,
+            caps: rf_cap::RX | rf_cap::TX | rf_cap::FREQ_COUNTER,
+            min_hz: 18_000_000,
+            max_hz: 1_300_000_000,
+            reserved: 0,
+        },
+        RfChainDescriptor {
+            id: ChainId(1),
+            kind: RfBackendKind::BroadcastFm,
+            caps: rf_cap::RX | rf_cap::WFM,
+            min_hz: 64_000_000,
+            max_hz: 108_000_000,
+            reserved: 0,
+        },
+    ];
+    const SIMULTANEOUS_RX: bool = false;
+    const HAS_AUX_LO: bool = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn topology_is_single_chain_direct() {
+        assert!(!UvK1Topology::SIMULTANEOUS_RX);
+        assert!(!UvK1Topology::HAS_AUX_LO);
+        assert!(!UvK1Topology::DUAL_PTT);
+        assert_eq!(UvK1Topology::CHAINS.len(), 2);
+        assert_eq!(UvK1Topology::FREQ_COUNTER_CHAIN, Some(ChainId(0)));
+    }
+}

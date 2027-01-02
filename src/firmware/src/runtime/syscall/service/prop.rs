@@ -34,8 +34,8 @@ pub fn live_prop_get(id: u8) -> usize {
         prop::BATT_LOW => usize::from(p.is_low()),
         prop::BATT_CRIT => usize::from(p.is_critical()),
         prop::OS_VERSION => KRX_ABI_VERSION as usize,
-        prop::TICKS_MS => py32_hal::delay::millis() as usize,
-        prop::CPU_HZ => py32_hal::rcc::sysclk_hz() as usize,
+        prop::TICKS_MS => bsp::time::millis() as usize,
+        prop::CPU_HZ => bsp::clk::sysclk_hz() as usize,
         prop::STACK_FREE => kernel::sys::SystemDiagnostics::stack_margin_bytes() as u16 as usize,
         prop::RAND32 => crate::services::trng::next_u32() as usize,
         prop::FLASHLIGHT => {
@@ -64,7 +64,7 @@ pub fn live_prop_get(id: u8) -> usize {
         prop::AUD_CAPTURING => {
             #[cfg(feature = "audio_dma")]
             {
-                py32_hal::audio_dma::is_rx_active() as usize
+                bsp::audio_dma::is_rx_active() as usize
             }
             #[cfg(not(feature = "audio_dma"))]
             {
@@ -196,7 +196,7 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
                     #[cfg(feature = "coproc_uart")]
                     if ext_p == ::abi::ext_port::PORT_K1 {
                         if mode == 2 {
-                            py32_hal::uart::set_baud(9_600);
+                            bsp::uart::set_baud(9_600);
                             bsp::Board::set_bk_gpio(
                                 &mut bsp::RadioBus,
                                 bsp::pins::BK_GPIO_GPS_EN,
@@ -208,7 +208,7 @@ pub fn live_prop_set(id: u8, val: usize) -> usize {
                                 bsp::pins::BK_GPIO_GPS_EN,
                                 false,
                             );
-                            py32_hal::uart::set_baud(38_400);
+                            bsp::uart::set_baud(38_400);
                         }
                     }
                     0

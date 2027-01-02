@@ -155,7 +155,7 @@ fn finish_calib_or_warn(
 pub(crate) fn wait_keys_released(key_scanner: &mut KeypadScanner<bsp::BspKeyMatrix>) {
     while key_scanner.poll_matrix().is_some() {
         bsp::Board::wdt_feed();
-        py32_hal::delay::delay_ms(10);
+        bsp::time::delay_ms(10);
     }
     key_scanner.reset_gpio_pins();
     key_scanner.clear();
@@ -187,7 +187,7 @@ fn confirm_corrupt_format(
             }
             _ => hold_ticks = 0,
         }
-        py32_hal::delay::delay_ms(10);
+        bsp::time::delay_ms(10);
     }
 }
 

@@ -74,6 +74,9 @@ pub mod rf_cap {
     pub const AUTO_FILTER: u16 = 1 << 7;
     /// High-power (10W-class) PA stage.
     pub const HIGH_POWER_PA: u16 = 1 << 8;
+    /// Supports hardware frequency counter (`REG_32` / `REG_0D` / `REG_0E`).
+    /// True on BK4829 (`0x4829`); false on BK4819N (`0x4839`) where `REG_0D<15>` never clears.
+    pub const FREQ_COUNTER: u16 = 1 << 9;
 }
 
 /// 16-byte ($2^4$) declarative descriptor for a physical RF chain.
@@ -117,11 +120,18 @@ pub trait MultiChainRadioBus {
 /// Static board RF topology contract.
 ///
 /// Lets the kernel exploit simultaneous dual-RX, background spectrum/panorama sweeps,
-/// and auxiliary-LO superhet conversion without any board-specific `#[cfg]` branches.
+/// auxiliary-LO superhet conversion, split-chip frequency counting, and dual-PTT
+/// without any board-specific `#[cfg]` branches (0 B Flash on single-chain boards).
 pub trait RfTopology {
     const CHAINS: &'static [RfChainDescriptor];
     const SIMULTANEOUS_RX: bool;
     const HAS_AUX_LO: bool;
+    /// True when the board has two independent physical PTT keys (e.g. TK11 PTT1->VFO A, PTT2->VFO B).
+    const DUAL_PTT: bool = false;
+    /// Chain that implements hardware frequency counting (`None` if unsupported).
+    const FREQ_COUNTER_CHAIN: Option<ChainId> = Some(ChainId(0));
+    /// Optional secondary chain for simultaneous RSSI-delta confirmation during frequency counting.
+    const COUNTER_VERIFY_CHAIN: Option<ChainId> = None;
 
     /// Resolve whether `freq_hz` uses direct conversion or an auxiliary LO mixer.
     fn conversion_for(freq_hz: u32, hf_if_hz: u32) -> RfConversion {

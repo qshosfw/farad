@@ -37,7 +37,7 @@ pub(crate) fn force_backlight_full() {
 
 /// Stages 2–6. Returns the ADC handle owned by the steady-state system loop.
 #[cfg(not(test))]
-pub fn run(hw: &mut crate::hardware::SystemHardware) -> py32_hal::adc::Adc {
+pub fn run(hw: &mut crate::hardware::SystemHardware) -> bsp::telemetry::SystemAdc {
     /// Independent watchdog window once recovery is behind us (ms).
     const WATCHDOG_TIMEOUT_MS: u32 = 6000;
 
@@ -71,7 +71,7 @@ pub fn run(hw: &mut crate::hardware::SystemHardware) -> py32_hal::adc::Adc {
     }
 
     // ── Stage 4: watchdog ───────────────────────────────────────────────────────────────
-    py32_hal::wdt::Watchdog::start(WATCHDOG_TIMEOUT_MS);
+    bsp::wdt::Watchdog::start(WATCHDOG_TIMEOUT_MS);
 
     // ── Stage 5: storage ────────────────────────────────────────────────────────────────
     storage::mount_or_format(&mut hw.lcd, &mut hw.key_scanner, hw.filesystem);
