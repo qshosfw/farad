@@ -2041,7 +2041,7 @@ mod tests {
             0,
             0,
             kit,
-            127, // HEART
+            0, // HEART
             8,
             8,
             FallbackStyle::EmptyBox,
@@ -2053,7 +2053,7 @@ mod tests {
             8,
             0,
             kit,
-            160, // SATELLITE_ORB
+            13, // SATELLITE_ORB
             8,
             8,
             FallbackStyle::EmptyBox,

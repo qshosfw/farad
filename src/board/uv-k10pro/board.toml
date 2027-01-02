@@ -51,7 +51,7 @@ nominal_mv = 7_400
 warn_mv = 6_800
 shut_mv = 6_300
 min_tx_mv = 6_400
-packs_mah = [2200, 2500, 3500]
+packs_mah = [2200, 2600, 3500]
 soft_off = true
 vbat_rtc = true
 

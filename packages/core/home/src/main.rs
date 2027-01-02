@@ -404,13 +404,8 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     st.held_key = 0;
                     if (ev.payload & 0xFF) as u8 == MODAL_RESULT_SHEET_SELECTED {
                         let packed = ((ev.key as u32) << 8) | (((ev.payload >> 8) & 0xFF) << 16);
-                        if call_block(
-                            api,
-                            BLK_SETTINGS,
-                            CMD_SET_SHEET | packed,
-                            st as *const State,
-                        ) == 2
-                        {
+                        let blk = if ev.key == MODAL_APP_ACTION { BLK_APP_ACT } else { BLK_SETTINGS };
+                        if call_block(api, blk, CMD_SET_SHEET | packed, st as *const State) == 2 {
                             call_block(api, BLK_HOOKS, CMD_SET_SAVE, st as *const State);
                         }
                         st.prev_view = st.cfg.view_mode.min(VIEW_CARDS);

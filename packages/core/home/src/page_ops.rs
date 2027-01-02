@@ -85,7 +85,7 @@ fn step_settings(st: &mut State, delta: i8) {
 }
 
 fn launch_selected(api: &KrxApiTable, st: &State, idx: u16) {
-    if idx == st.total_apps {
+    if st.has_torch != 0 && idx == st.total_apps {
         let _ = api.prop_set(prop::FLASHLIGHT, 2);
     } else if let Some(it) = item_at(st, idx) {
         let fnm = cstr(&it.file);
@@ -173,9 +173,14 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, _is_repeat: bool
 
     if state == key::STATE_HELD && (k == key::MENU || k == key::KEY5) {
         st.pressed = 0;
-        let dir_off = item_at(st, st.sel).map_or(u16::MAX, |it| it.dir_off);
-        if dir_off != u16::MAX {
-            api.launch_pkg_arg(b"/apps/pkgman.mod", (dir_off as usize) | 0x8000_0000);
+        if let Some(it) = item_at(st, st.sel) {
+            api.show_sheet(
+                MODAL_APP_ACTION,
+                cstr(&it.title),
+                b"Open\0Move Up\0Move Down\0Pin Top\0Manage App\0",
+                0,
+                false,
+            );
         } else {
             api.show_toast(b"Built-in OS App", 1200);
         }
@@ -237,7 +242,7 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, _is_repeat: bool
             st.pressed = 1;
             1
         }
-        key::STAR => {
+        key::STAR | key::BAND => {
             st.active_view = if st.active_view >= VIEW_CARDS {
                 VIEW_GRID
             } else {
@@ -256,7 +261,9 @@ fn on_key(api: &KrxApiTable, st: &mut State, k: u8, state: u32, _is_repeat: bool
             1
         }
         key::KEY0 => {
-            let _ = api.prop_set(prop::FLASHLIGHT, 2);
+            if st.has_torch != 0 {
+                let _ = api.prop_set(prop::FLASHLIGHT, 2);
+            }
             1
         }
         _ => 0,

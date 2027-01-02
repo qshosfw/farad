@@ -205,103 +205,115 @@ fn parse_krx_meta(api: &KrxApiTable, ino: u16, mut item: Option<&mut HomeItem>) 
     true
 }
 
+const MAX_ORD: usize = 24;
+
+fn fnv16_ci(name: &[u8]) -> u16 {
+    let mut h = 0x811Cu16;
+    let mut i = 0usize;
+    while i < name.len() {
+        let c = unsafe { *name.as_ptr().add(i) } | 32;
+        h = (h ^ (c as u16)).wrapping_mul(0x0101);
+        i += 1;
+    }
+    h | 1
+}
+
 fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let st = unsafe { &mut *(param as *mut State) };
     let mut ent_u = core::mem::MaybeUninit::<[KrxDirEntry; 1]>::uninit();
     let entries = unsafe { &mut *ent_u.as_mut_ptr() };
+    let mut ord_raw = [0u8; MAX_ORD * 2];
+    let ord_n = (api.read_file(ORD_PATH, &mut ord_raw) >> 1).min(MAX_ORD);
 
-    // Pass 1: discover all launchable `.pkg`/`.app` files, pinning `vfo.pkg` & `settings.pkg`
-    // first when installed while keeping their titles and icons 100% declarative from KRX assets.
+    let mut rec_ino = [0u16; MAX_ORD];
+    let mut rec_off = [0u16; MAX_ORD];
+    let mut rec_key = [0u8; MAX_ORD];
+    let mut cnt = 0usize;
     let mut dir_off = 0u16;
-    let mut vfo_ino = 0u16;
-    let mut vfo_off = 0u16;
-    let mut set_ino = 0u16;
-    let mut set_off = 0u16;
-    let mut other_total = 0u16;
-
     loop {
-        let got = api.list_dir_page(b"/apps", dir_off as u32, entries);
-        if got == 0 {
+        if api.list_dir_page(b"/apps", dir_off as u32, entries) == 0 {
             break;
         }
         let e = &entries[0];
         let cur_off = dir_off;
-        dir_off = dir_off.saturating_add(1);
+        dir_off += 1;
         let name = cstr(&e.name);
-        if e.is_dir == 0 && e.size > 0 && is_pkg_file(name) {
-            if eq_ci(name, b"vfo.pkg") {
-                vfo_ino = e.ino;
-                vfo_off = cur_off;
-            } else if eq_ci(name, b"settings.pkg") {
-                set_ino = e.ino;
-                set_off = cur_off;
-            } else {
-                other_total = other_total.saturating_add(1);
+        if e.is_dir == 0 && e.size > 0 && is_pkg_file(name) && cnt < MAX_ORD {
+            let h = fnv16_ci(name);
+            let mut k = (cnt as u8) + 32;
+            let mut oi = 0usize;
+            while oi < ord_n {
+                let oh = u16::from_le_bytes([
+                    unsafe { *ord_raw.get_unchecked(oi << 1) },
+                    unsafe { *ord_raw.get_unchecked((oi << 1) + 1) },
+                ]);
+                if oh == h {
+                    k = oi as u8;
+                    break;
+                }
+                oi += 1;
             }
+            if ord_n == 0 {
+                if eq_ci(name, b"vfo.pkg") {
+                    k = 0;
+                } else if eq_ci(name, b"settings.pkg") {
+                    k = 1;
+                }
+            }
+            unsafe {
+                *rec_ino.get_unchecked_mut(cnt) = e.ino;
+                *rec_off.get_unchecked_mut(cnt) = cur_off;
+                *rec_key.get_unchecked_mut(cnt) = k;
+            }
+            cnt += 1;
         }
+    }
+
+    let mut i = 1usize;
+    while i < cnt {
+        let ino = unsafe { *rec_ino.get_unchecked(i) };
+        let off = unsafe { *rec_off.get_unchecked(i) };
+        let kv = unsafe { *rec_key.get_unchecked(i) };
+        let mut j = i;
+        while j > 0 && unsafe { *rec_key.get_unchecked(j - 1) } > kv {
+            unsafe {
+                *rec_ino.get_unchecked_mut(j) = *rec_ino.get_unchecked(j - 1);
+                *rec_off.get_unchecked_mut(j) = *rec_off.get_unchecked(j - 1);
+                *rec_key.get_unchecked_mut(j) = *rec_key.get_unchecked(j - 1);
+            }
+            j -= 1;
+        }
+        unsafe {
+            *rec_ino.get_unchecked_mut(j) = ino;
+            *rec_off.get_unchecked_mut(j) = off;
+            *rec_key.get_unchecked_mut(j) = kv;
+        }
+        i += 1;
     }
 
     st.win_len = 0;
-    let mut global_idx = 0u16;
-
-    if vfo_ino != 0 {
-        if global_idx >= st.win_start && (st.win_len as usize) < MAX_WIN {
-            if hydrate_slot(api, vfo_ino, vfo_off, b"vfo.pkg", &mut st.items[st.win_len as usize]) {
-                st.win_len += 1;
-                global_idx = global_idx.saturating_add(1);
-            }
-        } else {
-            global_idx = global_idx.saturating_add(1);
-        }
-    }
-
-    if set_ino != 0 {
-        if global_idx >= st.win_start && (st.win_len as usize) < MAX_WIN {
-            if hydrate_slot(
-                api,
-                set_ino,
-                set_off,
-                b"settings.pkg",
-                &mut st.items[st.win_len as usize],
-            ) {
-                st.win_len += 1;
-                global_idx = global_idx.saturating_add(1);
-            }
-        } else {
-            global_idx = global_idx.saturating_add(1);
-        }
-    }
-
-    if other_total > 0 {
-        let mut dir_off = 0u16;
-        loop {
-            let got = api.list_dir_page(b"/apps", dir_off as u32, entries);
-            if got == 0 {
-                break;
-            }
-            let e = &entries[0];
-            let cur_off = dir_off;
-            dir_off = dir_off.saturating_add(1);
-            let name = cstr(&e.name);
-            if e.is_dir == 0
-                && e.size > 0
-                && is_pkg_file(name)
-                && !eq_ci(name, b"vfo.pkg")
-                && !eq_ci(name, b"settings.pkg")
-            {
-                if global_idx >= st.win_start && (st.win_len as usize) < MAX_WIN {
-                    if hydrate_slot(api, e.ino, cur_off, name, &mut st.items[st.win_len as usize]) {
-                        st.win_len += 1;
-                        global_idx = global_idx.saturating_add(1);
-                    }
-                } else {
-                    global_idx = global_idx.saturating_add(1);
+    let mut i = 0usize;
+    while i < cnt {
+        if (i as u16) >= st.win_start && (st.win_len as usize) < MAX_WIN {
+            let ino = unsafe { *rec_ino.get_unchecked(i) };
+            let off = unsafe { *rec_off.get_unchecked(i) };
+            if api.list_dir_page(b"/apps", off as u32, entries) != 0 {
+                let name = cstr(&entries[0].name);
+                if hydrate_slot(
+                    api,
+                    ino,
+                    off,
+                    name,
+                    unsafe { st.items.get_unchecked_mut(st.win_len as usize) },
+                ) {
+                    st.win_len += 1;
                 }
             }
         }
+        i += 1;
     }
 
-    st.total_apps = global_idx;
+    st.total_apps = cnt as u16;
     st.dirty_scan = 0;
     0
 }

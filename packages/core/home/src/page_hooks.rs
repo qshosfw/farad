@@ -49,6 +49,12 @@ fn load_cfg(api: &KrxApiTable, st: &mut State) {
     }
     // Always honor OS Settings -> Apps -> Home Style (`prop::LAUNCHER_STYLE`) as authoritative
     st.cfg.view_mode = api.prop_get(prop::LAUNCHER_STYLE).min(VIEW_CARDS);
+    let mut si = core::mem::MaybeUninit::<kern_sdk::KrxSysInfo>::uninit();
+    st.has_torch = if api.sys_info(unsafe { si.assume_init_mut() }) {
+        u8::from((unsafe { si.assume_init_ref() }.flags & kern_sdk::KRX_SYS_INFO_FLAG_HAS_FLASHLIGHT) != 0)
+    } else {
+        1
+    };
 }
 
 fn scan_quick_hooks(api: &KrxApiTable, st: &mut State) {

@@ -36,6 +36,7 @@ blocks = [
     "page_settings.rs",
     "page_ops.rs",
     "page_hooks.rs",
+    "page_app_act.rs",
 ]
 
 [[action]]

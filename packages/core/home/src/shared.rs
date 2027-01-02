@@ -13,6 +13,7 @@ pub const BLK_DRAWER: usize = 4;
 pub const BLK_SETTINGS: usize = 5;
 pub const BLK_OPS: usize = 6;
 pub const BLK_HOOKS: usize = 7;
+pub const BLK_APP_ACT: usize = 8;
 
 pub const CMD_SCAN_WIN: u32 = 1;
 pub const CMD_RENDER: u32 = 2;
@@ -29,6 +30,7 @@ pub const CMD_OPS_ENC: u32 = 10;
 pub const CMD_OPS_STATUS: u32 = 11;
 pub const CMD_SCAN_HOOKS: u32 = 14;
 pub const CMD_REFRESH_BADGES: u32 = 15;
+pub const CMD_APP_ACT: u32 = 16;
 
 pub const VIEW_GRID: u8 = 0;
 pub const VIEW_LIST: u8 = 1;
@@ -48,6 +50,9 @@ pub const MODAL_VIEW: u8 = 1;
 pub const MODAL_DENSITY: u8 = 2;
 pub const MODAL_ANIM: u8 = 3;
 pub const MODAL_TRANS: u8 = 4;
+pub const MODAL_APP_ACTION: u8 = 5;
+
+pub const ORD_PATH: &[u8] = b"/user/home.ord";
 
 pub const FLAG_SELECTED: u8 = 1 << 0;
 pub const FLAG_CHEVRON: u8 = 1 << 1;
@@ -141,6 +146,7 @@ pub struct State {
     pub list_scroll_y: i16,
     pub list_target_y: i16,
     pub held_key: u8,
+    pub has_torch: u8,
     pub repeat_ms: u16,
     pub rf_active: u8,
     pub enc_streak: u8,
@@ -160,7 +166,7 @@ pub struct State {
 
 #[inline(always)]
 pub fn total_len(st: &State) -> u16 {
-    st.total_apps.saturating_add(1)
+    st.total_apps + (st.has_torch as u16)
 }
 
 #[inline(always)]

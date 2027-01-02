@@ -4,7 +4,7 @@
 
 mod shared;
 
-use kern_sdk::textinput::{FLAG_DIGITS_ONLY, FLAG_SINGLE_LINE, launch_at_path};
+use kern_sdk::textinput::{FLAG_DIALOG, FLAG_DIGITS_ONLY, FLAG_SINGLE_LINE, launch_at_path};
 use kern_sdk::{KrxApiTable, krx_entry, nth_packed_slice};
 use shared::*;
 
@@ -17,7 +17,7 @@ fn dev_prompt(api: &KrxApiTable, st: &mut SharedState, tag: u8) {
     let idx = tag.saturating_sub(MODAL_TEXT_OWNER).min(3);
     let fld = unsafe { *TI_FIELDS.get_unchecked(idx as usize) } as usize;
     let max_len = unsafe { *TI_MAXLEN.get_unchecked(idx as usize) };
-    let flags = FLAG_SINGLE_LINE | u8::from(idx == 2) * FLAG_DIGITS_ONLY;
+    let flags = FLAG_SINGLE_LINE | FLAG_DIALOG | u8::from(idx == 2) * FLAG_DIGITS_ONLY;
     save_nav_frame(api, st);
     let launched = launch_at_path(
         api,
@@ -94,6 +94,7 @@ fn dev_apply(api: &KrxApiTable, st: &mut SharedState, is_model_pick: bool, arg: 
         }
     }
     save_cfg_crc(api, b"/pref/system.cfg", cfg, 80);
+    let _ = api.flush();
     0
 }
 
