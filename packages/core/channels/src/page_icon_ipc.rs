@@ -8,7 +8,6 @@ mod shared;
 use kern_sdk::{KrxApiTable, iconpicker, krx_entry};
 use shared::*;
 
-#[inline(never)]
 fn try_launch(api: &KrxApiTable, st: &mut ChState) {
     let sb = st.sel.to_le_bytes();
     let pb = st.cur_phys.to_le_bytes();
@@ -34,7 +33,6 @@ fn try_launch(api: &KrxApiTable, st: &mut ChState) {
     api.set_status_title(b"Pick Icon");
 }
 
-#[inline(never)]
 fn restore(api: &KrxApiTable, st: &mut ChState) -> u32 {
     let mut tmp = [0u8; 80];
     let Some((_tag, confirmed, kit_id)) = iconpicker::take_result_with_scratch(api, &mut tmp) else {
@@ -49,12 +47,17 @@ fn restore(api: &KrxApiTable, st: &mut ChState) -> u32 {
         st.cur_phys = u16::from_le_bytes([tmp[6], tmp[7]]);
         let dst = unsafe { core::slice::from_raw_parts_mut(&mut st.cur as *mut ChannelRec as *mut u8, 64) };
         let _ = api.read_file_at(CH_PATH, 16u32 + ((st.cur_phys as u32) << 6), dst);
+        if st.view == VIEW_EDIT {
+            st.edit_top = st.edit_sel.saturating_sub(3);
+            api.set_status_title(b"Edit Channel");
+        } else if st.view == VIEW_LIST {
+            queue_blk(st, PAGE_LIST_HUD, CMD_KEY, 0);
+        }
         if confirmed {
             rec_set_kit_icon(&mut st.cur, kit_id);
             if st.view == VIEW_EDIT { st.edit_dirty = 1; }
             else if st.view == VIEW_LIST { queue_blk(st, PAGE_OPS, CMD_OPS_SAVE_CUR, 0); }
         }
-        st.exit_swallow = 1;
         return 1;
     }
     0

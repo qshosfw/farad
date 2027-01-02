@@ -24,11 +24,8 @@ fn st_mut() -> &'static mut PickerState {
 fn finish(api: &KrxApiTable, st: &PickerState, confirmed: bool) -> u32 {
     let res = [st.tag, u8::from(confirmed), st.base_id.wrapping_add(st.sel)];
     let _ = api.ipc_handoff_put(iconpicker::HANDOFF_RES, &res);
-    if st.ret_len > 0 {
-        let _ = api.launch_pkg(&st.ret_path[..st.ret_len as usize]);
-        return 1;
-    }
-    0
+    let _ = api.launch_pkg(b"");
+    1
 }
 
 #[inline(never)]

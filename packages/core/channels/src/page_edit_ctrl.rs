@@ -24,8 +24,13 @@ fn wrap(cur: u8, dir: i8, max: u8, allow_wrap: bool) -> u8 {
 fn adjust(st: &mut ChState, dir: i8) {
     let ch = &mut st.cur;
     match st.edit_sel {
-        0 => { queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH); return; }
+        0 => {
+            if st.edit_dirty != 0 { queue_blk(st, PAGE_OPS, CMD_OPS_SAVE_CUR, 0); }
+            queue_blk(st, PAGE_TEXT_IPC, CMD_SUB_ACTION, MODAL_RENAME_CH);
+            return;
+        }
         1 => {
+            if st.edit_dirty != 0 { queue_blk(st, PAGE_OPS, CMD_OPS_SAVE_CUR, 0); }
             st.icon_ret_view = VIEW_EDIT;
             queue_blk(st, PAGE_ICON_IPC, CMD_SUB_ACTION, 0);
             return;

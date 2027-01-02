@@ -6,7 +6,7 @@ mod shared;
 
 use kern_sdk::{
     KrxApiTable, krx_entry,
-    textinput::{self, FLAG_DIGITS_ONLY, FLAG_SINGLE_LINE},
+    textinput::{self, FLAG_DIALOG, FLAG_DIGITS_ONLY, FLAG_SINGLE_LINE},
 };
 use shared::*;
 
@@ -47,26 +47,26 @@ fn launch_text(api: &KrxApiTable, st: &ChState, tag: u8) {
             let nl = name_len(&st.cur.name);
             let mut i = 0usize;
             while i < nl { init[i] = st.cur.name[i]; i += 1; }
-            (b"Channel Name", nl, 16, FLAG_SINGLE_LINE)
+            (b"Channel Name", nl, 16, FLAG_SINGLE_LINE | FLAG_DIALOG)
         }
         MODAL_SEARCH => {
             let nl = st.search_len as usize;
             let mut i = 0usize;
             while i < nl { init[i] = st.search_buf[i]; i += 1; }
-            (b"Search Ch", nl, 12, FLAG_SINGLE_LINE)
+            (b"Search Ch", nl, 12, FLAG_SINGLE_LINE | FLAG_DIALOG)
         }
         MODAL_FREQ_RX => {
             let n = fmt_khz(api, st.cur.rx_frequency_hz, &mut init);
-            (b"RX Freq kHz", n, 7, FLAG_SINGLE_LINE | FLAG_DIGITS_ONLY)
+            (b"RX Freq kHz", n, 7, FLAG_SINGLE_LINE | FLAG_DIGITS_ONLY | FLAG_DIALOG)
         }
-        MODAL_JUMP_CH => (b"Jump to #", 0, 4, FLAG_SINGLE_LINE | FLAG_DIGITS_ONLY),
-        MODAL_ADD_ZONE => (b"New Zone", 0, 12, FLAG_SINGLE_LINE),
+        MODAL_JUMP_CH => (b"Jump to #", 0, 4, FLAG_SINGLE_LINE | FLAG_DIGITS_ONLY | FLAG_DIALOG),
+        MODAL_ADD_ZONE => (b"New Zone", 0, 12, FLAG_SINGLE_LINE | FLAG_DIALOG),
         _ => {
             let zi = st.zone_sel as usize;
             let nl = if zi < 16 { name_len(&st.zone_names[zi]) } else { 0 };
             let mut i = 0usize;
             while i < nl { init[i] = st.zone_names[zi][i]; i += 1; }
-            (b"Rename Zone", nl, 12, FLAG_SINGLE_LINE)
+            (b"Rename Zone", nl, 12, FLAG_SINGLE_LINE | FLAG_DIALOG)
         }
     };
     let mut scratch = [0u8; 72];
