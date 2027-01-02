@@ -9,6 +9,7 @@ pub enum BatteryType {
     Type1500mAh = 3,
     Type2500mAh = 4,
     TypeExternal = 5,
+    Type2600mAh = 6,
 }
 
 impl BatteryType {
@@ -20,6 +21,7 @@ impl BatteryType {
             3 => BatteryType::Type1500mAh,
             4 => BatteryType::Type2500mAh,
             5 => BatteryType::TypeExternal,
+            6 => BatteryType::Type2600mAh,
             _ => BatteryType::Type1600mAh,
         }
     }
@@ -120,7 +122,7 @@ pub fn mv_to_percentage(mv: u16, bat_type: BatteryType) -> u8 {
     }
     // Fast reciprocal division: div10_u16
     let (v_10mv, _) = utils::math::div10_u16(mv);
-    let curve = &VOLTAGE_CURVES[bat_type as usize];
+    let curve = &VOLTAGE_CURVES[(bat_type as usize).min(VOLTAGE_CURVES.len() - 1)];
 
     if v_10mv >= curve.v_max {
         return 100;

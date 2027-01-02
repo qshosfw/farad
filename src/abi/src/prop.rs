@@ -127,7 +127,7 @@ props! {
         RTC_SYNC             = (3, 6)  0..=3   / 1,
         TZ_QUARTER           = (3, 7)  0..=104 / 1,
         // Battery (domain 4)
-        BATTERY_TYPE         = (4, 1)  0..=5   / 1,
+        BATTERY_TYPE         = (4, 1)  0..=6   / 1,
         BATTERY_FORMAT       = (4, 2)  0..=8   / 1,
         POWER_PROFILE        = (4, 3)  0..=2   / 1,
         AUTO_POWER_OFF       = (4, 4)  0..=3   / 1,
@@ -265,6 +265,7 @@ pub mod options {
 
     pub const BATTERY_K5: &str = "1600 mAh\02200 mAh\03500 mAh\0External\0";
     pub const BATTERY_K1: &str = "1500 mAh\02500 mAh\0External\0";
+    pub const BATTERY_K10: &str = "2200 mAh\02600 mAh\03500 mAh\0External\0";
     pub const BATTERY_FORMAT: &str =
         "NONE\0VOLTAGE\0PERCENT\0ICON\0I+VOLT\0I+PERC\0VOLT\0PERC\0TEMP\0";
     pub const AUTO_POWER_OFF: &str = "Off\015 Mins\030 Mins\01 Hour\0";

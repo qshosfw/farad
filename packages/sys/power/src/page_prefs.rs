@@ -4,12 +4,16 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, Op, krx_entry, nth_packed_slice, prop, sub};
+use kern_sdk::{
+    KRX_SYS_INFO_FLAG_HAS_SIDE3, KrxApiTable, KrxSysInfo, Op, krx_entry, nth_packed_slice, prop,
+    sub,
+};
 use shared::*;
 
-const OPT_SRCS: [&[u8]; 5] = [
+const OPT_SRCS: [&[u8]; 6] = [
     prop::options::BATTERY_K1.as_bytes(),
     prop::options::BATTERY_K5.as_bytes(),
+    prop::options::BATTERY_K10.as_bytes(),
     prop::options::BATTERY_FORMAT.as_bytes(),
     prop::options::AUTO_POWER_OFF.as_bytes(),
     prop::options::POWER_PROFILE.as_bytes(),
@@ -25,9 +29,9 @@ const OPT_BLOB_LEN: usize = {
     n
 };
 
-const OPT_PACK: ([u8; OPT_BLOB_LEN], [u16; 6]) = {
+const OPT_PACK: ([u8; OPT_BLOB_LEN], [u16; 7]) = {
     let mut blob = [0u8; OPT_BLOB_LEN];
-    let mut offs = [0u16; 6];
+    let mut offs = [0u16; 7];
     let mut pos = 0usize;
     let mut i = 0usize;
     while i < OPT_SRCS.len() {
@@ -41,13 +45,13 @@ const OPT_PACK: ([u8; OPT_BLOB_LEN], [u16; 6]) = {
         }
         i += 1;
     }
-    offs[5] = pos as u16;
+    offs[6] = pos as u16;
     (blob, offs)
 };
 
 #[inline(never)]
 fn opt_table(id: u8) -> &'static [u8] {
-    let idx = (id as usize).min(4);
+    let idx = (id as usize).min(5);
     let a = unsafe { *OPT_PACK.1.get_unchecked(idx) } as usize;
     let b = unsafe { *OPT_PACK.1.get_unchecked(idx + 1) } as usize;
     unsafe { core::slice::from_raw_parts(OPT_PACK.0.as_ptr().add(a), b - a) }
@@ -55,7 +59,18 @@ fn opt_table(id: u8) -> &'static [u8] {
 
 #[inline(never)]
 fn batt_ord(is_k1: u8, raw: u8) -> (u8, u8) {
-    if is_k1 != 0 {
+    if is_k1 == 2 {
+        (
+            2,
+            match raw {
+                1 => 0,
+                6 => 1,
+                2 => 2,
+                5 => 3,
+                _ => 1,
+            },
+        )
+    } else if is_k1 != 0 {
         (0, if raw >= 3 { (raw - 3).min(2) } else { raw.min(2) })
     } else {
         (1, if raw <= 2 { raw } else if raw == 5 { 3 } else { 0 })
@@ -74,17 +89,24 @@ fn hydrate_choices(api: &KrxApiTable, st: &mut PowerState) {
     st.cap_mah = pack_capacity_mah(raw);
     let (bt, bo) = batt_ord(st.is_k1, raw);
     let mut p = push_opt(&mut st.choice_vals, 0, bt, bo);
-    p = push_opt(&mut st.choice_vals, p, 2, api.prop_get(prop::BATTERY_FORMAT));
-    p = push_opt(&mut st.choice_vals, p, 3, api.prop_get(prop::AUTO_POWER_OFF));
-    let _ = push_opt(&mut st.choice_vals, p, 4, api.prop_get(prop::POWER_PROFILE));
+    p = push_opt(&mut st.choice_vals, p, 3, api.prop_get(prop::BATTERY_FORMAT));
+    p = push_opt(&mut st.choice_vals, p, 4, api.prop_get(prop::AUTO_POWER_OFF));
+    let _ = push_opt(&mut st.choice_vals, p, 5, api.prop_get(prop::POWER_PROFILE));
 }
 
 #[inline(always)]
 fn load_prefs(api: &KrxApiTable, st: &mut PowerState) {
-    let mut scfg = [0u8; 40];
-    if api.read_file(b"/pref/system.cfg", &mut scfg) >= 2 {
-        let m = byte_at(&scfg, 1);
-        st.is_k1 = u8::from(m == 0 || m == 3);
+    let mut si = core::mem::MaybeUninit::<KrxSysInfo>::uninit();
+    if api.sys_info(unsafe { si.assume_init_mut() })
+        && (unsafe { si.assume_init_ref() }.flags & KRX_SYS_INFO_FLAG_HAS_SIDE3) != 0
+    {
+        st.is_k1 = 2;
+    } else {
+        let mut scfg = [0u8; 40];
+        if api.read_file(b"/pref/system.cfg", &mut scfg) >= 2 {
+            let m = byte_at(&scfg, 1);
+            st.is_k1 = u8::from(m == 0 || m == 3);
+        }
     }
     let mut bcfg = [0u8; 20];
     if api.read_file(b"/pref/battery.cfg", &mut bcfg) >= 20 {
@@ -131,7 +153,7 @@ fn open_sheet(api: &KrxApiTable, st: &mut PowerState) {
     let (tid, cur) = if sel == 0 {
         batt_ord(st.is_k1, raw)
     } else {
-        (sel + 1, raw)
+        (sel + 2, raw)
     };
     let olen = copy_bytes(&mut st.sheet_buf, 0, opt_table(tid));
     api.show_sheet(
@@ -157,7 +179,14 @@ fn apply_sheet(api: &KrxApiTable, st: &mut PowerState) {
         prop::POWER_PROFILE,
     ];
     let val = if idx == 0 {
-        if st.is_k1 != 0 {
+        if st.is_k1 == 2 {
+            match pick {
+                0 => 1,
+                1 => 6,
+                2 => 2,
+                _ => 5,
+            }
+        } else if st.is_k1 != 0 {
             if pick < 2 { pick + 3 } else { 5 }
         } else if pick <= 2 {
             pick

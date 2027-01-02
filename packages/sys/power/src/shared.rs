@@ -186,7 +186,7 @@ pub fn call_page(api: &KrxApiTable, page_id: u8, st: &mut PowerState, cmd: u8) -
 
 #[inline(always)]
 pub fn pack_capacity_mah(batt_type: u8) -> u16 {
-    const CAPS: [u16; 6] = [1600, 2200, 3500, 1500, 2500, 0];
+    const CAPS: [u16; 7] = [1600, 2200, 3500, 1500, 2500, 0, 2600];
     unsafe { *CAPS.get_unchecked((batt_type as usize).min(5)) }
 }
 

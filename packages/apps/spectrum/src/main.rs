@@ -409,9 +409,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             if st.dma_active != 0 {
                 call_block(api, BLK_SCOPE, CMD_SCOPE_STOP, st);
             }
-            if st.monitoring != 0 {
-                let _ = api.prop_set(prop::RF_MONITOR, 0);
-            }
+            let _ = api.prop_set(prop::RF_MONITOR, 0);
             let _ = api.prop_set(prop::RF_MODULATION, st.saved_mod);
             let _ = api.call_op(
                 Op::RfTune,

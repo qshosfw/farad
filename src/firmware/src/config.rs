@@ -484,13 +484,17 @@ impl MasterConfig {
             repaired |= DIRTY_KEYS;
         }
 
-        if self.system.is_k1() {
-            if self.battery.battery_type < 3 || self.battery.battery_type > 5 {
-                self.battery.battery_type = 3;
-                repaired |= DIRTY_BATTERY;
-            }
-        } else if self.battery.battery_type >= 3 && self.battery.battery_type != 5 {
-            self.battery.battery_type = 0;
+        if self.battery.battery_type > 6 {
+            self.battery.battery_type = if bsp::BOARD_SPEC
+                .hw_caps
+                .has_io(kern_platform_traits::caps::IoCaps::SIDE_KEY_3)
+            {
+                6
+            } else if self.system.is_k1() {
+                3
+            } else {
+                0
+            };
             repaired |= DIRTY_BATTERY;
         }
 
@@ -784,9 +788,10 @@ mod tests {
         assert_eq!(cfg.audio.key_beep, 6);
         assert_eq!(cfg.audio.roger_beep, 12);
 
-        // Model switch repairs keys.nav_layout and battery.battery_type and must re-seal them.
+        // Out-of-bounds battery_type and model nav_layout repair must re-seal cleanly.
         cfg.seal_all();
         cfg.system.model = 1; // UV-K5 V3
+        cfg.battery.battery_type = 99;
         let repaired = cfg.sanitize();
         assert_ne!(repaired & (DIRTY_KEYS | DIRTY_BATTERY), 0);
         assert!(is_raw_valid(cfg.config_bytes(2), CONFIG_METAS[2].version));
@@ -923,7 +928,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_preserves_k5_external_battery_and_clamps_k1_types() {
+    fn test_sanitize_preserves_valid_battery_packs_and_clamps_invalid() {
         let mut cfg = MasterConfig::DEFAULT;
         cfg.system.tag = *b"TESTTAG ";
         cfg.system.model = 1; // UV-K5 V3
@@ -932,9 +937,13 @@ mod tests {
         assert_eq!(cfg.sanitize(), 0);
         assert_eq!(cfg.battery.battery_type, 5);
 
-        cfg.battery.battery_type = 3; // K1-only 1600mAh
+        cfg.battery.battery_type = 6; // 2600 mAh pack (e.g. K10 Pro)
+        assert_eq!(cfg.sanitize(), 0);
+        assert_eq!(cfg.battery.battery_type, 6);
+
+        cfg.battery.battery_type = 7; // Out of range
         assert_ne!(cfg.sanitize() & DIRTY_BATTERY, 0);
-        assert_eq!(cfg.battery.battery_type, 0);
+        assert!(cfg.battery.battery_type <= 6);
     }
 
     #[test]
