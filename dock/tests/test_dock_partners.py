@@ -66,6 +66,24 @@ class TestDockPartners(unittest.TestCase):
 
             self.assertEqual(i18n.set_language("en"), "en")
             self.assertEqual(i18n.tr("Home"), "Home")
+
+            # Verify 1-to-1 parity with firmware assets/lang/*.toml + en, flags, and full catalog coverage
+            repo_root = Path(__file__).resolve().parents[2]
+            fw_langs = {p.stem for p in (repo_root / "assets" / "lang").glob("*.toml")} | {"en"}
+            dock_langs = {c for c, _, _ in i18n.available_languages() if c != "auto"}
+            self.assertTrue(fw_langs.issubset(dock_langs), f"Missing firmware locales in Dock: {fw_langs - dock_langs}")
+
+            ref_keys = set(i18n.catalog_for("es").keys())
+            self.assertGreaterEqual(len(ref_keys), 50)
+            for code in sorted(dock_langs):
+                self.assertTrue(i18n.language_flag(code))
+                self.assertTrue(i18n.language_label(code, include_flag=True))
+                if code != "en":
+                    self.assertEqual(
+                        set(i18n.catalog_for(code).keys()),
+                        ref_keys,
+                        f"Incomplete Dock i18n catalog for locale '{code}'",
+                    )
         finally:
             i18n.set_language(prev)
 

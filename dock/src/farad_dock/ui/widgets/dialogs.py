@@ -12,7 +12,8 @@ from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 from ... import APP_NAME, WORKSPACE_PLUGINS_DIR, __version__
 from ...audio import list_audio_devices
-from ...core.i18n import available_languages, set_language, tr
+from ...core.i18n import available_languages, current_language, language_label, set_language, tr
+from .flag_badge import make_flag_badge
 from ...device.keys import APP_SHORTCUTS, DOCK_ACTIONS, KEY_BINDINGS
 from ...plugins.manager import user_plugins_dir
 from ...render.handset.catalog import MODELS
@@ -39,7 +40,7 @@ def show_preferences_dialog(
     # =========================================================================
     # Page 1: Dock & Handset (Streamlined GNOME HIG: Appearance + Display)
     # =========================================================================
-    p_disp = Adw.PreferencesPage(title="Dock & Handset", icon_name="preferences-system-symbolic")
+    p_disp = Adw.PreferencesPage(title=tr("Dock & Handset"), icon_name="preferences-system-symbolic")
 
     def _make_swatch(mkey: str) -> Gtk.DrawingArea:
         spec = MODELS[mkey]
@@ -75,34 +76,93 @@ def show_preferences_dialog(
         return sw
 
     # --- Group 1: Appearance ---
-    grp_app = Adw.PreferencesGroup(title="Appearance")
+    grp_app = Adw.PreferencesGroup(title=tr("Appearance"))
 
     schemes = ["dark", "system", "light"]
-    scheme_row = Adw.ComboRow(title="Window Theme", model=Gtk.StringList.new(["Dark", "Follow System", "Light"]))
+    scheme_row = Adw.ComboRow(
+        title=tr("Window Theme"),
+        model=Gtk.StringList.new([tr("Dark"), tr("Follow System"), tr("Light")]),
+    )
     cur_sc = str(runtime.config.get("ui.color_scheme", "dark"))
     scheme_row.set_selected(schemes.index(cur_sc) if cur_sc in schemes else 0)
     scheme_row.connect("notify::selected", lambda r, _p: (runtime.config.set("ui.color_scheme", schemes[r.get_selected()]), on_scheme(schemes[r.get_selected()])))
     grp_app.add(scheme_row)
 
     langs = available_languages()
-    lang_codes = [c for c, _, _ in langs]
-    lang_labels = [f"{native} ({eng})" if c != "auto" and native != eng else native for c, native, eng in langs]
-    lang_row = Adw.ComboRow(title=tr("Interface Language"), model=Gtk.StringList.new(lang_labels))
-    cur_lang = str(runtime.config.get("ui.language", "auto"))
-    lang_row.set_selected(lang_codes.index(cur_lang) if cur_lang in lang_codes else 0)
+    lang_row = Adw.ActionRow(title=tr("Interface Language"), activatable=True)
+    lang_flag_box = Gtk.Box(valign=Gtk.Align.CENTER)
+    lang_row.add_suffix(lang_flag_box)
+    lang_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
 
-    def _on_lang_selected(r: Adw.ComboRow, _p: Any) -> None:
-        code = lang_codes[r.get_selected()]
-        runtime.config.set("ui.language", code)
-        eff = set_language(code)
-        if on_language is not None:
-            on_language(eff)
-        on_toast(f"Language set to {lang_labels[r.get_selected()]}")
+    def _sync_lang_summary() -> None:
+        child = lang_flag_box.get_first_child()
+        while child is not None:
+            lang_flag_box.remove(child)
+            child = lang_flag_box.get_first_child()
+        cur_cfg = str(runtime.config.get("ui.language", "auto"))
+        eff_code = current_language()
+        if cur_cfg == "auto":
+            lang_row.set_subtitle(GLib.markup_escape_text(f"{tr('Follow System')} ({language_label(eff_code)})"))
+            lang_flag_box.append(make_flag_badge(eff_code))
+        else:
+            lang_row.set_subtitle(GLib.markup_escape_text(language_label(cur_cfg)))
+            lang_flag_box.append(make_flag_badge(cur_cfg))
 
-    lang_row.connect("notify::selected", _on_lang_selected)
+    def _push_lang_subpage() -> None:
+        sub_page = Adw.PreferencesPage()
+        first_chk: Gtk.CheckButton | None = None
+        cur_cfg = str(runtime.config.get("ui.language", "auto"))
+
+        def _add_lang_choice(grp: Adw.PreferencesGroup, code: str, title: str, sub: str) -> None:
+            nonlocal first_chk
+            row = Adw.ActionRow(
+                title=GLib.markup_escape_text(title),
+                subtitle=GLib.markup_escape_text(sub),
+                activatable=True,
+            )
+            chk = Gtk.CheckButton(active=(cur_cfg == code))
+            if first_chk is None:
+                first_chk = chk
+            else:
+                chk.set_group(first_chk)
+
+            def _on_toggled(b: Gtk.CheckButton, c: str = code) -> None:
+                if not b.get_active():
+                    return
+                runtime.config.set("ui.language", c)
+                eff = set_language(c)
+                _sync_lang_summary()
+                if on_language is not None:
+                    on_language(eff)
+                on_toast(f"{tr('Language')}: {language_label(c)}")
+
+            chk.connect("toggled", _on_toggled)
+            row.add_prefix(chk)
+            row.add_suffix(make_flag_badge(code))
+            row.set_activatable_widget(chk)
+            grp.add(row)
+
+        g_auto = Adw.PreferencesGroup()
+        _add_lang_choice(g_auto, "auto", tr("Follow System"), tr("System default"))
+        sub_page.add(g_auto)
+
+        g_all = Adw.PreferencesGroup(title=GLib.markup_escape_text(tr("Languages matching Farad firmware")))
+        for code, native, eng in langs:
+            if code == "auto":
+                continue
+            _add_lang_choice(g_all, code, native, eng if eng != native else code.upper())
+        sub_page.add(g_all)
+
+        tv = Adw.ToolbarView()
+        tv.add_top_bar(Adw.HeaderBar())
+        tv.set_content(sub_page)
+        dlg.push_subpage(Adw.NavigationPage.new(tv, tr("Interface Language")))
+
+    _sync_lang_summary()
+    lang_row.connect("activated", lambda _r: _push_lang_subpage())
     grp_app.add(lang_row)
 
-    model_row = Adw.ActionRow(title="Handset Model", activatable=True)
+    model_row = Adw.ActionRow(title=tr("Handset Model"), activatable=True)
     model_swatch_box = Gtk.Box(valign=Gtk.Align.CENTER)
     model_row.add_suffix(model_swatch_box)
     model_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))

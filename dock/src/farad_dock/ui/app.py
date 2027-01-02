@@ -23,7 +23,8 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import APP_ID, APP_NAME, ASSETS_DIR
 from ..core.events import Event
-from ..core.i18n import set_language, tr
+from ..core.i18n import available_languages, current_language, language_label, set_language, tr
+from .widgets.flag_badge import make_flag_badge
 from ..core.options import DockOptions
 from ..core.registry import ActionSpec, PageSpec
 from ..device.keys import APP_SHORTCUTS
@@ -323,12 +324,12 @@ class DockApp(Adw.Application):
         self.left_hdr = left_hdr
 
         # GNOME HIG Radio Connection MenuButton
-        self.switcher_btn = Gtk.MenuButton(tooltip_text="Select radio connection")
+        self.switcher_btn = Gtk.MenuButton(tooltip_text=tr("Select radio connection"))
         self.switcher_btn.add_css_class("flat")
         conn_in = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.conn_dot = Gtk.Box(valign=Gtk.Align.CENTER)
         self.conn_dot.add_css_class("status-dot")
-        self.conn_lbl = Gtk.Label(label="No Radio", ellipsize=3, max_width_chars=18)
+        self.conn_lbl = Gtk.Label(label=tr("No Radio"), ellipsize=3, max_width_chars=18)
         self.conn_lbl.add_css_class("heading")
         self.conn_kind_pill = Gtk.Label(label="", valign=Gtk.Align.CENTER, visible=False)
         self.conn_kind_pill.add_css_class("device-badge")
@@ -366,17 +367,25 @@ class DockApp(Adw.Application):
         self.tab_bar.add_css_class("inline")
 
         # Native '+' New Tab launcher (quick access to Integrations, Tables, Hardware, etc., online or offline)
-        self.new_tab_btn = Gtk.MenuButton(icon_name="tab-new-symbolic", tooltip_text="Open Tool Tab")
+        self.new_tab_btn = Gtk.MenuButton(icon_name="tab-new-symbolic", tooltip_text=tr("Open Tool Tab"))
         self.new_tab_btn.add_css_class("flat")
         self.new_tab_popover = Gtk.Popover()
         self.new_tab_btn.set_popover(self.new_tab_popover)
         self.tab_bar.set_end_action_widget(self.new_tab_btn)
 
+        # Compact GNOME HIG Flag Picker MenuButton for instant language switching
+        self.lang_btn = Gtk.MenuButton(tooltip_text=tr("Interface Language"))
+        self.lang_btn.add_css_class("flat")
+        self.lang_btn.set_child(make_flag_badge(current_language(), width=20, height=14))
+        self.lang_popover = Gtk.Popover()
+        self.lang_popover.connect("show", lambda _p: self._rebuild_lang_popover())
+        self.lang_btn.set_popover(self.lang_popover)
+
         # Only the primary hamburger menu + native window controls on the top right
-        menu_b = Gtk.MenuButton(icon_name="open-menu-symbolic", primary=True, tooltip_text="Main Menu")
-        menu_b.add_css_class("flat")
-        menu_b.update_property([Gtk.AccessibleProperty.LABEL], ["Main Menu"])
-        menu_b.set_menu_model(self._build_primary_menu())
+        self.menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", primary=True, tooltip_text=tr("Main Menu"))
+        self.menu_btn.add_css_class("flat")
+        self.menu_btn.update_property([Gtk.AccessibleProperty.LABEL], [tr("Main Menu")])
+        self.menu_btn.set_menu_model(self._build_primary_menu())
 
         self.hdr_rec_dot = Gtk.Box(valign=Gtk.Align.CENTER, visible=False, tooltip_text="Recording GIF")
         self.hdr_rec_dot.add_css_class("status-dot")
@@ -395,7 +404,8 @@ class DockApp(Adw.Application):
         end_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER, margin_start=4, margin_end=6)
         end_box.append(self.hdr_rec_dot)
         end_box.append(self.phone_new_tab_btn)
-        end_box.append(menu_b)
+        end_box.append(self.lang_btn)
+        end_box.append(self.menu_btn)
         end_box.append(Gtk.WindowControls(side=Gtk.PackType.END))
 
         top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0, hexpand=True)
@@ -651,25 +661,65 @@ class DockApp(Adw.Application):
     def _build_primary_menu(self) -> Gio.Menu:
         menu = Gio.Menu()
         s1 = Gio.Menu()
-        s1.append("Command Palette…", "app.command-palette")
-        s1.append("Type Text on Radio…", "app.type-text")
-        s1.append("Open External Terminal", "app.open-terminal")
+        s1.append(tr("Command Palette…"), "app.command-palette")
+        s1.append(tr("Type Text on Radio…"), "app.type-text")
+        s1.append(tr("Open External Terminal"), "app.open-terminal")
         menu.append_section(None, s1)
 
         s2 = Gio.Menu()
-        s2.append("Set Up New Radio…", "app.setup-wizard")
-        s2.append("Restart Radio", "app.reboot")
-        s2.append("Safe Recovery", "app.reboot-recovery")
-        s2.append("Enter Bootloader", "app.reboot-bootloader")
-        menu.append_section("Hardware", s2)
+        s2.append(tr("Set Up New Radio…"), "app.setup-wizard")
+        s2.append(tr("Restart Radio"), "app.reboot")
+        s2.append(tr("Safe Recovery"), "app.reboot-recovery")
+        s2.append(tr("Enter Bootloader"), "app.reboot-bootloader")
+        menu.append_section(tr("Hardware"), s2)
 
         s3 = Gio.Menu()
-        s3.append("Preferences", "app.preferences")
-        s3.append("Keyboard Shortcuts", "app.shortcuts")
-        s3.append("About Farad Dock", "app.about")
-        s3.append("Quit", "app.quit")
+        s3.append(tr("Preferences"), "app.preferences")
+        s3.append(tr("Keyboard Shortcuts"), "app.shortcuts")
+        s3.append(tr("About Farad Dock"), "app.about")
+        s3.append(tr("Quit"), "app.quit")
         menu.append_section(None, s3)
         return menu
+
+    def _rebuild_lang_popover(self) -> None:
+        cur_cfg = str(self.runtime.config.get("ui.language", "auto"))
+        sc = Gtk.ScrolledWindow(
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+            vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+            propagate_natural_height=True,
+            max_content_height=380,
+        )
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6, margin_start=6, margin_end=6)
+        box.set_size_request(230, -1)
+
+        def _pick(code: str) -> None:
+            self.lang_popover.popdown()
+            self.runtime.config.set("ui.language", code)
+            eff = set_language(code)
+            self._on_language_changed(eff)
+            self._toast(f"{tr('Language')}: {language_label(code)}")
+
+        for code, native, eng in available_languages():
+            btn = Gtk.Button()
+            btn.add_css_class("flat")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.append(make_flag_badge(code, width=20, height=14))
+            lbl_text = tr("Follow System") if code == "auto" else native
+            lbl = Gtk.Label(label=lbl_text, xalign=0, hexpand=True)
+            row.append(lbl)
+            if code != "auto" and eng != native:
+                sub = Gtk.Label(label=code.upper())
+                sub.add_css_class("dim-label")
+                sub.add_css_class("caption")
+                row.append(sub)
+            if cur_cfg == code:
+                row.append(Gtk.Image(icon_name="object-select-symbolic"))
+            btn.set_child(row)
+            btn.connect("clicked", lambda _b, c=code: _pick(c))
+            box.append(btn)
+
+        sc.set_child(box)
+        self.lang_popover.set_child(sc)
 
     # =========================================================================
     # GNOME HIG Device Connection Popover
@@ -1200,6 +1250,12 @@ class DockApp(Adw.Application):
         _threading.Thread(target=_w, daemon=True, name="farad-dock-rtc").start()
 
     def _on_language_changed(self, _lang: str) -> None:
+        self.lang_btn.set_child(make_flag_badge(current_language(), width=20, height=14))
+        self.lang_btn.set_tooltip_text(tr("Interface Language"))
+        self.menu_btn.set_tooltip_text(tr("Main Menu"))
+        self.menu_btn.set_menu_model(self._build_primary_menu())
+        self.new_tab_btn.set_tooltip_text(tr("Open Tool Tab"))
+        self.switcher_btn.set_tooltip_text(tr("Select radio connection"))
         for pid, tab in self._open_tabs.items():
             spec = self.runtime.pages.get(pid)
             if spec is not None:

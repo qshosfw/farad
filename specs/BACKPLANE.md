@@ -110,7 +110,7 @@ bytes, which is why a tool can tell a firmware release from a codeplug before pa
 else, and why the extension area is the same mechanism in both.
 
 ```
- 0   4  magic              "XFW2"
+ 0   4  ident              "XFW2" (format identifier)
  4   1  kind               16
  5   1  major              2
  6   1  min_reader         a bootloader older than this MUST refuse the file
@@ -331,7 +331,7 @@ reason stated, not a guess.
 
 A `verify()` pass checks, in order:
 
-1. header CRC, then magic, then version
+1. header CRC, then format identifier (`"XFW2"`), then version
 2. manifest SHA-256 against the header
 3. every payload's SHA-256 against the manifest
 4. every `native_crc` where present
