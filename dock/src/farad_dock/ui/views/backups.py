@@ -30,6 +30,7 @@ from ..runtime import DockRuntime
 from ..widgets.app_icon import inspect_krx_metadata, make_app_icon_widget
 from ..widgets.hex_view import detect_binary_format, show_hex_viewer_dialog
 from ..widgets.util import fmt_size
+from ...core.i18n import tr
 
 
 def backups_vault_dir() -> Path:
@@ -106,17 +107,17 @@ class BackupsView:
         page = Adw.PreferencesPage()
 
         # === 1. QUICK BACKUP (1-click into managed vault + menu for calibration / export) ===
-        grp_top = Adw.PreferencesGroup(title="Backup")
+        grp_top = Adw.PreferencesGroup(title=tr("Backup"))
         self.hero_row = Adw.ActionRow(
-            title="Radio Backup",
-            subtitle="No backups saved yet",
+            title=tr("Radio Backup"),
+            subtitle=tr("No backups saved yet"),
         )
         self.hero_row.add_prefix(Gtk.Image(icon_name="drive-harddisk-symbolic"))
 
         self.backup_split = Adw.SplitButton(
-            label="Back Up Now",
+            label=tr("Back Up Now"),
             valign=Gtk.Align.CENTER,
-            tooltip_text="Save a verified .xfw snapshot to the backup vault",
+            tooltip_text=tr("Save a verified .xfw snapshot to the backup vault"),
         )
         self.backup_split.add_css_class("suggested-action")
         self.backup_split.connect("clicked", lambda _b: self.create_vault_backup(calib_only=False))
@@ -153,18 +154,18 @@ class BackupsView:
 
         # === 1b. MIGRATION & INTEROP (CHIRP CSV + Stock Calibration Forensics) ===
         grp_mig = Adw.PreferencesGroup(
-            title="Migration &amp; Interoperability",
-            description="Import or export CHIRP channel tables and verify factory Quansheng calibration dumps.",
+            title=tr("Migration &amp; Interoperability"),
+            description=tr("Import or export CHIRP channel tables and verify factory Quansheng calibration dumps."),
         )
         chirp_row = Adw.ActionRow(
-            title="CHIRP Channels (.csv)",
-            subtitle="Bidirectional CHIRP / RepeaterBook CSV ↔ /user/channels.ch",
+            title=tr("CHIRP Channels (.csv)"),
+            subtitle=tr("Bidirectional CHIRP / RepeaterBook CSV ↔ /user/channels.ch"),
         )
         chirp_row.add_prefix(Gtk.Image(icon_name="network-wireless-symbolic"))
         chirp_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
-        self.chirp_import_btn = Gtk.Button(label="Import CSV…")
+        self.chirp_import_btn = Gtk.Button(label=tr("Import CSV…"))
         self.chirp_import_btn.connect("clicked", lambda _b: self._open_chirp_import())
-        self.chirp_export_btn = Gtk.Button(label="Export CSV…")
+        self.chirp_export_btn = Gtk.Button(label=tr("Export CSV…"))
         self.chirp_export_btn.connect("clicked", lambda _b: self._open_chirp_export())
         chirp_box.append(self.chirp_import_btn)
         chirp_box.append(self.chirp_export_btn)
@@ -172,23 +173,23 @@ class BackupsView:
         grp_mig.add(chirp_row)
 
         calib_row = Adw.ActionRow(
-            title="Calibration Inspector",
-            subtitle="Check and repair factory calibration dumps",
+            title=tr("Calibration Inspector"),
+            subtitle=tr("Check and repair factory calibration dumps"),
         )
         calib_row.add_prefix(Gtk.Image(icon_name="security-high-symbolic"))
-        calib_btn = Gtk.Button(label="Inspect / Repair…", valign=Gtk.Align.CENTER)
+        calib_btn = Gtk.Button(label=tr("Inspect / Repair…"), valign=Gtk.Align.CENTER)
         calib_btn.connect("clicked", lambda _b: self._open_stock_calib_inspector())
         calib_row.add_suffix(calib_btn)
         grp_mig.add(calib_row)
         page.add(grp_mig)
 
         # === 2. SAVED BACKUPS (Managed Local Vault) ===
-        self.vault_group = Adw.PreferencesGroup(title="Saved Backups")
+        self.vault_group = Adw.PreferencesGroup(title=tr("Saved Backups"))
         vault_hdr_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        imp_b = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Open or Import Backup File…")
+        imp_b = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=tr("Open or Import Backup File…"))
         imp_b.add_css_class("flat")
         imp_b.connect("clicked", lambda _b: self.open_inspect_picker())
-        folder_b = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text="Open Backups Folder")
+        folder_b = Gtk.Button(icon_name="folder-open-symbolic", tooltip_text=tr("Open Backups Folder"))
         folder_b.add_css_class("flat")
         folder_b.connect("clicked", lambda _b: self._open_vault_folder())
         vault_hdr_box.append(imp_b)
@@ -201,7 +202,7 @@ class BackupsView:
         page.add(self.vault_group)
 
         # === 3. SELECTED BACKUP (Inspect, Compare & Selective Restore) ===
-        self.detail_group = Adw.PreferencesGroup(title="Selected Backup", visible=False)
+        self.detail_group = Adw.PreferencesGroup(title=tr("Selected Backup"), visible=False)
         self.inspect_hdr = Adw.ActionRow(title="", subtitle="", title_lines=1, subtitle_lines=1)
         self.inspect_icon = Gtk.Image(icon_name="drive-harddisk-symbolic")
         self.inspect_hdr.add_prefix(self.inspect_icon)
@@ -209,7 +210,7 @@ class BackupsView:
         self.compare_btn = Gtk.Button(
             icon_name="view-dual-symbolic",
             valign=Gtk.Align.CENTER,
-            tooltip_text="Compare with Connected Radio",
+            tooltip_text=tr("Compare with Connected Radio"),
         )
         self.compare_btn.add_css_class("flat")
         self.compare_btn.connect("clicked", lambda _b: self._compare_with_radio())
@@ -218,13 +219,13 @@ class BackupsView:
         extract_all = Gtk.Button(
             icon_name="document-save-symbolic",
             valign=Gtk.Align.CENTER,
-            tooltip_text="Extract All Files…",
+            tooltip_text=tr("Extract All Files…"),
         )
         extract_all.add_css_class("flat")
         extract_all.connect("clicked", lambda _b: self._extract_all())
         self.inspect_hdr.add_suffix(extract_all)
 
-        self.restore_btn = Gtk.Button(label="Restore", valign=Gtk.Align.CENTER)
+        self.restore_btn = Gtk.Button(label=tr("Restore"), valign=Gtk.Align.CENTER)
         self.restore_btn.add_css_class("suggested-action")
         self.restore_btn.connect("clicked", lambda _b: self._confirm_restore_loaded())
         self.inspect_hdr.add_suffix(self.restore_btn)
@@ -232,18 +233,18 @@ class BackupsView:
         self.close_btn = Gtk.Button(
             icon_name="window-close-symbolic",
             valign=Gtk.Align.CENTER,
-            tooltip_text="Close",
+            tooltip_text=tr("Close"),
         )
         self.close_btn.add_css_class("flat")
         self.close_btn.connect("clicked", lambda _b: self._close_loaded())
         self.inspect_hdr.add_suffix(self.close_btn)
         self.detail_group.add(self.inspect_hdr)
 
-        self.prop_fmt = Adw.ActionRow(title="Format &amp; Integrity", subtitle="")
+        self.prop_fmt = Adw.ActionRow(title=tr("Format &amp; Integrity"), subtitle="")
         self.prop_fmt.add_css_class("property")
         self.detail_group.add(self.prop_fmt)
 
-        self.filter_entry = Gtk.SearchEntry(placeholder_text="Filter backup files…", margin_top=10, margin_bottom=6, visible=False)
+        self.filter_entry = Gtk.SearchEntry(placeholder_text=tr("Filter backup files…"), margin_top=10, margin_bottom=6, visible=False)
         self.filter_entry.connect("search-changed", self._on_filter_changed)
         self.detail_group.add(self.filter_entry)
 
@@ -294,8 +295,8 @@ class BackupsView:
 
         if not files:
             empty = Adw.ActionRow(
-                title="No Saved Backups",
-                subtitle="Click Back Up Now or drop a .xfw, .zip, or .dat file here",
+                title=tr("No Saved Backups"),
+                subtitle=tr("Click Back Up Now or drop a .xfw, .zip, or .dat file here"),
             )
             empty.set_sensitive(False)
             self.vault_list.append(empty)
@@ -328,7 +329,7 @@ class BackupsView:
             row.connect("activated", lambda _r, path=p: self.load_backup_file(path))
 
             if loaded_path == p:
-                sel = Gtk.Image(icon_name="object-select-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Selected")
+                sel = Gtk.Image(icon_name="object-select-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Selected"))
                 sel.add_css_class("accent")
                 row.add_suffix(sel)
 
@@ -336,7 +337,7 @@ class BackupsView:
                 rb = Gtk.Button(
                     icon_name="document-revert-symbolic",
                     valign=Gtk.Align.CENTER,
-                    tooltip_text="Restore to Radio",
+                    tooltip_text=tr("Restore to Radio"),
                     sensitive=can_restore_online,
                 )
                 rb.add_css_class("flat")
@@ -346,7 +347,7 @@ class BackupsView:
             db = Gtk.Button(
                 icon_name="user-trash-symbolic",
                 valign=Gtk.Align.CENTER,
-                tooltip_text="Delete Backup",
+                tooltip_text=tr("Delete Backup"),
             )
             db.add_css_class("flat")
             db.connect("clicked", lambda _b, path=p: self._confirm_delete_vault_file(path))
@@ -512,7 +513,7 @@ class BackupsView:
         threading.Thread(target=_w, daemon=True).start()
 
     def open_inspect_picker(self) -> None:
-        dlg = Gtk.FileDialog(title="Open Backup (.xfw, .zip, or .dat)")
+        dlg = Gtk.FileDialog(title=tr("Open Backup (.xfw, .zip, or .dat)"))
 
         def _picked(d: Any, res: Any) -> None:
             try:
@@ -653,23 +654,23 @@ class BackupsView:
 
             dstate = self._diff_map.get(rpath)
             if dstate == "modified":
-                pill = Gtk.Label(label="Modified", valign=Gtk.Align.CENTER)
+                pill = Gtk.Label(label=tr("Modified"), valign=Gtk.Align.CENTER)
                 pill.add_css_class("status-pill")
                 pill.add_css_class("dfu")
                 row.add_suffix(pill)
             elif dstate == "missing":
-                pill = Gtk.Label(label="Missing", valign=Gtk.Align.CENTER)
+                pill = Gtk.Label(label=tr("Missing"), valign=Gtk.Align.CENTER)
                 pill.add_css_class("status-pill")
                 pill.add_css_class("warn")
                 row.add_suffix(pill)
             elif dstate == "same":
-                pill = Gtk.Label(label="Same", valign=Gtk.Align.CENTER)
+                pill = Gtk.Label(label=tr("Same"), valign=Gtk.Align.CENTER)
                 pill.add_css_class("status-pill")
                 row.add_suffix(pill)
 
             is_prot = bool(e.get("protected"))
             if is_prot:
-                lock = Gtk.Image(icon_name="security-high-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Protected /sys file (shielded on restore)")
+                lock = Gtk.Image(icon_name="security-high-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Protected /sys file (shielded on restore)"))
                 lock.add_css_class("dim-label")
                 row.add_suffix(lock)
             else:
@@ -739,7 +740,7 @@ class BackupsView:
     def _extract_all(self) -> None:
         if not self._loaded_backup:
             return
-        dlg = Gtk.FileDialog(title="Choose Folder to Extract Backup")
+        dlg = Gtk.FileDialog(title=tr("Choose Folder to Extract Backup"))
 
         def _picked(d: Any, res: Any) -> None:
             try:
@@ -837,7 +838,7 @@ class BackupsView:
         be = self.runtime.link.fs_backend
         if be is None:
             return
-        dlg = Gtk.FileDialog(title="Import CHIRP Channels (.csv)")
+        dlg = Gtk.FileDialog(title=tr("Import CHIRP Channels (.csv)"))
 
         def _picked(d: Any, res: Any) -> None:
             try:
@@ -886,7 +887,7 @@ class BackupsView:
         be = self.runtime.link.fs_backend
         if be is None:
             return
-        dlg = Gtk.FileDialog(title="Export CHIRP Channels (.csv)", initial_name="kern_channels.csv")
+        dlg = Gtk.FileDialog(title=tr("Export CHIRP Channels (.csv)"), initial_name="kern_channels.csv")
 
         def _picked(d: Any, res: Any) -> None:
             try:
@@ -901,7 +902,7 @@ class BackupsView:
             def _w() -> None:
                 try:
                     if lk.client is not None:
-                        raw = lk.pull_curated("/user/channels.ch", kind="channels_read", label="CHIRP CSV")
+                        raw = lk.pull_curated("/user/channels.ch", kind="channels_read", label=tr("CHIRP CSV"))
                     else:
                         raw = be.read_bytes("/user/channels.ch")
                     csv_text = export_chirp_csv(raw)
@@ -916,7 +917,7 @@ class BackupsView:
         dlg.save(self.win, None, _picked)
 
     def _open_stock_calib_inspector(self) -> None:
-        dlg = Gtk.FileDialog(title="Inspect Quansheng Calibration (.dat or 2 MiB Flash Dump)")
+        dlg = Gtk.FileDialog(title=tr("Inspect Quansheng Calibration (.dat or 2 MiB Flash Dump)"))
 
         def _picked(d: Any, res: Any) -> None:
             try:

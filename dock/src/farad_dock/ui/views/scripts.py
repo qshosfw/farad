@@ -17,6 +17,7 @@ from ...device.lua_tools import API_SNIPPET_GROUPS, SCRIPT_TEMPLATES, detect_sou
 from ..runtime import DockRuntime
 from ..widgets.code_editor import CodeEditor
 from ..widgets.util import clear_container, fmt_size, make_section_heading
+from ...core.i18n import tr
 
 REMOTE_SCRIPTS_DIR = "/user/scripts"
 
@@ -58,11 +59,11 @@ class ScriptsView:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         bar.add_css_class("toolbar")
 
-        self.side_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True, tooltip_text="Toggle Sidebar")
+        self.side_toggle = Gtk.ToggleButton(icon_name="sidebar-show-symbolic", active=True, tooltip_text=tr("Toggle Sidebar"))
         self.side_toggle.add_css_class("flat")
         bar.append(self.side_toggle)
 
-        new_btn = Gtk.Button(icon_name="document-new-symbolic", tooltip_text="New Script")
+        new_btn = Gtk.Button(icon_name="document-new-symbolic", tooltip_text=tr("New Script"))
         new_btn.add_css_class("flat")
         new_btn.connect("clicked", lambda _b: self._prompt_new_script())
         bar.append(new_btn)
@@ -70,19 +71,19 @@ class ScriptsView:
         title_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True, valign=Gtk.Align.CENTER, margin_start=6)
         self.file_lbl = Gtk.Label(label="smeter.lua", xalign=0, ellipsize=3)
         self.file_lbl.add_css_class("heading")
-        self.loc_lbl = Gtk.Label(label="Template", xalign=0, ellipsize=3)
+        self.loc_lbl = Gtk.Label(label=tr("Template"), xalign=0, ellipsize=3)
         self.loc_lbl.add_css_class("caption")
         self.loc_lbl.add_css_class("dim-label")
         title_box.append(self.file_lbl)
         title_box.append(self.loc_lbl)
         bar.append(title_box)
 
-        insert_btn = Gtk.MenuButton(label="Insert", tooltip_text="Insert Lua API snippet")
+        insert_btn = Gtk.MenuButton(label=tr("Insert"), tooltip_text=tr("Insert Lua API snippet"))
         insert_btn.add_css_class("flat")
         insert_btn.set_popover(self._build_snippet_popover())
         bar.append(insert_btn)
 
-        self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Find (Ctrl+F)")
+        self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text=tr("Find (Ctrl+F)"))
         self.search_toggle.add_css_class("flat")
         bar.append(self.search_toggle)
 
@@ -106,11 +107,11 @@ class ScriptsView:
         del_sec.append("Delete from Radio", "scr.delete")
         more_menu.append_section(None, del_sec)
 
-        more_btn = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text="Script Actions", menu_model=more_menu)
+        more_btn = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=tr("Script Actions"), menu_model=more_menu)
         more_btn.add_css_class("flat")
         bar.append(more_btn)
 
-        self.save_btn = Gtk.Button(label="Save")
+        self.save_btn = Gtk.Button(label=tr("Save"))
         self.save_btn.add_css_class("suggested-action")
         self.save_btn.set_tooltip_text("Save script (Ctrl+S)")
         self.save_btn.connect("clicked", lambda _b: self.save_current())
@@ -118,7 +119,7 @@ class ScriptsView:
 
         top_wrap.append(bar)
 
-        self.lint_banner = Adw.Banner(revealed=False, button_label="Dismiss")
+        self.lint_banner = Adw.Banner(revealed=False, button_label=tr("Dismiss"))
         self.lint_banner.connect("button-clicked", lambda _b: self.lint_banner.set_revealed(False))
         top_wrap.append(self.lint_banner)
 
@@ -134,10 +135,10 @@ class ScriptsView:
         side_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_top=6, margin_bottom=6)
 
         hdr_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4, margin_start=12, margin_end=6, margin_top=2)
-        hdr_r = Gtk.Label(label="On Radio", xalign=0, hexpand=True)
+        hdr_r = Gtk.Label(label=tr("On Radio"), xalign=0, hexpand=True)
         hdr_r.add_css_class("caption-heading")
         hdr_r.add_css_class("dim-label")
-        ref_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh scripts")
+        ref_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Refresh scripts"))
         ref_b.add_css_class("flat")
         ref_b.connect("clicked", lambda _b: self.refresh_remote_list())
         hdr_row.append(hdr_r)
@@ -149,7 +150,7 @@ class ScriptsView:
         self.remote_list.connect("row-activated", self._on_remote_row)
         side_box.append(self.remote_list)
 
-        hdr_t = Gtk.Label(label="Templates", xalign=0, margin_start=12, margin_top=10)
+        hdr_t = Gtk.Label(label=tr("Templates"), xalign=0, margin_start=12, margin_top=10)
         hdr_t.add_css_class("caption-heading")
         hdr_t.add_css_class("dim-label")
         side_box.append(hdr_t)
@@ -346,7 +347,7 @@ class ScriptsView:
         lk = self.runtime.link
         if not (lk.connected and lk.link_mode == "rigwire"):
             row = Gtk.ListBoxRow(selectable=False, activatable=False)
-            lbl = Gtk.Label(label="Connect radio to browse", xalign=0, wrap=True, margin_start=6, margin_end=6, margin_top=4, margin_bottom=4)
+            lbl = Gtk.Label(label=tr("Connect radio to browse"), xalign=0, wrap=True, margin_start=6, margin_end=6, margin_top=4, margin_bottom=4)
             lbl.add_css_class("caption")
             lbl.add_css_class("dim-label")
             row.set_child(lbl)
@@ -354,7 +355,7 @@ class ScriptsView:
             return
         if not self._remote_scripts:
             row = Gtk.ListBoxRow(selectable=False, activatable=False)
-            lbl = Gtk.Label(label="No scripts on radio", xalign=0, margin_start=6, margin_top=4, margin_bottom=4)
+            lbl = Gtk.Label(label=tr("No scripts on radio"), xalign=0, margin_start=6, margin_top=4, margin_bottom=4)
             lbl.add_css_class("caption")
             lbl.add_css_class("dim-label")
             row.set_child(lbl)
@@ -454,17 +455,17 @@ class ScriptsView:
         return False
 
     def _prompt_new_script(self) -> None:
-        dlg = Adw.Dialog(title="New Script", content_width=360)
+        dlg = Adw.Dialog(title=tr("New Script"), content_width=360)
         tb = Adw.ToolbarView()
         tb.add_top_bar(Adw.HeaderBar())
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=18, margin_end=18)
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        entry = Adw.EntryRow(title="Filename", text="my_script.lua")
+        entry = Adw.EntryRow(title=tr("Filename"), text="my_script.lua")
         lst.append(entry)
         body.append(lst)
 
-        create_b = Gtk.Button(label="Create", halign=Gtk.Align.CENTER)
+        create_b = Gtk.Button(label=tr("Create"), halign=Gtk.Align.CENTER)
         create_b.add_css_class("suggested-action")
         create_b.add_css_class("pill")
 
@@ -491,7 +492,7 @@ class ScriptsView:
         entry.grab_focus()
 
     def _open_local_dialog(self) -> None:
-        fd = Gtk.FileDialog(title="Open Local Script or Config")
+        fd = Gtk.FileDialog(title=tr("Open Local Script or Config"))
 
         def _done(d: Any, res: Any) -> None:
             try:

@@ -22,6 +22,7 @@ from ...render.lcd import FastLcdState, LcdLayerCache, paint_fast_lcd
 from ...render.paint import round_rect
 from ..runtime import DockRuntime
 from ..widgets.handset_stage import HandsetStage
+from ...core.i18n import tr
 
 
 class CaptureView:
@@ -67,10 +68,10 @@ class CaptureView:
         top_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         top_bar.add_css_class("toolbar")
 
-        self.rec_btn = Gtk.ToggleButton(tooltip_text="Record clip (Ctrl+R)")
+        self.rec_btn = Gtk.ToggleButton(tooltip_text=tr("Record clip (Ctrl+R)"))
         rec_in = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         rec_in.append(Gtk.Image.new_from_icon_name("media-record-symbolic"))
-        self.rec_lbl = Gtk.Label(label="Record")
+        self.rec_lbl = Gtk.Label(label=tr("Record"))
         rec_in.append(self.rec_lbl)
         self.rec_btn.set_child(rec_in)
         self.rec_btn.connect("toggled", self._on_record_toggled)
@@ -79,7 +80,7 @@ class CaptureView:
         # Native Adw.SplitButton for Snapshot (primary: Save PNG; menu: Copy PNG / Raw 1 KB FB)
         snap_btn = Adw.SplitButton(
             icon_name="camera-photo-symbolic",
-            tooltip_text="Save PNG snapshot (Ctrl+S)",
+            tooltip_text=tr("Save PNG snapshot (Ctrl+S)"),
         )
         snap_btn.connect("clicked", lambda _b: self.save_screenshot())
         snap_pop = Gtk.Popover()
@@ -99,7 +100,7 @@ class CaptureView:
 
         top_bar.append(Gtk.Box(hexpand=True))
 
-        self.export_menu_btn = Gtk.MenuButton(label="Export", tooltip_text="Export GIF or Frame PNG")
+        self.export_menu_btn = Gtk.MenuButton(label=tr("Export"), tooltip_text=tr("Export GIF or Frame PNG"))
         self.export_menu_btn.add_css_class("suggested-action")
         self.export_menu_btn.set_popover(self._build_export_popover())
         top_bar.append(self.export_menu_btn)
@@ -123,8 +124,8 @@ class CaptureView:
         # Preview target switch sits with the preview it controls (keeps the toolbar narrow on phones)
         mode_grp = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, halign=Gtk.Align.CENTER)
         mode_grp.add_css_class("linked")
-        b_lcd = Gtk.ToggleButton(label="LCD", active=True)
-        b_body = Gtk.ToggleButton(label="Handset", group=b_lcd)
+        b_lcd = Gtk.ToggleButton(label=tr("LCD"), active=True)
+        b_body = Gtk.ToggleButton(label=tr("Handset"), group=b_lcd)
         b_lcd.connect("toggled", lambda b: self._set_mode("lcd") if b.get_active() else None)
         b_body.connect("toggled", lambda b: self._set_mode("body") if b.get_active() else None)
         mode_grp.append(b_lcd)
@@ -136,7 +137,7 @@ class CaptureView:
         self.preview_area.set_draw_func(self._draw_stage_preview)
         stage_box.append(self.preview_area)
 
-        self.meta_lbl = Gtk.Label(label="Live · 128×64", halign=Gtk.Align.CENTER, ellipsize=3)
+        self.meta_lbl = Gtk.Label(label=tr("Live · 128×64"), halign=Gtk.Align.CENTER, ellipsize=3)
         self.meta_lbl.add_css_class("caption")
         self.meta_lbl.add_css_class("dim-label")
         self.meta_lbl.add_css_class("numeric")
@@ -179,13 +180,13 @@ class CaptureView:
         edit_tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
 
         # Native flat media transport buttons
-        self.prev_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Previous frame")
+        self.prev_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=tr("Previous frame"))
         self.prev_btn.add_css_class("flat")
         self.prev_btn.connect("clicked", lambda _b: self._step_pb(-1))
-        self.pb_btn = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text="Play / Pause")
+        self.pb_btn = Gtk.Button(icon_name="media-playback-start-symbolic", tooltip_text=tr("Play / Pause"))
         self.pb_btn.add_css_class("flat")
         self.pb_btn.connect("clicked", lambda _b: self._toggle_pb())
-        self.next_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Next frame")
+        self.next_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("Next frame"))
         self.next_btn.add_css_class("flat")
         self.next_btn.connect("clicked", lambda _b: self._step_pb(1))
         for w in (self.prev_btn, self.pb_btn, self.next_btn):
@@ -194,24 +195,24 @@ class CaptureView:
 
         edit_g = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         edit_g.add_css_class("linked")
-        self.b_in = Gtk.Button(label="In", tooltip_text="Trim start")
+        self.b_in = Gtk.Button(label=tr("In"), tooltip_text=tr("Trim start"))
         self.b_in.connect("clicked", lambda _b: self._set_trim_in())
-        self.b_out = Gtk.Button(label="Out", tooltip_text="Trim end")
+        self.b_out = Gtk.Button(label=tr("Out"), tooltip_text=tr("Trim end"))
         self.b_out.connect("clicked", lambda _b: self._set_trim_out())
-        self.cut_btn = Gtk.Button(label="Cut", tooltip_text="Mark splice cut")
+        self.cut_btn = Gtk.Button(label=tr("Cut"), tooltip_text=tr("Mark splice cut"))
         self.cut_btn.connect("clicked", lambda _b: self._cut_splice())
-        self.undo_btn = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text="Undo cut", sensitive=False)
+        self.undo_btn = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=tr("Undo cut"), sensitive=False)
         self.undo_btn.connect("clicked", lambda _b: (self.runtime.recorder.undo_cut(), self._refresh_ui()))
         for w in (self.b_in, self.b_out, self.cut_btn, self.undo_btn):
             edit_g.append(w)
         edit_tools.append(edit_g)
 
-        self.b_reset_trim = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Reset trim")
+        self.b_reset_trim = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Reset trim"))
         self.b_reset_trim.add_css_class("flat")
         self.b_reset_trim.connect("clicked", lambda _b: self._reset_trim())
         edit_tools.append(self.b_reset_trim)
 
-        self.clr_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Discard clip")
+        self.clr_btn = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text=tr("Discard clip"))
         self.clr_btn.add_css_class("flat")
         self.clr_btn.connect("clicked", lambda _b: self._discard())
         edit_tools.append(self.clr_btn)
@@ -228,7 +229,7 @@ class CaptureView:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
         box.set_size_request(240, -1)
 
-        spd_lbl = Gtk.Label(label="Playback Speed", xalign=0)
+        spd_lbl = Gtk.Label(label=tr("Playback Speed"), xalign=0)
         spd_lbl.add_css_class("caption-heading")
         spd_lbl.add_css_class("dim-label")
         box.append(spd_lbl)
@@ -247,7 +248,7 @@ class CaptureView:
         box.append(sg)
 
         idle_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        idle_lbl = Gtk.Label(label="Clamp idle pauses (0.6 s)", xalign=0, hexpand=True)
+        idle_lbl = Gtk.Label(label=tr("Clamp idle pauses (0.6 s)"), xalign=0, hexpand=True)
         idle_sw = Gtk.Switch(active=True, valign=Gtk.Align.CENTER)
         idle_sw.connect("notify::active", lambda sw, _p: (setattr(self, "_cap_idle", sw.get_active()), self._refresh_ui()))
         idle_row.append(idle_lbl)
@@ -256,11 +257,11 @@ class CaptureView:
 
         box.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
 
-        self.export_frame_btn = Gtk.Button(label="Export Selected Frame PNG…", sensitive=False)
+        self.export_frame_btn = Gtk.Button(label=tr("Export Selected Frame PNG…"), sensitive=False)
         self.export_frame_btn.connect("clicked", lambda _b: (pop.popdown(), self._export_selected_frame_png()))
         box.append(self.export_frame_btn)
 
-        self.export_btn = Gtk.Button(label="Export Animated GIF…", sensitive=False)
+        self.export_btn = Gtk.Button(label=tr("Export Animated GIF…"), sensitive=False)
         self.export_btn.add_css_class("suggested-action")
         self.export_btn.connect("clicked", lambda _b: (pop.popdown(), self._export_gif()))
         box.append(self.export_btn)
@@ -538,7 +539,7 @@ class CaptureView:
         if not rec.frames:
             return
         rf = rec.frames[max(0, min(self._pb_idx, len(rec.frames) - 1))]
-        dlg = Gtk.FileDialog(title="Export Selected Frame (PNG)")
+        dlg = Gtk.FileDialog(title=tr("Export Selected Frame (PNG)"))
         dlg.set_initial_name(f"kern_frame_{self._pb_idx + 1}_{self._export_mode}.png")
 
         def _done(d: Any, res: Any) -> None:
@@ -557,7 +558,7 @@ class CaptureView:
         dlg.save(self.win, None, _done)
 
     def _export_gif(self) -> None:
-        dlg = Gtk.FileDialog(title="Export Animated GIF")
+        dlg = Gtk.FileDialog(title=tr("Export Animated GIF"))
         dlg.set_initial_name(f"farad_{self.runtime.active_model}_{self._export_mode}_{time.strftime('%Y%m%d_%H%M%S')}.gif")
 
         def _picked(d: Any, res: Any) -> None:
@@ -595,7 +596,7 @@ class CaptureView:
 
     def save_raw_framebuffer(self) -> None:
         fb, _, _, _ = self.stage.current_display_state()
-        dlg = Gtk.FileDialog(title="Save Raw 1 KB Framebuffer (.bin)")
+        dlg = Gtk.FileDialog(title=tr("Save Raw 1 KB Framebuffer (.bin)"))
         dlg.set_initial_name(f"kern_fb_{time.strftime('%Y%m%d_%H%M%S')}.bin")
 
         def _done(d: Any, res: Any) -> None:
@@ -627,7 +628,7 @@ class CaptureView:
             self._on_toast(f"Clipboard copy failed: {exc}")
 
     def save_screenshot(self) -> None:
-        dlg = Gtk.FileDialog(title="Save Snapshot (PNG)")
+        dlg = Gtk.FileDialog(title=tr("Save Snapshot (PNG)"))
         dlg.set_initial_name(f"farad_{self.runtime.active_model}_{self._export_mode}_{time.strftime('%Y%m%d_%H%M%S')}.png")
 
         def _done(d: Any, res: Any) -> None:

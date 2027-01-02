@@ -24,6 +24,7 @@ from ...render.handset.renderer import HandsetRenderer
 from ...render.lcd import LCD_PALETTES
 from ...render.paint import round_rect
 from ..runtime import DockRuntime
+from ...core.i18n import tr
 
 
 def hit_test_handset(
@@ -201,14 +202,14 @@ class HandsetStage(Gtk.Box):
         audio_grp = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
         audio_grp.add_css_class("stage-toolbar")
 
-        self.mic_btn = Gtk.Button(icon_name="microphone-sensitivity-muted-symbolic", tooltip_text="Microphone Mute / Unmute (Kenwood TX)")
+        self.mic_btn = Gtk.Button(icon_name="microphone-sensitivity-muted-symbolic", tooltip_text=tr("Microphone Mute / Unmute (Kenwood TX)"))
         self.mic_btn.add_css_class("flat")
         self.mic_btn.add_css_class("circular")
         self.mic_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Toggle Microphone"])
         self.mic_btn.connect("clicked", lambda _b: self._toggle_mic())
         audio_grp.append(self.mic_btn)
 
-        self.hp_btn = Gtk.Button(icon_name="audio-headphones-symbolic", tooltip_text="Monitor Audio")
+        self.hp_btn = Gtk.Button(icon_name="audio-headphones-symbolic", tooltip_text=tr("Monitor Audio"))
         self.hp_btn.add_css_class("flat")
         self.hp_btn.add_css_class("circular")
         self.hp_btn.update_property([Gtk.AccessibleProperty.LABEL], ["Toggle Headphones"])

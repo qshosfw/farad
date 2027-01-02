@@ -15,6 +15,7 @@ from ...device.keys import DOCK_ACTIONS, binding_index, resolve_binding
 from ...device.t9 import T9Planner, T9_GAP_MS, T9_MAX_LEN
 from ..runtime import DockRuntime
 from .handset_stage import HandsetStage
+from ...core.i18n import tr
 
 
 class KeyboardBridge:
@@ -362,12 +363,12 @@ class KeyboardBridge:
             self._on_toast("Connect a radio to type on it")
             return
         max_bytes = 120
-        dlg = Adw.Dialog(title="Type on Radio (Unicode)", content_width=460)
+        dlg = Adw.Dialog(title=tr("Type on Radio (Unicode)"), content_width=460)
         tb = Adw.ToolbarView()
         tb.add_top_bar(Adw.HeaderBar())
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=6, margin_bottom=18, margin_start=18, margin_end=18)
         hint = Gtk.Label(
-            label="Open a text field on the radio, then type or paste text to send it.",
+            label=tr("Open a text field on the radio, then type or paste text to send it."),
             wrap=True,
             xalign=0,
         )
@@ -376,10 +377,10 @@ class KeyboardBridge:
 
         lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         lst.add_css_class("boxed-list")
-        entry = Adw.EntryRow(title="UTF-8 Text")
+        entry = Adw.EntryRow(title=tr("UTF-8 Text"))
         entry.set_max_length(max_bytes)
         lst.append(entry)
-        confirm = Adw.SwitchRow(title="Submit on Send", subtitle="Confirm the field immediately (Enter) after sending text", active=True)
+        confirm = Adw.SwitchRow(title=tr("Submit on Send"), subtitle=tr("Confirm the field immediately (Enter) after sending text"), active=True)
         lst.append(confirm)
         body.append(lst)
 
@@ -389,7 +390,7 @@ class KeyboardBridge:
         info.add_css_class("numeric")
         body.append(info)
 
-        send = Gtk.Button(label="Send to Radio", sensitive=False, halign=Gtk.Align.CENTER)
+        send = Gtk.Button(label=tr("Send to Radio"), sensitive=False, halign=Gtk.Align.CENTER)
         send.add_css_class("suggested-action")
         send.add_css_class("pill")
         body.append(send)

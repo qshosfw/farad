@@ -21,6 +21,7 @@ from ...device.radio_config import (
     write_field_to_bytes,
 )
 from ..runtime import DockRuntime
+from ...core.i18n import tr
 
 # Standard UTC offsets encoded as quarter-hours + 48 (48 == UTC+00:00)
 _TZ_OPTIONS: tuple[tuple[int, str], ...] = (
@@ -107,8 +108,8 @@ class RadioSettingsView:
 
         offline = Adw.StatusPage(
             icon_name="preferences-system-symbolic",
-            title="No Radio Connected",
-            description="Connect a radio to view and adjust its settings.",
+            title=tr("No Radio Connected"),
+            description=tr("Connect a radio to view and adjust its settings."),
         )
         offline.add_css_class("compact")
         self.stack.add_named(offline, "offline")
@@ -150,7 +151,7 @@ class RadioSettingsView:
             for idx, (sec_title, fields) in enumerate(sections):
                 grp = Adw.PreferencesGroup(title=GLib.markup_escape_text(sec_title))
                 if idx == 0:
-                    ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Reload from Radio")
+                    ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Reload from Radio"))
                     ref_btn.add_css_class("flat")
                     ref_btn.connect("clicked", lambda _b: self.reload_all())
                     grp.set_header_suffix(ref_btn)
@@ -160,7 +161,7 @@ class RadioSettingsView:
                     self._widgets[(dom.index, f.key)] = (f, row)
                 if dom.id == "system" and idx == 0:
                     self._lang_link_row = Adw.ActionRow(
-                        title="Language",
+                        title=tr("Language"),
                         subtitle="English",
                         activatable=True,
                     )
@@ -169,17 +170,17 @@ class RadioSettingsView:
                     grp.add(self._lang_link_row)
 
                     rtc_row = Adw.ActionRow(
-                        title="Synchronize Clock",
-                        subtitle="Match the radio clock to this computer",
+                        title=tr("Synchronize Clock"),
+                        subtitle=tr("Match the radio clock to this computer"),
                     )
-                    rtc_btn = Gtk.Button(label="Sync Now", valign=Gtk.Align.CENTER)
+                    rtc_btn = Gtk.Button(label=tr("Sync Now"), valign=Gtk.Align.CENTER)
                     rtc_btn.connect("clicked", lambda _b: self._sync_clock())
                     rtc_row.add_suffix(rtc_btn)
                     grp.add(rtc_row)
                 elif dom.id == "display" and sec_title == "Startup":
                     sp_row = Adw.ActionRow(
-                        title="Boot Splash Studio",
-                        subtitle="Draw, import, or choose startup graphics",
+                        title=tr("Boot Splash Studio"),
+                        subtitle=tr("Draw, import, or choose startup graphics"),
                         activatable=True,
                     )
                     sp_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
@@ -187,8 +188,8 @@ class RadioSettingsView:
                     grp.add(sp_row)
                 elif dom.id == "audio" and sec_title == "Volume & Alerts":
                     aud_row = Adw.ActionRow(
-                        title="Custom Jingles &amp; Roger Tones",
-                        subtitle="Compose and install custom melodies",
+                        title=tr("Custom Jingles &amp; Roger Tones"),
+                        subtitle=tr("Compose and install custom melodies"),
                         activatable=True,
                     )
                     aud_row.add_suffix(Gtk.Image(icon_name="go-next-symbolic"))
@@ -199,7 +200,7 @@ class RadioSettingsView:
             if adv_fields:
                 adv_grp = Adw.PreferencesGroup()
                 adv_exp = Adw.ExpanderRow(
-                    title="Advanced",
+                    title=tr("Advanced"),
                     subtitle=f"{len(adv_fields)} hardware and tuning options",
                 )
                 for f in adv_fields:

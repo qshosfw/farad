@@ -35,6 +35,7 @@ from ...device.link import REBOOT_BOOTLOADER
 from ..runtime import DockRuntime
 from ..widgets.hex_view import show_hex_viewer_dialog
 from ..widgets.util import fmt_size, wrap_actions
+from ...core.i18n import tr
 
 
 class FirmwareView:
@@ -94,51 +95,51 @@ class FirmwareView:
         page = Adw.PreferencesPage()
 
         # === DEVICE / BOOTLOADER ===
-        grp_state = Adw.PreferencesGroup(title="Radio Bootloader")
-        self.bl_row = Adw.ActionRow(title="No Radio Connected", subtitle="Connect via USB, or hold PTT while powering on")
+        grp_state = Adw.PreferencesGroup(title=tr("Radio Bootloader"))
+        self.bl_row = Adw.ActionRow(title=tr("No Radio Connected"), subtitle=tr("Connect via USB, or hold PTT while powering on"))
         self.bl_icon = Gtk.Image(icon_name="application-x-firmware-symbolic")
         self.bl_row.add_prefix(self.bl_icon)
 
         self.backup_btn = Gtk.Button(
             icon_name="drive-harddisk-symbolic",
             valign=Gtk.Align.CENTER,
-            tooltip_text="Open Backups before flashing",
+            tooltip_text=tr("Open Backups before flashing"),
             visible=False,
         )
         self.backup_btn.add_css_class("flat")
         self.backup_btn.connect("clicked", lambda _b: self._on_open_tab("backups") if self._on_open_tab else None)
         self.bl_row.add_suffix(self.backup_btn)
 
-        self.bl_btn = Gtk.Button(label="Enter Bootloader", valign=Gtk.Align.CENTER)
+        self.bl_btn = Gtk.Button(label=tr("Enter Bootloader"), valign=Gtk.Align.CENTER)
         self.bl_btn.connect("clicked", lambda _b: self._on_confirm_reboot(REBOOT_BOOTLOADER))
         self.bl_row.add_suffix(self.bl_btn)
 
-        self.leave_bl_btn = Gtk.Button(label="Exit Bootloader", valign=Gtk.Align.CENTER, visible=False)
+        self.leave_bl_btn = Gtk.Button(label=tr("Exit Bootloader"), valign=Gtk.Align.CENTER, visible=False)
         self.leave_bl_btn.connect("clicked", lambda _b: self._exit_bootloader())
         self.bl_row.add_suffix(self.leave_bl_btn)
 
         grp_state.add(self.bl_row)
 
         # Rich Bootloader Control Deck (visible whenever connected in stock_bl DFU mode)
-        self.bl_uid_row = Adw.ActionRow(title="Hardware UID", subtitle="", subtitle_selectable=True, visible=False)
+        self.bl_uid_row = Adw.ActionRow(title=tr("Hardware UID"), subtitle="", subtitle_selectable=True, visible=False)
         self.bl_uid_row.add_css_class("property")
-        copy_uid = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Copy Bootloader UID")
+        copy_uid = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Copy Bootloader UID"))
         copy_uid.add_css_class("flat")
         copy_uid.connect("clicked", lambda _b: self._copy_bl_uid())
         self.bl_uid_row.add_suffix(copy_uid)
         grp_state.add(self.bl_uid_row)
 
-        self.bl_tools_row = Adw.ActionRow(title="Bootloader Actions", subtitle="Diagnostics and device controls", visible=False)
+        self.bl_tools_row = Adw.ActionRow(title=tr("Bootloader Actions"), subtitle=tr("Diagnostics and device controls"), visible=False)
         bt_box = wrap_actions()
-        self.bl_probe_btn = Gtk.Button(label="Check Connection")
+        self.bl_probe_btn = Gtk.Button(label=tr("Check Connection"))
         self.bl_probe_btn.connect("clicked", lambda _b: self._reprobe_bootloader())
-        self.bl_k8_bak_btn = Gtk.Button(label="Back Up Stock Flash…", tooltip_text="Read stock UV-K10 Pro external flash")
+        self.bl_k8_bak_btn = Gtk.Button(label=tr("Back Up Stock Flash…"), tooltip_text=tr("Read stock UV-K10 Pro external flash"))
         self.bl_k8_bak_btn.connect("clicked", lambda _b: self._backup_k8_cps_flash())
-        self.bl_torch_btn = Gtk.Button(label="Toggle Flashlight", visible=False)
+        self.bl_torch_btn = Gtk.Button(label=tr("Toggle Flashlight"), visible=False)
         self.bl_torch_btn.connect("clicked", lambda _b: self._toggle_bl_torch())
-        self.bl_rec_btn = Gtk.Button(label="Boot Recovery", visible=False)
+        self.bl_rec_btn = Gtk.Button(label=tr("Boot Recovery"), visible=False)
         self.bl_rec_btn.connect("clicked", lambda _b: self._boot_emu_recovery())
-        self.bl_emu_btn = Gtk.Button(label="Emulator Studio", visible=False)
+        self.bl_emu_btn = Gtk.Button(label=tr("Emulator Studio"), visible=False)
         self.bl_emu_btn.connect("clicked", lambda _b: self._on_open_tab("plugin:farad.emulator-studio:studio") if self._on_open_tab else None)
         for b in (self.bl_probe_btn, self.bl_k8_bak_btn, self.bl_torch_btn, self.bl_rec_btn, self.bl_emu_btn):
             bt_box.append(b)
@@ -148,15 +149,15 @@ class FirmwareView:
         page.add(grp_state)
 
         # === FIRMWARE IMAGE ===
-        grp_img = Adw.PreferencesGroup(title="Firmware Image")
-        self.img_row = Adw.ActionRow(title="No Image Selected", subtitle="Drop or choose a .xfw or .bin file")
+        grp_img = Adw.PreferencesGroup(title=tr("Firmware Image"))
+        self.img_row = Adw.ActionRow(title=tr("No Image Selected"), subtitle=tr("Drop or choose a .xfw or .bin file"))
         self.img_icon = Gtk.Image(icon_name="package-x-generic-symbolic")
         self.img_row.add_prefix(self.img_icon)
 
         self.hex_btn = Gtk.Button(
             icon_name="farad-hex-symbolic",
             valign=Gtk.Align.CENTER,
-            tooltip_text="Inspect Firmware Hex",
+            tooltip_text=tr("Inspect Firmware Hex"),
             visible=False,
         )
         self.hex_btn.add_css_class("flat")
@@ -166,33 +167,33 @@ class FirmwareView:
         self.clear_btn = Gtk.Button(
             icon_name="edit-clear-symbolic",
             valign=Gtk.Align.CENTER,
-            tooltip_text="Clear Image",
+            tooltip_text=tr("Clear Image"),
             visible=False,
         )
         self.clear_btn.add_css_class("flat")
         self.clear_btn.connect("clicked", lambda _b: self._clear_firmware())
         self.img_row.add_suffix(self.clear_btn)
 
-        self.pick_btn = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+        self.pick_btn = Gtk.Button(label=tr("Choose…"), valign=Gtk.Align.CENTER)
         self.pick_btn.connect("clicked", lambda _b: self.open_firmware_picker())
         self.img_row.add_suffix(self.pick_btn)
         grp_img.add(self.img_row)
 
         # Native Libadwaita property rows for pre-flight details (only shown when an image is loaded)
-        self.prop_upgrade = Adw.ActionRow(title="Upgrade Path", subtitle="", visible=False)
+        self.prop_upgrade = Adw.ActionRow(title=tr("Upgrade Path"), subtitle="", visible=False)
         self.prop_upgrade.add_css_class("property")
-        self.upgrade_bak_btn = Gtk.Button(label="Back Up First", valign=Gtk.Align.CENTER, visible=False)
+        self.upgrade_bak_btn = Gtk.Button(label=tr("Back Up First"), valign=Gtk.Align.CENTER, visible=False)
         self.upgrade_bak_btn.add_css_class("flat")
         self.upgrade_bak_btn.set_tooltip_text("Create a safety backup in Backups before upgrading")
         self.upgrade_bak_btn.connect("clicked", lambda _b: self._on_open_tab("backups") if self._on_open_tab else None)
         self.prop_upgrade.add_suffix(self.upgrade_bak_btn)
         grp_img.add(self.prop_upgrade)
 
-        self.prop_format = Adw.ActionRow(title="Format &amp; Target", subtitle="", visible=False)
+        self.prop_format = Adw.ActionRow(title=tr("Format &amp; Target"), subtitle="", visible=False)
         self.prop_format.add_css_class("property")
         grp_img.add(self.prop_format)
 
-        self.prop_size = Adw.ActionRow(title="Flash Footprint", subtitle="", visible=False)
+        self.prop_size = Adw.ActionRow(title=tr("Flash Footprint"), subtitle="", visible=False)
         self.prop_size.add_css_class("property")
         self.flash_bar = Gtk.LevelBar(min_value=0.0, max_value=1.0, value=0.0, valign=Gtk.Align.CENTER)
         self.flash_bar.set_size_request(110, -1)
@@ -203,26 +204,26 @@ class FirmwareView:
         self.prop_size.add_suffix(self.flash_bar)
         grp_img.add(self.prop_size)
 
-        self.prop_check = Adw.ActionRow(title="Integrity", subtitle="", subtitle_selectable=True, visible=False)
+        self.prop_check = Adw.ActionRow(title=tr("Integrity"), subtitle="", subtitle_selectable=True, visible=False)
         self.prop_check.add_css_class("property")
         self.check_icon = Gtk.Image(icon_name="object-select-symbolic", valign=Gtk.Align.CENTER)
         self.prop_check.add_suffix(self.check_icon)
         grp_img.add(self.prop_check)
 
         # Inline flashing progress row (only visible while flashing or right after completion)
-        self.prog_row = Adw.ActionRow(title="Flashing…", subtitle="", visible=False)
+        self.prog_row = Adw.ActionRow(title=tr("Flashing…"), subtitle="", visible=False)
         self.inline_prog = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
         self.inline_prog.set_size_request(150, -1)
         self.prog_row.add_suffix(self.inline_prog)
         grp_img.add(self.prog_row)
 
-        self.flash_row = Adw.ButtonRow(title="Flash Firmware", start_icon_name="application-x-firmware-symbolic")
+        self.flash_row = Adw.ButtonRow(title=tr("Flash Firmware"), start_icon_name="application-x-firmware-symbolic")
         self.flash_row.add_css_class("suggested-action")
         self.flash_row.connect("activated", lambda _r: self.confirm_flash())
         grp_img.add(self.flash_row)
 
         self.emu_hotload_row = Adw.ButtonRow(
-            title="Load into Emulator",
+            title=tr("Load into Emulator"),
             start_icon_name="media-playback-start-symbolic",
             visible=False,
         )
@@ -231,8 +232,8 @@ class FirmwareView:
         page.add(grp_img)
 
         # === LOCAL WORKSPACE BUILDS (auto-discovered from target/) ===
-        self.grp_local = Adw.PreferencesGroup(title="Local Builds", visible=False)
-        ref_builds = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Rescan target/")
+        self.grp_local = Adw.PreferencesGroup(title=tr("Local Builds"), visible=False)
+        ref_builds = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Rescan target/"))
         ref_builds.add_css_class("flat")
         ref_builds.connect("clicked", lambda _b: self._refresh_local_builds(rescan=True))
         self.grp_local.set_header_suffix(ref_builds)
@@ -241,22 +242,22 @@ class FirmwareView:
         # === REMOTE SOURCES & GITHUB RELEASES (collapsible to keep Flasher uncluttered) ===
         grp_remote_wrap = Adw.PreferencesGroup()
         self.grp_remote = Adw.ExpanderRow(
-            title="Remote Sources &amp; GitHub Releases",
-            subtitle="Fetch .xfw / .bin releases from GitHub or a direct URL",
+            title=tr("Remote Sources &amp; GitHub Releases"),
+            subtitle=tr("Fetch .xfw / .bin releases from GitHub or a direct URL"),
         )
         self.grp_remote.add_prefix(Gtk.Image.new_from_icon_name("folder-download-symbolic"))
 
-        self.remote_src_row = Adw.EntryRow(title="GitHub Repo (owner/repo) or Firmware URL")
+        self.remote_src_row = Adw.EntryRow(title=tr("GitHub Repo (owner/repo) or Firmware URL"))
         self.remote_src_row.connect("entry-activated", lambda _w: self._fetch_remote())
-        fetch_btn = Gtk.Button(label="Fetch", valign=Gtk.Align.CENTER)
+        fetch_btn = Gtk.Button(label=tr("Fetch"), valign=Gtk.Align.CENTER)
         fetch_btn.connect("clicked", lambda _b: self._fetch_remote())
         self.remote_src_row.add_suffix(fetch_btn)
         self.grp_remote.add_row(self.remote_src_row)
 
-        self.remote_sha_row = Adw.EntryRow(title="Expected SHA-256 (optional)")
+        self.remote_sha_row = Adw.EntryRow(title=tr("Expected SHA-256 (optional)"))
         self.grp_remote.add_row(self.remote_sha_row)
 
-        self.remote_prog_row = Adw.ActionRow(title="Downloading…", visible=False)
+        self.remote_prog_row = Adw.ActionRow(title=tr("Downloading…"), visible=False)
         self.remote_prog = Gtk.ProgressBar(valign=Gtk.Align.CENTER)
         self.remote_prog.set_size_request(140, -1)
         self.remote_prog_row.add_suffix(self.remote_prog)
@@ -343,7 +344,7 @@ class FirmwareView:
         if not (lk.connected and lk.port):
             self._on_toast("Connect a UV-K10 Pro (K8 CPS) over USB first")
             return
-        dlg = Gtk.FileDialog(title="Save K8 CPS External Flash Backup", initial_name="k10pro_stock_flash.bin")
+        dlg = Gtk.FileDialog(title=tr("Save K8 CPS External Flash Backup"), initial_name="k10pro_stock_flash.bin")
 
         def _picked(d: Any, res: Any) -> None:
             try:
@@ -446,14 +447,14 @@ class FirmwareView:
                 activatable=True,
             )
             if sel_path is not None and sel_path == p:
-                sel_ic = Gtk.Image(icon_name="object-select-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Loaded")
+                sel_ic = Gtk.Image(icon_name="object-select-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Loaded"))
                 sel_ic.add_css_class("accent")
                 row.add_suffix(sel_ic)
             qf = Gtk.Button(
-                label="Flash",
+                label=tr("Flash"),
                 valign=Gtk.Align.CENTER,
                 sensitive=can_quick,
-                tooltip_text="Load and flash this image",
+                tooltip_text=tr("Load and flash this image"),
             )
             qf.connect("clicked", lambda _b, fp=p: self._quick_flash_local(fp))
             row.add_suffix(qf)
@@ -507,7 +508,7 @@ class FirmwareView:
     def _populate_releases(self, releases: list[dict[str, Any]]) -> None:
         self._clear_remote_rows()
         if not releases:
-            row = Adw.ActionRow(title="No .xfw / .bin release assets found", subtitle="Check repository name or upload a .xfw/.bin asset")
+            row = Adw.ActionRow(title=tr("No .xfw / .bin release assets found"), subtitle=tr("Check repository name or upload a .xfw/.bin asset"))
             row.set_sensitive(False)
             self.grp_remote.add_row(row)
             self._remote_rows.append(row)
@@ -525,7 +526,7 @@ class FirmwareView:
                     title=GLib.markup_escape_text(asset["name"]),
                     subtitle=GLib.markup_escape_text(" · ".join(sub_parts)),
                 )
-                dl_b = Gtk.Button(label="Download", valign=Gtk.Align.CENTER)
+                dl_b = Gtk.Button(label=tr("Download"), valign=Gtk.Align.CENTER)
                 dl_b.connect("clicked", lambda _b, u=asset["url"], d=asset.get("digest", ""): self._download_remote_asset(u, d))
                 row.add_suffix(dl_b)
                 self.grp_remote.add_row(row)
@@ -747,7 +748,7 @@ class FirmwareView:
         self._on_toast(f"Loaded {fpath.name} ({fmt_size(info['size'])})")
 
     def open_firmware_picker(self) -> None:
-        dlg = Gtk.FileDialog(title="Select Firmware Image (.xfw or .bin)")
+        dlg = Gtk.FileDialog(title=tr("Select Firmware Image (.xfw or .bin)"))
 
         def _picked(d: Any, res: Any) -> None:
             try:

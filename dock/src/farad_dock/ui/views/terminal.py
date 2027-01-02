@@ -17,6 +17,7 @@ from ... import REPO_ROOT
 from ...core.events import Event
 from ...system.desktop import build_radio_shell_env
 from ..runtime import DockRuntime
+from ...core.i18n import tr
 
 
 class TerminalView:
@@ -47,7 +48,7 @@ class TerminalView:
         bar.append(Gtk.Box(hexpand=True))
 
         # Clean Snippets popover (replaces quick-chip pill clutter)
-        snip_btn = Gtk.MenuButton(icon_name="view-list-symbolic", tooltip_text="Quick Commands")
+        snip_btn = Gtk.MenuButton(icon_name="view-list-symbolic", tooltip_text=tr("Quick Commands"))
         snip_btn.add_css_class("flat")
         snip_btn.set_popover(self._build_snippets_popover())
         bar.append(snip_btn)
@@ -66,7 +67,7 @@ class TerminalView:
             act.connect("activate", lambda _a, _p, f=cb: f())
             term_actions.add_action(act)
         view.insert_action_group("term", term_actions)
-        restart_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Restart shell with latest radio env", action_name="term.restart")
+        restart_b = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Restart shell with latest radio env"), action_name="term.restart")
         restart_b.add_css_class("flat")
         self.shell_tools.append(restart_b)
         term_menu = Gio.Menu()
@@ -78,7 +79,7 @@ class TerminalView:
         zoom_sec.append("Zoom In", "term.zoom-in")
         zoom_sec.append("Zoom Out", "term.zoom-out")
         term_menu.append_section(None, zoom_sec)
-        more_b = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text="Terminal Menu", menu_model=term_menu)
+        more_b = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=tr("Terminal Menu"), menu_model=term_menu)
         more_b.add_css_class("flat")
         self.shell_tools.append(more_b)
         bar.append(self.shell_tools)
@@ -95,7 +96,7 @@ class TerminalView:
             self.wire_tools.append(tb)
         bar.append(self.wire_tools)
 
-        ext_btn = Gtk.Button(icon_name="window-new-symbolic", tooltip_text="Open in External Terminal (Ctrl+Shift+Enter)")
+        ext_btn = Gtk.Button(icon_name="window-new-symbolic", tooltip_text=tr("Open in External Terminal (Ctrl+Shift+Enter)"))
         ext_btn.add_css_class("flat")
         ext_btn.connect("clicked", lambda _b: self._launch_external())
         bar.append(ext_btn)
@@ -176,7 +177,7 @@ class TerminalView:
         p_lbl = Gtk.Label(label="❯")
         p_lbl.add_css_class("console-prompt")
         row.append(p_lbl)
-        self.cmd_entry = Gtk.Entry(hexpand=True, placeholder_text="Command (ping, info, ls /, help)…")
+        self.cmd_entry = Gtk.Entry(hexpand=True, placeholder_text=tr("Command (ping, info, ls /, help)…"))
         self.cmd_entry.add_css_class("console-entry")
         self.cmd_entry.connect("activate", lambda _w: self._submit())
         ec = Gtk.EventControllerKey()
@@ -184,7 +185,7 @@ class TerminalView:
         self.cmd_entry.add_controller(ec)
         row.append(self.cmd_entry)
 
-        btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Run command")
+        btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("Run command"))
         btn.add_css_class("suggested-action")
         btn.connect("clicked", lambda _b: self._submit())
         row.append(btn)
@@ -233,7 +234,7 @@ class TerminalView:
             box.append(
                 Adw.StatusPage(
                     icon_name="utilities-terminal-symbolic",
-                    title="Embedded VTE Unavailable",
+                    title=tr("Embedded VTE Unavailable"),
                     description=f"Install vte4 (Vte-3.91) for an embedded GTK4 terminal, or open an external terminal ({exc}).",
                 )
             )

@@ -12,13 +12,14 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 from ...core.registry import ActionSpec, CommandRegistry
+from ...core.i18n import tr
 
 
 class CommandPaletteDialog(Adw.Dialog):
     """Instant searchable Command Palette inspired by GNOME Builder / VS Code."""
 
     def __init__(self, registry: CommandRegistry) -> None:
-        super().__init__(title="Command Palette", content_width=520, content_height=440)
+        super().__init__(title=tr("Command Palette"), content_width=520, content_height=440)
         self._registry = registry
         self._shown: list[ActionSpec] = []
 
@@ -26,7 +27,7 @@ class CommandPaletteDialog(Adw.Dialog):
         tb.add_top_bar(Adw.HeaderBar(show_end_title_buttons=True))
 
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=6, margin_bottom=14, margin_start=14, margin_end=14)
-        self.search = Gtk.SearchEntry(placeholder_text="Jump to page, tune preset, toggle hardware, run plugin…")
+        self.search = Gtk.SearchEntry(placeholder_text=tr("Jump to page, tune preset, toggle hardware, run plugin…"))
         self.search.add_css_class("palette-search")
         self.search.connect("search-changed", lambda _e: self._rebuild())
         self.search.connect("activate", lambda _e: self._activate_selected())
@@ -55,7 +56,7 @@ class CommandPaletteDialog(Adw.Dialog):
             c = n
         self._shown = self._registry.search(self.search.get_text())[:40]
         if not self._shown:
-            empty = Adw.ActionRow(title="No matching commands", subtitle="Try another search term")
+            empty = Adw.ActionRow(title=tr("No matching commands"), subtitle=tr("Try another search term"))
             empty.set_sensitive(False)
             self.listbox.append(empty)
             return

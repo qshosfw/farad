@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import traceback
 from typing import Any
+from ...core.i18n import tr
 
 
 def format_friendly_error(exc: BaseException) -> tuple[str, str]:
@@ -68,7 +69,7 @@ def build_error_page(
 
     if details:
         grp = Adw.PreferencesGroup()
-        exp = Adw.ExpanderRow(title="Technical Details", subtitle="View diagnostic traceback")
+        exp = Adw.ExpanderRow(title=tr("Technical Details"), subtitle=tr("View diagnostic traceback"))
         exp.add_prefix(Gtk.Image(icon_name="utilities-terminal-symbolic"))
 
         tv = Gtk.TextView(
@@ -94,7 +95,7 @@ def build_error_page(
 
     btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, halign=Gtk.Align.CENTER)
     if details and on_copy is not None:
-        copy_btn = Gtk.Button(label="Copy Details")
+        copy_btn = Gtk.Button(label=tr("Copy Details"))
         copy_btn.add_css_class("pill")
         copy_btn.connect("clicked", lambda _b: on_copy(copy_btn))
         btn_row.append(copy_btn)

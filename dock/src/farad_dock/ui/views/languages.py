@@ -25,6 +25,7 @@ from ...device.lang_packs import (
 from ...device.radio_config import SYS_DOMAIN_IDX, patch_system_lang, read_system_lang_path
 from ..runtime import DockRuntime
 from ..widgets.util import fmt_size
+from ...core.i18n import tr
 
 
 class LanguagesView:
@@ -66,18 +67,18 @@ class LanguagesView:
         page = Adw.PreferencesPage()
 
         # ── 1. Active Radio Language ──
-        grp_active = Adw.PreferencesGroup(title="Radio Language")
-        ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh from radio")
+        grp_active = Adw.PreferencesGroup(title=tr("Radio Language"))
+        ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Refresh from radio"))
         ref_btn.add_css_class("flat")
         ref_btn.connect("clicked", lambda _b: self.refresh())
         grp_active.set_header_suffix(ref_btn)
 
         self.active_row = Adw.ActionRow(
             title="English",
-            subtitle="Built-in default language",
+            subtitle=tr("Built-in default language"),
         )
         self.active_row.add_prefix(Gtk.Image(icon_name="preferences-desktop-locale-symbolic", pixel_size=24))
-        self.en_btn = Gtk.Button(label="Use English", valign=Gtk.Align.CENTER, visible=False)
+        self.en_btn = Gtk.Button(label=tr("Use English"), valign=Gtk.Align.CENTER, visible=False)
         self.en_btn.connect("clicked", lambda _b: self._activate_english())
         self.active_row.add_suffix(self.en_btn)
         grp_active.add(self.active_row)
@@ -85,10 +86,10 @@ class LanguagesView:
 
         # ── 2. Available Languages ──
         self.langs_grp = Adw.PreferencesGroup(
-            title="Available Languages",
-            description="Select a language to install its strings and required fonts onto the radio.",
+            title=tr("Available Languages"),
+            description=tr("Select a language to install its strings and required fonts onto the radio."),
         )
-        self.search_entry = Gtk.SearchEntry(placeholder_text="Filter languages…", margin_bottom=8)
+        self.search_entry = Gtk.SearchEntry(placeholder_text=tr("Filter languages…"), margin_bottom=8)
         self.search_entry.connect("search-changed", self._on_search_changed)
         self.langs_grp.add(self.search_entry)
         page.add(self.langs_grp)
@@ -96,8 +97,8 @@ class LanguagesView:
         # ── 3. Companion Bitmap Fonts (collapsed by default — auto-installed with languages) ──
         grp_fonts_wrap = Adw.PreferencesGroup()
         self.fonts_exp = Adw.ExpanderRow(
-            title="Bitmap Fonts",
-            subtitle="Installed automatically when needed by a language",
+            title=tr("Bitmap Fonts"),
+            subtitle=tr("Installed automatically when needed by a language"),
         )
         self.fonts_exp.add_prefix(Gtk.Image(icon_name="font-x-generic-symbolic"))
         grp_fonts_wrap.add(self.fonts_exp)
@@ -229,7 +230,7 @@ class LanguagesView:
                 row.add_prefix(chk)
 
             if self._on_edit_file is not None:
-                edit_b = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Edit translation source")
+                edit_b = Gtk.Button(icon_name="document-edit-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Edit translation source"))
                 edit_b.add_css_class("flat")
                 edit_b.connect("clicked", lambda _b, p=info["path"]: self._on_edit_file(p))
                 row.add_suffix(edit_b)
@@ -245,7 +246,7 @@ class LanguagesView:
             row.add_suffix(act_b)
 
             if inst_sz is not None and writable:
-                rm_b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Remove language pack")
+                rm_b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Remove language pack"))
                 rm_b.add_css_class("flat")
                 rm_b.connect("clicked", lambda _b, rp=remote_path: self._remove_remote(rp))
                 row.add_suffix(rm_b)

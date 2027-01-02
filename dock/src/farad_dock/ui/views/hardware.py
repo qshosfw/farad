@@ -31,6 +31,7 @@ from ...device.usb import probe_bootloader_beacon
 from ..runtime import DockRuntime
 from ..widgets.hex_view import show_hex_viewer_dialog
 from ..widgets.util import wrap_actions
+from ...core.i18n import tr
 
 
 class HardwareView:
@@ -72,37 +73,37 @@ class HardwareView:
 
         # === 1. SWD DEBUG PROBE ===
         self.grp_swd = Adw.PreferencesGroup(
-            title="SWD Debug Probe",
-            description="Debug and flash via CMSIS-DAP, ST-Link, or J-Link",
+            title=tr("SWD Debug Probe"),
+            description=tr("Debug and flash via CMSIS-DAP, ST-Link, or J-Link"),
         )
-        rescan_swd = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Rescan SWD Probes")
+        rescan_swd = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Rescan SWD Probes"))
         rescan_swd.add_css_class("flat")
         rescan_swd.connect("clicked", lambda _b: self.refresh_devices())
         self.grp_swd.set_header_suffix(rescan_swd)
 
         # Probe status sits at the top of the group where engineers check first
-        self.swd_status_row = Adw.ActionRow(title="No SWD Probe Detected")
+        self.swd_status_row = Adw.ActionRow(title=tr("No SWD Probe Detected"))
         self.swd_status_icon = Gtk.Image(icon_name="network-wired-symbolic")
         self.swd_status_row.add_prefix(self.swd_status_icon)
         self.grp_swd.add(self.swd_status_row)
 
-        self.swd_target_row = Adw.ComboRow(title="Target MCU")
+        self.swd_target_row = Adw.ComboRow(title=tr("Target MCU"))
         self._target_keys = list(SWD_TARGETS.keys())
         self.swd_target_row.set_model(Gtk.StringList.new([SWD_TARGETS[k]["label"] for k in self._target_keys]))
         self.swd_target_row.connect("notify::selected", lambda _r, _p: self._sync_swd_pinout())
         self.grp_swd.add(self.swd_target_row)
 
         self.swd_pinout_row = Adw.ActionRow(
-            title="SWD Pinout",
-            subtitle="PA13 SWDIO · PA14 SWCLK · GND · 3V3",
+            title=tr("SWD Pinout"),
+            subtitle=tr("PA13 SWDIO · PA14 SWCLK · GND · 3V3"),
         )
-        copy_ocd = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Copy OpenOCD command")
+        copy_ocd = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Copy OpenOCD command"))
         copy_ocd.add_css_class("flat")
         copy_ocd.connect("clicked", lambda _b: self._copy_openocd_cmd())
         self.swd_pinout_row.add_suffix(copy_ocd)
         self.grp_swd.add(self.swd_pinout_row)
 
-        self.swd_ctrl_row = Adw.ActionRow(title="Target Control", subtitle="Probe, reset, halt, or resume CPU")
+        self.swd_ctrl_row = Adw.ActionRow(title=tr("Target Control"), subtitle=tr("Probe, reset, halt, or resume CPU"))
         swd_btns = wrap_actions()
         self._swd_action_btns: list[Gtk.Button] = []
         for act, lbl in (("probe", "Probe"), ("reset", "Reset"), ("halt", "Halt"), ("resume", "Resume")):
@@ -113,13 +114,13 @@ class HardwareView:
         self.swd_ctrl_row.add_suffix(swd_btns)
         self.grp_swd.add(self.swd_ctrl_row)
 
-        self.swd_mem_row = Adw.ActionRow(title="Memory &amp; Flashing", subtitle="Flash or dump memory directly over SWD")
+        self.swd_mem_row = Adw.ActionRow(title=tr("Memory &amp; Flashing"), subtitle=tr("Flash or dump memory directly over SWD"))
         mem_btns = wrap_actions()
-        b_flash = Gtk.Button(label="Flash…")
+        b_flash = Gtk.Button(label=tr("Flash…"))
         b_flash.connect("clicked", lambda _b: self._pick_swd_flash())
-        b_dump_f = Gtk.Button(label="Dump Flash")
+        b_dump_f = Gtk.Button(label=tr("Dump Flash"))
         b_dump_f.connect("clicked", lambda _b: self._run_swd("dump_flash"))
-        b_dump_s = Gtk.Button(label="Dump SRAM")
+        b_dump_s = Gtk.Button(label=tr("Dump SRAM"))
         b_dump_s.connect("clicked", lambda _b: self._run_swd("dump_sram"))
         for b in (b_flash, b_dump_f, b_dump_s):
             mem_btns.append(b)
@@ -127,8 +128,8 @@ class HardwareView:
         self.swd_mem_row.add_suffix(mem_btns)
         self.grp_swd.add(self.swd_mem_row)
 
-        self.swd_log_exp = Adw.ExpanderRow(title="SWD Output", subtitle="Ready")
-        clr_swd = Gtk.Button(icon_name="edit-clear-all-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Clear SWD output")
+        self.swd_log_exp = Adw.ExpanderRow(title=tr("SWD Output"), subtitle=tr("Ready"))
+        clr_swd = Gtk.Button(icon_name="edit-clear-all-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Clear SWD output"))
         clr_swd.add_css_class("flat")
         clr_swd.connect("clicked", lambda _b: (self.swd_log_buf.set_text(""), self.swd_log_exp.set_subtitle("Ready")))
         self.swd_log_exp.add_suffix(clr_swd)
@@ -151,10 +152,10 @@ class HardwareView:
 
         # === 2. CONNECTED USB POWER & PORTS ===
         self.grp_power = Adw.PreferencesGroup(
-            title="Power &amp; USB",
-            description="USB power policy, interface reset &amp; hub VBUS",
+            title=tr("Power &amp; USB"),
+            description=tr("USB power policy, interface reset &amp; hub VBUS"),
         )
-        self.uhub_row = Adw.ActionRow(title="USB Hub VBUS Power", subtitle="Requires uhubctl", visible=False)
+        self.uhub_row = Adw.ActionRow(title=tr("USB Hub VBUS Power"), subtitle=tr("Requires uhubctl"), visible=False)
         ub = wrap_actions()
         for act, lbl in (("on", "On"), ("off", "Off"), ("cycle", "Power Cycle")):
             b = Gtk.Button(label=lbl)
@@ -166,41 +167,41 @@ class HardwareView:
 
         # === 3. RAW UART / PHYSICAL PINS & MODULES (NO RIGWIRE) ===
         grp_raw = Adw.PreferencesGroup(
-            title="Raw Serial &amp; Pins",
-            description="Direct UART, DTR/RTS lines &amp; bootloader probe",
+            title=tr("Raw Serial &amp; Pins"),
+            description=tr("Direct UART, DTR/RTS lines &amp; bootloader probe"),
         )
-        self.uart_port_row = Adw.ComboRow(title="Serial Port")
+        self.uart_port_row = Adw.ComboRow(title=tr("Serial Port"))
         self.uart_port_row.set_model(Gtk.StringList.new(["None"]))
         self.grp_raw_ports: list[str] = []
 
-        self.uart_baud_row = Adw.ComboRow(title="Baudrate")
+        self.uart_baud_row = Adw.ComboRow(title=tr("Baudrate"))
         self._bauds = [38400, 115200, 57600, 19200, 9600, 921600]
         self.uart_baud_row.set_model(Gtk.StringList.new([str(b) for b in self._bauds]))
 
-        self.uart_eol_row = Adw.ComboRow(title="Line Ending")
+        self.uart_eol_row = Adw.ComboRow(title=tr("Line Ending"))
         self._eols = ["", "\r\n", "\n"]
         self.uart_eol_row.set_model(Gtk.StringList.new(["None", "CRLF (\\r\\n)", "LF (\\n)"]))
 
-        self.uart_probe_bl_btn = Gtk.Button(label="Check Bootloader", valign=Gtk.Align.CENTER, tooltip_text="Check for bootloader on this port")
+        self.uart_probe_bl_btn = Gtk.Button(label=tr("Check Bootloader"), valign=Gtk.Align.CENTER, tooltip_text=tr("Check for bootloader on this port"))
         self.uart_probe_bl_btn.connect("clicked", lambda _b: self._probe_raw_bl())
         self.uart_port_row.add_suffix(self.uart_probe_bl_btn)
 
-        self.uart_open_btn = Gtk.Button(label="Open Raw", valign=Gtk.Align.CENTER)
+        self.uart_open_btn = Gtk.Button(label=tr("Open Raw"), valign=Gtk.Align.CENTER)
         self.uart_open_btn.connect("clicked", lambda _b: self._toggle_raw_uart())
         self.uart_port_row.add_suffix(self.uart_open_btn)
         grp_raw.add(self.uart_port_row)
         grp_raw.add(self.uart_baud_row)
         grp_raw.add(self.uart_eol_row)
 
-        self.sw_dtr = Adw.SwitchRow(title="DTR Line", subtitle="Physical Data Terminal Ready pin (often Reset / Power)")
+        self.sw_dtr = Adw.SwitchRow(title=tr("DTR Line"), subtitle=tr("Physical Data Terminal Ready pin (often Reset / Power)"))
         self.sw_dtr.connect("notify::active", lambda w, _p: None if self._updating_uart else self._set_line("dtr", w.get_active()))
         grp_raw.add(self.sw_dtr)
 
-        self.sw_rts = Adw.SwitchRow(title="RTS Line", subtitle="Physical Request To Send pin (often BOOT0 / PTT)")
+        self.sw_rts = Adw.SwitchRow(title=tr("RTS Line"), subtitle=tr("Physical Request To Send pin (often BOOT0 / PTT)"))
         self.sw_rts.connect("notify::active", lambda w, _p: None if self._updating_uart else self._set_line("rts", w.get_active()))
         grp_raw.add(self.sw_rts)
 
-        pulse_row = Adw.ActionRow(title="Hardware Signals", subtitle="Pulse physical lines or send UART break")
+        pulse_row = Adw.ActionRow(title=tr("Hardware Signals"), subtitle=tr("Pulse physical lines or send UART break"))
         pbox = wrap_actions()
         self._uart_ctrl_btns: list[Gtk.Button] = []
         for lbl, fn in (
@@ -215,14 +216,14 @@ class HardwareView:
         pulse_row.add_suffix(pbox)
         grp_raw.add(pulse_row)
 
-        self.raw_tx_row = Adw.EntryRow(title="Send Raw (ASCII or 'hex: aa bb cc')", show_apply_button=True)
+        self.raw_tx_row = Adw.EntryRow(title=tr("Send Raw (ASCII or 'hex: aa bb cc')"), show_apply_button=True)
         self.raw_tx_row.connect("apply", self._on_raw_tx)
         self.raw_tx_row.connect("entry-activated", self._on_raw_tx)
         grp_raw.add(self.raw_tx_row)
 
-        self.uart_rx_exp = Adw.ExpanderRow(title="Raw RX Monitor", subtitle="Closed")
-        self.uart_hex_chk = Gtk.ToggleButton(label="Hex", active=True, valign=Gtk.Align.CENTER, tooltip_text="Show hex bytes alongside ASCII")
-        clr_rx = Gtk.Button(icon_name="edit-clear-all-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Clear RX log")
+        self.uart_rx_exp = Adw.ExpanderRow(title=tr("Raw RX Monitor"), subtitle=tr("Closed"))
+        self.uart_hex_chk = Gtk.ToggleButton(label=tr("Hex"), active=True, valign=Gtk.Align.CENTER, tooltip_text=tr("Show hex bytes alongside ASCII"))
+        clr_rx = Gtk.Button(icon_name="edit-clear-all-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Clear RX log"))
         clr_rx.add_css_class("flat")
         clr_rx.connect("clicked", lambda _b: self.uart_rx_buf.set_text(""))
         self.uart_rx_exp.add_suffix(self.uart_hex_chk)
@@ -247,31 +248,31 @@ class HardwareView:
 
         # === 4. EMULATOR DSP, MODELS & VIRTUAL AIRWAVES ===
         self.grp_emu = Adw.PreferencesGroup(
-            title="Emulator DSP &amp; Virtual Air",
-            description="Hardware model, sampling level, simulated RF traffic &amp; baseband injection",
+            title=tr("Emulator DSP &amp; Virtual Air"),
+            description=tr("Hardware model, sampling level, simulated RF traffic &amp; baseband injection"),
         )
-        emu_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh DSP & coprocessor stats")
+        emu_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Refresh DSP & coprocessor stats"))
         emu_refresh.add_css_class("flat")
         emu_refresh.connect("clicked", lambda _b: self._refresh_emu_dsp())
         self.grp_emu.set_header_suffix(emu_refresh)
 
         self._emu_models = [("uv-k1", "UV-K1"), ("uv-k5v3", "UV-K5v3"), ("uv-k10pro", "UV-K10 Pro")]
-        self.emu_model_row = Adw.ComboRow(title="Hardware Model", model=Gtk.StringList.new([lbl for _, lbl in self._emu_models]))
+        self.emu_model_row = Adw.ComboRow(title=tr("Hardware Model"), model=Gtk.StringList.new([lbl for _, lbl in self._emu_models]))
         self.emu_model_row.connect("notify::selected", lambda _r, _p: self._on_emu_model_changed())
         self.grp_emu.add(self.emu_model_row)
 
         self._emu_levels = [("fast", "Fast (Registers)"), ("functional", "Functional (RF Air)"), ("sampled", "Sampled (DSP Audio)"), ("silicon", "Silicon (ADC/DAC DMA)")]
-        self.emu_level_row = Adw.ComboRow(title="Simulation Level", model=Gtk.StringList.new([lbl for _, lbl in self._emu_levels]))
+        self.emu_level_row = Adw.ComboRow(title=tr("Simulation Level"), model=Gtk.StringList.new([lbl for _, lbl in self._emu_levels]))
         self.emu_level_row.set_selected(1)
         self.emu_level_row.connect("notify::selected", lambda _r, _p: self._on_emu_level_changed())
         self.grp_emu.add(self.emu_level_row)
 
         self._emu_traffic = [("off", "Off"), ("default", "Default Mix"), ("repeater", "Repeater"), ("aprs", "APRS / FSK"), ("cw", "CW Beacons"), ("pileup", "Contest Pileup")]
-        self.emu_traffic_row = Adw.ComboRow(title="Simulated Traffic", model=Gtk.StringList.new([lbl for _, lbl in self._emu_traffic]))
+        self.emu_traffic_row = Adw.ComboRow(title=tr("Simulated Traffic"), model=Gtk.StringList.new([lbl for _, lbl in self._emu_traffic]))
         self.emu_traffic_row.connect("notify::selected", lambda _r, _p: self._on_emu_traffic_changed())
         self.grp_emu.add(self.emu_traffic_row)
 
-        inj_row = Adw.ActionRow(title="Airwave Injection", subtitle="Transmit synthetic CW, AFSK, or DTMF into RX DSP")
+        inj_row = Adw.ActionRow(title=tr("Airwave Injection"), subtitle=tr("Transmit synthetic CW, AFSK, or DTMF into RX DSP"))
         ibox = wrap_actions()
         for lbl, fn in (
             ("CW CQ", lambda: self._emu_inject("cw")),
@@ -284,7 +285,7 @@ class HardwareView:
         inj_row.add_suffix(ibox)
         self.grp_emu.add(inj_row)
 
-        self.emu_stats_row = Adw.ActionRow(title="DSP &amp; Coprocessors", subtitle="Connect to farad-emu for live telemetry")
+        self.emu_stats_row = Adw.ActionRow(title=tr("DSP &amp; Coprocessors"), subtitle=tr("Connect to farad-emu for live telemetry"))
         self.grp_emu.add(self.emu_stats_row)
         self._syncing_emu = False
         page.add(self.grp_emu)
@@ -420,7 +421,7 @@ class HardwareView:
         self._usb_rows.clear()
 
         if not self._usb_devs:
-            row = Adw.ActionRow(title="No USB Radio / Module Connected", subtitle="Plug in a radio, SWD probe, or USB-UART adapter")
+            row = Adw.ActionRow(title=tr("No USB Radio / Module Connected"), subtitle=tr("Plug in a radio, SWD probe, or USB-UART adapter"))
             row.set_sensitive(False)
             self.grp_power.add(row)
             self._usb_rows.append(row)
@@ -442,7 +443,7 @@ class HardwareView:
                 next_mode = "auto" if d.power_control == "on" else "on"
                 pm_btn = Gtk.Button(label="Keep On" if next_mode == "on" else "Auto Suspend")
                 pm_btn.connect("clicked", lambda _b, sp=d.sysfs_path, m=next_mode: self._set_usb_power(sp, m))
-                rst_btn = Gtk.Button(label="USB Reset")
+                rst_btn = Gtk.Button(label=tr("USB Reset"))
                 rst_btn.connect("clicked", lambda _b, sp=d.sysfs_path, nm=d.name: self._reset_usb_dev(sp, nm))
                 btns.append(pm_btn)
                 btns.append(rst_btn)
@@ -513,7 +514,7 @@ class HardwareView:
         threading.Thread(target=_w, daemon=True).start()
 
     def _pick_swd_flash(self) -> None:
-        dlg = Gtk.FileDialog(title="Select Firmware (.bin or .xfw) to Flash via SWD")
+        dlg = Gtk.FileDialog(title=tr("Select Firmware (.bin or .xfw) to Flash via SWD"))
 
         def _picked(d: Any, res: Any) -> None:
             try:

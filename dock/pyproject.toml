@@ -24,7 +24,6 @@ all = ["numpy>=1.24", "Pillow>=10.0"]
 
 [project.scripts]
 farad-dock = "farad_dock.cli:main"
-farad-dock = "farad_dock.cli:main"
 
 [project.entry-points."farad_dock.plugins"]
 table-inspector = "farad_dock.plugins.builtin.table_inspector:TableInspectorPlugin"
@@ -36,4 +35,4 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-farad_dock = ["py.typed"]
+farad_dock = ["py.typed", "locales/*.json"]

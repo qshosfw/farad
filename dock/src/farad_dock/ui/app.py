@@ -25,6 +25,7 @@ from .. import APP_ID, APP_NAME, ASSETS_DIR
 from ..core.events import Event
 from ..core.i18n import available_languages, current_language, language_label, set_language, tr
 from .widgets.flag_badge import make_flag_badge
+from .widgets.i18n_bind import retranslate_widget_tree
 from ..core.options import DockOptions
 from ..core.registry import ActionSpec, PageSpec
 from ..device.keys import APP_SHORTCUTS
@@ -109,7 +110,7 @@ class DockApp(Adw.Application):
         display = Gdk.Display.get_default()
         register_icon_theme_paths(display)
         Gtk.Window.set_default_icon_name(APP_ID)
-        set_language(str(self.runtime.config.get("ui.language", "auto")))
+        self._active_ui_lang = set_language(str(self.runtime.config.get("ui.language", "auto")))
         self._apply_color_scheme(str(self.runtime.config.get("ui.color_scheme", "dark")))
 
         # Ensure desktop launcher & hicolor SVG app icon exist so Wayland/X11 docks show the icon.
@@ -260,18 +261,18 @@ class DockApp(Adw.Application):
 
         # --- Register Core Declarative Pages (clean GNOME HIG names, icons & copy) ---
         for spec in (
-            PageSpec("overview", "Home", "go-home-symbolic", "Radio", lambda: self.overview_view.widget, order=5, subtitle="Status, identity, and safety"),
-            PageSpec("radio", "Radio", "radio-symbolic", "Radio", lambda: self.radio_view.widget, order=10, subtitle="Frequency tuning, squelch, and transmit"),
-            PageSpec("radio-settings", "Settings", "preferences-system-symbolic", "Radio", lambda: self.radio_settings_view.widget, order=15, subtitle="Display, audio, keypad, and power"),
-            PageSpec("apps", "Apps", "view-app-grid-symbolic", "Software & Files", lambda: self.apps_view.widget, order=25, subtitle="Install, update, and manage radio apps"),
-            PageSpec("files", "Files", "folder-symbolic", "Software & Files", lambda: self.files_view.widget, order=30, subtitle="Browse, edit, and transfer radio files"),
-            PageSpec("scripts", "Scripts", "accessories-text-editor-symbolic", "Software & Files", lambda: self.scripts_view.widget, order=35, subtitle="Write and sync Lua scripts"),
-            PageSpec("languages", "Languages", "preferences-desktop-locale-symbolic", "Software & Files", lambda: self.languages_view.widget, order=38, subtitle="Language packs and bitmap fonts"),
-            PageSpec("firmware", "Firmware", "application-x-firmware-symbolic", "Maintenance", lambda: self.firmware_view.widget, order=40, subtitle="Upgrade firmware and bootloader"),
-            PageSpec("backups", "Backups", "document-revert-symbolic", "Maintenance", lambda: self.backups_view.widget, order=45, subtitle="Snapshots, CHIRP import, and calibration"),
-            PageSpec("hardware", "Hardware", "applications-engineering-symbolic", "Maintenance", lambda: self.hardware_view.widget, order=48, subtitle="Debug probes, power, and serial"),
-            PageSpec("terminal", "Terminal", "utilities-terminal-symbolic", "Utilities", lambda: self.terminal_view.widget, order=50, subtitle="Shell and command console"),
-            PageSpec("capture", "Capture", "camera-photo-symbolic", "Utilities", lambda: self.capture_view.widget, order=55, subtitle="Screenshots and screen recordings"),
+            PageSpec("overview", "Home", "go-home-symbolic", "Radio", lambda: self.overview_view.widget, order=5, subtitle=tr("Status, identity, and safety")),
+            PageSpec("radio", "Radio", "radio-symbolic", "Radio", lambda: self.radio_view.widget, order=10, subtitle=tr("Frequency tuning, squelch, and transmit")),
+            PageSpec("radio-settings", "Settings", "preferences-system-symbolic", "Radio", lambda: self.radio_settings_view.widget, order=15, subtitle=tr("Display, audio, keypad, and power")),
+            PageSpec("apps", "Apps", "view-app-grid-symbolic", "Software & Files", lambda: self.apps_view.widget, order=25, subtitle=tr("Install, update, and manage radio apps")),
+            PageSpec("files", "Files", "folder-symbolic", "Software & Files", lambda: self.files_view.widget, order=30, subtitle=tr("Browse, edit, and transfer radio files")),
+            PageSpec("scripts", "Scripts", "accessories-text-editor-symbolic", "Software & Files", lambda: self.scripts_view.widget, order=35, subtitle=tr("Write and sync Lua scripts")),
+            PageSpec("languages", "Languages", "preferences-desktop-locale-symbolic", "Software & Files", lambda: self.languages_view.widget, order=38, subtitle=tr("Language packs and bitmap fonts")),
+            PageSpec("firmware", "Firmware", "application-x-firmware-symbolic", "Maintenance", lambda: self.firmware_view.widget, order=40, subtitle=tr("Upgrade firmware and bootloader")),
+            PageSpec("backups", "Backups", "document-revert-symbolic", "Maintenance", lambda: self.backups_view.widget, order=45, subtitle=tr("Snapshots, CHIRP import, and calibration")),
+            PageSpec("hardware", "Hardware", "applications-engineering-symbolic", "Maintenance", lambda: self.hardware_view.widget, order=48, subtitle=tr("Debug probes, power, and serial")),
+            PageSpec("terminal", "Terminal", "utilities-terminal-symbolic", "Utilities", lambda: self.terminal_view.widget, order=50, subtitle=tr("Shell and command console")),
+            PageSpec("capture", "Capture", "camera-photo-symbolic", "Utilities", lambda: self.capture_view.widget, order=55, subtitle=tr("Screenshots and screen recordings")),
         ):
             self.runtime.pages.register(spec)
 
@@ -346,7 +347,7 @@ class DockApp(Adw.Application):
         self.switcher_btn.set_popover(self.switcher_popover)
         left_hdr.set_title_widget(self.switcher_btn)
 
-        self.mini_btn = Gtk.ToggleButton(icon_name="view-restore-symbolic", tooltip_text="Mini-Dock Mode (Ctrl+M)")
+        self.mini_btn = Gtk.ToggleButton(icon_name="view-restore-symbolic", tooltip_text=tr("Mini-Dock Mode (Ctrl+M)"))
         self.mini_btn.connect("toggled", lambda b: None if self._updating_nav else self._set_mini_mode(b.get_active()))
         left_hdr.pack_end(self.mini_btn)
 
@@ -387,15 +388,15 @@ class DockApp(Adw.Application):
         self.menu_btn.update_property([Gtk.AccessibleProperty.LABEL], [tr("Main Menu")])
         self.menu_btn.set_menu_model(self._build_primary_menu())
 
-        self.hdr_rec_dot = Gtk.Box(valign=Gtk.Align.CENTER, visible=False, tooltip_text="Recording GIF")
+        self.hdr_rec_dot = Gtk.Box(valign=Gtk.Align.CENTER, visible=False, tooltip_text=tr("Recording GIF"))
         self.hdr_rec_dot.add_css_class("status-dot")
         self.hdr_rec_dot.add_css_class("rec")
 
         # Phone header (Phosh / narrow): tab overview button + active page title replace the inline TabBar
         self.phone_tab_btn = Adw.TabButton(view=self.tab_view, action_name="overview.open", visible=False, margin_start=6, valign=Gtk.Align.CENTER)
         self.phone_tab_btn.set_tooltip_text("Show Tabs")
-        self.phone_title = Adw.WindowTitle(title="Home", hexpand=True, visible=False)
-        self.phone_new_tab_btn = Gtk.MenuButton(icon_name="tab-new-symbolic", tooltip_text="Open Tool Tab", visible=False)
+        self.phone_title = Adw.WindowTitle(title=tr("Home"), hexpand=True, visible=False)
+        self.phone_new_tab_btn = Gtk.MenuButton(icon_name="tab-new-symbolic", tooltip_text=tr("Open Tool Tab"), visible=False)
         self.phone_new_tab_btn.add_css_class("flat")
         self.phone_new_tab_popover = Gtk.Popover()
         self.phone_new_tab_btn.set_popover(self.phone_new_tab_popover)
@@ -417,7 +418,7 @@ class DockApp(Adw.Application):
         self.ws_hdr = Gtk.WindowHandle(child=top_row)
 
         # Contextual Banner + Smooth Animated Progress Revealer
-        self.dfu_banner = Adw.Banner(revealed=False, button_label="Flash…")
+        self.dfu_banner = Adw.Banner(revealed=False, button_label=tr("Flash…"))
         self.dfu_banner.connect("button-clicked", lambda _b: self._open_tab("firmware"))
 
         op_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -474,12 +475,12 @@ class DockApp(Adw.Application):
         # Compact Mini-Dock Mode
         self.mini_box = Adw.ToolbarView()
         mini_hdr = Adw.HeaderBar()
-        self.mini_title = Adw.WindowTitle(title=APP_NAME, subtitle="Mini-Dock")
+        self.mini_title = Adw.WindowTitle(title=APP_NAME, subtitle=tr("Mini-Dock"))
         mini_hdr.set_title_widget(self.mini_title)
-        expand_btn = Gtk.Button(icon_name="view-fullscreen-symbolic", tooltip_text="Expand Full Dock (Ctrl+M)")
+        expand_btn = Gtk.Button(icon_name="view-fullscreen-symbolic", tooltip_text=tr("Expand Full Dock (Ctrl+M)"))
         expand_btn.connect("clicked", lambda _b: self._set_mini_mode(False))
         mini_hdr.pack_start(expand_btn)
-        mini_pal = Gtk.Button(icon_name="system-search-symbolic", tooltip_text="Command Palette (Ctrl+P)")
+        mini_pal = Gtk.Button(icon_name="system-search-symbolic", tooltip_text=tr("Command Palette (Ctrl+P)"))
         mini_pal.connect("clicked", lambda _b: self._show_command_palette())
         mini_hdr.pack_end(mini_pal)
         self.mini_box.add_top_bar(mini_hdr)
@@ -613,10 +614,10 @@ class DockApp(Adw.Application):
         self.runtime.actions.register(
             ActionSpec(
                 id="setup.wizard",
-                title="Set Up New Radio…",
+                title=tr("Set Up New Radio…"),
                 handler=lambda: self._open_setup_wizard(None),
                 category="Hardware",
-                subtitle="Guided setup for a new or factory radio",
+                subtitle=tr("Guided setup for a new or factory radio"),
                 icon="starred-symbolic",
             )
         )
@@ -631,7 +632,7 @@ class DockApp(Adw.Application):
 
         self._bind_gtk_action("close-tab", self._close_active_tab, "<Control>w")
         self.runtime.actions.register(
-            ActionSpec(id="close-tab", title="Close Active Tab", handler=self._close_active_tab, category="Tabs", accel="<Control>w", icon="window-close-symbolic")
+            ActionSpec(id="close-tab", title=tr("Close Active Tab"), handler=self._close_active_tab, category="Tabs", accel="<Control>w", icon="window-close-symbolic")
         )
 
         extra_actions: list[tuple[str, str, str, str, Callable[[], None], bool]] = [
@@ -756,7 +757,7 @@ class DockApp(Adw.Application):
                 arow.add_suffix(_badge("Emulated", "emu"))
             else:
                 arow.add_prefix(make_radio_image(20, color=True))
-            disc = Gtk.Button(icon_name="media-eject-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Disconnect")
+            disc = Gtk.Button(icon_name="media-eject-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Disconnect"))
             disc.add_css_class("flat")
             disc.add_css_class("destructive-action")
             disc.connect("clicked", lambda _b: (self.switcher_popover.popdown(), lk.disconnect()))
@@ -766,10 +767,10 @@ class DockApp(Adw.Application):
 
         # USB Radios section (with inline Rescan button)
         usb_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        usb_lbl = Gtk.Label(label="USB Radios", xalign=0, hexpand=True)
+        usb_lbl = Gtk.Label(label=tr("USB Radios"), xalign=0, hexpand=True)
         usb_lbl.add_css_class("caption-heading")
         usb_lbl.add_css_class("dim-label")
-        rescan = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Rescan USB Radios & Emulators")
+        rescan = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Rescan USB Radios & Emulators"))
         rescan.add_css_class("flat")
         rescan.connect("clicked", lambda _b: (self.runtime.port_monitor.scan(), self._rebuild_device_popover()))
         usb_hdr.append(usb_lbl)
@@ -780,7 +781,7 @@ class DockApp(Adw.Application):
         usb_lb.add_css_class("boxed-list")
         ports = self.runtime.port_monitor.ports
         if not ports:
-            empty = Adw.ActionRow(title="No USB radio found", subtitle="Plug in via USB-C or cable")
+            empty = Adw.ActionRow(title=tr("No USB radio found"), subtitle=tr("Plug in via USB-C or cable"))
             empty.add_prefix(Gtk.Image(icon_name="network-wired-symbolic"))
             empty.set_sensitive(False)
             usb_lb.append(empty)
@@ -804,7 +805,7 @@ class DockApp(Adw.Application):
         root.append(usb_lb)
 
         # Emulated & Virtual section (clearly separated from physical USB hardware)
-        virt_lbl = Gtk.Label(label="Emulated & Virtual", xalign=0)
+        virt_lbl = Gtk.Label(label=tr("Emulated & Virtual"), xalign=0)
         virt_lbl.add_css_class("caption-heading")
         virt_lbl.add_css_class("dim-label")
         root.append(virt_lbl)
@@ -865,7 +866,7 @@ class DockApp(Adw.Application):
             eurl = est["wire_url"]
             esub = f"Auto-start · {eurl.removeprefix('tcp://')}" if est["can_launch"] else eurl
             emu_row = Adw.ActionRow(
-                title="Hardware Emulator",
+                title=tr("Hardware Emulator"),
                 subtitle=GLib.markup_escape_text(esub),
                 activatable=True,
             )
@@ -1249,7 +1250,26 @@ class DockApp(Adw.Application):
 
         _threading.Thread(target=_w, daemon=True, name="farad-dock-rtc").start()
 
-    def _on_language_changed(self, _lang: str) -> None:
+    def _on_language_changed(self, new_lang: str) -> None:
+        prev_lang = getattr(self, "_active_ui_lang", "en")
+        self._active_ui_lang = new_lang
+        # Live zero-flicker retranslation of window chrome + all 12 views (open or cached)
+        retranslate_widget_tree(self, prev_lang)
+        for view in (
+            self.overview_view,
+            self.hardware_view,
+            self.radio_view,
+            self.radio_settings_view,
+            self.scripts_view,
+            self.languages_view,
+            self.files_view,
+            self.firmware_view,
+            self.apps_view,
+            self.backups_view,
+            self.capture_view,
+            self.terminal_view,
+        ):
+            retranslate_widget_tree(view, prev_lang)
         self.lang_btn.set_child(make_flag_badge(current_language(), width=20, height=14))
         self.lang_btn.set_tooltip_text(tr("Interface Language"))
         self.menu_btn.set_tooltip_text(tr("Main Menu"))

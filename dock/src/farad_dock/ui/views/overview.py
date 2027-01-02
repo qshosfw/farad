@@ -64,8 +64,8 @@ class OverviewView:
     def _build(self) -> Gtk.Box:
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.setup_banner = Adw.Banner(
-            title="New radio detected — ready to set up Farad OS",
-            button_label="Set Up Radio…",
+            title=tr("New radio detected — ready to set up Farad OS"),
+            button_label=tr("Set Up Radio…"),
             revealed=False,
         )
         self.setup_banner.connect(
@@ -76,7 +76,7 @@ class OverviewView:
 
         self.updates_banner = Adw.Banner(
             title="",
-            button_label="Review Updates",
+            button_label=tr("Review Updates"),
             revealed=False,
         )
         self.updates_banner.connect(
@@ -95,8 +95,8 @@ class OverviewView:
         # --- Offline Connect Screen ---
         offline = Adw.StatusPage(
             icon_name="org.farad.Dock",
-            title="Connect a Radio",
-            description="Plug in via USB-C or start the hardware emulator.",
+            title=tr("Connect a Radio"),
+            description=tr("Plug in via USB-C or start the hardware emulator."),
         )
         offline.add_css_class("compact")
         off_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -106,7 +106,7 @@ class OverviewView:
 
         btns = wrap_actions(align=0.5)
         btns.set_halign(Gtk.Align.CENTER)
-        self.emu_btn = Gtk.Button(label="Hardware Emulator")
+        self.emu_btn = Gtk.Button(label=tr("Hardware Emulator"))
         self.emu_btn.add_css_class("pill")
         self.emu_btn.add_css_class("suggested-action")
         self.emu_btn.set_tooltip_text("Attach to or auto-start the in-house hardware emulator (tcp://127.0.0.1:4446)")
@@ -116,11 +116,11 @@ class OverviewView:
                 on_status=lambda m: GLib.idle_add(self._on_toast, m),
             ),
         )
-        setup_b = Gtk.Button(label="Set Up New Radio…")
+        setup_b = Gtk.Button(label=tr("Set Up New Radio…"))
         setup_b.add_css_class("pill")
         setup_b.set_tooltip_text("Guided step-by-step setup for a brand-new or factory radio")
         setup_b.connect("clicked", lambda _b: self._on_open_setup(None) if self._on_open_setup else None)
-        hw_b = Gtk.Button(label="Hardware & SWD")
+        hw_b = Gtk.Button(label=tr("Hardware & SWD"))
         hw_b.add_css_class("pill")
         hw_b.set_tooltip_text("SWD probe, USB power & raw serial control (works offline)")
         hw_b.connect("clicked", lambda _b: self._on_open_tab("hardware"))
@@ -147,7 +147,7 @@ class OverviewView:
         head.append(self.hero_radio_img)
         head.append(self.hero_emu_emblem)
         names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True, valign=Gtk.Align.CENTER)
-        self.dev_title = Gtk.Label(label="Radio", xalign=0, ellipsize=3)
+        self.dev_title = Gtk.Label(label=tr("Radio"), xalign=0, ellipsize=3)
         self.dev_title.add_css_class("heading")
         self.dev_sub = Gtk.Label(label="", xalign=0, ellipsize=3)
         self.dev_sub.add_css_class("dim-label")
@@ -160,7 +160,7 @@ class OverviewView:
         self.state_pill.add_css_class("status-pill")
         head.append(self.state_pill)
 
-        disc = Gtk.Button(icon_name="media-eject-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Disconnect")
+        disc = Gtk.Button(icon_name="media-eject-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Disconnect"))
         disc.add_css_class("flat")
         disc.add_css_class("circular")
         disc.connect("clicked", lambda _b: self.runtime.link.disconnect())
@@ -209,30 +209,30 @@ class OverviewView:
         page.add(hero_grp)
 
         # Bootloader contextual group
-        self.bl_group = Adw.PreferencesGroup(title="Bootloader Mode", visible=False)
-        self.bl_ver_row = Adw.ActionRow(title="Bootloader Version", subtitle="—")
+        self.bl_group = Adw.PreferencesGroup(title=tr("Bootloader Mode"), visible=False)
+        self.bl_ver_row = Adw.ActionRow(title=tr("Bootloader Version"), subtitle="—")
         self.bl_ver_row.add_css_class("property")
         self.bl_group.add(self.bl_ver_row)
-        bl_flash = Adw.ButtonRow(title="Open Firmware Flasher", start_icon_name="application-x-firmware-symbolic")
+        bl_flash = Adw.ButtonRow(title=tr("Open Firmware Flasher"), start_icon_name="application-x-firmware-symbolic")
         bl_flash.add_css_class("suggested-action")
         bl_flash.connect("activated", lambda _r: self._on_open_tab("firmware"))
         self.bl_group.add(bl_flash)
-        bl_setup = Adw.ButtonRow(title="Guided Radio Setup…", start_icon_name="starred-symbolic")
+        bl_setup = Adw.ButtonRow(title=tr("Guided Radio Setup…"), start_icon_name="starred-symbolic")
         bl_setup.connect("activated", lambda _r: self._on_open_setup(self._pending_probe) if self._on_open_setup else None)
         self.bl_group.add(bl_setup)
-        self.bl_hint_row = Adw.ActionRow(title="Exit Bootloader", subtitle="Power the radio off and on to boot back into firmware.")
+        self.bl_hint_row = Adw.ActionRow(title=tr("Exit Bootloader"), subtitle=tr("Power the radio off and on to boot back into firmware."))
         self.bl_group.add(self.bl_hint_row)
         page.add(self.bl_group)
 
         # Grouped workflow sections on Home (Radio, Software & Files, Maintenance, Utilities)
         self._page_online = page
         self._tool_groups: list[Adw.PreferencesGroup] = []
-        self._tools_anchor = Adw.PreferencesGroup(title="Radio")
+        self._tools_anchor = Adw.PreferencesGroup(title=tr("Radio"))
         page.add(self._tools_anchor)
         self._tools_more_grp = Adw.PreferencesGroup()
         self._tools_more_exp = Adw.ExpanderRow(
-            title="More Tools",
-            subtitle="Maintenance, developer utilities, and integrations",
+            title=tr("More Tools"),
+            subtitle=tr("Maintenance, developer utilities, and integrations"),
         )
         self._tools_more_exp.add_prefix(Gtk.Image(icon_name="view-more-symbolic"))
         self._tools_more_rows: list[Gtk.Widget] = []
@@ -242,7 +242,7 @@ class OverviewView:
 
         # Collapsible Device Identity (reduces visual clutter on Home)
         self.info_group = Adw.PreferencesGroup()
-        self.info_exp = Adw.ExpanderRow(title="Device Identity", subtitle="Serial, MAC &amp; calibration")
+        self.info_exp = Adw.ExpanderRow(title=tr("Device Identity"), subtitle=tr("Serial, MAC &amp; calibration"))
         self._info_rows: dict[str, Adw.ActionRow] = {}
         for key, title in (
             ("serial", "Serial"),
@@ -260,20 +260,20 @@ class OverviewView:
         page.add(self.info_group)
 
         # Safety & Power
-        self.sec_group = Adw.PreferencesGroup(title="Safety &amp; Power")
+        self.sec_group = Adw.PreferencesGroup(title=tr("Safety &amp; Power"))
         self.sw_safe = Adw.SwitchRow(
-            title="Safe Mode",
-            subtitle="Lock files read-only; block TX, flashing &amp; bootloader",
+            title=tr("Safe Mode"),
+            subtitle=tr("Lock files read-only; block TX, flashing &amp; bootloader"),
             active=self.runtime.security.hardened,
         )
         self.sw_safe.connect("notify::active", lambda w, _p: None if self._updating else self._toggle_hardened(w.get_active()))
         self.sec_group.add(self.sw_safe)
 
-        self.sw_tx = Adw.SwitchRow(title="Allow USB TX", subtitle="Unlock PTT over USB")
+        self.sw_tx = Adw.SwitchRow(title=tr("Allow USB TX"), subtitle=tr("Unlock PTT over USB"))
         self.sw_tx.connect("notify::active", lambda w, _p: None if self._updating else self._toggle_tx(w.get_active()))
         self.sec_group.add(self.sw_tx)
 
-        self.policy_exp = Adw.ExpanderRow(title="Storage Policy", subtitle="Read &amp; write")
+        self.policy_exp = Adw.ExpanderRow(title=tr("Storage Policy"), subtitle=tr("Read &amp; write"))
         self._policy_rows: dict[str, Adw.SwitchRow] = {}
         for attr, title, sub in (
             ("read_only", "Read-Only", "Block writes and deletes"),
@@ -289,7 +289,7 @@ class OverviewView:
             self._policy_rows[attr] = r
         self.sec_group.add(self.policy_exp)
 
-        self.power_row = Adw.ActionRow(title="Power")
+        self.power_row = Adw.ActionRow(title=tr("Power"))
         seg = wrap_actions()
         self._reboot_btns: dict[int, Gtk.Button] = {}
         for mode, label in (
@@ -392,7 +392,7 @@ class OverviewView:
         emus = self.runtime.discover_emulators()
         probes = discover_swd_probes()
         if not ports and not emus and not probes:
-            empty = Adw.ActionRow(title="No USB radio, emulator, or SWD probe detected", subtitle="Plug in via USB-C, start the hardware emulator, or attach an SWD probe")
+            empty = Adw.ActionRow(title=tr("No USB radio, emulator, or SWD probe detected"), subtitle=tr("Plug in via USB-C, start the hardware emulator, or attach an SWD probe"))
             empty.add_prefix(Gtk.Image(icon_name="network-wired-symbolic"))
             empty.set_sensitive(False)
             self.usb_list.append(empty)
@@ -414,7 +414,7 @@ class OverviewView:
                 activatable=True,
             )
             row.add_prefix(Gtk.Image(icon_name="computer-symbolic"))
-            badge = Gtk.Label(label="Emulated", valign=Gtk.Align.CENTER)
+            badge = Gtk.Label(label=tr("Emulated"), valign=Gtk.Align.CENTER)
             badge.add_css_class("device-badge")
             badge.add_css_class("emu")
             row.add_suffix(badge)

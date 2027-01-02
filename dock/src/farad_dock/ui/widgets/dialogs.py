@@ -228,18 +228,18 @@ def show_preferences_dialog(
     p_disp.add(grp_app)
 
     # --- Group 2: Display (ST7565 LCD) ---
-    grp_lcd = Adw.PreferencesGroup(title="Display")
+    grp_lcd = Adw.PreferencesGroup(title=tr("Display"))
     pnames = ["auto"] + list(LCD_PALETTES.keys())
     plabels = ["Match Model"] + list(LCD_PALETTES.keys())
-    pal_row = Adw.ComboRow(title="LCD Palette", model=Gtk.StringList.new(plabels))
+    pal_row = Adw.ComboRow(title=tr("LCD Palette"), model=Gtk.StringList.new(plabels))
     cur_pal = "auto" if not runtime.user_picked_palette else runtime.lcd_st.palette
     pal_row.set_selected(pnames.index(cur_pal) if cur_pal in pnames else 0)
     pal_row.connect("notify::selected", lambda r, _p: (runtime.set_palette(pnames[r.get_selected()]), _sync_model_summary()))
     grp_lcd.add(pal_row)
 
     follow_sw = Adw.SwitchRow(
-        title="Follow Device Display",
-        subtitle="Mirror backlight, RGB PWM, contrast &amp; inversion from radio",
+        title=tr("Follow Device Display"),
+        subtitle=tr("Mirror backlight, RGB PWM, contrast &amp; inversion from radio"),
         active=runtime.follow_device_display,
     )
     grp_lcd.add(follow_sw)
@@ -256,8 +256,8 @@ def show_preferences_dialog(
         manual_rows.append(row)
 
     rgb_row = Adw.ActionRow(
-        title="RGB Backlight",
-        subtitle="Custom K10 Pro PWM color override",
+        title=tr("RGB Backlight"),
+        subtitle=tr("Custom K10 Pro PWM color override"),
         visible=not runtime.follow_device_display,
     )
     rgb_box = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
@@ -271,7 +271,7 @@ def show_preferences_dialog(
         init_rgb[0] / 255.0, init_rgb[1] / 255.0, init_rgb[2] / 255.0, 1.0,
     )
     rgb_btn.set_rgba(init_rgba)
-    rgb_reset = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text="Use Palette Default", visible=cur_rgb is not None)
+    rgb_reset = Gtk.Button(icon_name="edit-undo-symbolic", tooltip_text=tr("Use Palette Default"), visible=cur_rgb is not None)
     rgb_reset.add_css_class("flat")
 
     def _on_rgb_picked(btn: Gtk.ColorDialogButton, _p: Any) -> None:
@@ -293,8 +293,8 @@ def show_preferences_dialog(
     manual_rows.append(rgb_row)
 
     inv_sw = Adw.SwitchRow(
-        title="Invert LCD",
-        subtitle="Swap foreground and background pixels",
+        title=tr("Invert LCD"),
+        subtitle=tr("Swap foreground and background pixels"),
         active=bool(runtime._manual_lcd.get("invert_lcd", runtime.lcd_st.invert_lcd)),
         visible=not runtime.follow_device_display,
     )
@@ -302,7 +302,7 @@ def show_preferences_dialog(
     grp_lcd.add(inv_sw)
     manual_rows.append(inv_sw)
 
-    opt_exp = Adw.ExpanderRow(title="Optical Effects")
+    opt_exp = Adw.ExpanderRow(title=tr("Optical Effects"))
 
     def _sync_opt_sub() -> None:
         st = runtime.lcd_st
@@ -333,21 +333,21 @@ def show_preferences_dialog(
     # =========================================================================
     # Page 1b: Audio & Kenwood Sound Card
     # =========================================================================
-    p_aud = Adw.PreferencesPage(title="Audio", icon_name="audio-headphones-symbolic")
+    p_aud = Adw.PreferencesPage(title=tr("Audio"), icon_name="audio-headphones-symbolic")
     aud = runtime.audio
 
-    grp_hl = Adw.PreferencesGroup(title="Headless Audio")
+    grp_hl = Adw.PreferencesGroup(title=tr("Headless Audio"))
     sw_hp = Adw.SwitchRow(
-        title="Headphones",
-        subtitle="Play radio audio on this computer",
+        title=tr("Headphones"),
+        subtitle=tr("Play radio audio on this computer"),
         active=aud.headphones_enabled,
     )
     sw_hp.connect("notify::active", lambda w, _p: aud.set_headphones(w.get_active()))
     grp_hl.add(sw_hp)
 
     sw_mic = Adw.SwitchRow(
-        title="Microphone",
-        subtitle="Send PC mic to Kenwood TX",
+        title=tr("Microphone"),
+        subtitle=tr("Send PC mic to Kenwood TX"),
         active=aud.mic_enabled,
     )
     sw_mic.connect("notify::active", lambda w, _p: aud.set_mic(w.get_active()))
@@ -359,26 +359,26 @@ def show_preferences_dialog(
     vol_row.connect("notify::value", lambda s, _p: aud.set_volume(s.get_value() / 100.0))
     grp_hl.add(vol_row)
 
-    test_tone = Adw.ButtonRow(title="Test Chime", start_icon_name="audio-speakers-symbolic")
+    test_tone = Adw.ButtonRow(title=tr("Test Chime"), start_icon_name="audio-speakers-symbolic")
     test_tone.connect("activated", lambda _r: aud.play_headless_notes([(880, 55), (1320, 85)]))
     grp_hl.add(test_tone)
     p_aud.add(grp_hl)
 
-    grp_kw = Adw.PreferencesGroup(title="Kenwood Sound Card")
+    grp_kw = Adw.PreferencesGroup(title=tr("Kenwood Sound Card"))
     devs = list_audio_devices()
     in_devs = [d for d in devs if d.max_inputs > 0]
     out_devs = [d for d in devs if d.max_outputs > 0]
 
     in_labels = ["None (RigWire Beeps Only)"] + [f"{d.name} (#{d.index})" for d in in_devs]
     in_ids: list[int | None] = [None] + [d.index for d in in_devs]
-    rx_row = Adw.ComboRow(title="Radio RX Input (Speaker Jack)", model=Gtk.StringList.new(in_labels))
+    rx_row = Adw.ComboRow(title=tr("Radio RX Input (Speaker Jack)"), model=Gtk.StringList.new(in_labels))
     rx_row.set_selected(in_ids.index(aud.kenwood_rx_device) if aud.kenwood_rx_device in in_ids else 0)
     rx_row.connect("notify::selected", lambda r, _p: aud.pair_kenwood(in_ids[r.get_selected()], aud.kenwood_tx_device))
     grp_kw.add(rx_row)
 
     out_labels = ["None (TX Audio Disabled)"] + [f"{d.name} (#{d.index})" for d in out_devs]
     out_ids: list[int | None] = [None] + [d.index for d in out_devs]
-    tx_row = Adw.ComboRow(title="Radio TX Output (Mic Jack)", model=Gtk.StringList.new(out_labels))
+    tx_row = Adw.ComboRow(title=tr("Radio TX Output (Mic Jack)"), model=Gtk.StringList.new(out_labels))
     tx_row.set_selected(out_ids.index(aud.kenwood_tx_device) if aud.kenwood_tx_device in out_ids else 0)
     tx_row.connect("notify::selected", lambda r, _p: aud.pair_kenwood(aud.kenwood_rx_device, out_ids[r.get_selected()]))
     grp_kw.add(tx_row)
@@ -389,14 +389,14 @@ def show_preferences_dialog(
     # =========================================================================
     # Page 2: Plugins
     # =========================================================================
-    p_plug = Adw.PreferencesPage(title="Plugins", icon_name="application-x-addon-symbolic")
+    p_plug = Adw.PreferencesPage(title=tr("Plugins"), icon_name="application-x-addon-symbolic")
     grp_p = Adw.PreferencesGroup(
-        title="Installed Plugins",
+        title=tr("Installed Plugins"),
         description=f"Loaded from built-ins, {WORKSPACE_PLUGINS_DIR.name}/ and ~/.config/farad-dock/plugins/",
     )
     recs = runtime.plugins.records()
     if not recs:
-        grp_p.add(Adw.ActionRow(title="No plugins discovered"))
+        grp_p.add(Adw.ActionRow(title=tr("No plugins discovered")))
     else:
         for rec in recs:
             m = rec.manifest
@@ -421,11 +421,11 @@ def show_preferences_dialog(
             )
             row.add_suffix(sw)
 
-            row.add_row(Adw.ActionRow(title="Capabilities", subtitle=", ".join(m.capabilities) if m.capabilities else "(none)"))
-            row.add_row(Adw.ActionRow(title="ID &amp; Author", subtitle=GLib.markup_escape_text(f"{m.id} · {m.author}")))
+            row.add_row(Adw.ActionRow(title=tr("Capabilities"), subtitle=", ".join(m.capabilities) if m.capabilities else "(none)"))
+            row.add_row(Adw.ActionRow(title=tr("ID &amp; Author"), subtitle=GLib.markup_escape_text(f"{m.id} · {m.author}")))
             grp_p.add(row)
 
-    open_dir = Adw.ButtonRow(title="Open User Plugins Folder", start_icon_name="folder-open-symbolic")
+    open_dir = Adw.ButtonRow(title=tr("Open User Plugins Folder"), start_icon_name="folder-open-symbolic")
 
     def _open_pdir(_r: Any) -> None:
         d = user_plugins_dir()
@@ -440,14 +440,14 @@ def show_preferences_dialog(
     # =========================================================================
     # Page 3: OS & Desktop Integration
     # =========================================================================
-    p_os = Adw.PreferencesPage(title="OS & Desktop", icon_name="preferences-desktop-symbolic")
+    p_os = Adw.PreferencesPage(title=tr("OS & Desktop"), icon_name="preferences-desktop-symbolic")
 
-    grp_conn = Adw.PreferencesGroup(title="Connection &amp; Tray")
-    sw_ac = Adw.SwitchRow(title="Auto-Connect USB", subtitle="Attach when plugged in", active=runtime.auto_connect_usb)
+    grp_conn = Adw.PreferencesGroup(title=tr("Connection &amp; Tray"))
+    sw_ac = Adw.SwitchRow(title=tr("Auto-Connect USB"), subtitle=tr("Attach when plugged in"), active=runtime.auto_connect_usb)
     sw_ac.connect("notify::active", lambda w, _p: (setattr(runtime, "auto_connect_usb", w.get_active()), runtime.config.set("connection.auto_connect", w.get_active())))
     grp_conn.add(sw_ac)
 
-    sw_tray = Adw.SwitchRow(title="System Tray", subtitle="Show panel indicator", active=bool(runtime.config.get("os.tray_enabled", True)))
+    sw_tray = Adw.SwitchRow(title=tr("System Tray"), subtitle=tr("Show panel indicator"), active=bool(runtime.config.get("os.tray_enabled", True)))
 
     def _toggle_tray(w: Any, _p: Any) -> None:
         on = w.get_active()
@@ -461,19 +461,19 @@ def show_preferences_dialog(
     sw_tray.connect("notify::active", _toggle_tray)
     grp_conn.add(sw_tray)
 
-    sw_c2t = Adw.SwitchRow(title="Minimize to Tray", subtitle="Keep running on close", active=bool(runtime.config.get("os.close_to_tray", False)))
+    sw_c2t = Adw.SwitchRow(title=tr("Minimize to Tray"), subtitle=tr("Keep running on close"), active=bool(runtime.config.get("os.close_to_tray", False)))
     sw_c2t.connect("notify::active", lambda w, _p: runtime.config.set("os.close_to_tray", w.get_active()))
     grp_conn.add(sw_c2t)
 
-    sw_notif = Adw.SwitchRow(title="Notifications", subtitle="Connect &amp; bootloader alerts", active=runtime.notifier.enabled)
+    sw_notif = Adw.SwitchRow(title=tr("Notifications"), subtitle=tr("Connect &amp; bootloader alerts"), active=runtime.notifier.enabled)
     sw_notif.connect("notify::active", lambda w, _p: (setattr(runtime.notifier, "enabled", w.get_active()), runtime.config.set("os.notifications", w.get_active())))
     grp_conn.add(sw_notif)
     p_os.add(grp_conn)
 
-    grp_desk = Adw.PreferencesGroup(title="Desktop &amp; IPC")
+    grp_desk = Adw.PreferencesGroup(title=tr("Desktop &amp; IPC"))
     st = desktop_integration_status()
     inst_row = Adw.ActionRow(
-        title="Desktop Entry &amp; Radio Icon",
+        title=tr("Desktop Entry &amp; Radio Icon"),
         subtitle="Installed in ~/.local/share" if st["installed"] else "Not yet installed in ~/.local/share",
     )
     inst_btn = Gtk.Button(label="Reinstall" if st["installed"] else "Install", valign=Gtk.Align.CENTER)
@@ -489,18 +489,18 @@ def show_preferences_dialog(
     inst_row.add_suffix(inst_btn)
     grp_desk.add(inst_row)
 
-    rm_row = Adw.ButtonRow(title="Remove Desktop Launcher &amp; Icon")
+    rm_row = Adw.ButtonRow(title=tr("Remove Desktop Launcher &amp; Icon"))
     rm_row.connect("activated", lambda _r: (uninstall_desktop_integration(), inst_row.set_subtitle("Removed from ~/.local/share"), on_toast("Removed desktop launcher")))
     grp_desk.add(rm_row)
 
-    term_row = Adw.EntryRow(title="External Terminal Command", show_apply_button=True)
+    term_row = Adw.EntryRow(title=tr("External Terminal Command"), show_apply_button=True)
     term_row.set_text(str(runtime.config.get("os.terminal_cmd", "auto")))
     term_row.connect("apply", lambda r: (runtime.config.set("os.terminal_cmd", r.get_text().strip() or "auto"), on_toast("Updated terminal preference")))
     grp_desk.add(term_row)
 
-    sw_ipc = Adw.SwitchRow(title="Local IPC &amp; Session D-Bus", subtitle=GLib.markup_escape_text(f"org.farad.Dock · {runtime.ipc.socket_path}"), active=bool(runtime.config.get("os.ipc_enabled", True)))
+    sw_ipc = Adw.SwitchRow(title=tr("Local IPC &amp; Session D-Bus"), subtitle=GLib.markup_escape_text(f"org.farad.Dock · {runtime.ipc.socket_path}"), active=bool(runtime.config.get("os.ipc_enabled", True)))
     sw_ipc.connect("notify::active", lambda w, _p: (runtime.config.set("os.ipc_enabled", w.get_active()), runtime.ipc.start() if w.get_active() else runtime.ipc.stop()))
-    copy_cli = Gtk.Button(label="Copy CLI", valign=Gtk.Align.CENTER, tooltip_text="Copy './farad dock ctl status'")
+    copy_cli = Gtk.Button(label=tr("Copy CLI"), valign=Gtk.Align.CENTER, tooltip_text=tr("Copy './farad dock ctl status'"))
     copy_cli.add_css_class("pill")
     copy_cli.add_css_class("small-pill")
     copy_cli.connect("clicked", lambda _b: (Gdk.Display.get_default().get_clipboard().set("./farad dock ctl status"), on_toast("Copied './farad dock ctl status'")))
@@ -512,17 +512,17 @@ def show_preferences_dialog(
     # =========================================================================
     # Page 4: Safety & Audit Log
     # =========================================================================
-    p_sec = Adw.PreferencesPage(title="Safety", icon_name="security-high-symbolic")
-    grp_safe = Adw.PreferencesGroup(title="Safe Mode")
+    p_sec = Adw.PreferencesPage(title=tr("Safety"), icon_name="security-high-symbolic")
+    grp_safe = Adw.PreferencesGroup(title=tr("Safe Mode"))
     sw_safe = Adw.SwitchRow(
-        title="Safe Mode",
-        subtitle="Read-only protection; blocks flashing, transmit, and remote writes",
+        title=tr("Safe Mode"),
+        subtitle=tr("Read-only protection; blocks flashing, transmit, and remote writes"),
         active=runtime.security.hardened,
     )
     grp_safe.add(sw_safe)
     p_sec.add(grp_safe)
 
-    grp_s = Adw.PreferencesGroup(title="RF &amp; IPC Safety")
+    grp_s = Adw.PreferencesGroup(title=tr("RF &amp; IPC Safety"))
 
     tx_spin = Adw.SpinRow.new_with_range(0, 600, 15)
     tx_spin.set_title("TX Auto-Relock (s)")
@@ -531,7 +531,7 @@ def show_preferences_dialog(
     tx_spin.connect("notify::value", lambda s, _p: (setattr(runtime.security, "tx_relock_seconds", int(s.get_value())), runtime.config.set("security.tx_relock_seconds", int(s.get_value()))))
     grp_s.add(tx_spin)
 
-    sw_ipc_ctl = Adw.SwitchRow(title="Local IPC Control", subtitle="Allow CLI &amp; D-Bus control", active=bool(runtime.config.get("security.ipc_allow_control", True)))
+    sw_ipc_ctl = Adw.SwitchRow(title=tr("Local IPC Control"), subtitle=tr("Allow CLI &amp; D-Bus control"), active=bool(runtime.config.get("security.ipc_allow_control", True)))
     sw_ipc_ctl.set_sensitive(not runtime.security.hardened)
     sw_ipc_ctl.set_tooltip_text("Disabled in Safe Mode" if runtime.security.hardened else None)
     sw_ipc_ctl.connect("notify::active", lambda w, _p: (runtime.security.set_ipc_allow_control(w.get_active()), runtime.config.set("security.ipc_allow_control", w.get_active())))
@@ -547,10 +547,10 @@ def show_preferences_dialog(
     sw_safe.connect("notify::active", _on_safe_toggled)
     p_sec.add(grp_s)
 
-    grp_aud = Adw.PreferencesGroup(title="Recent Security Audit Log")
+    grp_aud = Adw.PreferencesGroup(title=tr("Recent Security Audit Log"))
     entries = runtime.security.audit_entries(18)
     if not entries:
-        grp_aud.add(Adw.ActionRow(title="No audit events yet"))
+        grp_aud.add(Adw.ActionRow(title=tr("No audit events yet")))
     else:
         for e in reversed(entries):
             r = Adw.ActionRow(
@@ -570,22 +570,22 @@ def show_preferences_dialog(
 
 def show_shortcuts_dialog(win: Any) -> None:
     dlg = Adw.ShortcutsDialog()
-    radio = Adw.ShortcutsSection(title="Radio Keys")
-    radio.add(Adw.ShortcutsItem(title="Digits", accelerator="0...9"))
-    dock = Adw.ShortcutsSection(title="Quick Hardware Controls")
+    radio = Adw.ShortcutsSection(title=tr("Radio Keys"))
+    radio.add(Adw.ShortcutsItem(title=tr("Digits"), accelerator="0...9"))
+    dock = Adw.ShortcutsSection(title=tr("Quick Hardware Controls"))
     for action, desc, names in KEY_BINDINGS:
         if action.isdigit():
             continue
         item = Adw.ShortcutsItem(title=desc, accelerator=" ".join(n for n in names if not n.startswith("KP_")))
         (dock if action in DOCK_ACTIONS else radio).add(item)
-    radio.add(Adw.ShortcutsItem(title="Long Press (or hold key)", accelerator="<Shift>m"))
-    radio.add(Adw.ShortcutsItem(title="Show Key Hints on Handset", accelerator="Alt_L"))
+    radio.add(Adw.ShortcutsItem(title=tr("Long Press (or hold key)"), accelerator="<Shift>m"))
+    radio.add(Adw.ShortcutsItem(title=tr("Show Key Hints on Handset"), accelerator="Alt_L"))
 
-    app_sec = Adw.ShortcutsSection(title="Dock & Tabs")
+    app_sec = Adw.ShortcutsSection(title=tr("Dock & Tabs"))
     for _name, desc, accel in APP_SHORTCUTS:
         app_sec.add(Adw.ShortcutsItem(title=desc, accelerator=accel))
-    app_sec.add(Adw.ShortcutsItem(title="Close Active Tab", accelerator="<Control>w"))
-    app_sec.add(Adw.ShortcutsItem(title="Open / Focus Tool Tab", accelerator="<Control>1...9"))
+    app_sec.add(Adw.ShortcutsItem(title=tr("Close Active Tab"), accelerator="<Control>w"))
+    app_sec.add(Adw.ShortcutsItem(title=tr("Open / Focus Tool Tab"), accelerator="<Control>1...9"))
     for sec in (radio, dock, app_sec):
         dlg.add(sec)
     dlg.present(win)

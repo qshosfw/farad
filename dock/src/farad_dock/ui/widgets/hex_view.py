@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 from .app_icon import KRX_IDENT, inspect_krx_metadata
 from .util import fmt_size
+from ...core.i18n import tr
 
 _PAGE_BYTES = 2048  # 128 lines × 16 B per page -> renders in < 1 ms, zero UI lag
 
@@ -148,16 +149,16 @@ class HexViewWidget(Gtk.Box):
         self._win_title = Adw.WindowTitle(title=Path(title).name or title, subtitle="")
         hdr.set_title_widget(self._win_title)
 
-        self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Search in page (Ctrl+F)")
+        self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text=tr("Search in page (Ctrl+F)"))
         hdr.pack_start(self.search_toggle)
 
         # Jump-to-offset popover button
-        jump_btn = Gtk.MenuButton(icon_name="go-jump-symbolic", tooltip_text="Jump to Offset")
+        jump_btn = Gtk.MenuButton(icon_name="go-jump-symbolic", tooltip_text=tr("Jump to Offset"))
         jpop = Gtk.Popover()
         jbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, margin_top=8, margin_bottom=8, margin_start=8, margin_end=8)
         self.goto_entry = Gtk.Entry(placeholder_text="0x0000", width_chars=10)
         self.goto_entry.connect("activate", lambda _e: (jpop.popdown(), self._jump_to_offset()))
-        go_b = Gtk.Button(label="Go")
+        go_b = Gtk.Button(label=tr("Go"))
         go_b.add_css_class("suggested-action")
         go_b.connect("clicked", lambda _b: (jpop.popdown(), self._jump_to_offset()))
         jbox.append(self.goto_entry)
@@ -166,16 +167,16 @@ class HexViewWidget(Gtk.Box):
         jump_btn.set_popover(jpop)
         hdr.pack_start(jump_btn)
 
-        copy_b = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy visible hex")
+        copy_b = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=tr("Copy visible hex"))
         copy_b.connect("clicked", lambda _b: self._copy_hex())
         hdr.pack_end(copy_b)
 
-        save_b = Gtk.Button(icon_name="document-save-symbolic", tooltip_text="Export Raw Binary…")
+        save_b = Gtk.Button(icon_name="document-save-symbolic", tooltip_text=tr("Export Raw Binary…"))
         save_b.connect("clicked", lambda _b: self._export_raw())
         hdr.pack_end(save_b)
         top_wrap.append(hdr)
 
-        self.search_entry = Gtk.SearchEntry(placeholder_text="Find hex or ASCII in current page…", hexpand=True)
+        self.search_entry = Gtk.SearchEntry(placeholder_text=tr("Find hex or ASCII in current page…"), hexpand=True)
         self.search_entry.connect("search-changed", lambda _e: self._highlight_search())
         self.match_lbl = Gtk.Label(label="", valign=Gtk.Align.CENTER)
         self.match_lbl.add_css_class("caption")
@@ -194,7 +195,7 @@ class HexViewWidget(Gtk.Box):
 
         content_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0, hexpand=True, vexpand=True)
         ruler = Gtk.Label(
-            label="OFFSET     00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII",
+            label=tr("OFFSET     00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII"),
             xalign=0,
             margin_start=14,
             margin_end=14,
@@ -232,7 +233,7 @@ class HexViewWidget(Gtk.Box):
         loading_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
         self.spinner = Adw.Spinner() if hasattr(Adw, "Spinner") else Gtk.Spinner(spinning=True)
         loading_box.append(self.spinner)
-        self.loading_lbl = Gtk.Label(label="Reading chunk…")
+        self.loading_lbl = Gtk.Label(label=tr("Reading chunk…"))
         self.loading_lbl.add_css_class("dim-label")
         loading_box.append(self.loading_lbl)
         self.stack.add_named(loading_box, "loading")
@@ -247,15 +248,15 @@ class HexViewWidget(Gtk.Box):
 
         nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
         nav.add_css_class("linked")
-        self.prev_pg_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Previous 2 KB page")
+        self.prev_pg_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=tr("Previous 2 KB page"))
         self.prev_pg_btn.connect("clicked", lambda _b: self._load_page(max(0, self._page_offset - _PAGE_BYTES)))
-        self.next_pg_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Next 2 KB page")
+        self.next_pg_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("Next 2 KB page"))
         self.next_pg_btn.connect("clicked", lambda _b: self._load_page(self._page_offset + _PAGE_BYTES))
         nav.append(self.prev_pg_btn)
         nav.append(self.next_pg_btn)
         foot.append(nav)
 
-        self.page_lbl = Gtk.Label(label="Page 1/1", xalign=0)
+        self.page_lbl = Gtk.Label(label=tr("Page 1/1"), xalign=0)
         self.page_lbl.add_css_class("caption")
         self.page_lbl.add_css_class("dim-label")
         self.page_lbl.add_css_class("numeric")
@@ -263,7 +264,7 @@ class HexViewWidget(Gtk.Box):
 
         foot.append(Gtk.Box(hexpand=True))
 
-        self.insp_lbl = Gtk.Label(label="Click any byte to inspect", xalign=1, ellipsize=3)
+        self.insp_lbl = Gtk.Label(label=tr("Click any byte to inspect"), xalign=1, ellipsize=3)
         self.insp_lbl.add_css_class("caption")
         self.insp_lbl.add_css_class("dim-label")
         self.insp_lbl.add_css_class("monospace")

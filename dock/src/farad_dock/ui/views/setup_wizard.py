@@ -66,6 +66,7 @@ from ...system.icons import make_radio_image
 from ..runtime import DockRuntime
 from ..widgets.stepper import ShellPreviewCanvas, StepIndicator
 from ..widgets.util import clear_container, fmt_size
+from ...core.i18n import tr
 
 _FLOW_STEPS: dict[str, list[tuple[str, str]]] = {
     GOAL_INSTALL_FARAD: [
@@ -163,7 +164,7 @@ class RadioSetupWizard:
     # ------------------------------------------------------------------
 
     def _build_dialog(self) -> Adw.Dialog:
-        dlg = Adw.Dialog(title="Radio Setup", content_width=700, content_height=660)
+        dlg = Adw.Dialog(title=tr("Radio Setup"), content_width=700, content_height=660)
         dlg.set_can_close(True)
 
         toolbar = Adw.ToolbarView()
@@ -206,7 +207,7 @@ class RadioSetupWizard:
             margin_top=12,
             margin_bottom=14,
         )
-        self.back_btn = Gtk.Button(label="Back")
+        self.back_btn = Gtk.Button(label=tr("Back"))
         self.back_btn.add_css_class("pill")
         self.back_btn.connect("clicked", lambda _b: self._go_back())
         nav.append(self.back_btn)
@@ -216,7 +217,7 @@ class RadioSetupWizard:
         self.footer_hint.add_css_class("dim-label")
         nav.append(self.footer_hint)
 
-        self.next_btn = Gtk.Button(label="Continue")
+        self.next_btn = Gtk.Button(label=tr("Continue"))
         self.next_btn.add_css_class("pill")
         self.next_btn.add_css_class("suggested-action")
         self.next_btn.connect("clicked", lambda _b: self._go_next())
@@ -246,14 +247,14 @@ class RadioSetupWizard:
         hero.append(self.detect_img)
 
         txt = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True, valign=Gtk.Align.CENTER)
-        self.detect_title = Gtk.Label(label="Looking for your radio…", xalign=0, wrap=True)
+        self.detect_title = Gtk.Label(label=tr("Looking for your radio…"), xalign=0, wrap=True)
         self.detect_title.add_css_class("title-3")
-        self.detect_sub = Gtk.Label(label="Plug in your radio with a USB-C cable.", xalign=0, wrap=True)
+        self.detect_sub = Gtk.Label(label=tr("Plug in your radio with a USB-C cable."), xalign=0, wrap=True)
         self.detect_sub.add_css_class("dim-label")
         txt.append(self.detect_title)
         txt.append(self.detect_sub)
 
-        self.detect_badge = Gtk.Label(label="Scanning", halign=Gtk.Align.START, margin_top=4)
+        self.detect_badge = Gtk.Label(label=tr("Scanning"), halign=Gtk.Align.START, margin_top=4)
         self.detect_badge.add_css_class("status-pill")
         txt.append(self.detect_badge)
 
@@ -266,7 +267,7 @@ class RadioSetupWizard:
         self.detect_spinner = Adw.Spinner(visible=False, valign=Gtk.Align.CENTER)
         hero.append(self.detect_spinner)
 
-        rescan_btn = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Scan again")
+        rescan_btn = Gtk.Button(icon_name="view-refresh-symbolic", valign=Gtk.Align.CENTER, tooltip_text=tr("Scan again"))
         rescan_btn.add_css_class("flat")
         rescan_btn.add_css_class("circular")
         rescan_btn.connect("clicked", lambda _b: self._refresh_ports_and_probe(auto_probe=True))
@@ -275,7 +276,7 @@ class RadioSetupWizard:
         page.add(hero_grp)
 
         # 3-Mode Goal Selector
-        grp_goal = Adw.PreferencesGroup(title="What would you like to do?")
+        grp_goal = Adw.PreferencesGroup(title=tr("What would you like to do?"))
         goal_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, homogeneous=True)
         for gid, icon_name, title, sub in (
             (GOAL_INSTALL_FARAD, "starred-symbolic", "Install Farad OS", "Back up calibration, flash Farad OS & set up apps"),
@@ -304,14 +305,14 @@ class RadioSetupWizard:
         page.add(grp_goal)
 
         # Port picker
-        self.port_grp = Adw.PreferencesGroup(title="Connected Port")
-        self.port_row = Adw.ComboRow(title="USB Port", subtitle="Select the radio's USB cable")
+        self.port_grp = Adw.PreferencesGroup(title=tr("Connected Port"))
+        self.port_row = Adw.ComboRow(title=tr("USB Port"), subtitle=tr("Select the radio's USB cable"))
         self.port_row.connect("notify::selected", self._on_port_selected)
         self.port_grp.add(self.port_row)
         page.add(self.port_grp)
 
         # Contextual guided action card
-        self.guide_grp = Adw.PreferencesGroup(title="Bootloader Mode", visible=False)
+        self.guide_grp = Adw.PreferencesGroup(title=tr("Bootloader Mode"), visible=False)
         self.guide_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         self.guide_box.add_css_class("card")
         self.guide_box.add_css_class("wizard-guide")
@@ -328,49 +329,49 @@ class RadioSetupWizard:
         page = Adw.PreferencesPage()
 
         grp_info = Adw.PreferencesGroup(
-            title="Protect Your Factory Calibration",
-            description="Every radio has unique RF &amp; battery calibration from the factory. Back it up in its original untouched format before flashing.",
+            title=tr("Protect Your Factory Calibration"),
+            description=tr("Every radio has unique RF &amp; battery calibration from the factory. Back it up in its original untouched format before flashing."),
         )
         self.bak_source_row = Adw.ActionRow(
-            title="Backup Source",
-            subtitle="Ready to read original calibration from radio",
+            title=tr("Backup Source"),
+            subtitle=tr("Ready to read original calibration from radio"),
         )
         self.bak_source_row.add_prefix(Gtk.Image(icon_name="drive-harddisk-symbolic"))
-        self.bak_now_btn = Gtk.Button(label="Back Up Now", valign=Gtk.Align.CENTER)
+        self.bak_now_btn = Gtk.Button(label=tr("Back Up Now"), valign=Gtk.Align.CENTER)
         self.bak_now_btn.add_css_class("suggested-action")
         self.bak_now_btn.connect("clicked", lambda _b: self._run_immediate_backup())
         self.bak_source_row.add_suffix(self.bak_now_btn)
         grp_info.add(self.bak_source_row)
 
         self.bak_calib_sw = Adw.SwitchRow(
-            title="Save Original 512 B Calibration",
-            subtitle="Preserves untouched factory format (.bin) + Farad metadata (.json)",
+            title=tr("Save Original 512 B Calibration"),
+            subtitle=tr("Preserves untouched factory format (.bin) + Farad metadata (.json)"),
             active=True,
         )
         self.bak_calib_sw.connect("notify::active", lambda r, _p: setattr(self._plan, "backup_calib", bool(r.get_active())))
         grp_info.add(self.bak_calib_sw)
 
         self.bak_full_sw = Adw.SwitchRow(
-            title="Include Full Radio Dump / Snapshot",
-            subtitle="Full EEPROM (Stock/IJV/Egzumer), 2 MiB NOR (K10 Pro), or .xfw snapshot (Farad)",
+            title=tr("Include Full Radio Dump / Snapshot"),
+            subtitle=tr("Full EEPROM (Stock/IJV/Egzumer), 2 MiB NOR (K10 Pro), or .xfw snapshot (Farad)"),
             active=False,
         )
         self.bak_full_sw.connect("notify::active", lambda r, _p: setattr(self._plan, "backup_full", bool(r.get_active())))
         grp_info.add(self.bak_full_sw)
 
         self.bak_dir_row = Adw.ActionRow(
-            title="Backup Folder",
+            title=tr("Backup Folder"),
             subtitle=GLib.markup_escape_text(str(DEFAULT_BACKUP_DIR)),
         )
-        dir_btn = Gtk.Button(label="Choose…", valign=Gtk.Align.CENTER)
+        dir_btn = Gtk.Button(label=tr("Choose…"), valign=Gtk.Align.CENTER)
         dir_btn.connect("clicked", lambda _b: self._pick_backup_dir())
         self.bak_dir_row.add_suffix(dir_btn)
         grp_info.add(self.bak_dir_row)
         page.add(grp_info)
 
         # Live backup progress & forensic health card (shown when backing up / after backup)
-        self.bak_health_grp = Adw.PreferencesGroup(title="Calibration Health", visible=False)
-        self.bak_health_row = Adw.ActionRow(title="Checking calibration…", subtitle="")
+        self.bak_health_grp = Adw.PreferencesGroup(title=tr("Calibration Health"), visible=False)
+        self.bak_health_row = Adw.ActionRow(title=tr("Checking calibration…"), subtitle="")
         self.bak_health_icon = Gtk.Image(icon_name="security-high-symbolic")
         self.bak_health_row.add_prefix(self.bak_health_icon)
         self.bak_health_grp.add(self.bak_health_row)
@@ -389,8 +390,8 @@ class RadioSetupWizard:
         page = Adw.PreferencesPage()
 
         grp_fl = Adw.PreferencesGroup(
-            title="Choose Your Farad OS Flavor",
-            description="Pick a starting preset — you can customize every setting and app in the next steps.",
+            title=tr("Choose Your Farad OS Flavor"),
+            description=tr("Pick a starting preset — you can customize every setting and app in the next steps."),
         )
         grid = Gtk.Grid(column_spacing=10, row_spacing=10, column_homogeneous=True)
         for idx, fl in enumerate(SETUP_FLAVORS):
@@ -406,7 +407,7 @@ class RadioSetupWizard:
             title.add_css_class("heading")
             top.append(title)
             if fl.recommended:
-                rec = Gtk.Label(label="Recommended")
+                rec = Gtk.Label(label=tr("Recommended"))
                 rec.add_css_class("status-pill")
                 rec.add_css_class("live")
                 top.append(rec)
@@ -428,18 +429,18 @@ class RadioSetupWizard:
         grp_fl.add(grid)
         page.add(grp_fl)
 
-        grp_fw = Adw.PreferencesGroup(title="Farad OS Firmware Image")
+        grp_fw = Adw.PreferencesGroup(title=tr("Farad OS Firmware Image"))
         self.fw_row = Adw.ActionRow(
-            title="Firmware Image",
-            subtitle="Searching for a compatible Farad OS build…",
+            title=tr("Firmware Image"),
+            subtitle=tr("Searching for a compatible Farad OS build…"),
         )
         self.fw_row.add_prefix(Gtk.Image(icon_name="application-x-firmware-symbolic"))
 
-        self.dl_farad_btn = Gtk.Button(label="Download Latest", valign=Gtk.Align.CENTER, tooltip_text=f"Download latest release from GitHub ({FARAD_GITHUB_REPO})")
+        self.dl_farad_btn = Gtk.Button(label=tr("Download Latest"), valign=Gtk.Align.CENTER, tooltip_text=f"Download latest release from GitHub ({FARAD_GITHUB_REPO})")
         self.dl_farad_btn.connect("clicked", lambda _b: self._download_latest_farad())
         self.fw_row.add_suffix(self.dl_farad_btn)
 
-        choose_fw = Gtk.Button(label="Choose File…", valign=Gtk.Align.CENTER)
+        choose_fw = Gtk.Button(label=tr("Choose File…"), valign=Gtk.Align.CENTER)
         choose_fw.connect("clicked", lambda _b: self._pick_firmware_file(for_factory=False))
         self.fw_row.add_suffix(choose_fw)
         grp_fw.add(self.fw_row)
@@ -455,8 +456,8 @@ class RadioSetupWizard:
         page = Adw.PreferencesPage()
 
         grp_cat = Adw.PreferencesGroup(
-            title="Official Quansheng Factory Firmware",
-            description="Download official firmware from Quansheng or select a local .bin file. Packed Quansheng XOR-128 containers are unpacked and CRC-verified automatically.",
+            title=tr("Official Quansheng Factory Firmware"),
+            description=tr("Download official firmware from Quansheng or select a local .bin file. Packed Quansheng XOR-128 containers are unpacked and CRC-verified automatically."),
         )
         self.factory_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.factory_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
@@ -464,19 +465,19 @@ class RadioSetupWizard:
         grp_cat.add(self.factory_list)
         page.add(grp_cat)
 
-        grp_src = Adw.PreferencesGroup(title="Select or Download Stock Image")
-        self.factory_url_row = Adw.EntryRow(title="Direct Firmware URL (.bin)")
-        self.factory_dl_btn = Gtk.Button(label="Download", valign=Gtk.Align.CENTER)
+        grp_src = Adw.PreferencesGroup(title=tr("Select or Download Stock Image"))
+        self.factory_url_row = Adw.EntryRow(title=tr("Direct Firmware URL (.bin)"))
+        self.factory_dl_btn = Gtk.Button(label=tr("Download"), valign=Gtk.Align.CENTER)
         self.factory_dl_btn.connect("clicked", lambda _b: self._download_factory_url())
         self.factory_url_row.add_suffix(self.factory_dl_btn)
         grp_src.add(self.factory_url_row)
 
         self.factory_fw_row = Adw.ActionRow(
-            title="No Factory Image Selected",
-            subtitle="Choose a downloaded Quansheng .bin file to restore your radio",
+            title=tr("No Factory Image Selected"),
+            subtitle=tr("Choose a downloaded Quansheng .bin file to restore your radio"),
         )
         self.factory_fw_row.add_prefix(Gtk.Image(icon_name="application-x-firmware-symbolic"))
-        pick_btn = Gtk.Button(label="Choose .bin…", valign=Gtk.Align.CENTER)
+        pick_btn = Gtk.Button(label=tr("Choose .bin…"), valign=Gtk.Align.CENTER)
         pick_btn.add_css_class("suggested-action")
         pick_btn.connect("clicked", lambda _b: self._pick_firmware_file(for_factory=True))
         self.factory_fw_row.add_suffix(pick_btn)
@@ -495,11 +496,11 @@ class RadioSetupWizard:
             )
             row.add_prefix(make_radio_image(20, color=(idx == 0)))
             if idx == 0:
-                badge = Gtk.Label(label="Matched Model", valign=Gtk.Align.CENTER)
+                badge = Gtk.Label(label=tr("Matched Model"), valign=Gtk.Align.CENTER)
                 badge.add_css_class("status-pill")
                 badge.add_css_class("live")
                 row.add_suffix(badge)
-            open_btn = Gtk.Button(label="Quansheng Portal", valign=Gtk.Align.CENTER, tooltip_text=entry.portal_url)
+            open_btn = Gtk.Button(label=tr("Quansheng Portal"), valign=Gtk.Align.CENTER, tooltip_text=entry.portal_url)
             open_btn.connect("clicked", lambda _b, url=entry.portal_url: self._open_external_url(url))
             row.add_suffix(open_btn)
             self.factory_list.append(row)
@@ -512,8 +513,8 @@ class RadioSetupWizard:
         page = Adw.PreferencesPage()
 
         grp_sh = Adw.PreferencesGroup(
-            title="Home Screen Style",
-            description="Choose how apps appear on your radio's screen.",
+            title=tr("Home Screen Style"),
+            description=tr("Choose how apps appear on your radio's screen."),
         )
         sh_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, homogeneous=True)
         for style_id, style_key, title, desc in (
@@ -541,25 +542,25 @@ class RadioSetupWizard:
         grp_sh.add(sh_row)
         page.add(grp_sh)
 
-        grp_feel = Adw.PreferencesGroup(title="Startup, Display &amp; Sound")
+        grp_feel = Adw.PreferencesGroup(title=tr("Startup, Display &amp; Sound"))
         self.startup_row = Adw.ComboRow(
-            title="Start On",
-            subtitle="Which screen opens when you turn the radio on",
+            title=tr("Start On"),
+            subtitle=tr("Which screen opens when you turn the radio on"),
             model=Gtk.StringList.new(["Home Launcher", "Radio (VFO)"]),
         )
         self.startup_row.connect("notify::selected", lambda r, _p: setattr(self._plan, "startup_app", int(r.get_selected())))
         grp_feel.add(self.startup_row)
 
         self.anim_row = Adw.ComboRow(
-            title="Screen Animations",
-            subtitle="Smooth transitions when scrolling menus",
+            title=tr("Screen Animations"),
+            subtitle=tr("Smooth transitions when scrolling menus"),
             model=Gtk.StringList.new(["Off", "Fast", "Normal", "Smooth"]),
         )
         self.anim_row.connect("notify::selected", lambda r, _p: setattr(self._plan, "ui_animations", int(r.get_selected())))
         grp_feel.add(self.anim_row)
 
         self.bl_row = Adw.ComboRow(
-            title="Backlight Timeout",
+            title=tr("Backlight Timeout"),
             model=Gtk.StringList.new(["Off", "5 seconds", "10 seconds", "30 seconds", "1 minute", "Always On"]),
             selected=2,
         )
@@ -567,7 +568,7 @@ class RadioSetupWizard:
         grp_feel.add(self.bl_row)
 
         self.rgb_color_row = Adw.ComboRow(
-            title="RGB Backlight Color",
+            title=tr("RGB Backlight Color"),
             subtitle="UV-K10 Pro hardware PWM color preset",
             model=Gtk.StringList.new(["Amber", "Ice Cyan", "Emerald", "Cobalt", "Night Red", "Daylight", "Violet"]),
             selected=0,
@@ -577,7 +578,7 @@ class RadioSetupWizard:
         grp_feel.add(self.rgb_color_row)
 
         self.beep_row = Adw.ComboRow(
-            title="Keypad Sound",
+            title=tr("Keypad Sound"),
             model=Gtk.StringList.new(["Silent", "Soft Tone", "Click", "Double Pip"]),
             selected=1,
         )
@@ -585,15 +586,15 @@ class RadioSetupWizard:
         grp_feel.add(self.beep_row)
 
         self.roger_row = Adw.SwitchRow(
-            title="Roger Beep",
-            subtitle="Play a brief tone when you finish transmitting",
+            title=tr("Roger Beep"),
+            subtitle=tr("Play a brief tone when you finish transmitting"),
             active=False,
         )
         self.roger_row.connect("notify::active", lambda r, _p: setattr(self._plan, "roger_beep", bool(r.get_active())))
         grp_feel.add(self.roger_row)
 
         self.jingle_row = Adw.ComboRow(
-            title="Power-On Chime",
+            title=tr("Power-On Chime"),
             model=Gtk.StringList.new(["Silent", "Farad Chime", "Classic", "Chirp", "Retro"]),
             selected=1,
         )
@@ -611,21 +612,21 @@ class RadioSetupWizard:
         page = Adw.PreferencesPage()
 
         grp_id = Adw.PreferencesGroup(
-            title="Your Radio",
-            description="Shown on the boot screen and when connected to Farad Dock.",
+            title=tr("Your Radio"),
+            description=tr("Shown on the boot screen and when connected to Farad Dock."),
         )
-        self.callsign_row = Adw.EntryRow(title="Callsign or Name (optional)")
+        self.callsign_row = Adw.EntryRow(title=tr("Callsign or Name (optional)"))
         self.callsign_row.connect("changed", lambda r: setattr(self._plan, "owner_callsign", r.get_text().strip()[:12]))
         grp_id.add(self.callsign_row)
 
-        self.tag_row = Adw.EntryRow(title="Radio Label (optional, e.g. Field-1)")
+        self.tag_row = Adw.EntryRow(title=tr("Radio Label (optional, e.g. Field-1)"))
         self.tag_row.connect("changed", lambda r: setattr(self._plan, "device_tag", r.get_text().strip()[:8]))
         grp_id.add(self.tag_row)
         page.add(grp_id)
 
         grp_lang = Adw.PreferencesGroup(
-            title="Language",
-            description="Companion bitmap fonts are bundled automatically when needed.",
+            title=tr("Language"),
+            description=tr("Companion bitmap fonts are bundled automatically when needed."),
         )
         lang_labels = ["English (Built-in)"]
         self._lang_codes = ["en"]
@@ -635,7 +636,7 @@ class RadioSetupWizard:
             self._lang_codes.append(cat["code"])
             lang_labels.append(f"{cat['name']} ({cat['ascii']})")
         self.lang_row = Adw.ComboRow(
-            title="Radio Display Language",
+            title=tr("Radio Display Language"),
             model=Gtk.StringList.new(lang_labels),
             selected=0,
         )
@@ -643,9 +644,9 @@ class RadioSetupWizard:
         grp_lang.add(self.lang_row)
         page.add(grp_lang)
 
-        grp_rtc = Adw.PreferencesGroup(title="Clock &amp; Timezone")
+        grp_rtc = Adw.PreferencesGroup(title=tr("Clock &amp; Timezone"))
         self.rtc_row = Adw.SwitchRow(
-            title="Sync Radio Clock to This Computer",
+            title=tr("Sync Radio Clock to This Computer"),
             subtitle=f"Sets accurate UTC time and local timezone ({self._tz_label})",
             active=True,
         )
@@ -659,20 +660,20 @@ class RadioSetupWizard:
 
         # Optional CHIRP CSV Channel Import
         grp_ch = Adw.PreferencesGroup(
-            title="Channels (Optional)",
-            description="Import your existing CHIRP or RepeaterBook CSV channel list right away.",
+            title=tr("Channels (Optional)"),
+            description=tr("Import your existing CHIRP or RepeaterBook CSV channel list right away."),
         )
         self.chirp_row = Adw.ActionRow(
-            title="CHIRP CSV Channel List",
-            subtitle="None selected — keep existing channels",
+            title=tr("CHIRP CSV Channel List"),
+            subtitle=tr("None selected — keep existing channels"),
         )
         self.chirp_row.add_prefix(Gtk.Image(icon_name="network-wireless-symbolic"))
-        clear_ch = Gtk.Button(icon_name="edit-clear-symbolic", valign=Gtk.Align.CENTER, visible=False, tooltip_text="Clear selection")
+        clear_ch = Gtk.Button(icon_name="edit-clear-symbolic", valign=Gtk.Align.CENTER, visible=False, tooltip_text=tr("Clear selection"))
         clear_ch.add_css_class("flat")
         clear_ch.connect("clicked", lambda _b: self._clear_chirp_csv())
         self.chirp_clear_btn = clear_ch
         self.chirp_row.add_suffix(clear_ch)
-        pick_ch = Gtk.Button(label="Import CSV…", valign=Gtk.Align.CENTER)
+        pick_ch = Gtk.Button(label=tr("Import CSV…"), valign=Gtk.Align.CENTER)
         pick_ch.connect("clicked", lambda _b: self._pick_chirp_csv())
         self.chirp_row.add_suffix(pick_ch)
         grp_ch.add(self.chirp_row)
@@ -726,8 +727,8 @@ class RadioSetupWizard:
         if not self._app_switches:
             empty = Adw.StatusPage(
                 icon_name="package-x-generic-symbolic",
-                title="No Built Packages Found",
-                description="Run './farad pkg' to build installable apps, or continue to finish radio setup.",
+                title=tr("No Built Packages Found"),
+                description=tr("Run './farad pkg' to build installable apps, or continue to finish radio setup."),
             )
             empty.add_css_class("compact")
             return empty
@@ -751,7 +752,7 @@ class RadioSetupWizard:
         card.add_css_class("wizard-progress-card")
 
         top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.prog_headline = Gtk.Label(label="Ready to set up your radio", xalign=0, hexpand=True, ellipsize=3)
+        self.prog_headline = Gtk.Label(label=tr("Ready to set up your radio"), xalign=0, hexpand=True, ellipsize=3)
         self.prog_headline.add_css_class("heading")
         top.append(self.prog_headline)
 
@@ -766,21 +767,21 @@ class RadioSetupWizard:
         self.prog_bar.add_css_class("wizard-bar")
         card.append(self.prog_bar)
 
-        self.prog_sub = Gtk.Label(label="Keep the USB-C cable connected until setup finishes.", xalign=0, wrap=True)
+        self.prog_sub = Gtk.Label(label=tr("Keep the USB-C cable connected until setup finishes."), xalign=0, wrap=True)
         self.prog_sub.add_css_class("caption")
         self.prog_sub.add_css_class("dim-label")
         card.append(self.prog_sub)
         grp_prog.add(card)
         prog_page.add(grp_prog)
 
-        self.stages_grp = Adw.PreferencesGroup(title="Setup Steps")
+        self.stages_grp = Adw.PreferencesGroup(title=tr("Setup Steps"))
         prog_page.add(self.stages_grp)
         self.install_stack.add_named(prog_page, "progress")
 
         self.done_page = Adw.StatusPage(
             icon_name="emblem-ok-symbolic",
-            title="Your Radio Is Ready!",
-            description="Farad OS, preferences, and selected apps have been installed.",
+            title=tr("Your Radio Is Ready!"),
+            description=tr("Farad OS, preferences, and selected apps have been installed."),
         )
         self.done_page.add_css_class("compact")
         self.done_summary_lbl = Gtk.Label(label="", wrap=True, justify=Gtk.Justification.CENTER)
@@ -953,7 +954,7 @@ class RadioSetupWizard:
         self.guide_box.append(lbl)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         row.append(Adw.Spinner())
-        wait_lbl = Gtk.Label(label="Auto-detecting bootloader if you enter it now…", xalign=0, hexpand=True)
+        wait_lbl = Gtk.Label(label=tr("Auto-detecting bootloader if you enter it now…"), xalign=0, hexpand=True)
         wait_lbl.add_css_class("caption")
         wait_lbl.add_css_class("accent")
         row.append(wait_lbl)
@@ -964,7 +965,7 @@ class RadioSetupWizard:
         self.guide_grp.set_visible(True)
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         lbl = Gtk.Label(
-            label="Farad Dock will reboot your radio into bootloader mode automatically when flashing, or you can enter it now.",
+            label=tr("Farad Dock will reboot your radio into bootloader mode automatically when flashing, or you can enter it now."),
             xalign=0,
             wrap=True,
             hexpand=True,
@@ -972,7 +973,7 @@ class RadioSetupWizard:
         lbl.add_css_class("caption")
         lbl.add_css_class("dim-label")
         row.append(lbl)
-        btn = Gtk.Button(label="Reboot to Bootloader", valign=Gtk.Align.CENTER)
+        btn = Gtk.Button(label=tr("Reboot to Bootloader"), valign=Gtk.Align.CENTER)
         btn.connect("clicked", lambda _b: self._reboot_farad_to_bootloader())
         row.append(btn)
         self.guide_box.append(row)
@@ -1028,7 +1029,7 @@ class RadioSetupWizard:
     # ------------------------------------------------------------------
 
     def _pick_backup_dir(self) -> None:
-        dlg = Gtk.FileDialog(title="Choose Backup Folder")
+        dlg = Gtk.FileDialog(title=tr("Choose Backup Folder"))
 
         def _done(d: Gtk.FileDialog, res: Any) -> None:
             try:
@@ -1313,7 +1314,7 @@ class RadioSetupWizard:
         return False
 
     def _pick_chirp_csv(self) -> None:
-        dlg = Gtk.FileDialog(title="Select CHIRP / RepeaterBook CSV")
+        dlg = Gtk.FileDialog(title=tr("Select CHIRP / RepeaterBook CSV"))
         flt = Gtk.FileFilter()
         flt.set_name("CSV Channel Lists (*.csv)")
         flt.add_pattern("*.csv")

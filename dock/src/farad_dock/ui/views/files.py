@@ -20,6 +20,7 @@ from ..runtime import DockRuntime
 from ..widgets.code_editor import is_text_editable, show_code_editor_dialog
 from ..widgets.hex_view import show_remote_hex_viewer_dialog
 from ..widgets.util import clear_container, file_icon_name, fmt_size
+from ...core.i18n import tr
 
 _PLACES: tuple[tuple[str, str, str], ...] = (
     ("/", "Root", "drive-harddisk-symbolic"),
@@ -86,17 +87,17 @@ class FilesView:
 
         nav_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         nav_box.add_css_class("linked")
-        self.back_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text="Back (Alt+Left)", sensitive=False)
+        self.back_btn = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=tr("Back (Alt+Left)"), sensitive=False)
         self.back_btn.add_css_class("flat")
         self.back_btn.connect("clicked", lambda _b: self._go_back())
-        self.fwd_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text="Forward (Alt+Right)", sensitive=False)
+        self.fwd_btn = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=tr("Forward (Alt+Right)"), sensitive=False)
         self.fwd_btn.add_css_class("flat")
         self.fwd_btn.connect("clicked", lambda _b: self._go_forward())
         nav_box.append(self.back_btn)
         nav_box.append(self.fwd_btn)
         bar.append(nav_box)
 
-        self.up_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Parent Folder (Alt+Up)")
+        self.up_btn = Gtk.Button(icon_name="go-up-symbolic", tooltip_text=tr("Parent Folder (Alt+Up)"))
         self.up_btn.add_css_class("flat")
         self.up_btn.connect("clicked", lambda _b: self._browse_parent())
         bar.append(self.up_btn)
@@ -106,27 +107,27 @@ class FilesView:
 
         bar.append(Gtk.Box(hexpand=True))
 
-        self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Filter Files (Ctrl+F)")
+        self.search_toggle = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text=tr("Filter Files (Ctrl+F)"))
         self.search_toggle.add_css_class("flat")
         bar.append(self.search_toggle)
 
-        self.upload_btn = Gtk.Button(icon_name="document-send-symbolic", tooltip_text="Upload File…")
+        self.upload_btn = Gtk.Button(icon_name="document-send-symbolic", tooltip_text=tr("Upload File…"))
         self.upload_btn.add_css_class("flat")
         self.upload_btn.connect("clicked", lambda _b: self._on_upload_dialog())
         bar.append(self.upload_btn)
 
-        self.ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Refresh (F5)")
+        self.ref_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Refresh (F5)"))
         self.ref_btn.add_css_class("flat")
         self.ref_btn.connect("clicked", lambda _b: self.browse(self.current_dir))
         bar.append(self.ref_btn)
 
-        self.mount_btn = Gtk.ToggleButton(icon_name="drive-harddisk-symbolic", tooltip_text="Mount Radio Drive")
+        self.mount_btn = Gtk.ToggleButton(icon_name="drive-harddisk-symbolic", tooltip_text=tr("Mount Radio Drive"))
         self.mount_btn.add_css_class("flat")
         self.mount_btn.connect("toggled", self._on_mount_toggled)
         bar.append(self.mount_btn)
         top_wrap.append(bar)
 
-        self.search = Gtk.SearchEntry(placeholder_text="Filter current folder…", hexpand=True)
+        self.search = Gtk.SearchEntry(placeholder_text=tr("Filter current folder…"), hexpand=True)
         self.search.connect("search-changed", self._on_search_changed)
         self.search_bar = Gtk.SearchBar(child=self.search, show_close_button=True)
         self.search_bar.connect_entry(self.search)
@@ -134,7 +135,7 @@ class FilesView:
         top_wrap.append(self.search_bar)
 
         # Native Adw.Banner when KernFS WebDAV drive is mounted
-        self.mount_banner = Adw.Banner(revealed=False, button_label="Open Folder")
+        self.mount_banner = Adw.Banner(revealed=False, button_label=tr("Open Folder"))
         self.mount_banner.connect("button-clicked", self._on_open_fs)
         top_wrap.append(self.mount_banner)
 
@@ -184,7 +185,7 @@ class FilesView:
         load_sp = Adw.Spinner() if hasattr(Adw, "Spinner") else Gtk.Spinner(spinning=True)
         if hasattr(load_sp, "set_size_request"):
             load_sp.set_size_request(28, 28)
-        self.load_lbl = Gtk.Label(label="Loading…")
+        self.load_lbl = Gtk.Label(label=tr("Loading…"))
         self.load_lbl.add_css_class("dim-label")
         load_box.append(load_sp)
         load_box.append(self.load_lbl)
@@ -192,8 +193,8 @@ class FilesView:
 
         self.empty = Adw.StatusPage(
             icon_name="folder-symbolic",
-            title="No Radio Connected",
-            description="Connect a radio to browse its files.",
+            title=tr("No Radio Connected"),
+            description=tr("Connect a radio to browse its files."),
         )
         self.empty.add_css_class("compact")
         self.stack.add_named(self.empty, "empty")
@@ -206,11 +207,11 @@ class FilesView:
         bot_wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         bot_wrap.append(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL))
         foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8, margin_top=5, margin_bottom=5, margin_start=12, margin_end=12)
-        self.meta_lbl = Gtk.Label(label="Offline", xalign=0, hexpand=True)
+        self.meta_lbl = Gtk.Label(label=tr("Offline"), xalign=0, hexpand=True)
         self.meta_lbl.add_css_class("caption")
         self.meta_lbl.add_css_class("dim-label")
         self.meta_lbl.add_css_class("numeric")
-        self.mode_lbl = Gtk.Label(label="Drop files to upload", xalign=1)
+        self.mode_lbl = Gtk.Label(label=tr("Drop files to upload"), xalign=1)
         self.mode_lbl.add_css_class("caption")
         self.mode_lbl.add_css_class("dim-label")
         foot.append(self.meta_lbl)
@@ -319,7 +320,7 @@ class FilesView:
         clear_container(self.crumb_box)
         self._sync_nav_buttons()
         segs = [s for s in self.current_dir.strip("/").split("/") if s]
-        root_b = Gtk.Button(label="Radio")
+        root_b = Gtk.Button(label=tr("Radio"))
         root_b.add_css_class("flat")
         root_b.add_css_class("pathbar-btn")
         if not segs:
@@ -512,7 +513,7 @@ class FilesView:
             line.append(Gtk.Label(label=name, xalign=0, hexpand=True, ellipsize=3))
 
             if protected and not is_dir:
-                lock = Gtk.Image(icon_name="security-high-symbolic", tooltip_text="Protected system file")
+                lock = Gtk.Image(icon_name="security-high-symbolic", tooltip_text=tr("Protected system file"))
                 lock.add_css_class("dim-label")
                 line.append(lock)
 

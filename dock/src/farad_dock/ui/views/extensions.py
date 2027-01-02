@@ -15,6 +15,7 @@ from ... import WORKSPACE_PLUGINS_DIR
 from ...plugins.manager import user_plugins_dir
 from ...system.desktop import desktop_integration_status, install_desktop_integration, open_path_in_os
 from ..runtime import DockRuntime
+from ...core.i18n import tr
 
 
 class ExtensionsView:
@@ -32,12 +33,12 @@ class ExtensionsView:
 
         # OS Integration Overview
         os_grp = Adw.PreferencesGroup(
-            title="Operating System Integration",
-            description="Interface Farad Dock with your desktop shell, tray, terminal, scripts and external apps.",
+            title=tr("Operating System Integration"),
+            description=tr("Interface Farad Dock with your desktop shell, tray, terminal, scripts and external apps."),
         )
         st = desktop_integration_status()
         self.desk_row = Adw.ActionRow(
-            title="Desktop Launcher &amp; GTK4 Radio Icon",
+            title=tr("Desktop Launcher &amp; GTK4 Radio Icon"),
             subtitle="Installed in ~/.local/share" if st["installed"] else "Install org.farad.Dock.desktop + scalable SVG radio icon",
         )
         self.desk_row.add_prefix(Gtk.Image(icon_name="org.farad.Dock"))
@@ -48,14 +49,14 @@ class ExtensionsView:
         os_grp.add(self.desk_row)
 
         tray_state = "Active (StatusNotifierItem exported)" if self.runtime.tray.active else "Inactive"
-        self.tray_row = Adw.ActionRow(title="System Tray Indicator", subtitle=tray_state)
+        self.tray_row = Adw.ActionRow(title=tr("System Tray Indicator"), subtitle=tray_state)
         self.tray_row.add_prefix(Gtk.Image(icon_name="dialog-information-symbolic"))
         os_grp.add(self.tray_row)
 
         ipc_sub = f"Socket: {self.runtime.ipc.socket_path} · D-Bus: {'org.farad.Dock' if self.runtime.ipc.dbus_active else 'off'}"
-        ipc_row = Adw.ActionRow(title="Local IPC &amp; Session D-Bus", subtitle=ipc_sub)
+        ipc_row = Adw.ActionRow(title=tr("Local IPC &amp; Session D-Bus"), subtitle=ipc_sub)
         ipc_row.add_prefix(Gtk.Image(icon_name="network-server-symbolic"))
-        copy_cli = Gtk.Button(label="Copy CLI", valign=Gtk.Align.CENTER, tooltip_text="Copy './farad dock ctl status'")
+        copy_cli = Gtk.Button(label=tr("Copy CLI"), valign=Gtk.Align.CENTER, tooltip_text=tr("Copy './farad dock ctl status'"))
         copy_cli.add_css_class("pill")
         copy_cli.add_css_class("small-pill")
         copy_cli.connect("clicked", lambda _b: (Gdk.Display.get_default().get_clipboard().set("./farad dock ctl status"), self._on_toast("Copied './farad dock ctl status'")))
@@ -63,7 +64,7 @@ class ExtensionsView:
         os_grp.add(ipc_row)
 
         term_row = Adw.ActionRow(
-            title="External OS Terminal",
+            title=tr("External OS Terminal"),
             subtitle=f"Detected: {st['terminal'] or 'none'} · launches with KERN_PORT &amp; ./farad on PATH",
             activatable=True,
         )
@@ -75,14 +76,14 @@ class ExtensionsView:
 
         # Plugins Group
         self.plugins_grp = Adw.PreferencesGroup(
-            title="Loaded Plugins",
+            title=tr("Loaded Plugins"),
             description=f"Auto-discovered from built-ins, {WORKSPACE_PLUGINS_DIR.name}/ and ~/.config/farad-dock/plugins/",
         )
         self.plugins_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.plugins_list.add_css_class("boxed-list")
         self.plugins_grp.add(self.plugins_list)
 
-        open_dir = Adw.ButtonRow(title="Open User Plugins Folder", start_icon_name="folder-open-symbolic")
+        open_dir = Adw.ButtonRow(title=tr("Open User Plugins Folder"), start_icon_name="folder-open-symbolic")
         open_dir.connect("activated", lambda _r: self._open_plugins_dir())
         self.plugins_grp.add(open_dir)
         page.add(self.plugins_grp)
@@ -114,7 +115,7 @@ class ExtensionsView:
             c = n
         recs = self.runtime.plugins.records()
         if not recs:
-            self.plugins_list.append(Adw.ActionRow(title="No plugins discovered"))
+            self.plugins_list.append(Adw.ActionRow(title=tr("No plugins discovered")))
             return
         for rec in recs:
             m = rec.manifest
@@ -136,11 +137,11 @@ class ExtensionsView:
             row.add_suffix(sw)
 
             caps_row = Adw.ActionRow(
-                title="Declared Capabilities",
+                title=tr("Declared Capabilities"),
                 subtitle=", ".join(m.capabilities) if m.capabilities else "(none)",
             )
             row.add_row(caps_row)
-            meta_row = Adw.ActionRow(title="Plugin ID &amp; Author", subtitle=f"{m.id} · {m.author}")
+            meta_row = Adw.ActionRow(title=tr("Plugin ID &amp; Author"), subtitle=f"{m.id} · {m.author}")
             row.add_row(meta_row)
             self.plugins_list.append(row)
 

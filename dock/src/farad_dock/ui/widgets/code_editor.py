@@ -17,6 +17,7 @@ from ...device.lua_tools import (
     is_text_editable,
     lint_lua_source,
 )
+from ...core.i18n import tr
 
 try:
     gi.require_version("GtkSource", "5")
@@ -59,10 +60,10 @@ class CodeEditor(Gtk.Box):
 
         # Search bar (Ctrl+F)
         search_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self._search_entry = Gtk.SearchEntry(placeholder_text="Find in file…", hexpand=True)
-        self._search_prev = Gtk.Button(icon_name="go-up-symbolic", tooltip_text="Previous Match")
+        self._search_entry = Gtk.SearchEntry(placeholder_text=tr("Find in file…"), hexpand=True)
+        self._search_prev = Gtk.Button(icon_name="go-up-symbolic", tooltip_text=tr("Previous Match"))
         self._search_prev.add_css_class("flat")
-        self._search_next = Gtk.Button(icon_name="go-down-symbolic", tooltip_text="Next Match")
+        self._search_next = Gtk.Button(icon_name="go-down-symbolic", tooltip_text=tr("Next Match"))
         self._search_next.add_css_class("flat")
         search_box.append(self._search_entry)
         search_box.append(self._search_prev)
@@ -118,7 +119,7 @@ class CodeEditor(Gtk.Box):
             margin_start=10,
             margin_end=6,
         )
-        self._pos_lbl = Gtk.Label(label="Ln 1, Col 1", xalign=0)
+        self._pos_lbl = Gtk.Label(label=tr("Ln 1, Col 1"), xalign=0)
         self._pos_lbl.add_css_class("caption")
         self._pos_lbl.add_css_class("dim-label")
         self._pos_lbl.add_css_class("numeric")
@@ -131,7 +132,7 @@ class CodeEditor(Gtk.Box):
         foot.append(self._bytes_lbl)
 
         # Native flat syntax language picker button
-        self._lang_btn = Gtk.MenuButton(label="Lua", tooltip_text="Syntax Highlighting Language")
+        self._lang_btn = Gtk.MenuButton(label="Lua", tooltip_text=tr("Syntax Highlighting Language"))
         self._lang_btn.add_css_class("flat")
         self._lang_btn.add_css_class("caption")
         lang_pop = Gtk.Popover()
@@ -294,12 +295,12 @@ def show_code_editor_dialog(
     editor.set_text(initial_text, mark_clean=True)
     editor.view.set_editable(not read_only)
 
-    save_btn = Gtk.Button(label="Save", sensitive=False, visible=(not read_only and on_save is not None))
+    save_btn = Gtk.Button(label=tr("Save"), sensitive=False, visible=(not read_only and on_save is not None))
     save_btn.add_css_class("suggested-action")
     save_btn.connect("clicked", lambda _b: _do_save())
     hdr.pack_end(save_btn)
 
-    search_btn = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text="Find (Ctrl+F)")
+    search_btn = Gtk.ToggleButton(icon_name="system-search-symbolic", tooltip_text=tr("Find (Ctrl+F)"))
     search_btn.add_css_class("flat")
     search_btn.bind_property("active", editor.search_bar, "search-mode-enabled", 2)
     hdr.pack_start(search_btn)

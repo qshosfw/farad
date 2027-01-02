@@ -67,23 +67,56 @@ class TestDockPartners(unittest.TestCase):
             self.assertEqual(i18n.set_language("en"), "en")
             self.assertEqual(i18n.tr("Home"), "Home")
 
-            # Verify 1-to-1 parity with firmware assets/lang/*.toml + en, flags, and full catalog coverage
+            # Verify 1-to-1 parity with firmware assets/lang/*.toml + en, flags, and 100% AST UI coverage
+            import ast
+
             repo_root = Path(__file__).resolve().parents[2]
             fw_langs = {p.stem for p in (repo_root / "assets" / "lang").glob("*.toml")} | {"en"}
             dock_langs = {c for c, _, _ in i18n.available_languages() if c != "auto"}
             self.assertTrue(fw_langs.issubset(dock_langs), f"Missing firmware locales in Dock: {fw_langs - dock_langs}")
 
-            ref_keys = set(i18n.catalog_for("es").keys())
-            self.assertGreaterEqual(len(ref_keys), 50)
+            ui_keys: set[str] = set()
+            for py_file in (repo_root / "dock" / "src" / "farad_dock" / "ui").rglob("*.py"):
+                tree = ast.parse(py_file.read_bytes())
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "tr" and node.args:
+                        a0 = node.args[0]
+                        if isinstance(a0, ast.Constant) and isinstance(a0.value, str):
+                            ui_keys.add(a0.value)
+
+            self.assertGreaterEqual(len(ui_keys), 500)
             for code in sorted(dock_langs):
                 self.assertTrue(i18n.language_flag(code))
                 self.assertTrue(i18n.language_label(code, include_flag=True))
                 if code != "en":
-                    self.assertEqual(
-                        set(i18n.catalog_for(code).keys()),
-                        ref_keys,
-                        f"Incomplete Dock i18n catalog for locale '{code}'",
-                    )
+                    cat = i18n.catalog_for(code)
+                    missing = ui_keys - set(cat.keys())
+                    self.assertFalse(missing, f"Missing {len(missing)} Dock UI keys in locale '{code}': {sorted(missing)[:5]}")
+
+            # Verify live retranslate() and lossless widget-tree retranslation (en -> es -> ja -> en)
+            from farad_dock.ui.widgets.i18n_bind import retranslate_widget_tree
+
+            class _FakeWidget:
+                def __init__(self, title: str, label: str) -> None:
+                    self._t, self._l = title, label
+                def get_title(self) -> str: return self._t
+                def set_title(self, v: str) -> None: self._t = v
+                def get_label(self) -> str: return self._l
+                def set_label(self, v: str) -> None: self._l = v
+
+            w = _FakeWidget("Preferences", "Interface Language")
+            i18n.set_language("es")
+            retranslate_widget_tree(w, "en")
+            self.assertEqual(w.get_title(), i18n.tr("Preferences"))
+            self.assertEqual(w.get_label(), i18n.tr("Interface Language"))
+            i18n.set_language("ja")
+            retranslate_widget_tree(w, "es")
+            self.assertEqual(w.get_title(), i18n.tr("Preferences"))
+            self.assertEqual(w.get_label(), i18n.tr("Interface Language"))
+            i18n.set_language("en")
+            retranslate_widget_tree(w, "ja")
+            self.assertEqual(w.get_title(), "Preferences")
+            self.assertEqual(w.get_label(), "Interface Language")
         finally:
             i18n.set_language(prev)
 

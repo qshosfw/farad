@@ -15,6 +15,7 @@ import rigwire
 
 from ...device.memories import ID_TO_MODE, VFO_PATHS, VfoSnapshot, decode_vfo_snapshot
 from ..runtime import DockRuntime
+from ...core.i18n import tr
 
 MODULATIONS: tuple[str, ...] = tuple(rigwire.MOD_NAMES[k] for k in sorted(rigwire.MOD_NAMES))
 STEP_OPTIONS_HZ: tuple[tuple[str, int], ...] = (
@@ -93,8 +94,8 @@ class RadioView:
 
         offline = Adw.StatusPage(
             icon_name="radio-symbolic",
-            title="No Radio Connected",
-            description="Connect a radio or start the emulator for live frequency control.",
+            title=tr("No Radio Connected"),
+            description=tr("Connect a radio or start the emulator for live frequency control."),
         )
         offline.add_css_class("compact")
         self.stack.add_named(offline, "offline")
@@ -113,7 +114,7 @@ class RadioView:
         vfo_box.add_css_class("linked")
         self.vfo_a_btn = Gtk.ToggleButton(label="VFO A", active=True)
         self.vfo_b_btn = Gtk.ToggleButton(label="VFO B", group=self.vfo_a_btn)
-        self.vfo_c_btn = Gtk.ToggleButton(label="VFO C", group=self.vfo_a_btn)
+        self.vfo_c_btn = Gtk.ToggleButton(label=tr("VFO C"), group=self.vfo_a_btn)
         self.vfo_a_btn.connect("toggled", lambda b: self._on_vfo_btn(0) if b.get_active() and not self._updating else None)
         self.vfo_b_btn.connect("toggled", lambda b: self._on_vfo_btn(1) if b.get_active() and not self._updating else None)
         self.vfo_c_btn.connect("toggled", lambda b: self._on_vfo_btn(2) if b.get_active() and not self._updating else None)
@@ -132,7 +133,7 @@ class RadioView:
         self.mod_pill.add_css_class("vfo-mod-pill")
         top.append(self.mod_pill)
 
-        presets_btn = Gtk.MenuButton(label="Presets", tooltip_text="Common band presets")
+        presets_btn = Gtk.MenuButton(label=tr("Presets"), tooltip_text=tr("Common band presets"))
         presets_btn.add_css_class("flat")
         presets_btn.set_popover(self._build_presets_popover())
         top.append(presets_btn)
@@ -161,7 +162,7 @@ class RadioView:
 
         # S-Meter bar
         s_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-        self.s_lbl = Gtk.Label(label="S0 · −127 dBm", xalign=0)
+        self.s_lbl = Gtk.Label(label=tr("S0 · −127 dBm"), xalign=0)
         self.s_lbl.add_css_class("caption")
         self.s_lbl.add_css_class("dim-label")
         self.s_lbl.add_css_class("numeric")
@@ -178,13 +179,13 @@ class RadioView:
         ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         step_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         step_box.add_css_class("linked")
-        dn_b = Gtk.Button(icon_name="list-remove-symbolic", tooltip_text="Tune Down")
+        dn_b = Gtk.Button(icon_name="list-remove-symbolic", tooltip_text=tr("Tune Down"))
         dn_b.connect("clicked", lambda _b: self._nudge(-1))
         self.step_dd = Gtk.DropDown.new_from_strings([lbl for lbl, _ in STEP_OPTIONS_HZ])
         self.step_dd.set_selected(3)  # 12.5 kHz
         self.step_dd.set_tooltip_text("Tuning step")
         self.step_dd.connect("notify::selected", lambda d, _p: setattr(self, "_step_hz", STEP_OPTIONS_HZ[d.get_selected()][1]))
-        up_b = Gtk.Button(icon_name="list-add-symbolic", tooltip_text="Tune Up")
+        up_b = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=tr("Tune Up"))
         up_b.connect("clicked", lambda _b: self._nudge(1))
         step_box.append(dn_b)
         step_box.append(self.step_dd)
@@ -192,7 +193,7 @@ class RadioView:
 
         ptt_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         ptt_inner.append(Gtk.Image(icon_name="audio-input-microphone-symbolic"))
-        self.ptt_lbl = Gtk.Label(label="Transmit")
+        self.ptt_lbl = Gtk.Label(label=tr("Transmit"))
         ptt_inner.append(self.ptt_lbl)
         self.ptt_btn = Gtk.ToggleButton(child=ptt_inner)
         self.ptt_btn.add_css_class("pill")
@@ -208,14 +209,14 @@ class RadioView:
         page.add(hero_grp)
 
         # --- Tuning & Demodulation ---
-        tune_grp = Adw.PreferencesGroup(title="Tuning")
+        tune_grp = Adw.PreferencesGroup(title=tr("Tuning"))
 
-        self.freq_entry = Adw.EntryRow(title="Frequency (MHz)", show_apply_button=True)
+        self.freq_entry = Adw.EntryRow(title=tr("Frequency (MHz)"), show_apply_button=True)
         self.freq_entry.connect("apply", lambda _r: self._apply_freq_entry())
         self.freq_entry.connect("entry-activated", lambda _r: self._apply_freq_entry())
         tune_grp.add(self.freq_entry)
 
-        self.mod_row = Adw.ComboRow(title="Modulation", model=Gtk.StringList.new(list(MODULATIONS)))
+        self.mod_row = Adw.ComboRow(title=tr("Modulation"), model=Gtk.StringList.new(list(MODULATIONS)))
         self.mod_row.connect("notify::selected", self._on_mod_selected)
         tune_grp.add(self.mod_row)
 
@@ -228,7 +229,7 @@ class RadioView:
 
         # --- Fine Tuning (collapsed by default for FM cleanliness) ---
         fine_grp = Adw.PreferencesGroup()
-        self.fine_exp = Adw.ExpanderRow(title="Fine Tuning", subtitle="RIT and SSB BFO offset")
+        self.fine_exp = Adw.ExpanderRow(title=tr("Fine Tuning"), subtitle=tr("RIT and SSB BFO offset"))
         self.fine_row = Adw.SpinRow.new_with_range(-5000, 5000, 10)
         self.fine_row.set_title("Offset (10 Hz)")
         self.fine_row.connect("notify::value", self._on_fine_changed)
@@ -237,16 +238,16 @@ class RadioView:
         page.add(fine_grp)
 
         # --- Saved VFO A/B/C Snapshots (`/user/vfo_{a,b,c}.vfo`) ---
-        snap_grp = Adw.PreferencesGroup(title="Saved VFO Slots", description="Persisted VFO A, B, and C state from KernFS")
-        ref_vfo_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Read VFO A/B/C from Radio")
+        snap_grp = Adw.PreferencesGroup(title=tr("Saved VFO Slots"), description=tr("Persisted VFO A, B, and C state from KernFS"))
+        ref_vfo_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=tr("Read VFO A/B/C from Radio"))
         ref_vfo_btn.add_css_class("flat")
         ref_vfo_btn.connect("clicked", lambda _b: self._refresh_vfo_snapshots())
         snap_grp.set_header_suffix(ref_vfo_btn)
         self._vfo_snap_rows: list[Adw.ActionRow] = []
         self._vfo_snaps: list[VfoSnapshot | None] = [None, None, None]
         for idx, lbl in enumerate(("VFO A", "VFO B", "VFO C")):
-            row = Adw.ActionRow(title=lbl, subtitle="Click refresh to read snapshot")
-            tune_b = Gtk.Button(label="Activate", valign=Gtk.Align.CENTER)
+            row = Adw.ActionRow(title=lbl, subtitle=tr("Click refresh to read snapshot"))
+            tune_b = Gtk.Button(label=tr("Activate"), valign=Gtk.Align.CENTER)
             tune_b.add_css_class("flat")
             tune_b.connect("clicked", lambda _b, s=idx: self._activate_vfo_snapshot(s))
             row.add_suffix(tune_b)
