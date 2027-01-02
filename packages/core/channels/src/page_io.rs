@@ -5,7 +5,7 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, KrxFsReq, Op, krx_entry, sub};
+use kern_sdk::{KrxApiTable, KrxFsReq, Op, krx_entry, prop, sub};
 use shared::*;
 
 #[inline(never)]
@@ -111,7 +111,8 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         CMD_IO_LOAD_CUR => { let _ = load_cur(api, st); }
         CMD_IO_TUNE => {
             if load_cur(api, st) {
-                let a1 = ((st.cur_phys as usize) + 1) << 8;
+                let slot = (api.prop_get32(prop::RF_WATCH_MODE) as usize) & 3;
+                let a1 = slot.min(2) | (((st.cur_phys as usize) + 1) << 8);
                 let _ = api.call_op(Op::RfVfo, sub::rf_vfo::SET_CHANNEL as usize, a1, &st.cur as *const ChannelRec as usize);
                 if st.cur.modulation != 5 || !api.launch_pkg(b"/apps/cw_suite.mod") {
                     let _ = api.launch_pkg(VFO_PKG);

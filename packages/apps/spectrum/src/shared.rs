@@ -179,7 +179,7 @@ pub const GAIN_NAMES: &[u8] = b"Auto AGC\01x Fixed\02x Boost\04x High\0";
 pub const FOOTER_NAMES: &[u8] = b"Off\0Freq Scale\0Key Hints\0";
 pub const REF_NAMES: &[u8] = b"Off\0Overlay\0Subtract\0";
 pub const BAND_NAMES: &[u8] = b"\
-2m Amateur\070cm Amateur\0PMR446\0FRS / GMRS\0Airband AM\0NOAA Weather\0Marine VHF\0ISM 433 MHz\0CB 27 MHz\0MURS VHF\0";
+2m Amateur\070cm Amateur\0PMR446\0FRS / GMRS\0Airband AM\0NOAA Weather\0Marine VHF\0ISM 433 MHz\0CB 27 MHz\0MURS VHF\0SATCOM UHF\0";
 
 pub const BAYER4: [u8; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 pub const HALFTONE4: [u8; 16] = [12, 5, 6, 13, 4, 0, 1, 7, 11, 3, 2, 8, 15, 10, 9, 14];

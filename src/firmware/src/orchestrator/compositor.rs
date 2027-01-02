@@ -323,6 +323,7 @@ pub struct ModalCompositor {
     pub tag: u8,
     hook_seq: u8,
     hook_animating: core::cell::Cell<bool>,
+    pub(crate) lock_overlay_active: bool,
     pub last_hold_ms: u32,
     pub modal: ActiveModal,
     #[cfg(any(test, not(feature = "krx_native")))]
@@ -335,6 +336,7 @@ impl ModalCompositor {
             tag: 0,
             hook_seq: 0,
             hook_animating: core::cell::Cell::new(false),
+            lock_overlay_active: false,
             last_hold_ms: 0,
             modal: ActiveModal::None,
             #[cfg(any(test, not(feature = "krx_native")))]
@@ -882,8 +884,10 @@ impl OsCompositor {
 
     pub fn render(active_app_id: usize, canvas: &mut Canvas, lock_mgr: &KeypadLockManager) {
         let modal_ref = active_modal_mut();
+        let lock_active = lock_mgr.is_overlay_active();
+        modal_ref.lock_overlay_active = lock_active;
         let has_modal = modal_ref.is_active();
-        let has_blocking_modal = modal_ref.is_blocking_active();
+        let has_blocking_modal = modal_ref.is_blocking_active() || lock_active;
 
         #[cfg(feature = "krx_native")]
         let reuse_dimmed_bg = if has_blocking_modal {

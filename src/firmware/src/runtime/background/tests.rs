@@ -1082,3 +1082,53 @@ fn p1_fmradio_anchored_at_zero_loads_bk1080_in_upper_tail_without_l7() {
     BgManager::stop_pid(Pid(7));
     crate::runtime::native_runner::init_native_slot();
 }
+
+#[test]
+fn real_radio_multi_daemon_reclaim_allows_fmradio_plus_bk1080_without_l7() {
+    let _g = BgTestGuard::lock();
+    crate::runtime::native_runner::init_native_slot();
+    // Pre-populate Zone A with typical real-radio resident daemons (`notifyd` + `txhud`).
+    let _ = BgManager::alloc_slot(
+        Pid(2),
+        KrxExecType::Daemon,
+        Priority::Idle,
+        CapabilitySet::empty(),
+        1800,
+        100,
+    )
+    .expect("notifyd fits in Zone A");
+    let _ = BgManager::alloc_slot(
+        Pid(3),
+        KrxExecType::Daemon,
+        Priority::Idle,
+        CapabilitySet::empty(),
+        2400,
+        100,
+    )
+    .expect("txhud fits in Zone A");
+    assert_eq!(BgManager::zone_a_used_bytes(), 4200);
+
+    // Split-arena reclaim for `fmradio.pkg` (4,080 B) reclaims Zone A to 0 so companion driver
+    // `bk1080.drv` (1,952 B) gets one contiguous 2,576 B upper tail instead of two small fragments.
+    let z = BgManager::reclaim_for_foreground(crate::data::arena::TRANSIENT_ARENA_BYTES);
+    assert_eq!(z, 0);
+
+    let fg = crate::runtime::native_runner::slot_mut();
+    fg.is_loaded = true;
+    fg.is_paged = true;
+    fg.arena_off = z as u16;
+    fg.window.cache.configure(2048, 1, 2048, 2032, 0, 2672, 16_000, 0, 10);
+
+    let (_idx, off) = BgManager::alloc_slot(
+        Pid(7),
+        KrxExecType::Driver,
+        Priority::Radio,
+        CapabilitySet::empty(),
+        1952,
+        0,
+    )
+    .expect("bk1080.drv must load after multi-daemon reclaim without L7");
+    assert_eq!(off, 4080);
+    BgManager::stop_pid(Pid(7));
+    crate::runtime::native_runner::init_native_slot();
+}

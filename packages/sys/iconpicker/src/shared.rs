@@ -13,7 +13,9 @@ pub struct PickerState {
     pub sel: u8,
     pub pack_len: u8,
     pub ret_len: u8,
-    pub _pad: [u8; 2],
+    pub exit_armed: u8,
+    pub _pad: u8,
+    pub rep: kern_sdk::nav::KeyRepeat,
     pub pack_path: [u8; 40],
     pub ret_path: [u8; 32],
 }

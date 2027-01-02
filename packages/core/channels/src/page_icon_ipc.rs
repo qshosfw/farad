@@ -54,6 +54,7 @@ fn restore(api: &KrxApiTable, st: &mut ChState) -> u32 {
             if st.view == VIEW_EDIT { st.edit_dirty = 1; }
             else if st.view == VIEW_LIST { queue_blk(st, PAGE_OPS, CMD_OPS_SAVE_CUR, 0); }
         }
+        st.exit_swallow = 1;
         return 1;
     }
     0

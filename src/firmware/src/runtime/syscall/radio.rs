@@ -392,14 +392,8 @@ pub unsafe fn op_rf_bulk(
             {
                 return 0;
             }
-            {
-                let seq = &mut crate::radio_state().tone_seq;
-                if seq.is_sounding() {
-                    return 0;
-                }
-                if seq.is_in_pa_hold() {
-                    seq.abort(r);
-                }
+            if crate::radio_state().tone_seq.is_sounding() {
+                return 0;
             }
             let Some(req) = (unsafe { ptr_ref(a1 as *const KrxSweepReq) }) else {
                 return 0;

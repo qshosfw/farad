@@ -544,21 +544,16 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     pub fn step_tone_note(&mut self, freq_hz: u16) {
         if freq_hz == 0 {
             self.mute_tone_note();
-            self.write_reg(REG_TONE1_FREQ, 0x0000);
         } else {
-            let (dev, _) = Self::beep_gain_regs(self.tone_gain);
             let reg_val = af::tone_freq_to_reg(freq_hz);
-            self.apply_reg_vals_packed(&[
-                r3(REG_TONE_GAIN, 0x8000 | (dev << 8)),
-                r3(REG_TONE1_FREQ, reg_val),
-                r3(REG_TX_MUTE, 0x3B18),
-            ]);
+            self.write_reg(REG_TONE1_FREQ, reg_val);
+            self.write_reg(REG_TX_MUTE, 0x3B18);
         }
     }
 
     pub fn mute_tone_note(&mut self) {
         self.write_reg(REG_TX_MUTE, 0xBB18);
-        self.write_reg(REG_TONE_GAIN, 0x0000);
+        self.write_reg(REG_TONE1_FREQ, 0x0000);
     }
 
     pub fn set_xtal_freq_trim(&mut self, trim: i16) {
@@ -865,6 +860,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     /// Select external VHF vs UHF front-end bandpass and LNA path on REG_33.
+    #[inline(always)]
     pub fn set_filter_path(&mut self, freq_hz: u32) {
         self.update_gpio_reg(
             0x000C,

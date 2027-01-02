@@ -574,7 +574,7 @@ impl BgManager {
     /// Pick the best evictable non-`Safety` Zone A slot whose priority is `< max_prio`
     /// (or `== max_prio` with `wake_mask == 0` when `allow_dormant_eq` is true).
     #[inline(never)]
-    fn pick_victim(max_prio: u8, prefer_high_end: bool, allow_dormant_eq: bool) -> Option<usize> {
+    pub(crate) fn pick_victim(max_prio: u8, prefer_high_end: bool, allow_dormant_eq: bool) -> Option<usize> {
         let slots = slots_ref();
         let mut victim: Option<usize> = None;
         for (idx, s) in slots.iter().enumerate() {
@@ -626,23 +626,33 @@ impl BgManager {
         } else {
             0
         };
+        let modal = crate::orchestrator::compositor::active_modal_mut();
+        let swap = super::syscall::service::is_swap_wake_active();
         let can_borrow = !Self::has_borrowed_p1()
-            && (crate::orchestrator::compositor::active_modal_mut().is_blocking_active()
-                || super::syscall::service::is_swap_wake_active());
-        let (cand_off, wake, is_borrow) = if can_borrow && fg_p1_base > 0 {
-            ((fg_p1_base + 7) & !7, 0, true)
-        } else if can_borrow
-            && !fg.is_loaded
-            && super::syscall::service::is_swap_wake_active()
-        {
-            ((crate::data::arena::zone_a_used_bytes() + 7) & !7, 0, true)
-        } else if fg_p1_base > 0 && fg.window.cache.active_slots > 0 {
-            let cache_bytes =
-                (fg.window.cache.active_slots as usize) * (fg.window.cache.page_size() as usize);
-            ((fg_p1_base + cache_bytes + 7) & !7, def_wake, false)
-        } else {
-            return u32::MAX;
-        };
+            && (modal.is_blocking_active() || modal.lock_overlay_active || swap);
+        let (raw_off, wake, is_borrow) =
+            if can_borrow && (fg_p1_base > 0 || (!fg.is_loaded && swap)) {
+                (
+                    if fg_p1_base > 0 {
+                        fg_p1_base
+                    } else {
+                        crate::data::arena::zone_a_used_bytes()
+                    },
+                    0,
+                    true,
+                )
+            } else if fg_p1_base > 0 && fg.window.cache.active_slots > 0 {
+                (
+                    fg_p1_base
+                        + (fg.window.cache.active_slots as usize)
+                            * (fg.window.cache.page_size() as usize),
+                    def_wake,
+                    false,
+                )
+            } else {
+                return u32::MAX;
+            };
+        let cand_off = (raw_off + 7) & !7;
         let cand_end = cand_off.saturating_add(aligned_len);
         if cand_end <= crate::data::arena::TRANSIENT_ARENA_BYTES
             && !slots_ref()
@@ -890,7 +900,9 @@ impl BgManager {
         // 2. Suspend lowest-priority non-Safety slots until live bytes fit, compacting holes when sufficient.
         loop {
             let used = crate::data::arena::zone_a_used_bytes();
-            if crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(used) >= needed_zone_b {
+            let free_b = crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(used);
+            let split_trap = used > 0 && used < 2_048 && free_b < needed_zone_b + 2_048;
+            if free_b >= needed_zone_b && !split_trap {
                 return used;
             }
             // If surviving live bytes ALREADY fit once holes are compacted, compact now!
@@ -908,7 +920,8 @@ impl BgManager {
             // When `pkg_ino == 0` (synthetic test slots that cannot reload), prefer highest end_off
             // so evicting directly lowers the watermark.
             let can_compact = slots_ref().iter().any(|s| s.active && s.pkg_ino != 0);
-            if let Some(idx) = Self::pick_victim(u8::MAX, !can_compact, false) {
+            let max_p = if free_b >= needed_zone_b { 0 } else { u8::MAX };
+            if let Some(idx) = Self::pick_victim(max_p, !can_compact, false) {
                 Self::evict_slot(idx, 2);
             } else {
                 return used;

@@ -101,6 +101,7 @@ impl<R: RadioService> Radio<R> {
         true
     }
 
+    #[inline(always)]
     pub fn set_dual_tones_hz(&mut self, t1: u16, g1: u8, t2: u16, g2: u8) {
         use super::super::tone_gen::calc_tone_word;
         self.set_dual_tones_raw(calc_tone_word(t1), g1, calc_tone_word(t2), g2);

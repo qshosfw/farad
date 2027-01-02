@@ -16,7 +16,7 @@ use shared::*;
 const SB_TITLES: &[u8] = b"Radio\0DW\0PRI\0ADW\0TW\0";
 // Prefix byte controls status bar badge style:
 // default = inverted rounded pill, \x01 = outlined/bracketed, \x02 = dithered capsule
-const SB_BADGES: &[u8] = b"\0MON\0\x02SCN\0\x02FSK\0\x02THM\0LCK\0\x01PT\0\x01P2\0\x01P3\0F\0";
+const SB_BADGES: &[u8] = b"\0\x01MON\0\x02SCN\0\x02FSK\0\x02THM\0LCK\0\x01PT\0\x01P2\0\x01P3\0F\0";
 
 #[inline(never)]
 fn sync_status_bar(api: &KrxApiTable, st: &mut VfoState) {
@@ -53,10 +53,6 @@ fn sync_status_bar(api: &KrxApiTable, st: &mut VfoState) {
     let mut lic = 0usize;
     if st.scanning != 0 {
         sb.left_icons[lic] = kern_sdk::icon::SCAN;
-        lic += 1;
-    }
-    if mon {
-        sb.left_icons[lic] = kern_sdk::icon::MONITOR;
         lic += 1;
     }
     sb.left_icon_count = lic as u8;

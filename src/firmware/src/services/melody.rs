@@ -368,12 +368,6 @@ impl ToneSequencer {
         matches!(self.phase, TonePhase::PaWarmup | TonePhase::NoteOn)
     }
 
-    /// True while holding the speaker PA warm & muted after a cue.
-    #[inline(always)]
-    pub const fn is_in_pa_hold(&self) -> bool {
-        matches!(self.phase, TonePhase::PaHold | TonePhase::Teardown)
-    }
-
     /// Immediately silence any in-flight tone and restore RX power/AF state (e.g. on PTT TX start).
     pub fn abort<H: ToneHardware>(&mut self, hw: &mut H) {
         if self.is_active() {

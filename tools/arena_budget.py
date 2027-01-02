@@ -192,9 +192,8 @@ def check_pair_coexistence(
     # Order 1: Driver loaded first in Zone A, then foreground app loads above it.
     drv_first_ok = drv_bytes <= limits.zone_a_max_bytes and combined <= limits.transient_bytes
 
-    # Order 2: Foreground app loaded first, then spawns Zone A driver.
-    # - Resident Zone B app top-aligns at `fg_off = (TRANSIENT - fg_bytes) & ~7`; driver loads in `[0..min(ZONE_A_MAX, fg_off))`.
-    # - P1 v2 paged app anchors at `0` with `[0..fg_bytes)`; Step 5 allocates driver in `[fg_bytes..TRANSIENT)`.
+    # Order 2: Foreground app loaded first, then spawns Zone A driver (also checks split-arena
+    # worst-case where pre-existing daemons like notifyd/txhud are reclaimed before anchoring P1).
     if fg_info["is_paged"]:
         fg_first_ok = drv_bytes <= limits.zone_a_max_bytes and combined <= limits.transient_bytes
     else:

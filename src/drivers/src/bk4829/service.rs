@@ -25,9 +25,7 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
         // Guarantee RX power & antenna switch are healthy when returning from sweep/Spectrum/TX.
         if !tone_active {
             self.update_gpio_reg(0, 0x0040);
-            if (self.read_reg(REG_SYS_POWER) & 0x0011) != 0x0011 {
-                self.write_reg(REG_SYS_POWER, SYS_POWER_RX);
-            }
+            self.write_reg(REG_SYS_POWER, SYS_POWER_RX);
         }
         self.apply_reg_vals_packed(&[
             r3(REG_POWER_CTRL, POWER_CTRL_RX),
@@ -40,11 +38,14 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
             self,
             config.modulation_mode(),
         );
-        if config.bandwidth_50hz > 0 {
-            self.set_filter_bandwidth_50hz(config.bandwidth_50hz);
+        let bw50 = if config.bandwidth_50hz > 0 {
+            config.bandwidth_50hz
+        } else if (config.flags & kernel::service::radio::ChannelRecord::FLAG_WIDE_FILTER) != 0 {
+            500
         } else {
-            <Self as kernel::service::radio::RfModulation>::set_bandwidth(self, config.bandwidth());
-        }
+            250
+        };
+        self.set_filter_bandwidth_50hz(bw50);
         <Self as kernel::service::radio::RfModulation>::set_compander(self, config.compander());
         <Self as kernel::service::radio::RfModulation>::set_scrambler(self, config.scrambler());
         if config.mic_gain > 0 {

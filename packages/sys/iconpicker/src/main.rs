@@ -8,8 +8,8 @@
 mod shared;
 
 use kern_sdk::{
-    KRX_EV_ENCODER, KRX_EV_KEY, KRX_OP_EVENT, KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent,
-    iconpicker, key, krx_entry, util::call_paged,
+    KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_RENDER, KRX_OP_START,
+    KrxApiTable, KrxEvent, iconpicker, key, krx_entry, nav::KeyRepeat, util::call_paged,
 };
 use shared::*;
 
@@ -59,6 +59,8 @@ fn on_start(api: &KrxApiTable, st: &mut PickerState) {
     st.sel = 0;
     st.ret_len = 0;
     st.pack_len = 0;
+    st.exit_armed = 0;
+    st.rep = KeyRepeat::new();
     let mut buf = [0u8; 128];
     let n = api.ipc_handoff_take(iconpicker::HANDOFF_REQ, &mut buf);
     if n >= 6 {
@@ -98,36 +100,76 @@ fn on_start(api: &KrxApiTable, st: &mut PickerState) {
     }
 }
 
+#[inline(never)]
+fn step_nav(st: &mut PickerState, k: u8) -> bool {
+    if st.count == 0 {
+        return false;
+    }
+    match k {
+        key::UP | key::KEY4 => st.sel = if st.sel == 0 { st.count - 1 } else { st.sel - 1 },
+        key::DOWN | key::KEY6 => st.sel = if st.sel + 1 >= st.count { 0 } else { st.sel + 1 },
+        key::KEY2 => st.sel = if st.sel >= COLS { st.sel - COLS } else { st.count - 1 },
+        key::KEY8 => st.sel = if st.sel + COLS < st.count { st.sel + COLS } else { 0 },
+        key::STAR => st.sel = st.sel.saturating_sub(PER_PAGE),
+        key::HASH => st.sel = (st.sel + PER_PAGE).min(st.count - 1),
+        _ => return false,
+    }
+    true
+}
+
 fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = st_mut();
     match op {
         KRX_OP_START => { on_start(api, st); 1 }
         KRX_OP_EVENT if !arg.is_null() => {
             let ev = unsafe { &*(arg as *const KrxEvent) };
-            let k = match ev.kind {
+            match ev.kind {
+                KRX_EV_TICK => {
+                    let dt = (ev.payload as u16).max(16);
+                    if let Some(rk) = st.rep.tick(api, dt) {
+                        return u32::from(step_nav(st, rk));
+                    }
+                    0
+                }
                 KRX_EV_ENCODER => {
                     let d = ev.payload as i32;
                     if d == 0 { return 0; }
-                    if d > 0 { key::DOWN } else { key::UP }
+                    let k = if d > 0 { key::DOWN } else { key::UP };
+                    let mut n = d.unsigned_abs().min(4);
+                    while n > 0 {
+                        let _ = step_nav(st, k);
+                        n -= 1;
+                    }
+                    st.rep.clear();
+                    1
                 }
-                KRX_EV_KEY if ev.payload == key::STATE_PRESSED || ev.payload == key::STATE_HELD => ev.key,
-                _ => return 0,
-            };
-            if st.count == 0 {
-                return if k == key::EXIT { finish(api, st, false) } else { 1 };
+                KRX_EV_KEY => {
+                    if ev.payload == key::STATE_RELEASED {
+                        st.rep.clear();
+                        if ev.key == key::EXIT && st.exit_armed != 0 {
+                            st.exit_armed = 0;
+                            return finish(api, st, false);
+                        }
+                        return 0;
+                    }
+                    if ev.payload != key::STATE_PRESSED {
+                        return 0;
+                    }
+                    if ev.key == key::EXIT {
+                        st.exit_armed = 1;
+                        return 1;
+                    }
+                    if ev.key == key::MENU {
+                        return finish(api, st, true);
+                    }
+                    if step_nav(st, ev.key) {
+                        st.rep.arm(api, ev.key);
+                        return 1;
+                    }
+                    1
+                }
+                _ => 0,
             }
-            match k {
-                key::UP | key::KEY4 => st.sel = if st.sel == 0 { st.count - 1 } else { st.sel - 1 },
-                key::DOWN | key::KEY6 => st.sel = if st.sel + 1 >= st.count { 0 } else { st.sel + 1 },
-                key::KEY2 => st.sel = if st.sel >= COLS { st.sel - COLS } else { st.count - 1 },
-                key::KEY8 => st.sel = if st.sel + COLS < st.count { st.sel + COLS } else { 0 },
-                key::STAR => st.sel = st.sel.saturating_sub(PER_PAGE),
-                key::HASH => st.sel = (st.sel + PER_PAGE).min(st.count - 1),
-                key::MENU => return finish(api, st, true),
-                key::EXIT => return finish(api, st, false),
-                _ => {}
-            }
-            1
         }
         KRX_OP_RENDER => call_paged(api, 0, st, 0),
         _ => 0,

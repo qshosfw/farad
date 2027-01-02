@@ -149,7 +149,12 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = unsafe { &mut *(arg as *mut VfoState) };
     let s = (st.active_slot & 3) as usize;
     match cmd as u8 {
-        CMD_TUN_STEP => step_freq(api, st, st.op_arg != 0),
+        CMD_TUN_STEP => {
+            if st.op_modes[s] != 0 {
+                return chain_page(PAGE_MEMORY, CMD_STO_STEP_CH, st.op_arg);
+            }
+            step_freq(api, st, st.op_arg != 0);
+        }
         CMD_TUN_DIGIT => {
             if st.op_arg == 10 && st.entry_len > 0 && st.entry_len < 3 {
                 let d = &mut st.entry_digits;

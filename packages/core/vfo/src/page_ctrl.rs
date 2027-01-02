@@ -183,7 +183,7 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         return 1;
     }
 
-    if st.cursor_pos > 0 {
+    if st.cursor_pos > 0 && st.op_modes[st.active_slot as usize] == 0 {
         match k {
             key::KEY4 => { st.cursor_pos = st.cursor_pos.saturating_sub(1).max(1); return 1; }
             key::KEY6 => { st.cursor_pos = (st.cursor_pos + 1).min(10); return 1; }
