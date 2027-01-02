@@ -156,6 +156,7 @@ typedef struct {
 #define KRX_STATUS_HAS_SIGNAL    (1u << 2)
 #define KRX_STATUS_CUSTOM_TITLE  (1u << 3)
 #define KRX_STATUS_PARTIAL       (1u << 4)
+#define KRX_STATUS_PRESERVE_BG   (1u << 5)
 
 #define KRX_ICON_CUSTOM_0        0x80u
 #define KRX_ICON_CUSTOM_1        0x81u

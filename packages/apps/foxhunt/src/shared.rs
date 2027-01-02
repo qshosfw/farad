@@ -33,10 +33,10 @@ pub const BLK_ADV: usize = 7;
 
 // ── Standardized Ecosystem Hook IDs & RigWire App-Layer Protocol ─────────────
 
-pub const HOOK_FOXHUNT_SOURCE: u16 = kern_sdk::hook_id(b"foxhunt.source");
-pub const HOOK_FOXHUNT_BEARING: u16 = kern_sdk::hook_id(b"foxhunt.bearing");
-pub const HOOK_FOXHUNT_WIRE: u16 = kern_sdk::hook_id(b"foxhunt.wire");
-pub const HOOK_VIEW_FOXL: u16 = kern_sdk::hook_id(b"os.view.FOXL");
+pub const HOOK_FOXHUNT_SOURCE: u32 = kern_sdk::hook_id(b"foxhunt.source");
+pub const HOOK_FOXHUNT_BEARING: u32 = kern_sdk::hook_id(b"foxhunt.bearing");
+pub const HOOK_FOXHUNT_WIRE: u32 = kern_sdk::hook_id(b"foxhunt.wire");
+pub const HOOK_VIEW_FOXL: u32 = kern_sdk::hook_id(b"os.view.FOXL");
 
 pub const WIRE_FOURCC: u32 = u32::from_le_bytes(*b"FOXW");
 pub const WIRE_VER: u8 = 1;

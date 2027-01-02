@@ -160,6 +160,248 @@ pub(crate) fn is_loader_active() -> bool {
     unsafe { *core::ptr::addr_of!(LOADER_ACTIVE) }
 }
 
+struct LoadPlan<'a> {
+    path: &'a str,
+    hdr_ptr: usize,
+    summary: &'a kernel::runtime::KrxSummary<'a>,
+    exec: &'a kernel::runtime::SectionExecution,
+    profile: kernel::runtime::KrxProfile,
+    required_caps: ::abi::CapabilitySet,
+    pid: kernel::proc::Pid,
+    cached_ino: u16,
+    cached_fsz: u32,
+    zone_a_off: usize,
+    bg_slot_idx: u8,
+    bg_off: u16,
+    bg_cap: u16,
+    is_bg: bool,
+}
+
+/// Allocate a Zone A slot for a background package, compacting fragmented slots once if needed.
+/// Kept out of `bind_loaded_slot` so its large frame never sits on the `compact_zone_a` stack chain.
+#[inline(never)]
+fn alloc_bg_slot_compact(
+    pid: kernel::proc::Pid,
+    exec_type: kernel::runtime::KrxExecType,
+    prio: kernel::sched::Priority,
+    caps: ::abi::CapabilitySet,
+    exec: &kernel::runtime::SectionExecution,
+    cached_ino: u16,
+) -> Result<(u8, u16, u16), KrxLaunchError> {
+    use super::background::BgManager;
+    let slot_bytes = (exec.payload_size as usize)
+        .max((exec.got_offset as usize).saturating_add(16))
+        .saturating_add(exec.min_heap_bytes as usize);
+    let mut alloc = Err(super::background::BgError::OutOfArena);
+    for attempt in 0..2u8 {
+        alloc = BgManager::alloc_slot(pid, exec_type, prio, caps, slot_bytes, 100);
+        if attempt == 0
+            && alloc == Err(super::background::BgError::OutOfArena)
+            && BgManager::is_fragmented()
+        {
+            compact_zone_a();
+            continue;
+        }
+        break;
+    }
+    let Ok((idx, off)) = alloc else {
+        return Err(KrxLaunchError::InsufficientRam);
+    };
+    BgManager::set_slot_ino(idx, cached_ino);
+    Ok((idx as u8, off as u16, ((slot_bytes + 7) & !7) as u16))
+}
+
+/// Stage 2 of KRX loading: allocate Zone B arena (Zone A is pre-allocated), read payload from
+/// flash, relocate/bind, and populate slot metadata.
+#[inline(never)]
+fn bind_loaded_slot(
+    storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
+    plan: &LoadPlan<'_>,
+) -> Result<LoadedSlot, KrxLaunchError> {
+    use super::background::BgManager;
+    const HDR_RESERVE: usize = kernel::runtime::KrxPreamble::MAX_HEADER_SIZE;
+    const SUMMARY_RESERVE: usize =
+        (core::mem::size_of::<kernel::runtime::KrxSummary<'static>>() + 7) & !7;
+
+    let is_bg = plan.is_bg;
+    let is_paged = plan.profile == kernel::runtime::KrxProfile::P1TransparentPaged;
+    let exec_copy = *plan.exec;
+    let pay_sz = exec_copy.payload_size as usize;
+    let header_len = plan.summary.preamble.header_len as usize;
+    let payload_crc32 = plan.summary.preamble.payload_crc32;
+    let link_base = plan.summary.preamble.link_base;
+    let has_svc_exports = plan
+        .summary
+        .aux
+        .service_exports
+        .is_some_and(|s| !s.is_empty());
+    let arena_start = crate::data::arena::arena_base_ptr() as usize;
+    let hdr_in_arena = plan.hdr_ptr >= arena_start
+        && plan.hdr_ptr < arena_start + crate::data::arena::TRANSIENT_ARENA_BYTES;
+
+    let bg_slot_idx = plan.bg_slot_idx as usize;
+    let scratch_guard = if !is_bg && hdr_in_arena && (is_paged || has_svc_exports) {
+        crate::data::arena::TRANSIENT_ARENA_BYTES - HDR_RESERVE - SUMMARY_RESERVE
+    } else {
+        crate::data::arena::TRANSIENT_ARENA_BYTES
+    };
+    let (dst_off, dst_cap) = if is_bg {
+        (plan.bg_off as usize, plan.bg_cap as usize)
+    } else {
+        // Dual-ended arena: Zone A grows UP from 0, Zone B foreground apps anchor at the TOP
+        // of `TRANSIENT_ARENA` so Zone A ALWAYS gets the entire contiguous free span below
+        // `fg.arena_off` — even when a large KRX header (`SEC_ASSETS` font/icons) falls back
+        // to the arena scratch tail, provided the root payload itself clears `scratch_guard`.
+        let root_end = if is_paged {
+            ((exec_copy.got_offset as usize) + 7) & !7
+        } else {
+            (pay_sz.max((exec_copy.got_offset as usize).saturating_add(16)) + 7) & !7
+        };
+        let extra = if is_paged {
+            let ways = exec_copy.cache_blocks.max(1) as usize;
+            (exec_copy.page_size as usize).saturating_mul(ways)
+        } else {
+            0
+        };
+        let fg_need = root_end
+            .saturating_add(extra)
+            .saturating_add(exec_copy.min_heap_bytes as usize);
+        let cand_off = (crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(fg_need) & !7)
+            .max(plan.zone_a_off);
+        // Keep P1 v2 paged apps anchored at `zone_a_off` so the app's P1 cache tail stays
+        // contiguous for multi-way paging and `modald.dmn` blocking-overlay borrowing (Step 4).
+        let fg_off = if !is_paged && cand_off.saturating_add(pay_sz) <= scratch_guard {
+            cand_off
+        } else {
+            plan.zone_a_off
+        };
+        let cap_end = if !is_paged && hdr_in_arena && has_svc_exports {
+            scratch_guard
+        } else {
+            crate::data::arena::TRANSIENT_ARENA_BYTES
+        };
+        (fg_off, cap_end.saturating_sub(fg_off))
+    };
+
+    if !is_paged && pay_sz > dst_cap {
+        return Err(KrxLaunchError::PayloadTooLarge);
+    }
+
+    let to_read = if is_paged {
+        (((exec_copy.got_offset as usize) + 7) & !7).min(dst_cap)
+    } else if pay_sz > 0 {
+        pay_sz.min(dst_cap)
+    } else {
+        dst_cap
+    };
+    let arena_buf = super::native_runner::transient_arena_bytes_mut();
+    let Ok(payload_read) = storage.read_ino_at(
+        plan.cached_ino,
+        header_len,
+        &mut arena_buf[dst_off..dst_off + to_read],
+    ) else {
+        return Err(KrxLaunchError::ReadFailed);
+    };
+    let zero_end = (dst_off + dst_cap).min(scratch_guard);
+    if dst_off + payload_read < zero_end {
+        arena_buf[dst_off + payload_read..zero_end].fill(0);
+    }
+    if !is_bg {
+        crate::hardware::busy_step(36);
+    }
+
+    let svc_exports: Option<&[u8]> = if has_svc_exports {
+        plan.summary.aux.service_exports
+    } else {
+        None
+    };
+
+    if !is_bg {
+        super::native_runner::init_native_slot();
+    }
+    let (entry_thumb, got_base) = super::native_runner::bind_krx_payload_at(
+        &super::native_runner::KrxBindArgs {
+            base_off: dst_off,
+            max_bytes: if is_bg {
+                dst_cap
+            } else {
+                crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(dst_off)
+            },
+            payload_len: payload_read,
+            // Trailing flash-resident `SEC_BLOCK_MAP` resources (e.g. `modald.dmn` `MSTR`
+            // string tables) are included in `preamble.payload_crc32` on disk but not copied
+            // into Zone A SRAM; only verify in-RAM CRC when the full file payload is resident.
+            payload_crc32: if (plan.cached_fsz as usize) > header_len + payload_read {
+                0
+            } else {
+                payload_crc32
+            },
+            link_base,
+            service_exports: svc_exports,
+            pid: plan.pid,
+            is_paged: !is_bg && is_paged,
+        },
+        &exec_copy,
+    )?;
+
+    if is_bg {
+        BgManager::activate(bg_slot_idx, entry_thumb, got_base);
+        if let Some(pcb) = crate::orchestrator::proc_table_mut().find_mut(plan.pid) {
+            pcb.mem_bytes = dst_cap as u16;
+            pcb.set_state(kernel::proc::ProcState::ServiceIdle);
+        }
+        return Ok(LoadedSlot::BackgroundReady(bg_slot_idx));
+    }
+
+    let slot = super::native_runner::slot_mut();
+    slot.pid = plan.pid;
+    slot.is_paged = is_paged;
+    slot.profile = plan.profile;
+    slot.got_base = got_base;
+    slot.caps = plan.required_caps;
+    slot.inline_bmap_len = 0;
+    slot.pkg_ino = plan.cached_ino;
+    slot.arena_off = dst_off as u16;
+    slot.file_size = plan.cached_fsz;
+
+    let fg_avail = crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(dst_off);
+    #[cfg(feature = "krx_paged")]
+    let pending_entry_fault = if is_paged {
+        setup_paged_slot(
+            plan.summary,
+            &exec_copy,
+            plan.hdr_ptr,
+            header_len,
+            payload_read,
+            fg_avail,
+        )?
+    } else {
+        None
+    };
+    #[cfg(not(feature = "krx_paged"))]
+    let pending_entry_fault: Option<(u16, u16)> = None;
+
+    let mut code_size = if exec_copy.got_offset > 0 {
+        exec_copy.got_offset as u32
+    } else {
+        payload_read as u32
+    };
+    #[cfg(feature = "krx_paged")]
+    if is_paged {
+        let win = &slot.window;
+        code_size = (win.cache.cache_base_off as u32)
+            + (win.cache.active_slots as u32 * win.cache.page_size() as u32);
+    }
+    slot.code_size = code_size.min(fg_avail as u32) as u16;
+    slot.entry_point = entry_thumb;
+    super::native_runner::set_live_api_caps(plan.required_caps.raw());
+    slot.is_loaded = true;
+    super::fault::note_loaded_pkg(plan.pid, plan.path);
+    crate::hardware::busy_step(54);
+
+    Ok(LoadedSlot::Foreground(pending_entry_fault))
+}
+
 /// Shared header validation, capability/RAM check, and 3-Zone package loader.
 #[inline(never)]
 fn load_krx_into_slot(
@@ -169,280 +411,99 @@ fn load_krx_into_slot(
     spawn: bool,
 ) -> Result<LoadedSlot, KrxLaunchError> {
     use super::background::BgManager;
-    const HDR_RESERVE: usize = kernel::runtime::KrxPreamble::MAX_HEADER_SIZE;
-    const SUMMARY_RESERVE: usize =
-        (core::mem::size_of::<kernel::runtime::KrxSummary<'static>>() + 7) & !7;
     let is_bg_path = is_bg_pkg_path(path);
-    struct LoaderGuard;
-    impl Drop for LoaderGuard {
-        fn drop(&mut self) {
-            unsafe { *core::ptr::addr_of_mut!(LOADER_ACTIVE) = false };
-        }
-    }
     unsafe { *core::ptr::addr_of_mut!(LOADER_ACTIVE) = true };
-    let _loader_guard = LoaderGuard;
-    let (hdr_buf, summary) = super::read_krx_summary_in_scratch(storage, path)?;
-    if spawn && !is_bg_path {
-        crate::hardware::busy_step(16);
-    }
-    // Capture inode + file size right after summary read (0 extra path walks on flash).
-    let (cached_ino, cached_fsz) = storage
-        .cur_inode_extents(&mut [])
-        .map_or((0, 0), |e| (e.0, e.2));
-    let header_len = summary.preamble.header_len as usize;
-    let is_bg = spawn && summary.exec_type.is_service_or_daemon();
-    if is_bg && let Some(existing_idx) = BgManager::find_slot_by_ino(cached_ino) {
-        return Ok(LoadedSlot::BackgroundAlreadyActive(existing_idx));
-    }
-    let (exec, profile, mut zone_a_off, required_caps) =
-        validate_and_reclaim(storage, path, summary, enforce_caps, is_bg)?;
-    let pay_sz = exec.payload_size as usize;
-
-    let raw_name = summary.title.unwrap_or("App");
-
-    let (app_name, app_id, prio) = if is_bg {
-        (
-            raw_name,
-            0xE0 + BgManager::active_count(),
-            summary.exec_type.default_priority(),
-        )
-    } else {
-        (
-            store_dynamic_app_name(raw_name),
-            AppRegistry::count(),
-            kernel::sched::Priority::Ui,
-        )
-    };
-
-    let pid = if spawn {
-        let mut res = Err(());
-        for attempt in 0..2u8 {
-            if let Ok(p) = crate::orchestrator::proc_table_mut().spawn_or_recycle(
-                app_name,
-                app_id,
-                prio,
-                kernel::proc::ExecType::RelocatableNative,
-                required_caps,
-            ) {
-                res = Ok(p);
-                break;
-            }
-            if attempt == 0 && !is_bg && BgManager::reclaim_one_slot() {
-                zone_a_off = crate::data::arena::zone_a_used_bytes();
-            } else {
-                break;
-            }
+    let res = (|| {
+        let (hdr_buf, summary) = super::read_krx_summary_in_scratch(storage, path)?;
+        if spawn && !is_bg_path {
+            crate::hardware::busy_step(16);
         }
-        res.map_err(|_| KrxLaunchError::InsufficientRam)?
-    } else {
-        kernel::proc::Pid(0)
-    };
+        // Capture inode + file size right after summary read (0 extra path walks on flash).
+        let (cached_ino, cached_fsz) = storage
+            .cur_inode_extents(&mut [])
+            .map_or((0, 0), |e| (e.0, e.2));
+        let is_bg = spawn && summary.exec_type.is_service_or_daemon();
+        if is_bg && let Some(existing_idx) = BgManager::find_slot_by_ino(cached_ino) {
+            return Ok(LoadedSlot::BackgroundAlreadyActive(existing_idx));
+        }
+        let (exec, profile, mut zone_a_off, required_caps) =
+            validate_and_reclaim(storage, path, summary, enforce_caps, is_bg)?;
 
-    let is_paged = profile == kernel::runtime::KrxProfile::P1TransparentPaged;
-    let exec_copy = *exec;
-    let payload_crc32 = summary.preamble.payload_crc32;
-    let link_base = summary.preamble.link_base;
-    let has_svc_exports = summary.aux.service_exports.is_some_and(|s| !s.is_empty());
-    let arena_start = crate::data::arena::arena_base_ptr() as usize;
-    let hdr_ptr = hdr_buf.as_ptr() as usize;
-    let hdr_in_arena =
-        hdr_ptr >= arena_start && hdr_ptr < arena_start + crate::data::arena::TRANSIENT_ARENA_BYTES;
-    (|| -> Result<LoadedSlot, KrxLaunchError> {
-        let mut bg_slot_idx = 0usize;
-        let scratch_guard = if !is_bg && hdr_in_arena && (is_paged || has_svc_exports) {
-            crate::data::arena::TRANSIENT_ARENA_BYTES - HDR_RESERVE - SUMMARY_RESERVE
+        let raw_name = summary.title.unwrap_or("App");
+        let (app_name, app_id, prio) = if is_bg {
+            (
+                raw_name,
+                0xE0 + BgManager::active_count(),
+                summary.exec_type.default_priority(),
+            )
         } else {
-            crate::data::arena::TRANSIENT_ARENA_BYTES
+            (
+                store_dynamic_app_name(raw_name),
+                AppRegistry::count(),
+                kernel::sched::Priority::Ui,
+            )
         };
-        let (dst_off, dst_cap) = if is_bg {
-            let slot_bytes = pay_sz
-                .max((exec_copy.got_offset as usize).saturating_add(16))
-                .saturating_add(exec_copy.min_heap_bytes as usize);
-            let mut alloc = Err(super::background::BgError::OutOfArena);
+
+        let pid = if spawn {
+            let mut res = Err(());
             for attempt in 0..2u8 {
-                alloc = BgManager::alloc_slot(
-                    pid,
-                    summary.exec_type,
+                if let Ok(p) = crate::orchestrator::proc_table_mut().spawn_or_recycle(
+                    app_name,
+                    app_id,
                     prio,
+                    kernel::proc::ExecType::RelocatableNative,
                     required_caps,
-                    slot_bytes,
-                    100,
-                );
-                if attempt == 0
-                    && alloc == Err(super::background::BgError::OutOfArena)
-                    && BgManager::is_fragmented()
-                {
-                    compact_zone_a();
-                    continue;
+                ) {
+                    res = Ok(p);
+                    break;
                 }
-                let _ = attempt;
-                break;
+                if attempt == 0 && !is_bg && BgManager::reclaim_one_slot() {
+                    zone_a_off = crate::data::arena::zone_a_used_bytes();
+                } else {
+                    break;
+                }
             }
-            let Ok((idx, off)) = alloc else {
-                return Err(KrxLaunchError::InsufficientRam);
-            };
-            BgManager::set_slot_ino(idx, cached_ino);
-            bg_slot_idx = idx;
-            (off, (slot_bytes + 7) & !7)
+            res.map_err(|_| KrxLaunchError::InsufficientRam)?
         } else {
-            // Dual-ended arena: Zone A grows UP from 0, Zone B foreground apps anchor at the TOP
-            // of `TRANSIENT_ARENA` so Zone A ALWAYS gets the entire contiguous free span below
-            // `fg.arena_off` — even when a large KRX header (`SEC_ASSETS` font/icons) falls back
-            // to the arena scratch tail, provided the root payload itself clears `scratch_guard`.
-            let root_end = if is_paged {
-                ((exec_copy.got_offset as usize) + 7) & !7
-            } else {
-                (pay_sz.max((exec_copy.got_offset as usize).saturating_add(16)) + 7) & !7
-            };
-            let extra = if is_paged {
-                let ways = exec_copy.cache_blocks.max(1) as usize;
-                (exec_copy.page_size as usize).saturating_mul(ways)
-            } else {
-                0
-            };
-            let fg_need = root_end
-                .saturating_add(extra)
-                .saturating_add(exec_copy.min_heap_bytes as usize);
-            let cand_off = (crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(fg_need) & !7)
-                .max(zone_a_off);
-            // Keep P1 v2 paged apps anchored at `zone_a_off` so the app's P1 cache tail stays
-            // contiguous for multi-way paging and `modald.dmn` blocking-overlay borrowing (Step 4).
-            let fg_off = if !is_paged && cand_off.saturating_add(pay_sz) <= scratch_guard {
-                cand_off
-            } else {
-                zone_a_off
-            };
-            let cap_end = if !is_paged && hdr_in_arena && has_svc_exports {
-                scratch_guard
-            } else {
-                crate::data::arena::TRANSIENT_ARENA_BYTES
-            };
-            (fg_off, cap_end.saturating_sub(fg_off))
+            kernel::proc::Pid(0)
         };
 
-        if !is_paged && pay_sz > dst_cap {
-            return Err(KrxLaunchError::PayloadTooLarge);
-        }
-
-        let to_read = if is_paged {
-            (((exec_copy.got_offset as usize) + 7) & !7).min(dst_cap)
-        } else if pay_sz > 0 {
-            pay_sz.min(dst_cap)
-        } else {
-            dst_cap
-        };
-        let arena_buf = super::native_runner::transient_arena_bytes_mut();
-        let Ok(payload_read) = storage.read_ino_at(
-            cached_ino,
-            header_len,
-            &mut arena_buf[dst_off..dst_off + to_read],
-        ) else {
-            return Err(KrxLaunchError::ReadFailed);
-        };
-        let zero_end = (dst_off + dst_cap).min(scratch_guard);
-        if dst_off + payload_read < zero_end {
-            arena_buf[dst_off + payload_read..zero_end].fill(0);
-        }
-        if !is_bg {
-            crate::hardware::busy_step(36);
-        }
-
-        let hdr_base = hdr_buf.as_ptr() as usize;
-        let svc_exports: Option<&[u8]> = if has_svc_exports {
-            summary.aux.service_exports
-        } else {
-            None
-        };
-
-        if !is_bg {
-            super::native_runner::init_native_slot();
-        }
-        let (entry_thumb, got_base) = super::native_runner::bind_krx_payload_at(
-            &super::native_runner::KrxBindArgs {
-                base_off: dst_off,
-                max_bytes: if is_bg {
-                    dst_cap
-                } else {
-                    crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(dst_off)
-                },
-                payload_len: payload_read,
-                // Trailing flash-resident `SEC_BLOCK_MAP` resources (e.g. `modald.dmn` `MSTR`
-                // string tables) are included in `preamble.payload_crc32` on disk but not copied
-                // into Zone A SRAM; only verify in-RAM CRC when the full file payload is resident.
-                payload_crc32: if (cached_fsz as usize) > header_len + payload_read {
-                    0
-                } else {
-                    payload_crc32
-                },
-                link_base,
-                service_exports: svc_exports,
+        let (bg_slot_idx, bg_off, bg_cap) = if is_bg {
+            match alloc_bg_slot_compact(
                 pid,
-                is_paged: !is_bg && is_paged,
-            },
-            &exec_copy,
-        )?;
-
-        if is_bg {
-            BgManager::activate(bg_slot_idx, entry_thumb, got_base);
-            if let Some(pcb) = crate::orchestrator::proc_table_mut().find_mut(pid) {
-                pcb.mem_bytes = dst_cap as u16;
-                pcb.set_state(kernel::proc::ProcState::ServiceIdle);
+                summary.exec_type,
+                prio,
+                required_caps,
+                exec,
+                cached_ino,
+            ) {
+                Ok(v) => v,
+                Err(e) => return Err(reap_err(pid, e)),
             }
-            return Ok(LoadedSlot::BackgroundReady(bg_slot_idx));
-        }
-
-        let slot = super::native_runner::slot_mut();
-        slot.pid = pid;
-        slot.is_paged = is_paged;
-        slot.profile = profile;
-        slot.got_base = got_base;
-        slot.caps = required_caps;
-        slot.inline_bmap_len = 0;
-        slot.pkg_ino = cached_ino;
-        slot.arena_off = dst_off as u16;
-        slot.file_size = cached_fsz;
-
-        let fg_avail = crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(dst_off);
-        #[cfg(feature = "krx_paged")]
-        let pending_entry_fault = if is_paged {
-            setup_paged_slot(
-                summary,
-                &exec_copy,
-                hdr_base,
-                header_len,
-                payload_read,
-                fg_avail,
-            )?
         } else {
-            None
-        };
-        #[cfg(not(feature = "krx_paged"))]
-        let pending_entry_fault: Option<(u16, u16)> = {
-            let _ = hdr_base;
-            None
+            (0, 0, 0)
         };
 
-        let mut code_size = if exec_copy.got_offset > 0 {
-            exec_copy.got_offset as u32
-        } else {
-            payload_read as u32
+        let plan = LoadPlan {
+            path,
+            hdr_ptr: hdr_buf.as_ptr() as usize,
+            summary,
+            exec,
+            profile,
+            required_caps,
+            pid,
+            cached_ino,
+            cached_fsz,
+            zone_a_off,
+            bg_slot_idx,
+            bg_off,
+            bg_cap,
+            is_bg,
         };
-        #[cfg(feature = "krx_paged")]
-        if is_paged {
-            let win = &slot.window;
-            code_size = (win.cache.cache_base_off as u32)
-                + (win.cache.active_slots as u32 * win.cache.page_size() as u32);
-        }
-        slot.code_size = code_size.min(fg_avail as u32) as u16;
-        slot.entry_point = entry_thumb;
-        super::native_runner::set_live_api_caps(required_caps.raw());
-        slot.is_loaded = true;
-        super::fault::note_loaded_pkg(pid, path);
-        crate::hardware::busy_step(54);
-
-        Ok(LoadedSlot::Foreground(pending_entry_fault))
-    })()
-    .map_err(|e| reap_err(pid, e))
+        bind_loaded_slot(storage, &plan).map_err(|e| reap_err(pid, e))
+    })();
+    unsafe { *core::ptr::addr_of_mut!(LOADER_ACTIVE) = false };
+    res
 }
 
 /// Load a verified KRX package into Zone A (background daemon/service) or Zone B (foreground app).
@@ -512,28 +573,8 @@ pub fn try_launch_boot_module(
     Ok(res)
 }
 
-fn spawn_apps_matching(inos: Option<&[u16; super::background::MAX_BG_SLOTS]>) {
-    // Collect <= 6 `u16` inodes (`12 B` on stack, zero `KERNEL_IO_SCRATCH` aliasing across
-    // `load_krx_into_slot`), then resolve and launch each background daemon one at a time.
-    let mut targets = [0u16; super::background::MAX_BG_SLOTS];
-    if let Some(filter) = inos {
-        targets = *filter;
-    } else {
-        let mut n = 0usize;
-        let _ = crate::services::storage_mut().list_dir(
-            "/apps",
-            0,
-            &mut |name, size, _, is_dir, ino| {
-                let b = name.as_bytes();
-                if !is_dir && size != 0 && ino != 0 && b.len() <= 16 && b.ends_with(b".dmn") {
-                    targets[n] = ino;
-                    n += 1;
-                }
-                n < targets.len()
-            },
-        );
-    }
-    for &target_ino in &targets {
+fn spawn_apps_matching(targets: &[u16]) {
+    for &target_ino in targets {
         if target_ino == 0 {
             continue;
         }
@@ -570,7 +611,7 @@ pub fn compact_zone_a() {
     {
         let (inos, count) = super::background::BgManager::prepare_compact_inos();
         if count > 0 {
-            spawn_apps_matching(Some(&inos));
+            spawn_apps_matching(&inos[..count]);
         }
     }
     #[cfg(test)]
@@ -585,15 +626,29 @@ pub fn compact_zone_a() {
 /// installed. Names are collected first (the walk borrows KernFS), then each is launched; a daemon
 /// that fails to load (caps, arena) is skipped so one bad image never blocks boot.
 pub fn autostart_daemons() {
-    spawn_apps_matching(None);
+    let mut targets = [0u16; super::background::MAX_BG_SLOTS];
+    let mut n = 0usize;
+    let _ = crate::services::storage_mut().list_dir(
+        "/apps",
+        0,
+        &mut |name, size, _, is_dir, ino| {
+            let b = name.as_bytes();
+            if !is_dir && size != 0 && ino != 0 && b.len() <= 16 && b.ends_with(b".dmn") {
+                targets[n] = ino;
+                n += 1;
+            }
+            n < targets.len()
+        },
+    );
+    if n > 0 {
+        spawn_apps_matching(&targets[..n]);
+    }
 }
 
 /// Demand-wake a single parked Zone A service/driver inode into SRAM (restoring its hibernated
 /// mutable state via `SVC_SWAP` inside `activate_bg_slot`).
 pub fn wake_parked_ino(target_ino: u16) {
-    let mut inos = [0u16; super::background::MAX_BG_SLOTS];
-    inos[0] = target_ino;
-    spawn_apps_matching(Some(&inos));
+    spawn_apps_matching(&[target_ino]);
 }
 
 static mut RESUME_DAEMONS_PENDING: bool = false;
@@ -620,7 +675,7 @@ pub fn resume_suspended_daemons() {
         return;
     }
     let inos = super::background::BgManager::take_suspended_inos();
-    spawn_apps_matching(Some(&inos));
+    spawn_apps_matching(&inos);
 }
 
 /// Display a concise, actionable error popup for KRX package launch failures.

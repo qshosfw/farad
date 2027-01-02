@@ -274,19 +274,20 @@ impl<const N: usize> GrantStore<N> {
     }
 }
 
-/// 8-byte ($2^3$) declarative binding from an intent or hook ID to a package inode.
+/// 16-byte ($2^4$) declarative binding from a 32-bit intent or hook ID to a package inode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C, align(4))]
 pub struct IntentBinding {
-    pub intent_id: u16,
+    pub intent_id: u32,
     pub pkg_ino: u16,
     pub action_id: u16,
     pub priority: u8,
     pub flags: u8,
+    pub _reserved: [u8; 6],
 }
 
 const _: () = {
-    assert!(core::mem::size_of::<IntentBinding>() == 8);
+    assert!(core::mem::size_of::<IntentBinding>() == 16);
     assert!(core::mem::align_of::<IntentBinding>() == 4);
 };
 
@@ -300,6 +301,7 @@ impl IntentBinding {
             action_id: 0,
             priority: 0,
             flags: 0,
+            _reserved: [0; 6],
         }
     }
 }
@@ -364,7 +366,7 @@ impl<const N: usize> IntentRouter<N> {
     }
 
     /// Resolve the highest-priority binding for `intent_id`.
-    pub fn resolve(&self, intent_id: u16) -> Option<IntentBinding> {
+    pub fn resolve(&self, intent_id: u32) -> Option<IntentBinding> {
         let mut best: Option<IntentBinding> = None;
         let mut i = 0usize;
         while i < self.len as usize {
@@ -382,7 +384,7 @@ impl<const N: usize> IntentRouter<N> {
     }
 
     /// Collect all bindings matching a hook/intent ID into `out`, returning count written.
-    pub fn collect(&self, intent_id: u16, out: &mut [IntentBinding]) -> usize {
+    pub fn collect(&self, intent_id: u32, out: &mut [IntentBinding]) -> usize {
         let mut n = 0usize;
         let mut i = 0usize;
         while i < self.len as usize && n < out.len() {
@@ -472,6 +474,7 @@ mod tests {
             action_id: 0,
             priority: 1,
             flags: IntentBinding::FLAG_FALLBACK,
+            _reserved: [0; 6],
         };
         let user_home = IntentBinding {
             intent_id: abi::intent::OS_HOME,
@@ -479,6 +482,7 @@ mod tests {
             action_id: 1,
             priority: 10,
             flags: 0,
+            _reserved: [0; 6],
         };
         assert!(router.register(rom_home));
         assert!(router.register(user_home));
@@ -513,6 +517,7 @@ mod tests {
                 action_id: 0,
                 priority: 1,
                 flags: IntentBinding::FLAG_FALLBACK,
+                _reserved: [0; 6],
             }));
         }
 
@@ -535,6 +540,7 @@ mod tests {
                     action_id: (next() % 8) as u16,
                     priority: prio,
                     flags: 0,
+                    _reserved: [0; 6],
                 });
             } else {
                 router.unregister_ino(ino);

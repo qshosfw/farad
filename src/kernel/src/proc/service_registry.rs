@@ -182,15 +182,15 @@ mod tests {
         let mut reg = ServiceRegistry::<6>::new();
         let hooks: [u16; 10] = [
             0x0000, // invalid interface_id
-            abi::hook::WIRE_STREAM,
-            abi::hook::WIRE_CONTROL,
-            abi::hook::WIRE_CHANNEL,
-            abi::hook::AUDIO_CODEC,
-            abi::hook::RF_EXT_TUNER,
-            abi::hook::POWER_POLICY,
-            abi::hook::INPUT_FILTER,
-            abi::hook::BOOT_SPLASH,
-            abi::hook::USB_CLASS,
+            abi::fold_hook_16(abi::hook::WIRE_STREAM),
+            abi::fold_hook_16(abi::hook::WIRE_CONTROL),
+            abi::fold_hook_16(abi::hook::WIRE_CHANNEL),
+            abi::fold_hook_16(abi::hook::AUDIO_CODEC),
+            abi::fold_hook_16(abi::hook::RF_EXT_TUNER),
+            abi::fold_hook_16(abi::hook::POWER_POLICY),
+            abi::fold_hook_16(abi::hook::INPUT_FILTER),
+            abi::fold_hook_16(abi::hook::BOOT_SPLASH),
+            abi::fold_hook_16(abi::hook::USB_CLASS),
         ];
 
         let mut rng: u32 = 0xFA4A_D002;

@@ -516,14 +516,14 @@
 #define KRX_SCOPE_HOOK             16u
 
 /* System kernel hook points (abi::hook): Op::ProcCtl(SVC_REG / SVC_RES / SVC_REL) */
-#define SYS_HOOK_WIRE_STREAM       0xEED2u
-#define SYS_HOOK_WIRE_CONTROL      0xF36Du
-#define SYS_HOOK_WIRE_CHANNEL      0xC5E2u
-#define SYS_HOOK_AUDIO_CODEC       0x1F52u
-#define SYS_HOOK_RF_EXT_TUNER      0xF102u
-#define SYS_HOOK_POWER_POLICY      0xA536u
-#define SYS_HOOK_INPUT_FILTER      0xF313u
-#define SYS_HOOK_BOOT_SPLASH       0x4ECFu
-#define SYS_HOOK_USB_CLASS         0x4DE4u
+#define SYS_HOOK_WIRE_STREAM       0xA87346A1u
+#define SYS_HOOK_WIRE_CONTROL      0x4ADFB9B2u
+#define SYS_HOOK_WIRE_CHANNEL      0x61B2A450u
+#define SYS_HOOK_AUDIO_CODEC       0x59F446A6u
+#define SYS_HOOK_RF_EXT_TUNER      0x1818E91Au
+#define SYS_HOOK_POWER_POLICY      0x3CE199D7u
+#define SYS_HOOK_INPUT_FILTER      0x2783D490u
+#define SYS_HOOK_BOOT_SPLASH       0x26BE6871u
+#define SYS_HOOK_USB_CLASS         0xF740BAA4u
 
 #endif /* KRX_OPS_H */

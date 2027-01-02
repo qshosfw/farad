@@ -250,7 +250,7 @@ pub mod scope {
     }
 }
 
-/// Canonical 16-bit system intent identifiers (`hook_id("os.*")`) for declarative launch
+/// Canonical 32-bit system intent identifiers (`hook_id("os.*")`) for declarative launch
 /// without hardcoded `/apps/*.pkg` paths in the kernel or orchestrator.
 pub mod intent {
     use super::hook_id;

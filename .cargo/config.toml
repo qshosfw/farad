@@ -2,41 +2,52 @@
 target = "thumbv6m-none-eabi"
 
 # Cortex-M0+ (PY32F071xB — UV-K1, UV-K5 v3, UV-K10 Pro)
-# Empirically benchmarked for minimum Flash on Thumb-1:
-#   - mir-opt-level=0 avoids premature MIR inlining before LLVM opt-level=z + ICF.
-#   - Optimization level is controlled per Cargo profile (release/fast/dev), not forced globally.
+# Embedded best practices empirically verified on rustc nightly + rust-lld:
+#   - `--nmagic`: disables 4 KiB page-alignment padding between ELF load segments.
+#   - `--icf=all` + `--sort-section=alignment`: folds identical functions & minimizes alignment gaps.
+#     (`--gc-sections` is already passed automatically by rustc to rust-lld.)
+#   - `relocation-model=static`: bare-metal direct addressing (no PIC/GOT overhead).
+#   - `no-vectorize-loops` + `no-vectorize-slp`: Cortex-M0+ has no SIMD/NEON unit.
+#   - `mir-opt-level=0`: avoids premature MIR inlining before LLVM opt-level=z + fat LTO
+#     (empirically saves ~1.0–2.2 KiB vs mir-opt-level=2/4 on Thumb-1).
+#   - `location-detail=none` + `fmt-debug=none`: eliminates panic file/line & Debug string tables.
 [target.thumbv6m-none-eabi]
 rustflags = [
   "-C", "link-arg=-Tlink.x",
-  "-C", "link-arg=--gc-sections",
+  "-C", "link-arg=--nmagic",
   "-C", "link-arg=--icf=all",
+  "-C", "link-arg=--sort-section=alignment",
   "-C", "target-cpu=cortex-m0plus",
+  "-C", "relocation-model=static",
   "-C", "no-vectorize-loops",
+  "-C", "no-vectorize-slp",
   "-Z", "mir-opt-level=0",
   "-Z", "location-detail=none",
   "-Z", "fmt-debug=none",
 ]
 
-# Cortex-M3 / ARMv7-M (AP8048 — TK11 & future ARMv7-M targets)
+# Cortex-M3 / ARMv7-M (MVSilicon AP8048 — Quansheng TK11 & future ARMv7-M targets)
 [target.thumbv7m-none-eabi]
 rustflags = [
   "-C", "link-arg=-Tlink.x",
-  "-C", "link-arg=--gc-sections",
+  "-C", "link-arg=--nmagic",
   "-C", "link-arg=--icf=all",
+  "-C", "link-arg=--sort-section=alignment",
   "-C", "target-cpu=cortex-m3",
+  "-C", "relocation-model=static",
   "-C", "no-vectorize-loops",
+  "-C", "no-vectorize-slp",
   "-Z", "mir-opt-level=0",
   "-Z", "location-detail=none",
   "-Z", "fmt-debug=none",
 ]
 
 [alias]
-fw       = ["build", "--release", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
-fw-fast  = ["build", "--profile", "fast", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
-fw-check = ["check", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+fw        = ["build", "--release", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+fw-fast   = ["build", "--profile", "fast", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
+fw-check  = ["check", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
 fw-clippy = ["clippy", "--release", "-p", "firmware", "-Zbuild-std=core,compiler_builtins", "-Zbuild-std-features=optimize_for_size"]
 
 [net]
 git-fetch-with-cli = true
 retry = 3
-

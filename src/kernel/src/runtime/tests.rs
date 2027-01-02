@@ -815,14 +815,14 @@ fn test_krx_multi_type_lifecycle_and_flags() {
 
 #[test]
 fn test_section_actions_parse() {
-    let mut body = [0u8; 32];
-    body[0..2].copy_from_slice(&1u16.to_le_bytes());
-    body[2] = ::abi::scope::SHORTCUT | ::abi::scope::DRAWER;
-    body[4..9].copy_from_slice(b"Sched");
+    let mut body = [0u8; 64];
+    body[0..4].copy_from_slice(&1u32.to_le_bytes());
+    body[4] = ::abi::scope::SHORTCUT | ::abi::scope::DRAWER;
+    body[8..13].copy_from_slice(b"Sched");
 
-    body[16..18].copy_from_slice(&2u16.to_le_bytes());
-    body[18] = ::abi::scope::SHORTCUT;
-    body[20..25].copy_from_slice(b"IpcLv");
+    body[32..36].copy_from_slice(&2u32.to_le_bytes());
+    body[36] = ::abi::scope::SHORTCUT;
+    body[40..45].copy_from_slice(b"IpcLv");
 
     assert_eq!(KrxActionDecl::count(&body), 2);
     let a0 = KrxActionDecl::parse(&body, 0).unwrap();

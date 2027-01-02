@@ -75,7 +75,7 @@ provision:
 	@./farad provision
 
 media:
-	@./farad media
+	@./farad media all
 
 clean:
 	@./farad clean
