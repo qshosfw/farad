@@ -108,6 +108,8 @@ font_hint = 1 # tiny5 (full Greek alphabet + tonos: Α-Ω α-ω άέήίόύώ)
 "Enter" = "OK"
 "Del" = "Διαγρ"
 "Case" = "Α/α"
+"Scanning languages..." = "Αναζήτηση..."
+"Applying language..." = "Εφαρμογή..."
 
 [keymap]
 label = "ΑΒΓ"

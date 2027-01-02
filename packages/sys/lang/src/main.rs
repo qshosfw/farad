@@ -17,7 +17,7 @@ use kern_sdk::{
     util::{byte_at, copy_bytes, set_byte, set_status_title, subslice, subslice_mut},
 };
 
-const MAX_LANGS: usize = 16;
+const MAX_LANGS: usize = 12;
 const VISIBLE_ROWS: u8 = 4;
 const ROW_H: i16 = 12;
 const LIST_Y: i16 = 11;
@@ -51,6 +51,14 @@ impl LangEntry {
     };
 }
 
+const APPLY_IDLE: u8 = 0;
+const APPLY_INIT: u8 = 1;
+const APPLY_FLAT_COPY: u8 = 2;
+const APPLY_BPE_IDX: u8 = 3;
+const APPLY_BPE_POOL: u8 = 4;
+const APPLY_IDX: u8 = 5;
+const APPLY_COMMIT: u8 = 6;
+
 #[repr(C)]
 struct State {
     count: u8,
@@ -60,11 +68,24 @@ struct State {
     cur_active: u8,
     scan_done: u8,
     cur_path_len: u8,
+    apply_phase: u8,
+    apply_pct: u8,
+    apply_path_len: u8,
+    apply_out_len: u8,
     _pad: u8,
     scan_off: u16,
+    apply_cnt: u16,
+    apply_idx: u32,
+    apply_total: u32,
+    apply_dst_soff: u32,
+    apply_src_idx_base: u32,
+    apply_src_pool_base: u32,
+    apply_path: [u8; 32],
     cur_path: [u8; 32],
     scratch: [u8; 128],
     out_buf: [u8; 128],
+    bloom: [u8; 64],
+    work: [u8; 48],
     items: [LangEntry; MAX_LANGS],
 }
 
@@ -76,11 +97,24 @@ static mut STATE: State = State {
     cur_active: 0,
     scan_done: 0,
     cur_path_len: 0,
+    apply_phase: APPLY_IDLE,
+    apply_pct: 0,
+    apply_path_len: 0,
+    apply_out_len: 0,
     _pad: 0,
     scan_off: 0,
+    apply_cnt: 0,
+    apply_idx: 0,
+    apply_total: 0,
+    apply_dst_soff: 0,
+    apply_src_idx_base: 0,
+    apply_src_pool_base: 0,
+    apply_path: [0; 32],
     cur_path: [0; 32],
     scratch: [0; 128],
     out_buf: [0; 128],
+    bloom: [0; 64],
+    work: [0; 48],
     items: [LangEntry::EMPTY; MAX_LANGS],
 };
 
@@ -388,6 +422,52 @@ fn step_sel(st: &mut State, dir: i8) {
 }
 
 const ACTIVE_LANG_PATH: &[u8] = b"/pref/lang.active";
+const ACTIVE_IDX_PATH: &[u8] = b"/pref/lang.idx";
+
+#[inline(always)]
+fn bloom_insert(bloom: &mut [u8; 64], h: u32) {
+    let b0 = (h & 0x1FF) as usize;
+    let b1 = ((h >> 9) & 0x1FF) as usize;
+    let v0 = byte_at(bloom, b0 >> 3) | (1u8 << (b0 & 7));
+    set_byte(bloom, b0 >> 3, v0);
+    let v1 = byte_at(bloom, b1 >> 3) | (1u8 << (b1 & 7));
+    set_byte(bloom, b1 >> 3, v1);
+}
+
+#[inline(never)]
+fn write_lang_idx(api: &KrxApiTable, st: &mut State) {
+    let mut k = 0usize;
+    while k < 64 {
+        set_byte(&mut st.out_buf, k, byte_at(&st.bloom, k));
+        set_byte(&mut st.out_buf, 64 + k, 0);
+        k += 1;
+    }
+    const TINY5: &[u8] = b"/user/fonts/tiny5.fnt";
+    let mut fhdr = [0u8; 16];
+    if api.read_file_at(TINY5, 0, &mut fhdr) == 16 && r32_be(&fhdr, 0) == 0x464E_5431 {
+        let gcnt = r16(&fhdr, 6) as usize;
+        if gcnt > 39 {
+            let mut cp2 = [0u8; 2];
+            let mut ok = true;
+            let mut i = 0usize;
+            while i < 31 {
+                let idx = ((i + 1) * gcnt) >> 5;
+                if api.read_file_at(TINY5, 16 + ((idx as u32) << 3), &mut cp2) != 2 {
+                    ok = false;
+                    break;
+                }
+                set_byte(&mut st.out_buf, 64 + (i << 1), byte_at(&cp2, 0));
+                set_byte(&mut st.out_buf, 64 + (i << 1) + 1, byte_at(&cp2, 1));
+                i += 1;
+            }
+            if ok {
+                set_byte(&mut st.out_buf, 126, gcnt as u8);
+                set_byte(&mut st.out_buf, 127, (gcnt >> 8) as u8);
+            }
+        }
+    }
+    let _ = api.write_file(ACTIVE_IDX_PATH, &st.out_buf);
+}
 
 /// Flush buffered bytes to `/pref/lang.active` when full or finishing a pass.
 #[inline(never)]
@@ -416,174 +496,259 @@ fn push_active_bytes(api: &KrxApiTable, buf: &mut [u8; 128], len: &mut usize, da
     true
 }
 
-/// Materialize selected `.lng` pack as an uncompressed flat `LNG1` table at `/pref/lang.active`
-/// so lean firmware needs 0 BPE code. Uses 128 B batched writes to avoid per-entry Flash wear/lag.
-#[inline(never)]
-fn materialize_active_pack(api: &KrxApiTable, st: &mut State, src_path: &[u8]) -> bool {
-    let mut hdr = [0u8; 16];
-    if api.read_file_at(src_path, 0, &mut hdr) != 16 {
-        return false;
+fn start_apply(st: &mut State) {
+    if st.scan_done == 0 || st.sel >= st.count || st.apply_phase != APPLY_IDLE {
+        return;
     }
-    let cnt = r16(&hdr, 6) as u32;
-    if cnt == 0 {
-        return false;
+    st.apply_pct = 8;
+    st.apply_idx = 0;
+    st.apply_out_len = 0;
+    st.apply_dst_soff = 0;
+    if st.sel == 0 {
+        st.apply_path_len = 0;
+        st.apply_phase = APPLY_COMMIT;
+        st.apply_pct = 85;
+    } else {
+        let mut fname = [0u8; 16];
+        let flen = st.items[st.sel as usize].file_len as usize;
+        let _ = copy_bytes(&mut fname, 0, subslice(&st.items[st.sel as usize].file, 0, flen));
+        st.apply_path_len = build_lang_path(&mut st.apply_path, subslice(&fname, 0, flen)) as u8;
+        st.apply_phase = APPLY_INIT;
     }
-    let is_bpe = (byte_at(&hdr, 13) & LANG_FLAG_BPE) != 0;
-    if !is_bpe {
-        let total = api.call_op(
-            Op::FsMeta,
-            sub::fs_meta::SIZE as usize,
-            src_path.as_ptr() as usize,
-            src_path.len(),
-        ) as u32;
-        if !api.write_file(ACTIVE_LANG_PATH, &hdr) {
-            return false;
-        }
-        let mut off = 16u32;
-        while off < total {
-            let n = (total - off).min(128) as usize;
-            if api.read_file_at(src_path, off, subslice_mut(&mut st.scratch, 0, n)) != n {
-                return false;
-            }
-            if !api.append_file(ACTIVE_LANG_PATH, subslice(&st.scratch, 0, n)) {
-                return false;
-            }
-            off += n as u32;
-        }
-        return true;
-    }
-
-    if api.read_file_at(src_path, 16, subslice_mut(&mut st.scratch, 0, BPE_DICT_BYTES))
-        != BPE_DICT_BYTES
-    {
-        return false;
-    }
-    let src_idx_base: u32 = 16 + BPE_DICT_BYTES as u32;
-    let src_pool_base: u32 = src_idx_base + (cnt << 3);
-
-    let f13 = byte_at(&hdr, 13) & !LANG_FLAG_BPE;
-    set_byte(&mut hdr, 13, f13);
-    if !api.write_file(ACTIVE_LANG_PATH, &hdr) {
-        return false;
-    }
-
-    let mut ent = [0u8; 8];
-    let mut raw = [0u8; 64];
-    let mut out_pool = [0u8; 64];
-    let mut out_len = 0usize;
-    let mut dst_soff = 0u32;
-    let mut i = 0u32;
-    while i < cnt {
-        if api.read_file_at(src_path, src_idx_base + (i << 3), &mut ent) != 8 {
-            return false;
-        }
-        let n = byte_at(&ent, 7) as usize;
-        let soff = (r16(&ent, 4) as u32) | ((byte_at(&ent, 6) as u32) << 16);
-        let mut dec_len = 0usize;
-        if n > 0
-            && n <= 64
-            && api.read_file_at(src_path, src_pool_base + soff, subslice_mut(&mut raw, 0, n)) == n
-        {
-            let dict = subslice(&st.scratch, 0, BPE_DICT_BYTES);
-            dec_len = bpe_expand(dict, subslice(&raw, 0, n), &mut out_pool);
-        }
-        set_byte(&mut ent, 4, dst_soff as u8);
-        set_byte(&mut ent, 5, (dst_soff >> 8) as u8);
-        set_byte(&mut ent, 6, (dst_soff >> 16) as u8);
-        set_byte(&mut ent, 7, dec_len as u8);
-        if !push_active_bytes(api, &mut st.out_buf, &mut out_len, &ent) {
-            return false;
-        }
-        dst_soff += dec_len as u32;
-        i += 1;
-    }
-    if !flush_active_buf(api, &st.out_buf, &mut out_len) {
-        return false;
-    }
-
-    i = 0;
-    while i < cnt {
-        if api.read_file_at(src_path, src_idx_base + (i << 3), &mut ent) != 8 {
-            return false;
-        }
-        let n = byte_at(&ent, 7) as usize;
-        let soff = (r16(&ent, 4) as u32) | ((byte_at(&ent, 6) as u32) << 16);
-        if n > 0
-            && n <= 64
-            && api.read_file_at(src_path, src_pool_base + soff, subslice_mut(&mut raw, 0, n)) == n
-        {
-            let dict = subslice(&st.scratch, 0, BPE_DICT_BYTES);
-            let dec_len = bpe_expand(dict, subslice(&raw, 0, n), &mut out_pool);
-            if dec_len > 0
-                && !push_active_bytes(
-                    api,
-                    &mut st.out_buf,
-                    &mut out_len,
-                    subslice(&out_pool, 0, dec_len),
-                )
-            {
-                return false;
-            }
-        }
-        i += 1;
-    }
-    flush_active_buf(api, &st.out_buf, &mut out_len)
 }
 
 #[inline(never)]
-fn apply_selection(api: &KrxApiTable, st: &mut State) {
-    if st.scan_done == 0 || st.sel >= st.count {
-        return;
-    }
-    let mut full = [0u8; 32];
-    let flen = if st.sel == 0 {
-        let _ = api.remove_file(ACTIVE_LANG_PATH);
+fn pct_add(api: &KrxApiTable, base: u8, num: u32, den: u32, span: u32, cap: u8) -> u8 {
+    let q = if den == 0 {
         0
     } else {
-        let e = st.items[st.sel as usize];
-        let flen = build_lang_path(&mut full, subslice(&e.file, 0, e.file_len as usize));
-        if !materialize_active_pack(api, st, subslice(&full, 0, flen)) {
-            api.show_toast(b"Save failed", 1000);
-            return;
-        }
-        flen
+        api.call_op(Op::SysDiv, num.saturating_mul(span) as usize, den as usize, 0) as u32
     };
+    (base as u32 + q).min(cap as u32) as u8
+}
 
-    if api.read_file_at(b"/pref/system.cfg", 0, subslice_mut(&mut st.scratch, 0, SYS_CFG_LEN))
-        < SYS_CFG_LEN
+#[inline(never)]
+fn bpe_read_entry(api: &KrxApiTable, st: &mut State, ent: &mut [u8; 8]) -> Option<usize> {
+    let plen = st.apply_path_len as usize;
+    let src_path = subslice(&st.apply_path, 0, plen);
+    if api.read_file_at(src_path, st.apply_src_idx_base + (st.apply_idx << 3), ent) != 8 {
+        return None;
+    }
+    let n = byte_at(ent, 7) as usize;
+    let soff = (r16(ent, 4) as u32) | ((byte_at(ent, 6) as u32) << 16);
+    if n > 0
+        && n <= 32
+        && api.read_file_at(
+            src_path,
+            st.apply_src_pool_base + soff,
+            subslice_mut(&mut st.scratch, BPE_DICT_BYTES, BPE_DICT_BYTES + n),
+        ) == n
     {
-        api.show_toast(b"Config error", 1000);
-        return;
-    }
-    if st.sel == 0 {
-        set_byte(&mut st.scratch, OFF_ACTIVE, 0);
+        let dict = subslice(&st.scratch, 0, BPE_DICT_BYTES);
+        let raw = subslice(&st.scratch, BPE_DICT_BYTES, BPE_DICT_BYTES + n);
+        Some(bpe_expand(dict, raw, &mut st.work))
     } else {
-        set_byte(&mut st.scratch, OFF_ACTIVE, 1);
-        let mut k = 0usize;
-        while k < 32 {
-            set_byte(&mut st.scratch, OFF_PATH + k, 0);
-            k += 1;
+        Some(0)
+    }
+}
+
+fn fail_apply(api: &KrxApiTable, st: &mut State, msg: &[u8]) {
+    st.apply_phase = APPLY_IDLE;
+    st.apply_pct = 0;
+    api.show_toast(msg, 1000);
+}
+
+#[inline(never)]
+fn apply_step(api: &KrxApiTable, st: &mut State) {
+    let plen = st.apply_path_len as usize;
+
+    match st.apply_phase {
+        APPLY_INIT => {
+            let mut hdr = [0u8; 16];
+            if api.read_file_at(subslice(&st.apply_path, 0, plen), 0, &mut hdr) != 16 {
+                fail_apply(api, st, b"Read failed");
+                return;
+            }
+            let cnt = r16(&hdr, 6);
+            if cnt == 0 {
+                fail_apply(api, st, b"Empty pack");
+                return;
+            }
+            st.apply_cnt = cnt;
+            let mut bk = 0usize;
+            while bk < 64 {
+                set_byte(&mut st.bloom, bk, 0);
+                bk += 1;
+            }
+            let is_bpe = (byte_at(&hdr, 13) & LANG_FLAG_BPE) != 0;
+            if !is_bpe {
+                let sp = subslice(&st.apply_path, 0, plen);
+                st.apply_total = api.call_op(
+                    Op::FsMeta,
+                    sub::fs_meta::SIZE as usize,
+                    sp.as_ptr() as usize,
+                    sp.len(),
+                ) as u32;
+                if !api.write_file(ACTIVE_LANG_PATH, &hdr) {
+                    fail_apply(api, st, b"Save failed");
+                    return;
+                }
+                st.apply_idx = 16;
+                st.apply_pct = 15;
+                st.apply_phase = APPLY_FLAT_COPY;
+            } else {
+                if api.read_file_at(
+                    subslice(&st.apply_path, 0, plen),
+                    16,
+                    subslice_mut(&mut st.scratch, 0, BPE_DICT_BYTES),
+                ) != BPE_DICT_BYTES
+                {
+                    fail_apply(api, st, b"Dict error");
+                    return;
+                }
+                st.apply_src_idx_base = 16 + BPE_DICT_BYTES as u32;
+                st.apply_src_pool_base = st.apply_src_idx_base + ((cnt as u32) << 3);
+                let f13 = byte_at(&hdr, 13) & !LANG_FLAG_BPE;
+                set_byte(&mut hdr, 13, f13);
+                if !api.write_file(ACTIVE_LANG_PATH, &hdr) {
+                    fail_apply(api, st, b"Save failed");
+                    return;
+                }
+                st.apply_idx = 0;
+                st.apply_dst_soff = 0;
+                st.apply_out_len = 0;
+                st.apply_pct = 12;
+                st.apply_phase = APPLY_BPE_IDX;
+            }
         }
-        let _ = copy_bytes(&mut st.scratch, OFF_PATH, subslice(&full, 0, flen));
-    }
-    // Repair byte 40 (`custom_model[8]`) if an older C `lang.mod` previously clobbered it with 0x01.
-    if byte_at(&st.scratch, 40) == 1 {
-        set_byte(&mut st.scratch, 40, b' ');
-    }
+        APPLY_FLAT_COPY => {
+            let mut chunks = 0u8;
+            while chunks < 2 && st.apply_idx < st.apply_total {
+                let n = (st.apply_total - st.apply_idx).min(128) as usize;
+                if api.read_file_at(
+                    subslice(&st.apply_path, 0, plen),
+                    st.apply_idx,
+                    subslice_mut(&mut st.scratch, 0, n),
+                ) != n
+                    || !api.append_file(ACTIVE_LANG_PATH, subslice(&st.scratch, 0, n))
+                {
+                    fail_apply(api, st, b"Save failed");
+                    return;
+                }
+                st.apply_idx += n as u32;
+                chunks += 1;
+            }
+            st.apply_pct = pct_add(api, 15, st.apply_idx, st.apply_total, 75, 90);
+            if st.apply_idx >= st.apply_total {
+                st.apply_phase = APPLY_IDX;
+            }
+        }
+        APPLY_BPE_IDX | APPLY_BPE_POOL => {
+            let is_idx = st.apply_phase == APPLY_BPE_IDX;
+            let mut ent = [0u8; 8];
+            let mut out_len = st.apply_out_len as usize;
+            let cnt = st.apply_cnt as u32;
+            let mut done = 0u8;
+            while done < 16 && st.apply_idx < cnt {
+                let Some(dec_len) = bpe_read_entry(api, st, &mut ent) else {
+                    fail_apply(api, st, b"Save failed");
+                    return;
+                };
+                if is_idx {
+                    bloom_insert(&mut st.bloom, r32_le(&ent, 0));
+                    set_byte(&mut ent, 4, st.apply_dst_soff as u8);
+                    set_byte(&mut ent, 5, (st.apply_dst_soff >> 8) as u8);
+                    set_byte(&mut ent, 6, (st.apply_dst_soff >> 16) as u8);
+                    set_byte(&mut ent, 7, dec_len as u8);
+                    if !push_active_bytes(api, &mut st.out_buf, &mut out_len, &ent) {
+                        fail_apply(api, st, b"Save failed");
+                        return;
+                    }
+                    st.apply_dst_soff += dec_len as u32;
+                } else if dec_len > 0
+                    && !push_active_bytes(
+                        api,
+                        &mut st.out_buf,
+                        &mut out_len,
+                        subslice(&st.work, 0, dec_len),
+                    )
+                {
+                    fail_apply(api, st, b"Save failed");
+                    return;
+                }
+                st.apply_idx += 1;
+                done += 1;
+            }
+            st.apply_out_len = out_len as u8;
+            st.apply_pct = if is_idx {
+                pct_add(api, 12, st.apply_idx, cnt, 38, 50)
+            } else {
+                pct_add(api, 50, st.apply_idx, cnt, 38, 88)
+            };
+            if st.apply_idx >= cnt {
+                if !flush_active_buf(api, &st.out_buf, &mut out_len) {
+                    fail_apply(api, st, b"Save failed");
+                    return;
+                }
+                st.apply_out_len = 0;
+                st.apply_idx = 0;
+                st.apply_phase = if is_idx { APPLY_BPE_POOL } else { APPLY_IDX };
+            }
+        }
+        APPLY_IDX => {
+            write_lang_idx(api, st);
+            st.apply_pct = 94;
+            st.apply_phase = APPLY_COMMIT;
+        }
+        APPLY_COMMIT => {
+            if st.sel == 0 {
+                let _ = api.remove_file(ACTIVE_LANG_PATH);
+                let _ = api.remove_file(ACTIVE_IDX_PATH);
+            }
+            if api.read_file_at(
+                b"/pref/system.cfg",
+                0,
+                subslice_mut(&mut st.scratch, 0, SYS_CFG_LEN),
+            ) < SYS_CFG_LEN
+            {
+                fail_apply(api, st, b"Config error");
+                return;
+            }
+            if st.sel == 0 {
+                set_byte(&mut st.scratch, OFF_ACTIVE, 0);
+            } else {
+                set_byte(&mut st.scratch, OFF_ACTIVE, 1);
+                let mut k = 0usize;
+                while k < 32 {
+                    set_byte(&mut st.scratch, OFF_PATH + k, 0);
+                    k += 1;
+                }
+                let _ = copy_bytes(&mut st.scratch, OFF_PATH, subslice(&st.apply_path, 0, plen));
+            }
+            if byte_at(&st.scratch, 40) == 1 {
+                set_byte(&mut st.scratch, 40, b' ');
+            }
+            let crc = api.crc32(subslice(&st.scratch, 0, OFF_CRC));
+            set_byte(&mut st.scratch, OFF_CRC, crc as u8);
+            set_byte(&mut st.scratch, OFF_CRC + 1, (crc >> 8) as u8);
+            set_byte(&mut st.scratch, OFF_CRC + 2, (crc >> 16) as u8);
+            set_byte(&mut st.scratch, OFF_CRC + 3, (crc >> 24) as u8);
 
-    let crc = api.crc32(subslice(&st.scratch, 0, OFF_CRC));
-    set_byte(&mut st.scratch, OFF_CRC, crc as u8);
-    set_byte(&mut st.scratch, OFF_CRC + 1, (crc >> 8) as u8);
-    set_byte(&mut st.scratch, OFF_CRC + 2, (crc >> 16) as u8);
-    set_byte(&mut st.scratch, OFF_CRC + 3, (crc >> 24) as u8);
-
-    if api.write_file(b"/pref/system.cfg", subslice(&st.scratch, 0, SYS_CFG_LEN)) {
-        let _ = api.call_op(Op::SysQuery, sub::sys_query::RELOAD as usize, 0, 0);
-        st.active_idx = st.sel;
-        let e = st.items[st.sel as usize];
-        api.show_toast(subslice(&e.label, 0, e.label_len as usize), 900);
-    } else {
-        api.show_toast(b"Save failed", 1000);
+            st.apply_phase = APPLY_IDLE;
+            st.apply_pct = 100;
+            if api.write_file(b"/pref/system.cfg", subslice(&st.scratch, 0, SYS_CFG_LEN)) {
+                let _ = api.call_op(Op::SysQuery, sub::sys_query::RELOAD as usize, 0, 0);
+                st.active_idx = st.sel;
+                set_status_title(api, b"Language");
+                let e = &st.items[st.sel as usize];
+                api.show_toast(subslice(&e.label, 0, e.label_len as usize), 900);
+            } else {
+                api.show_toast(b"Save failed", 1000);
+            }
+        }
+        _ => {
+            st.apply_phase = APPLY_IDLE;
+        }
     }
 }
 
@@ -593,13 +758,35 @@ fn render(api: &KrxApiTable, st: &State) {
         let pct = (10u16 + st.scan_off.saturating_mul(8)).min(92) as u8;
         api.draw_text(
             64,
-            28,
-            b"Loading languages...",
+            26,
+            b"Scanning languages...",
             FONT_MUMATRIX,
             COLOR_FILL,
             ALIGN_CENTER,
         );
-        api.draw_progress_bar(24, 36, 80, 7, pct, true);
+        api.draw_progress_bar(24, 35, 80, 7, pct, true);
+        return;
+    }
+
+    if st.apply_phase != APPLY_IDLE {
+        let e = &st.items[st.sel as usize];
+        api.draw_text(
+            64,
+            22,
+            b"Applying language...",
+            FONT_MUMATRIX,
+            COLOR_FILL,
+            ALIGN_CENTER,
+        );
+        api.draw_text(
+            64,
+            33,
+            subslice(&e.label, 0, e.label_len as usize),
+            FONT_MUMATRIX,
+            COLOR_FILL,
+            ALIGN_CENTER,
+        );
+        api.draw_progress_bar(20, 42, 88, 7, st.apply_pct, true);
         return;
     }
 
@@ -613,17 +800,17 @@ fn render(api: &KrxApiTable, st: &State) {
             w: 0,
             h: ROW_H as u8,
             a: u8::from(idx == st.sel),
-            b: icon::FONT,
+            b: if idx == st.active_idx {
+                icon::RADIO_ON
+            } else {
+                icon::RADIO_OFF
+            },
             extra: 0,
             _pad: [0; 2],
             p0: e.label.as_ptr(),
-            p1: if idx == st.active_idx {
-                b"Active".as_ptr()
-            } else {
-                core::ptr::null()
-            },
+            p1: core::ptr::null(),
             len0: e.label_len as u16,
-            len1: if idx == st.active_idx { 6 } else { 0 },
+            len1: 0,
         };
         let _ = api.call_op(
             Op::UiWidget,
@@ -663,7 +850,14 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     scan_step(api, st);
                     return 1;
                 }
+                if st.apply_phase != APPLY_IDLE {
+                    apply_step(api, st);
+                    return 1;
+                }
                 return 0;
+            }
+            if st.apply_phase != APPLY_IDLE {
+                return 1;
             }
             if ev.kind == KRX_EV_ENCODER {
                 step_sel(st, if (ev.payload as i32) < 0 { -1 } else { 1 });
@@ -682,7 +876,7 @@ fn entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
                     return 1;
                 }
                 if ev.payload == 0 && (ev.key == key::MENU || ev.key == key::KEY5) {
-                    apply_selection(api, st);
+                    start_apply(st);
                     return 1;
                 }
             }

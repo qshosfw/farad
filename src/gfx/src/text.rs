@@ -184,10 +184,9 @@ pub fn draw_char(
     draw_char_clipped(canvas, x, y, c, font, color, 0, 128)
 }
 
-/// Draw a string horizontally scrolled by `scroll_x` pixels and clipped strictly to `[min_x, max_x)`.
-/// Enables smooth live marquee scrolling without bleeding over adjacent icons or values.
+/// Internal raw clipped string renderer (caller has already localized `text` once).
 #[inline(never)]
-pub fn draw_str_clipped(
+fn draw_str_clipped_raw(
     canvas: &mut Canvas,
     min_x: i16,
     max_x: i16,
@@ -197,7 +196,6 @@ pub fn draw_str_clipped(
     font: &GfxFont,
     color: Color,
 ) -> i16 {
-    let text = localize_scratch(text, false);
     let mut x = min_x - scroll_x;
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -250,6 +248,23 @@ pub fn draw_str_clipped(
     x
 }
 
+/// Draw a string horizontally scrolled by `scroll_x` pixels and clipped strictly to `[min_x, max_x)`.
+/// Enables smooth live marquee scrolling without bleeding over adjacent icons or values.
+#[inline(never)]
+pub fn draw_str_clipped(
+    canvas: &mut Canvas,
+    min_x: i16,
+    max_x: i16,
+    scroll_x: i16,
+    y: i16,
+    text: &str,
+    font: &GfxFont,
+    color: Color,
+) -> i16 {
+    let text = localize_scratch(text, false);
+    draw_str_clipped_raw(canvas, min_x, max_x, scroll_x, y, text, font, color)
+}
+
 /// Draw a string clipped to `max_x`, appending `".."` when truncated so overflow is legible.
 #[inline(never)]
 pub fn draw_str_ellipsis(
@@ -265,14 +280,15 @@ pub fn draw_str_ellipsis(
     if avail <= 0 {
         return x;
     }
-    let body_max = if str_width(text, font) <= avail {
+    let text = localize_scratch(text, false);
+    let body_max = if str_width_raw(text, font) <= avail {
         max_x
     } else {
-        (max_x - str_width("..", font)).max(x)
+        (max_x - str_width_raw("..", font)).max(x)
     };
-    let end = draw_str_clipped(canvas, x, body_max, 0, y, text, font, color);
+    let end = draw_str_clipped_raw(canvas, x, body_max, 0, y, text, font, color);
     if body_max < max_x {
-        draw_str_clipped(canvas, body_max, max_x, 0, y, "..", font, color)
+        draw_str_clipped_raw(canvas, body_max, max_x, 0, y, "..", font, color)
     } else {
         end
     }
@@ -296,10 +312,9 @@ pub fn draw_str_max_x(
     draw_str_clipped(canvas, x, max_x, 0, y, text, font, color)
 }
 
-/// Calculate the total pixel width of a string formatted with the specified GfxFont.
+/// Internal raw string width measurement (caller has already localized `text` once).
 #[inline(never)]
-pub fn str_width(text: &str, font: &GfxFont) -> i16 {
-    let text = localize_scratch(text, false);
+fn str_width_raw(text: &str, font: &GfxFont) -> i16 {
     let mut width = 0i16;
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -337,6 +352,12 @@ pub fn str_width(text: &str, font: &GfxFont) -> i16 {
     width
 }
 
+/// Calculate the total pixel width of a string formatted with the specified GfxFont.
+#[inline(never)]
+pub fn str_width(text: &str, font: &GfxFont) -> i16 {
+    str_width_raw(localize_scratch(text, false), font)
+}
+
 /// Text Alignment Option
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Align {
@@ -356,13 +377,14 @@ pub fn draw_str_align(
     color: Color,
     align: Align,
 ) {
-    let w = str_width(text, font);
+    let text = localize_scratch(text, false);
+    let w = str_width_raw(text, font);
     let start_x = match align {
         Align::Left => x,
         Align::Center => x - (w >> 1),
         Align::Right => x - w,
     };
-    draw_str(canvas, start_x, y, text, font, color);
+    draw_str_clipped_raw(canvas, start_x, 128, 0, y, text, font, color);
 }
 
 /// Stack-allocated zero-copy u8 formatter for `no_std` text rendering.
