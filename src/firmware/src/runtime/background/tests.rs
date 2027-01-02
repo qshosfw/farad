@@ -921,18 +921,18 @@ fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
         "vfo.pkg must coexist with notifyd without evicting it"
     );
 
-    // 5. P1-tail borrow: while a blocking modal/sheet is active over a P1 v2 foreground app
-    //    (e.g. settings.pkg with cache_base_off=2,496 B at arena_off=0 -> 4,160 B free P1 tail),
-    //    modald.dmn borrows [2,496..6,544) without touching persistent root/BSS or inflating
+    // 5. P1-cache borrow: while a blocking modal/sheet is active over a top-aligned P1 v2 app
+    //    (e.g. root=2,496 B anchored at [4,160..6,656) with 2x2048 B cache at [64..4,160)),
+    //    modald.dmn borrows [0..4,048) without touching persistent root/BSS or inflating
     //    zone_a_used_bytes(), and dismiss() cleanly releases and parks it back into PARKED_HOOKS.
     BgManager::reset();
     {
         let fg = crate::runtime::native_runner::slot_mut();
         fg.is_loaded = true;
         fg.is_paged = true;
-        fg.arena_off = 0;
-        fg.window.cache.cache_base_off = 2496;
-        fg.code_size = 6592; // cache_base_off + 2 * 2048 cache ways
+        fg.arena_off = 4160;
+        fg.window.cache.cache_base_off = 64;
+        fg.code_size = 2496;
     }
     crate::orchestrator::compositor::active_modal_mut().show_confirm(
         9,
@@ -949,8 +949,8 @@ fn notifyd_and_modald_coexist_via_dormant_parking_without_thrashing() {
         4048,
         0,
     )
-    .expect("modald must borrow P1 v2 ephemeral page-cache tail over settings.pkg");
-    assert_eq!(off_b, 2496);
+    .expect("modald must borrow P1 v2 ephemeral page-cache region over top-aligned P1 app");
+    assert_eq!(off_b, 0);
     assert!(BgManager::has_borrowed_p1());
     assert_eq!(
         BgManager::zone_a_used_bytes(),
@@ -1055,18 +1055,19 @@ fn monkey_test_bg_daemon_wakes_service_bindings_and_parked_hooks() {
 }
 
 #[test]
-fn p1_fmradio_anchored_at_zero_loads_bk1080_in_upper_tail_without_l7() {
+fn p1_fmradio_top_aligned_loads_bk1080_in_contiguous_zone_a_without_l7() {
     let _g = BgTestGuard::lock();
     crate::runtime::native_runner::init_native_slot();
     let fg = crate::runtime::native_runner::slot_mut();
-    // Simulate `fmradio.pkg` (2,032 B root + 1 x 2,048 B P1 cache way = 4,080 B) anchored at 0
+    // Simulate `fmradio.pkg` (2,032 B top-aligned root at [4,624..6,656) + 1 x 2,048 B P1 way
+    // at [2,576..4,624)), leaving [0..2,576) as ONE contiguous Zone A region.
     fg.is_loaded = true;
     fg.is_paged = true;
-    fg.arena_off = 0;
-    fg.window.cache.configure(2048, 1, 2048, 2032, 0, 2672, 16_000, 0, 10);
+    fg.arena_off = 4624;
+    fg.window.cache.configure(2048, 1, 2048, 2576, 0, 2672, 16_000, 0, 10);
     assert_eq!(fg.window.cache.active_slots, 1);
 
-    // Loading `bk1080.drv` (1,952 B, Priority::Radio) MUST succeed in upper tail [4080..6032) without L7!
+    // Loading `bk1080.drv` (1,952 B, Priority::Radio) succeeds cleanly in Zone A [0..1,952)!
     let (_idx, off) = BgManager::alloc_slot(
         Pid(7),
         KrxExecType::Driver,
@@ -1075,16 +1076,16 @@ fn p1_fmradio_anchored_at_zero_loads_bk1080_in_upper_tail_without_l7() {
         1952,
         0,
     )
-    .expect("bk1080.drv must coexist with anchored P1 fmradio.pkg without L7 InsufficientRam");
-    assert_eq!(off, 4080);
-    assert!(off + 1952 <= crate::data::arena::TRANSIENT_ARENA_BYTES);
+    .expect("bk1080.drv must coexist with top-aligned P1 fmradio.pkg without L7 InsufficientRam");
+    assert_eq!(off, 0);
+    assert!(off + 1952 <= fg.window.cache.cache_base_off as usize);
     assert_eq!(BgManager::active_count(), 1);
     BgManager::stop_pid(Pid(7));
     crate::runtime::native_runner::init_native_slot();
 }
 
 #[test]
-fn real_radio_multi_daemon_reclaim_allows_fmradio_plus_bk1080_without_l7() {
+fn real_radio_multi_daemon_coexistence_allows_fmradio_plus_bk1080_without_l7() {
     let _g = BgTestGuard::lock();
     crate::runtime::native_runner::init_native_slot();
     // Pre-populate Zone A with typical real-radio resident daemons (`notifyd` + `txhud`).
@@ -1108,17 +1109,19 @@ fn real_radio_multi_daemon_reclaim_allows_fmradio_plus_bk1080_without_l7() {
     .expect("txhud fits in Zone A");
     assert_eq!(BgManager::zone_a_used_bytes(), 4200);
 
-    // Split-arena reclaim for `fmradio.pkg` (4,080 B) reclaims Zone A to 0 so companion driver
-    // `bk1080.drv` (1,952 B) gets one contiguous 2,576 B upper tail instead of two small fragments.
-    let z = BgManager::reclaim_for_foreground(crate::data::arena::TRANSIENT_ARENA_BYTES);
-    assert_eq!(z, 0);
+    // Reclaim for `fmradio.pkg` (4,080 B): evicts only `txhud` (keeping `notifyd` at [0..1,800)!)
+    // because top-aligned P1 root [4,624..6,656) + 1 way [2,576..4,624) leaves [0..2,576) contiguous!
+    let z = BgManager::reclaim_for_foreground(4080);
+    assert_eq!(z, 1800);
 
     let fg = crate::runtime::native_runner::slot_mut();
     fg.is_loaded = true;
     fg.is_paged = true;
-    fg.arena_off = z as u16;
-    fg.window.cache.configure(2048, 1, 2048, 2032, 0, 2672, 16_000, 0, 10);
+    fg.arena_off = 4624;
+    fg.window.cache.configure(2048, 1, 2048, 2576, 0, 2672, 16_000, 0, 10);
 
+    // Now `fmradio` loads `bk1080.drv` (1,952 B, Priority::Radio): Step 2 evicts lower-priority
+    // `notifyd` (Priority::Idle) and loads `bk1080.drv` cleanly at [0..1,952) with ZERO L7!
     let (_idx, off) = BgManager::alloc_slot(
         Pid(7),
         KrxExecType::Driver,
@@ -1127,8 +1130,8 @@ fn real_radio_multi_daemon_reclaim_allows_fmradio_plus_bk1080_without_l7() {
         1952,
         0,
     )
-    .expect("bk1080.drv must load after multi-daemon reclaim without L7");
-    assert_eq!(off, 4080);
+    .expect("bk1080.drv must load via Zone A priority eviction without L7");
+    assert_eq!(off, 0);
     BgManager::stop_pid(Pid(7));
     crate::runtime::native_runner::init_native_slot();
 }

@@ -383,7 +383,7 @@ impl BgManager {
                 out[n] = s.pkg_ino;
                 n += 1;
                 Self::swap_slot_tail(s, false);
-                Self::evict_slot(idx, 0);
+                Self::reap_slot(idx);
             }
         }
         (out, n)
@@ -393,7 +393,15 @@ impl BgManager {
     fn zone_a_limit() -> usize {
         let fg = super::native_runner::slot_ref();
         if fg.is_loaded {
-            (fg.arena_off as usize).min(ZONE_A_MAX_BYTES)
+            #[cfg(feature = "krx_paged")]
+            let floor = if fg.is_paged {
+                fg.window.cache.cache_base_off as usize
+            } else {
+                fg.arena_off as usize
+            };
+            #[cfg(not(feature = "krx_paged"))]
+            let floor = fg.arena_off as usize;
+            floor.min(ZONE_A_MAX_BYTES)
         } else {
             ZONE_A_MAX_BYTES
         }
@@ -492,14 +500,29 @@ impl BgManager {
         best
     }
 
-    /// Cleanly evict Zone A slot `idx` (`park_mode`: `0` = reap only, `1` = hibernate + park hooks
-    /// without `SUSPENDED_INOS` ping-pong, `2` = hibernate + `SUSPENDED_INOS` + park hooks).
+    /// Invoke `KRX_OP_EXIT`, stop slot, and reap PID (no swap/park).
+    #[inline(never)]
+    fn reap_slot(idx: usize) {
+        let Some(s) = slots_ref().get(idx).copied().filter(|s| s.active) else {
+            return;
+        };
+        if s.entry_point != 0 {
+            let _ = Self::invoke_slot_op(idx, kernel::proc::abi::KRX_OP_EXIT, core::ptr::null());
+        }
+        Self::stop_pid(s.pid);
+        if s.pid.0 != 0 {
+            crate::orchestrator::reap_pid_only(s.pid);
+        }
+    }
+
+    /// Cleanly evict Zone A slot `idx` (`park_mode`: `1` = hibernate + park hooks without
+    /// `SUSPENDED_INOS` ping-pong, `2` = hibernate + `SUSPENDED_INOS` + park hooks).
     #[inline(never)]
     fn evict_slot(idx: usize, park_mode: u8) {
         let Some(s) = slots_ref().get(idx).copied().filter(|s| s.active) else {
             return;
         };
-        let (pid, pkg_ino, has_entry) = (s.pid, s.pkg_ino, s.entry_point != 0);
+        let (pid, pkg_ino) = (s.pid, s.pkg_ino);
         if park_mode != 0 && pkg_ino != 0 {
             Self::swap_slot_tail(&s, false);
             if park_mode >= 2 {
@@ -514,18 +537,16 @@ impl BgManager {
                 }
             }
         }
-        if has_entry {
-            let _ = Self::invoke_slot_op(idx, kernel::proc::abi::KRX_OP_EXIT, core::ptr::null());
-        }
-        Self::stop_pid(pid);
-        if pid.0 != 0 {
-            crate::orchestrator::reap_pid_only(pid);
-        }
+        Self::reap_slot(idx);
     }
 
     #[inline(never)]
     fn swap_slot_tail(s: &BgSlot, is_in: bool) {
-        if !s.active || s.pkg_ino == 0 || super::syscall::service::is_swap_wake_active() {
+        if !s.active
+            || s.pkg_ino == 0
+            || crate::master_config_ref().apps.swap_policy == 0
+            || super::syscall::service::is_swap_wake_active()
+        {
             return;
         }
         let arena_base = crate::data::arena::arena_base_ptr() as usize;
@@ -619,56 +640,37 @@ impl BgManager {
 
     #[cfg(feature = "krx_paged")]
     #[inline(never)]
-    fn try_p1_tail_alloc(idx: usize, aligned_len: usize, def_wake: u8) -> u32 {
-        let fg = super::native_runner::slot_ref();
-        let fg_p1_base = if fg.is_loaded && fg.is_paged && fg.window.cache.cache_base_off > 0 {
-            (fg.arena_off as usize) + (fg.window.cache.cache_base_off as usize)
-        } else {
-            0
-        };
+    fn try_p1_borrow_alloc(
+        idx: usize,
+        aligned_len: usize,
+        priority: Priority,
+    ) -> Result<usize, Option<usize>> {
         let modal = crate::orchestrator::compositor::active_modal_mut();
         let swap = super::syscall::service::is_swap_wake_active();
-        let can_borrow = !Self::has_borrowed_p1()
-            && (modal.is_blocking_active() || modal.lock_overlay_active || swap);
-        let (raw_off, wake, is_borrow) =
-            if can_borrow && (fg_p1_base > 0 || (!fg.is_loaded && swap)) {
-                (
-                    if fg_p1_base > 0 {
-                        fg_p1_base
-                    } else {
-                        crate::data::arena::zone_a_used_bytes()
-                    },
-                    0,
-                    true,
-                )
-            } else if fg_p1_base > 0 && fg.window.cache.active_slots > 0 {
-                (
-                    fg_p1_base
-                        + (fg.window.cache.active_slots as usize)
-                            * (fg.window.cache.page_size() as usize),
-                    def_wake,
-                    false,
-                )
-            } else {
-                return u32::MAX;
-            };
-        let cand_off = (raw_off + 7) & !7;
-        let cand_end = cand_off.saturating_add(aligned_len);
-        if cand_end <= crate::data::arena::TRANSIENT_ARENA_BYTES
-            && !slots_ref()
-                .iter()
-                .any(|s| s.active && cand_off < s.end_off() && cand_end > s.arena_off as usize)
+        if Self::has_borrowed_p1()
+            || !(modal.is_blocking_active() || modal.lock_overlay_active || swap)
         {
-            if is_borrow {
-                if fg.is_loaded {
-                    super::native_runner::invalidate_paged_cache();
-                }
-                unsafe { *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = idx as u8 };
-            }
-            (cand_off as u32) | ((wake as u32) << 16)
-        } else {
-            u32::MAX
+            return Err(None);
         }
+        let fg = super::native_runner::slot_ref();
+        let borrow_limit = if fg.is_loaded && fg.is_paged {
+            fg.arena_off as usize
+        } else if !fg.is_loaded && swap {
+            crate::data::arena::TRANSIENT_ARENA_BYTES
+        } else {
+            return Err(None);
+        };
+        if let Some(cand_off) = Self::find_zone_a_gap_within(aligned_len, borrow_limit, 0, false) {
+            if fg.is_loaded {
+                super::native_runner::invalidate_paged_cache();
+            }
+            unsafe { *core::ptr::addr_of_mut!(BORROWED_P1_SLOT) = idx as u8 };
+            return Ok(cand_off);
+        }
+        if Self::find_zone_a_gap_within(aligned_len, borrow_limit, priority as u8, true).is_some() {
+            return Err(Self::pick_victim(priority as u8, false, true));
+        }
+        Err(None)
     }
 
     /// Reserve a disjoint 8-byte-aligned Zone A sub-slice for a resident background task or driver module.
@@ -719,14 +721,20 @@ impl BgManager {
                 Self::evict_slot(v, 1);
                 continue;
             }
-            // Step 4 & 5: transient P1 tail borrow (`modald`/`swap.dmn`) or unclaimed upper-tail
-            // allocation above a P1 v2 foreground app's active page cache (e.g. `fmradio` + `bk1080`).
+            // Step 4: transient P1 cache borrow for blocking overlays (`modald.dmn`) or `swap.dmn`
+            // across `[0..fg.arena_off)` while the foreground P1 root stays top-aligned.
             #[cfg(feature = "krx_paged")]
             if let Some(idx) = free_idx {
-                let packed = Self::try_p1_tail_alloc(idx, aligned_len, def_wake);
-                if packed != u32::MAX {
-                    chosen = Some((idx, (packed & 0xFFFF) as usize, (packed >> 16) as u8));
-                    break;
+                match Self::try_p1_borrow_alloc(idx, aligned_len, priority) {
+                    Ok(off) => {
+                        chosen = Some((idx, off, 0));
+                        break;
+                    }
+                    Err(Some(v)) => {
+                        Self::evict_slot(v, 1);
+                        continue;
+                    }
+                    Err(None) => {}
                 }
             }
             if free_idx.is_none() {
@@ -901,8 +909,7 @@ impl BgManager {
         loop {
             let used = crate::data::arena::zone_a_used_bytes();
             let free_b = crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(used);
-            let split_trap = used > 0 && used < 2_048 && free_b < needed_zone_b + 2_048;
-            if free_b >= needed_zone_b && !split_trap {
+            if free_b >= needed_zone_b {
                 return used;
             }
             // If surviving live bytes ALREADY fit once holes are compacted, compact now!
@@ -920,8 +927,7 @@ impl BgManager {
             // When `pkg_ino == 0` (synthetic test slots that cannot reload), prefer highest end_off
             // so evicting directly lowers the watermark.
             let can_compact = slots_ref().iter().any(|s| s.active && s.pkg_ino != 0);
-            let max_p = if free_b >= needed_zone_b { 0 } else { u8::MAX };
-            if let Some(idx) = Self::pick_victim(max_p, !can_compact, false) {
+            if let Some(idx) = Self::pick_victim(u8::MAX, !can_compact, false) {
                 Self::evict_slot(idx, 2);
             } else {
                 return used;

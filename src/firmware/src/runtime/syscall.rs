@@ -83,8 +83,16 @@ fn capture_guest_bounds() -> GuestBounds {
                 )
             } else {
                 let slot = super::native_runner::slot_ref();
+                #[cfg(feature = "krx_paged")]
+                let start = if slot.is_paged {
+                    arena_base + slot.window.cache.cache_base_off as usize
+                } else {
+                    slot.arena_base()
+                };
+                #[cfg(not(feature = "krx_paged"))]
+                let start = slot.arena_base();
                 (
-                    slot.arena_base(),
+                    start,
                     arena_base + crate::data::arena::TRANSIENT_ARENA_BYTES,
                     slot.is_loaded,
                 )

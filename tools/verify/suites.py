@@ -73,6 +73,7 @@ def suite_arch(**_opts: object) -> SuiteResult:
     t0 = time.monotonic()
     checks: list[tuple[str, list[str]]] = [
         ("invariants", [sys.executable, str(TOOLS_DIR / "check_firmware_invariants.py")]),
+        ("arch_check", [sys.executable, str(TOOLS_DIR / "arch_check.py")]),
         ("boards", [sys.executable, str(TOOLS_DIR / "check_boards.py")]),
         ("abi", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "abi", "--check"]),
         ("fmt", ["cargo", "fmt", "--all", "--", "--check"]),
@@ -98,7 +99,7 @@ def suite_arch(**_opts: object) -> SuiteResult:
     return SuiteResult(
         name="arch",
         status=PASS,
-        summary="invariants · board.toml · ABI synced · rustfmt clean",
+        summary="invariants · arch_check · board.toml · ABI synced · rustfmt clean",
         duration_s=dt,
         metrics={"checks": [c[0] for c in checks]},
     )

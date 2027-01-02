@@ -56,14 +56,8 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let st = st_mut();
     match op {
         KRX_OP_START => {
-            st.q_head = 0;
-            st.q_tail = 0;
             st.dirty_mask = DIRTY_ALL;
             st.nav_prev = UI_VFO;
-            st.menu_expanded = 0;
-            st.menu_editing = 0;
-            st.rep.held_key = 0;
-            st.roger_phase = 0;
             st.start_arg = arg as usize;
             run_root(api, st, PAGE_BOOT, 0, 0)
         }
@@ -154,7 +148,9 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         KRX_OP_EXIT => {
             st.scanning = 0;
-            let _ = run_root(api, st, PAGE_PTT, 2, 0);
+            if (st.roger_phase | st.sniffing_tone) != 0 {
+                let _ = run_root(api, st, PAGE_PTT, 2, 0);
+            }
             let _ = api.prop_set(prop::RF_UNLOCK_VFO, 0);
             if st.dirty_vfo_ticks > 0 {
                 st.dirty_vfo_ticks = 0;

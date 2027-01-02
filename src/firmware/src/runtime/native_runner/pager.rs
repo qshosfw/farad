@@ -184,18 +184,14 @@ fn stream_paged_way(
 ) -> Option<u16> {
     let raw_len = (desc.raw_size as usize).min(page_size);
     let slot = slot_ref();
-    let zone_a_off = slot.arena_off as usize;
     let file_size = slot.file_size as usize;
     if raw_len == 0
         || (file_size > 0 && (desc.flash_offset as usize).saturating_add(raw_len) > file_size)
-        || zone_a_off
-            .saturating_add(slot_byte_off)
-            .saturating_add(page_size)
-            > crate::data::arena::TRANSIENT_ARENA_BYTES
+        || slot_byte_off.saturating_add(page_size) > slot.arena_off as usize
     {
         return None;
     }
-    let slot_vma = slot.arena_base() + slot_byte_off;
+    let slot_vma = crate::data::arena::arena_base_ptr() as usize + slot_byte_off;
     let slot_slice = unsafe { core::slice::from_raw_parts_mut(slot_vma as *mut u8, page_size) };
     let is_lzss = (desc.flags & BLOCK_FLAG_LZSS) != 0;
     let read_start = if is_lzss { page_size - raw_len } else { 0 };
@@ -286,7 +282,7 @@ pub fn krx_page_fault(page_id: u16, func_offset: u16) -> usize {
     let slot_byte_off = slot.window.cache.slot_byte_offset(slot_idx);
     slot.current_page = page_id;
     slot.current_slot = slot_idx as u8;
-    let slot_vma = slot.arena_base() + slot_byte_off;
+    let slot_vma = crate::data::arena::arena_base_ptr() as usize + slot_byte_off;
     (slot_vma + (func_offset as usize)) | 1
 }
 

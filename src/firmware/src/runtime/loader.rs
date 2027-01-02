@@ -75,32 +75,9 @@ fn start_bg_slot(bg_slot_idx: usize, start_arg: u32) -> Result<usize, KrxLaunchE
 
 #[cfg(feature = "krx_paged")]
 #[inline(never)]
-fn setup_paged_slot(
-    summary: &kernel::runtime::KrxSummary<'_>,
-    exec: &kernel::runtime::SectionExecution,
-    hdr_base: usize,
-    header_len: usize,
-    payload_read: usize,
-    max_arena: usize,
-) -> Result<Option<(u16, u16)>, KrxLaunchError> {
+fn capture_inline_bmap(summary: &kernel::runtime::KrxSummary<'_>, hdr_base: usize) -> (u32, u16) {
     let slot = super::native_runner::slot_mut();
-    let pay_size = if exec.payload_size > 0 {
-        exec.payload_size
-    } else {
-        payload_read as u32
-    };
-    let cache_base_off = if exec.got_offset > 0 {
-        (exec.got_offset + 7) & !7
-    } else {
-        0
-    };
-    if (cache_base_off as usize) >= max_arena {
-        return Err(KrxLaunchError::InsufficientRam);
-    }
-    let avail_cache = max_arena
-        .saturating_sub(cache_base_off as usize)
-        .min(super::native_runner::PAGED_CACHE_MAX_BYTES);
-    let (bmap_off, bmap_cnt) = summary.aux.block_map.map_or((0, 0), |map| {
+    summary.aux.block_map.map_or((0, 0), |map| {
         let cnt = map.len() / kernel::runtime::BlockEntry::SIZE;
         let cached = cnt.min(super::native_runner::INLINE_BMAP_CAP);
         for i in 0..cached {
@@ -115,18 +92,43 @@ fn setup_paged_slot(
             (map.as_ptr() as usize).saturating_sub(hdr_base) as u32,
             cnt as u16,
         )
-    });
-    let arena_base = slot.arena_base();
+    })
+}
+
+#[cfg(feature = "krx_paged")]
+#[inline(never)]
+fn setup_paged_slot(
+    bmap_off: u32,
+    bmap_cnt: u16,
+    exec: &kernel::runtime::SectionExecution,
+    header_len: usize,
+    payload_read: usize,
+    zone_a_off: usize,
+) -> Result<Option<(u16, u16)>, KrxLaunchError> {
+    let slot = super::native_runner::slot_mut();
+    let pay_size = if exec.payload_size > 0 {
+        exec.payload_size
+    } else {
+        payload_read as u32
+    };
+    let root_len = if exec.got_offset > 0 {
+        (exec.got_offset + 7) & !7
+    } else {
+        0
+    };
+    let avail_cache = (slot.arena_off as usize)
+        .saturating_sub(zone_a_off)
+        .min(super::native_runner::PAGED_CACHE_MAX_BYTES);
     let win = &mut slot.window;
     win.shadow_stack.clear();
     win.cache.configure(
         exec.page_size,
         exec.cache_blocks,
         avail_cache,
-        cache_base_off,
+        0,
         exec.rt_pin_mask,
-        header_len as u32 + cache_base_off as u32,
-        pay_size.saturating_sub(cache_base_off as u32),
+        header_len as u32 + root_len as u32,
+        pay_size.saturating_sub(root_len as u32),
         bmap_off,
         bmap_cnt,
     );
@@ -134,9 +136,15 @@ fn setup_paged_slot(
         return Err(KrxLaunchError::InsufficientRam);
     }
     let page_size = win.cache.page_size();
-    super::native_runner::reset_way_tags(arena_base + cache_base_off as usize, page_size);
-    let pending = if win.cache.page_count > 0 && (exec.entry_point & !1) >= cache_base_off as u32 {
-        let rel_ep = (exec.entry_point & !1) - cache_base_off as u32;
+    let cache_bytes = (win.cache.active_slots as usize) << (win.cache.page_shift as usize);
+    let cache_arena_off = (slot.arena_off as usize).saturating_sub(cache_bytes) & !7;
+    win.cache.cache_base_off = cache_arena_off as u16;
+    super::native_runner::reset_way_tags(
+        crate::data::arena::arena_base_ptr() as usize + cache_arena_off,
+        page_size,
+    );
+    let pending = if win.cache.page_count > 0 && (exec.entry_point & !1) >= root_len as u32 {
+        let rel_ep = (exec.entry_point & !1) - root_len as u32;
         let init_page = (rel_ep >> win.cache.page_shift) as u16;
         let init_off = (rel_ep & ((1u32 << win.cache.page_shift) - 1)) as u16;
         Some((init_page, init_off))
@@ -240,7 +248,7 @@ fn bind_loaded_slot(
         && plan.hdr_ptr < arena_start + crate::data::arena::TRANSIENT_ARENA_BYTES;
 
     let bg_slot_idx = plan.bg_slot_idx as usize;
-    let scratch_guard = if !is_bg && hdr_in_arena && (is_paged || has_svc_exports) {
+    let scratch_guard = if !is_bg && hdr_in_arena && !is_paged && has_svc_exports {
         crate::data::arena::TRANSIENT_ARENA_BYTES - HDR_RESERVE - SUMMARY_RESERVE
     } else {
         crate::data::arena::TRANSIENT_ARENA_BYTES
@@ -248,29 +256,23 @@ fn bind_loaded_slot(
     let (dst_off, dst_cap) = if is_bg {
         (plan.bg_off as usize, plan.bg_cap as usize)
     } else {
-        // Dual-ended arena: Zone A grows UP from 0, Zone B foreground apps anchor at the TOP
-        // of `TRANSIENT_ARENA` so Zone A ALWAYS gets the entire contiguous free span below
-        // `fg.arena_off` — even when a large KRX header (`SEC_ASSETS` font/icons) falls back
-        // to the arena scratch tail, provided the root payload itself clears `scratch_guard`.
+        // Unified dual-ended arena: Zone A grows UP from 0, while ALL Zone B foreground roots
+        // (both resident and P1 v2 paged) anchor at the TOP of `TRANSIENT_ARENA`. For P1 v2,
+        // the ephemeral page cache sits immediately below the root, leaving `[0..cache_base_off)`
+        // as ONE contiguous Zone A region (zero split-arena fragmentation).
         let root_end = if is_paged {
             ((exec_copy.got_offset as usize) + 7) & !7
         } else {
             (pay_sz.max((exec_copy.got_offset as usize).saturating_add(16)) + 7) & !7
         };
-        let extra = if is_paged {
-            let ways = exec_copy.cache_blocks.max(1) as usize;
-            (exec_copy.page_size as usize).saturating_mul(ways)
+        let fg_need = if is_paged {
+            root_end
         } else {
-            0
+            root_end.saturating_add(exec_copy.min_heap_bytes as usize)
         };
-        let fg_need = root_end
-            .saturating_add(extra)
-            .saturating_add(exec_copy.min_heap_bytes as usize);
         let cand_off = (crate::data::arena::TRANSIENT_ARENA_BYTES.saturating_sub(fg_need) & !7)
             .max(plan.zone_a_off);
-        // Keep P1 v2 paged apps anchored at `zone_a_off` so the app's P1 cache tail stays
-        // contiguous for multi-way paging and `modald.dmn` blocking-overlay borrowing (Step 4).
-        let fg_off = if !is_paged && cand_off.saturating_add(pay_sz) <= scratch_guard {
+        let fg_off = if is_paged || cand_off.saturating_add(pay_sz) <= scratch_guard {
             cand_off
         } else {
             plan.zone_a_off
@@ -286,6 +288,21 @@ fn bind_loaded_slot(
     if !is_paged && pay_sz > dst_cap {
         return Err(KrxLaunchError::PayloadTooLarge);
     }
+
+    if !is_bg {
+        super::native_runner::init_native_slot();
+    }
+    #[cfg(feature = "krx_paged")]
+    let (bmap_off, bmap_cnt) = if !is_bg && is_paged {
+        capture_inline_bmap(plan.summary, plan.hdr_ptr)
+    } else {
+        (0, 0)
+    };
+    let svc_exports: Option<&[u8]> = if has_svc_exports {
+        plan.summary.aux.service_exports
+    } else {
+        None
+    };
 
     let to_read = if is_paged {
         (((exec_copy.got_offset as usize) + 7) & !7).min(dst_cap)
@@ -308,16 +325,6 @@ fn bind_loaded_slot(
     }
     if !is_bg {
         crate::hardware::busy_step(36);
-    }
-
-    let svc_exports: Option<&[u8]> = if has_svc_exports {
-        plan.summary.aux.service_exports
-    } else {
-        None
-    };
-
-    if !is_bg {
-        super::native_runner::init_native_slot();
     }
     let (entry_thumb, got_base) = super::native_runner::bind_krx_payload_at(
         &super::native_runner::KrxBindArgs {
@@ -368,12 +375,12 @@ fn bind_loaded_slot(
     #[cfg(feature = "krx_paged")]
     let pending_entry_fault = if is_paged {
         setup_paged_slot(
-            plan.summary,
+            bmap_off,
+            bmap_cnt,
             &exec_copy,
-            plan.hdr_ptr,
             header_len,
             payload_read,
-            fg_avail,
+            plan.zone_a_off,
         )?
     } else {
         None
@@ -381,17 +388,11 @@ fn bind_loaded_slot(
     #[cfg(not(feature = "krx_paged"))]
     let pending_entry_fault: Option<(u16, u16)> = None;
 
-    let mut code_size = if exec_copy.got_offset > 0 {
+    let code_size = if exec_copy.got_offset > 0 {
         exec_copy.got_offset as u32
     } else {
         payload_read as u32
     };
-    #[cfg(feature = "krx_paged")]
-    if is_paged {
-        let win = &slot.window;
-        code_size = (win.cache.cache_base_off as u32)
-            + (win.cache.active_slots as u32 * win.cache.page_size() as u32);
-    }
     slot.code_size = code_size.min(fg_avail as u32) as u16;
     slot.entry_point = entry_thumb;
     super::native_runner::set_live_api_caps(plan.required_caps.raw());
@@ -671,7 +672,21 @@ pub fn service_deferred_resume() {
 /// foreground app's RAM demand once Zone B returns to idle (single `/apps` directory walk).
 pub fn resume_suspended_daemons() {
     let fg = super::native_runner::slot_ref();
-    if !super::background::BgManager::has_suspended() || (fg.is_loaded && fg.arena_off < 512) {
+    let fg_floor = if fg.is_loaded {
+        #[cfg(feature = "krx_paged")]
+        if fg.is_paged {
+            fg.window.cache.cache_base_off as usize
+        } else {
+            fg.arena_off as usize
+        }
+        #[cfg(not(feature = "krx_paged"))]
+        {
+            fg.arena_off as usize
+        }
+    } else {
+        crate::data::arena::TRANSIENT_ARENA_BYTES
+    };
+    if !super::background::BgManager::has_suspended() || fg_floor < 512 {
         return;
     }
     let inos = super::background::BgManager::take_suspended_inos();

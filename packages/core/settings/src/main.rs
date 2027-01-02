@@ -82,6 +82,26 @@ fn step_dir(api: &KrxApiTable, st: &mut SharedState, dir: i8) {
 }
 
 #[inline(never)]
+fn tick_roger(api: &KrxApiTable, st: &mut SharedState, dt: u16) {
+    if st.roger_rem_ms > dt {
+        st.roger_rem_ms -= dt;
+    } else {
+        st.roger_idx = st.roger_idx.wrapping_add(1);
+        if st.roger_idx < st.roger_len {
+            let p = unsafe { *st.roger_notes.get_unchecked(st.roger_idx as usize) };
+            let f = (p & 0xFFFF) as usize;
+            let d = ((p >> 16) as u16).max(16);
+            if f > 0 {
+                let _ = api.call_op(Op::Aud, (sub::aud::TONE as usize) | (f << 8), d as usize, 0);
+            }
+            st.roger_rem_ms = d;
+        } else {
+            st.roger_len = 0;
+        }
+    }
+}
+
+#[inline(never)]
 fn on_event(api: &KrxApiTable, st: &mut SharedState, ev: &KrxEvent) -> u32 {
     match ev.kind {
         KRX_EV_TICK => {
@@ -117,23 +137,7 @@ fn on_event(api: &KrxApiTable, st: &mut SharedState, ev: &KrxEvent) -> u32 {
                 }
             }
             if st.roger_len != 0 {
-                let dt = (ev.payload as u16).max(16);
-                if st.roger_rem_ms > dt {
-                    st.roger_rem_ms -= dt;
-                } else {
-                    st.roger_idx = st.roger_idx.wrapping_add(1);
-                    if st.roger_idx < st.roger_len {
-                        let p = unsafe { *st.roger_notes.get_unchecked(st.roger_idx as usize) };
-                        let f = (p & 0xFFFF) as usize;
-                        let d = ((p >> 16) as u16).max(16);
-                        if f > 0 {
-                            let _ = api.call_op(Op::Aud, (sub::aud::TONE as usize) | (f << 8), d as usize, 0);
-                        }
-                        st.roger_rem_ms = d;
-                    } else {
-                        st.roger_len = 0;
-                    }
-                }
+                tick_roger(api, st, (ev.payload as u16).max(16));
             }
             if st.view == VIEW_CATEGORY && st.hook_win_cat != st.cat_idx {
                 // Gradual per-category hook discovery (0 scan on Home); repaint only when rows
@@ -262,8 +266,10 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             1
         }
         KRX_OP_EXIT => {
-            let _ = api.flush();
-            st.dirty = 0;
+            if st.dirty != 0 {
+                st.dirty = 0;
+                let _ = api.flush();
+            }
             1
         }
         _ => 0,

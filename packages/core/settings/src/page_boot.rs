@@ -127,10 +127,8 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         &mut st.fmt_buf,
     ) && confirmed
     {
-        st.arg0 = tag;
         st.modal_res = n as u8;
-        let _ = call_page(api, PAGE_DEVICE, st, CMD_DEV_TEXT_APPLY, tag);
-        api.show_toast(b"Saved", 900);
+        return chain_page(PAGE_DEVICE, CMD_DEV_TEXT_APPLY, tag);
     }
     if st.view == VIEW_CATEGORY || st.view == VIEW_SUBMENU {
         return chain_page(PAGE_CHOICES, CMD_CH_HYDRATE, 0);

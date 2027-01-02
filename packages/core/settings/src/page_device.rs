@@ -14,43 +14,37 @@ const TI_MAXLEN: [u8; 4] = [12, 8, 8, 12];
 
 #[inline(never)]
 fn dev_prompt(api: &KrxApiTable, st: &mut SharedState, tag: u8) {
-    let found = call_page(api, PAGE_HOOKS, st, 4, 0) != 0;
-    let launched = if found {
-        let idx = tag.saturating_sub(MODAL_TEXT_OWNER).min(3);
-        let fld = unsafe { *TI_FIELDS.get_unchecked(idx as usize) } as usize;
-        let max_len = unsafe { *TI_MAXLEN.get_unchecked(idx as usize) };
-        let flags = FLAG_SINGLE_LINE | u8::from(idx == 2) * FLAG_DIGITS_ONLY;
-        save_nav_frame(api, st);
-        launch_at_path(
-            api,
-            st.hook_win[0].path_bytes(),
-            &mut st.sheet_buf,
-            tag,
-            nth_packed_slice(TI_TITLES, idx),
-            cstr_slice(unsafe { st.str_fields.get_unchecked(fld) }),
-            max_len,
-            flags,
-            b"",
-        )
-    } else {
-        false
-    };
+    let idx = tag.saturating_sub(MODAL_TEXT_OWNER).min(3);
+    let fld = unsafe { *TI_FIELDS.get_unchecked(idx as usize) } as usize;
+    let max_len = unsafe { *TI_MAXLEN.get_unchecked(idx as usize) };
+    let flags = FLAG_SINGLE_LINE | u8::from(idx == 2) * FLAG_DIGITS_ONLY;
+    save_nav_frame(api, st);
+    let launched = launch_at_path(
+        api,
+        st.hook_win[0].path_bytes(),
+        &mut st.sheet_buf,
+        tag,
+        nth_packed_slice(TI_TITLES, idx),
+        cstr_slice(unsafe { st.str_fields.get_unchecked(fld) }),
+        max_len,
+        flags,
+        b"",
+    );
     if !launched {
         api.show_toast(b"Install TextInput", 1200);
     }
 }
 
 #[inline(never)]
-fn dev_apply(api: &KrxApiTable, st: &mut SharedState, is_model_pick: bool, arg: u8) {
+fn dev_apply(api: &KrxApiTable, st: &mut SharedState, is_model_pick: bool, arg: u8) -> u32 {
     let cfg = unsafe { &mut *(st.sheet_buf.as_mut_ptr() as *mut [u8; 80]) };
     if api.read_file(b"/pref/system.cfg", cfg) < 80 {
-        return;
+        return 0;
     }
     if is_model_pick {
         let is_k10 = st.dev_model_idx == 3;
         if arg == if is_k10 { 1 } else { 2 } {
-            dev_prompt(api, st, MODAL_TEXT_MODEL);
-            return;
+            return chain_page(PAGE_HOOKS, 4, MODAL_TEXT_MODEL);
         }
         let m = if is_k10 { 3 } else { arg.min(1) };
         set_byte(cfg, 1, m);
@@ -100,6 +94,7 @@ fn dev_apply(api: &KrxApiTable, st: &mut SharedState, is_model_pick: bool, arg: 
         }
     }
     save_cfg_crc(api, b"/pref/system.cfg", cfg, 80);
+    0
 }
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -129,13 +124,15 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             dev_prompt(api, st, st.arg0);
             0
         }
-        CMD_DEV_MODEL_PICK => {
-            dev_apply(api, st, true, st.arg0);
-            0
-        }
+        CMD_DEV_MODEL_PICK => dev_apply(api, st, true, st.arg0),
         CMD_DEV_TEXT_APPLY => {
-            dev_apply(api, st, false, st.arg0);
-            0
+            let _ = dev_apply(api, st, false, st.arg0);
+            if st.view == VIEW_HOME {
+                api.show_toast(b"Saved", 900);
+                chain_page(PAGE_BANDPLANS, 9, 0)
+            } else {
+                0
+            }
         }
         _ => 0,
     }

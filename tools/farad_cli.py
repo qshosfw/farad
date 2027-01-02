@@ -53,6 +53,7 @@ COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
             ("diag", "Fault, arena headroom & live-radio diagnostics (+0x1A00, --arena, --map, --live)"),
             ("map", "Deep firmware call-graph, IRQ re-entrancy & module map (alias: graph)"),
             ("invariants", "Check architectural, chip-isolation, TX-gate & ELF invariants"),
+            ("arch", "Run full architectural safety gates (P1 nesting, schema parity, exit-flush, arena & invariants)"),
             ("audit", "Run KRX zero-trust package security & capability auditor"),
             ("fmt", "Format all Rust code in the workspace (alias: format)"),
             ("lint", "Run static architectural linter (tools/archlint.py)"),
@@ -545,6 +546,7 @@ def _run_preflight(args: list[str]) -> int:
     jobs: list[tuple[str, list[str], bool]] = [
         ("check", [sys.executable, str(TOOLS_DIR / "builder.py"), "--check", "--deny-warnings", "--quiet"], True),
         ("invariants", [sys.executable, str(TOOLS_DIR / "check_firmware_invariants.py")], True),
+        ("arch", [sys.executable, str(TOOLS_DIR / "arch_check.py")], True),
         ("boards", [sys.executable, str(TOOLS_DIR / "check_boards.py")], True),
         ("abi", [sys.executable, str(TOOLS_DIR / "farad_cli.py"), "abi", "--check"], True),
         ("rigwire", [sys.executable, str(TOOLS_DIR / "rigwire.py"), "test"], True),
@@ -767,6 +769,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run_py("fwmap.py", rest)
     if cmd == "invariants":
         return _run_py("check_firmware_invariants.py", rest)
+    if cmd == "arch":
+        return _run_py("arch_check.py", rest)
     if cmd == "audit":
         return _run_py("audit_krx.py", rest)
     if cmd == "cpx":

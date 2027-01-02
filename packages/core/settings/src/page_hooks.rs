@@ -113,7 +113,11 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         pages,
     );
     if is_ti {
-        return u32::from(found > 0);
+        if found > 0 {
+            return chain_page(PAGE_DEVICE, CMD_DEV_TEXT_PROMPT, st.arg0);
+        }
+        api.show_toast(b"Install TextInput", 1200);
+        return 0;
     }
     st.hook_count = st.hook_count.saturating_add(total as u8);
     st.hook_scan_off = next as u16;
@@ -132,7 +136,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 0,
                 255,
             );
-            st.slice_count = (if st.cat_idx == 1 { 10 } else { 5 }) + u8::from(sp_tot > 0);
+            st.slice_count = (if st.cat_idx == 1 { 11 } else { 5 }) + u8::from(sp_tot > 0);
         }
         let tot = st.slice_count.saturating_add(st.hook_count);
         if tot > 0 {

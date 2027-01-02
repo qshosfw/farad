@@ -76,12 +76,7 @@ pub(super) fn validate_krx_layout<'a>(
             512
         };
         let fg_min = cache_base.saturating_add(min_way);
-        if fg_min > avail
-            || (zone_a_off > 0
-                && zone_a_off < 2_048
-                && avail < fg_min + 2_048
-                && BgManager::pick_victim(0, false, false).is_some())
-        {
+        if fg_min > avail {
             return Err(KrxLaunchError::InsufficientRam);
         }
     }
