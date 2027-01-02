@@ -2079,9 +2079,17 @@ def select_firmware_for_target(
     chosen = None
     if target_slug:
         want = target_slug.lower()
+        resolved_id: int | None = None
+        try:
+            import boards as _boards
+            b = _boards.resolve_board(want, _TOOLS_DIR.parent)
+            if b is not None:
+                resolved_id = b.xfw_target_id
+        except Exception:
+            resolved_id = None
         for p in fw_parts:
             t = parsed.targets[p["target_idx"]]
-            if want in t.slug.lower() or (want in ("uv-k1", "uv-k5v3") and t.target_id == 0x51530101):
+            if want in t.slug.lower() or (resolved_id is not None and t.target_id == resolved_id):
                 chosen = p
                 break
         if chosen is None:
@@ -2090,14 +2098,8 @@ def select_firmware_for_target(
     elif len(fw_parts) == 1:
         chosen = fw_parts[0]
     else:
-        # Default to primary UV-K1/K5v3 if present, otherwise require explicit --target
-        for p in fw_parts:
-            if parsed.targets[p["target_idx"]].target_id == 0x51530101:
-                chosen = p
-                break
-        if chosen is None:
-            avail = ", ".join(parsed.targets[p["target_idx"]].slug for p in fw_parts)
-            raise XfwError(f"Multi-target .xfw requires --target ({avail})")
+        avail = ", ".join(parsed.targets[p["target_idx"]].slug for p in fw_parts)
+        raise XfwError(f"Multi-target .xfw requires explicit --target ({avail})")
 
     tgt = parsed.targets[chosen["target_idx"]]
     return plaintexts[chosen["index"]], tgt, parsed

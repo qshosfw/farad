@@ -1249,16 +1249,22 @@ fn main() {
             continue;
         }
 
-        // 3. Execute CPU slice (~0.25 ms bursts when RigWire client connected so UART frame timers stay real-time)
+        // 3. Adaptive CPU slice pacing:
+        // - Active RigWire traffic: 250 µs bursts for sub-ms UART frame latency
+        // - Connected idle client / active audio: 8 ms (125 Hz, 2x LCD refresh, 8x fewer wakeups)
+        // - Disconnected / WFI idle: 16 ms (62.5 Hz, 16x fewer wakeups -> deep laptop C-states)
         let client_connected = serial_client.is_some();
         let effective_turbo = turbo && !client_connected;
         let has_wire_traffic = !soc.uart_rx_fifo.is_empty() || soc.usart1_rx_dr.is_some();
+        let active_audio = soc.audio_pa_on() || soc.dac_enabled();
         let slice_us: u64 = if effective_turbo {
             5_000
         } else if has_wire_traffic {
             250
+        } else if client_connected || active_audio {
+            8_000
         } else {
-            1_000
+            16_000
         };
         let target_us = soc.virtual_us.wrapping_add(slice_us);
         if soc.stock_dfu_active {

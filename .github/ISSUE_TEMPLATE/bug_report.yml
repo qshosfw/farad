@@ -1,46 +1,75 @@
 name: Bug Report
-description: Report a reproducible defect or unexpected behavior in Farad firmware
-labels: ["bug"]
+description: Report a reproducible defect in Farad firmware, KRX packages, Dock, or emulator
+labels: ["bug", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue! Please ensure you have tested on the latest commit of `master`.
+        Thanks for reporting an issue! Please verify on the latest `master` commit and include exact reproduction steps.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Firmware / Microkernel (`src/firmware`, `src/kernel`)
+        - RF / Audio / Drivers (`src/drivers`, `src/board`)
+        - Core Package (`vfo.pkg`, `channels.pkg`, `settings.pkg`, `home.pkg`)
+        - Userland App / Module / Daemon (`packages/apps`, `packages/sys`)
+        - Farad Dock (`dock/`)
+        - Silicon-Twin Emulator (`emu/`)
+        - Developer CLI / Builder / RigWire (`tools/`)
+    validations:
+      required: true
   - type: dropdown
     id: hardware-target
     attributes:
-      label: Hardware Target
-      description: Which radio hardware and revision are you running?
+      label: Hardware Platform
+      description: Target radio or emulator where the issue occurs.
       options:
-        - Quansheng UV-K1 (Puya PY32F071xB)
-        - Quansheng UV-K5 v3 (Puya PY32F071xB)
-        - Quansheng UV-K10Pro (Puya PY32F071xB)
-        - Hardware Emulator (`./farad emu`)
-        - Other / Custom Mod
+        - Quansheng UV-K1 / UV-K5 v3 (PY32F071xB)
+        - Quansheng UV-K10 Pro (PY32F071C1)
+        - Quansheng TK11 (AP8048CNF2)
+        - Silicon-Twin Emulator (`./farad emu`)
+        - Other / Custom Hardware Mod
     validations:
       required: true
   - type: input
-    id: firmware-version
+    id: version
     attributes:
-      label: Firmware Version / Git Commit Hash
-      description: The output of `./farad info` or the commit hash (`git rev-parse --short HEAD`).
-      placeholder: e.g. da23a8f
+      label: Commit / Build & Installed Daemons
+      description: Output of `git rev-parse --short HEAD` (or release version) and active daemons (e.g., `notifyd`, `modald`, `txhud`, `swap.dmn`).
+      placeholder: e.g. f09caa9 · notifyd + modald + txhud
     validations:
       required: true
   - type: textarea
-    id: description
+    id: repro
     attributes:
-      label: Description & Steps to Reproduce
-      description: Describe what happened and provide step-by-step instructions to reproduce.
+      label: Steps to Reproduce
       placeholder: |
-        1. Boot radio into Dual VFO mode.
-        2. Set VFO A to 433.500 MHz FM.
-        3. ...
+        1. Boot radio with ...
+        2. Open ...
+        3. Press ...
     validations:
       required: true
   - type: textarea
-    id: logs
+    id: expected-actual
     attributes:
-      label: Serial Console / Flight Recorder Logs
-      description: Paste any RigWire or USART serial console output or crash dialog details.
+      label: Expected vs. Actual Behavior
+      placeholder: |
+        **Expected:** ...
+        **Actual:** ...
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Fault Code, RigWire Diag, or Serial Logs
+      description: Paste any `L#` launch error, fault PC (`./farad diag`), `./farad arch` output, or Dock traceback.
       render: shell
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Verification Checklist
+      options:
+        - label: Reproduced on latest `master` (or latest `.xfw` release)
+        - label: Searched existing issues to avoid duplicates

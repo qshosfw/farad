@@ -1,0 +1,25 @@
+name: Hardware Platform / Board Port
+description: Request or track bring-up of a new transceiver board or hardware mod
+labels: ["hardware", "enhancement"]
+body:
+  - type: input
+    id: model
+    attributes:
+      label: Radio Model & Revision
+      placeholder: e.g. Quansheng UV-K10 Pro rev 2.1
+    validations:
+      required: true
+  - type: input
+    id: mcu-rf
+    attributes:
+      label: MCU, Flash/SRAM & RF Chipset
+      placeholder: e.g. PY32F071C1 (128K/16K), BK4829 + Si4732 + PHY6235SC
+    validations:
+      required: true
+  - type: textarea
+    id: schematic
+    attributes:
+      label: Schematic, Pinout & Bootloader Notes
+      description: Link schematics, SPI/I2C/UART pin mappings, calibration offsets, and bootloader protocol details.
+    validations:
+      required: true
