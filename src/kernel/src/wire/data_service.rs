@@ -14,7 +14,10 @@ pub const CALIB_PATH: &str = "/sys/calib.dat";
 /// hardware manifest files (`/sys/calib.*`, `/sys/hw.cfg`) remain strictly protected.
 #[inline]
 fn is_sys_media_path(path: &str) -> bool {
-    path == "/sys/icons.icn" || path.starts_with("/sys/icons/") || path.starts_with("/sys/fonts/")
+    path == "/sys/icons.icn"
+        || path == "/sys/batteries.bat"
+        || path.starts_with("/sys/icons/")
+        || path.starts_with("/sys/fonts/")
 }
 
 pub trait WireDataHost {
@@ -140,9 +143,12 @@ fn flush_stream_pages<D: kernfs::BlockDevice, H: WireDataHost>(
     }
     let start_lpage = t.stream_start_lpage as usize;
     let end_bytes = ((start_lpage + cnt) << 8) as u32;
-    fs.commit_stream_pages(active_write_path(t), start_lpage, unsafe {
-        pages.get_unchecked(..cnt)
-    }, end_bytes)
+    fs.commit_stream_pages(
+        active_write_path(t),
+        start_lpage,
+        unsafe { pages.get_unchecked(..cnt) },
+        end_bytes,
+    )
     .map_err(map_fs_err)
 }
 

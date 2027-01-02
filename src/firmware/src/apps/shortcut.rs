@@ -309,78 +309,79 @@ pub fn resolve_dynamic_on_flash<D: kernfs::BlockDevice>(
     if (id & 0x8000) == 0 {
         return None;
     }
-    #[inline(always)]
-    fn rd16(b: &[u8], o: usize) -> u16 {
-        unsafe { (*b.as_ptr().add(o) as u16) | ((*b.as_ptr().add(o + 1) as u16) << 8) }
-    }
     let mut next_ino = 0u16;
-    loop {
-        let mut plen = 0usize;
-        let mut found_ino = 0u16;
-        let mut is_mod = false;
-        let _ = fs.list_dir("/apps", next_ino, &mut |name, size, _perm, is_dir, ino| {
-            next_ino = ino.wrapping_add(1);
-            let b = name.as_bytes();
-            let n = b.len();
-            if is_dir || size < 64 || n < 5 || n > 26 {
-                return true;
-            }
-            let dot = unsafe { *b.as_ptr().add(n - 4) };
-            let last = unsafe { *b.as_ptr().add(n - 1) };
-            if dot != b'.' || (last != b'g' && last != b'p' && last != b'd') {
-                return true;
-            }
-            unsafe {
-                core::ptr::copy_nonoverlapping(b"/apps/".as_ptr(), path_buf.as_mut_ptr(), 6);
-                core::ptr::copy_nonoverlapping(b.as_ptr(), path_buf.as_mut_ptr().add(6), n);
-            }
-            plen = 6 + n;
-            found_ino = ino;
-            is_mod = last == b'd';
-            false
-        });
-        if found_ino == 0 {
-            return None;
+    let mut ent = ::abi::KrxDirEntry {
+        name: [0; 24],
+        size: 0,
+        is_dir: 0,
+        _pad: 0,
+        ino: 0,
+    };
+    while crate::runtime::syscall::storage::list_krx_dir_at(
+        fs,
+        "/apps",
+        0,
+        next_ino,
+        core::slice::from_mut(&mut ent),
+    )
+    .ok()
+    .is_some_and(|(_, w)| w > 0)
+    {
+        next_ino = ent.ino.wrapping_add(1);
+        let n = ent.name.iter().position(|&b| b == 0).unwrap_or(24);
+        if ent.is_dir != 0 || ent.size < 64 || n < 5 {
+            continue;
         }
-        let full = unsafe { core::slice::from_raw_parts(path_buf.as_ptr(), plen) };
-        if !is_mod && ::abi::hash_app_action(full, 0) == id {
+        let last = ent.name[n - 1];
+        if ent.name[n - 4] != b'.' || (last != b'g' && last != b'p' && last != b'd') {
+            continue;
+        }
+        path_buf[..6].copy_from_slice(b"/apps/");
+        path_buf[6..6 + n].copy_from_slice(&ent.name[..n]);
+        let plen = 6 + n;
+        let full = &path_buf[..plen];
+        if last != b'd' && ::abi::hash_app_action(full, 0) == id {
             return Some((plen, 0));
         }
         let mut hdr = [0u8; 24];
-        let mut rd = |off: usize, dst: &mut [u8]| -> bool {
-            fs.read_ino_at(found_ino, off, dst).unwrap_or(0) >= dst.len()
-        };
-        if rd(0, &mut hdr) && rd16(&hdr, 0) == 0xDEC0 && rd16(&hdr, 2) == 0xFE01 {
-            let hdr_len = (rd16(&hdr, 8) as usize).min(2048);
-            let mut off = 24usize;
-            while off + 4 <= hdr_len && rd(off, &mut hdr[..4]) {
-                let sid = rd16(&hdr, 0);
-                let slen = rd16(&hdr, 2) as usize;
-                if slen < 4 || off + slen > hdr_len {
-                    break;
-                }
-                if sid == 0x000B && slen >= 36 {
-                    let mut pos = off + 4;
-                    let end = off + slen;
-                    while pos + 32 <= end && rd(pos, &mut hdr[..8]) {
-                        let aid = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as u16;
-                        if aid != 0
-                            && (hdr[4] & ::abi::scope::SHORTCUT) != 0
-                            && ::abi::hash_app_action(full, aid) == id
-                        {
-                            return Some((plen, aid));
-                        }
-                        pos += 32;
-                    }
-                    break;
-                }
-                off += slen;
+        if fs.read_ino_at(ent.ino, 0, &mut hdr).unwrap_or(0) < 24
+            || u16::from_le_bytes([hdr[0], hdr[1]]) != 0xDEC0
+            || u16::from_le_bytes([hdr[2], hdr[3]]) != 0xFE01
+        {
+            continue;
+        }
+        let hdr_len = (u16::from_le_bytes([hdr[8], hdr[9]]) as usize).min(2048);
+        let mut off = 24usize;
+        while off + 4 <= hdr_len && fs.read_ino_at(ent.ino, off, &mut hdr[..4]).unwrap_or(0) >= 4 {
+            let sid = u16::from_le_bytes([hdr[0], hdr[1]]);
+            let slen = u16::from_le_bytes([hdr[2], hdr[3]]) as usize;
+            if slen < 4 || off + slen > hdr_len {
+                break;
             }
+            if sid == 0x000B && slen >= 36 {
+                let mut pos = off + 4;
+                let end = off + slen;
+                while pos + 32 <= end
+                    && fs.read_ino_at(ent.ino, pos, &mut hdr[..8]).unwrap_or(0) >= 8
+                {
+                    let aid = u16::from_le_bytes([hdr[0], hdr[1]]);
+                    if aid != 0
+                        && (hdr[4] & ::abi::scope::SHORTCUT) != 0
+                        && ::abi::hash_app_action(full, aid) == id
+                    {
+                        return Some((plen, aid));
+                    }
+                    pos += 32;
+                }
+                break;
+            }
+            off += slen;
         }
         if next_ino == 0 {
             return None;
         }
     }
+    None
 }
 
 #[inline]

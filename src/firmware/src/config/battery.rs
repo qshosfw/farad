@@ -20,7 +20,14 @@ impl BatteryConfig {
     pub const fn new() -> Self {
         Self {
             version: 1,
-            battery_type: 0,
+            battery_type: if bsp::BOARD_SPEC
+                .hw_caps
+                .has_io(kern_platform_traits::caps::IoCaps::SIDE_KEY_3)
+            {
+                6
+            } else {
+                0
+            },
             battery_format: 5,
             power_profile: 1,      // Balanced
             auto_power_off_min: 0, // Off

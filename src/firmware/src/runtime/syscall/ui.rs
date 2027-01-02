@@ -64,31 +64,13 @@ unsafe fn widget_str(p: *const u8, len: u16) -> &'static str {
     unsafe { parse_str(p, len as usize) }.unwrap_or("")
 }
 
-/// Smooth toggle-thumb slide state for the active selected menu row: `(row_y, thumb_pos 0..=7)`.
-static mut TOGGLE_ANIM_Y: i16 = 0;
-static mut TOGGLE_ANIM_POS: u8 = 0;
-
 unsafe fn draw_menu_item_widget(canvas: &mut gfx::Canvas, d: &KrxWidget) {
     use gfx::elements::*;
     let row_h = if d.h >= 12 { 13 } else { 10 };
     let s0 = unsafe { widget_str(d.p0, d.len0) };
     let s1 = unsafe { widget_str(d.p1, d.len1) };
     let is_sel = (d.a & ROW_SELECTED) != 0;
-    let is_toggle = (d.a & ROW_TOGGLE) != 0;
-    let chevron_dx = if is_toggle && is_sel {
-        let target = if (d.a & ROW_TOGGLE_ON) != 0 { 7u8 } else { 0u8 };
-        unsafe {
-            if d.extra == 0 || TOGGLE_ANIM_Y != d.y {
-                TOGGLE_ANIM_Y = d.y;
-                TOGGLE_ANIM_POS = target;
-            } else if TOGGLE_ANIM_POS < target {
-                TOGGLE_ANIM_POS = (TOGGLE_ANIM_POS + 2).min(target);
-            } else if TOGGLE_ANIM_POS > target {
-                TOGGLE_ANIM_POS = TOGGLE_ANIM_POS.saturating_sub(2);
-            }
-            (TOGGLE_ANIM_POS + 1) as i8
-        }
-    } else if is_sel && d.extra != 0 {
+    let chevron_dx = if is_sel && (d.a & ROW_TOGGLE) == 0 && d.extra != 0 {
         let phase = ((d.extra >> 1) & 3) as i8;
         if phase == 3 { 1 } else { phase }
     } else {

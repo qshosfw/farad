@@ -484,20 +484,6 @@ impl MasterConfig {
             repaired |= DIRTY_KEYS;
         }
 
-        if self.battery.battery_type > 6 {
-            self.battery.battery_type = if bsp::BOARD_SPEC
-                .hw_caps
-                .has_io(kern_platform_traits::caps::IoCaps::SIDE_KEY_3)
-            {
-                6
-            } else if self.system.is_k1() {
-                3
-            } else {
-                0
-            };
-            repaired |= DIRTY_BATTERY;
-        }
-
         if repaired != 0 {
             self.seal_all();
         }
