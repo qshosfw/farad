@@ -90,8 +90,8 @@ fn flush_vfo_files(api: &KrxApiTable, st: &mut VfoState) {
 #[inline(never)]
 fn boot_load(api: &KrxApiTable, st: &mut VfoState) {
     if st.initialized == 0 {
-        st.cfg.meter_style = METER_SEGMENTS;
-        st.cfg.ch_display_mode = 2; // Name + Freq default in Memory mode
+        st.cfg.ch_display_mode = 1; // Name-only default in Memory mode
+        st.cfg.text_font_id = NAME_STYLE_BOLD; // Bold default
         st.cfg.watch_hang_100ms = 25;
         st.cfg.flags = CFG_FLAG_AFC_PIP;
         st.step_idx = [12, 12, 12];
@@ -222,7 +222,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     match cmd as u8 {
         CMD_STO_BOOT => boot_load(api, st),
         CMD_STO_FLUSH_VFO => flush_vfo_files(api, st),
-        CMD_STO_SAVE_CFG => save_cfg(api, st),
+        CMD_STO_SAVE_CFG => {
+            save_cfg(api, st);
+            return chain_page(PAGE_SCOPE_HUD, 4, 0);
+        }
         CMD_STO_CALL_CT => call_contact(api, st),
         _ => {}
     }

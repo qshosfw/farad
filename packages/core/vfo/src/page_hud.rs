@@ -207,6 +207,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let p0 = if slot == 0 { 1usize } else { 5usize };
         apply_outline(fb, 104 - (st.hero_w.min(13) as usize) * 6, p0);
     }
+    if is_sel && is_mr && st.entry_len > 0 {
+        return chain_page(PAGE_SCOPE_HUD, 6, ay as u8);
+    }
     1
 }
 

@@ -88,12 +88,10 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         KRX_OP_START => {
             let _ = run_root(api, st, PAGE_IO, CMD_IO_SCAN, 0);
             let restored = run_root(api, st, PAGE_ICON_IPC, 3, 0) | run_root(api, st, PAGE_TEXT_IPC, 3, 0);
-            if restored == 0 && arg as usize == 2 {
-                st.view = VIEW_WIZARD; st.slide_q4 = 12;
-                let _ = run_root(api, st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
-                api.set_status_title(b"New Channel");
-            } else if restored == 0 {
-                api.set_status_title(b"Memories");
+            if restored == 0 {
+                let sa = arg as usize;
+                st.sel = sa as u16;
+                let _ = run_root(api, st, PAGE_EDIT_EXT, CMD_SUB_ACTION, (sa >> 16) as u8);
             }
             1
         }

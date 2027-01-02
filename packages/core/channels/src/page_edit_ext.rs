@@ -18,9 +18,31 @@ const ROW_ARROW_RIGHT: u8 = 1 << 6;
 const LABELS: &[u8] = b"Squelch\0Zone\0Scrambler\0Compander\0Roger\0STE\0Mic Gain\0Scan Skip\0TX Lock\0BCLO\0Reverse\0Delete\0";
 const TOGGLE_BITS: [u16; 4] = [CH_FLAG_SKIP, CH_FLAG_TX_INHIBIT, CH_FLAG_BCLO, CH_FLAG_REVERSE];
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
-    let st = unsafe { &*(arg as *const ChState) };
+    let st = unsafe { &mut *(arg as *mut ChState) };
+    if cmd as u8 == CMD_SUB_ACTION {
+        if st.op_arg != 0 {
+            st.filter = FILTER_ALL;
+            st.sel = st.sel.min(st.ch_total.saturating_sub(1));
+            st.cur_phys = st.sel;
+            st.view = VIEW_EDIT;
+            st.edit_sel = 0;
+            st.edit_top = 0;
+            api.set_status_title(b"Edit Channel");
+            queue_blk(st, PAGE_IO, CMD_IO_LOAD_CUR, 0);
+        } else if st.sel == 2 {
+            st.sel = 0;
+            st.view = VIEW_WIZARD;
+            st.slide_q4 = 12;
+            api.set_status_title(b"New Channel");
+            queue_blk(st, PAGE_WIZARD_CTRL, CMD_SUB_ACTION, 0);
+        } else {
+            st.sel = 0;
+            api.set_status_title(b"Memories");
+        }
+        return 1;
+    }
     let ch = &st.cur;
 
     let zi = ch_zone_idx(ch);

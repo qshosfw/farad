@@ -156,7 +156,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             step_freq(api, st, st.op_arg != 0);
         }
         CMD_TUN_DIGIT => {
-            if st.op_arg == 10 && st.entry_len > 0 && st.entry_len < 3 {
+            if st.op_modes[s] != 0 {
+                if st.op_arg < 10 {
+                    return chain_page(PAGE_SCOPE_HUD, 5, st.op_arg);
+                }
+            } else if st.op_arg == 10 && st.entry_len > 0 && st.entry_len < 3 {
                 let d = &mut st.entry_digits;
                 if st.entry_len == 1 { d[2] = d[0]; d[1] = 0; } else { d[2] = d[1]; d[1] = d[0]; }
                 d[0] = 0;

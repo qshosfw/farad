@@ -70,7 +70,7 @@ fn blit_big(fb: *mut u8, x: i16, y: i16, dy: u8, g: u8, st: &VfoState) {
     let mut c = 0usize;
     while c < w {
         let cx = x + c as i16;
-        if cx >= 4 && cx < 110 {
+        if cx >= 2 && cx < 124 {
             let ucx = cx as usize;
             let raw = unsafe { (*p.add(off + c) as u32) | ((*p.add(off + w + c) as u32) << 8) };
             let sh_raw = (if neg { raw >> dy_u } else { raw << dy_u }) & gmask;
@@ -128,8 +128,19 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     rect(api, 3, 10, 11, 9, COLOR_FILL);
     api.clear_corners(3, 10, 11, 9);
     dtxt(api, 6, 17, &vtag, FONT_MUMATRIX | (COLOR_CLEAR << 3));
+    let mr_ent = is_mr && st.entry_len > 0;
     let left_lbl: &[u8] = if ent {
         b"ENT"
+    } else if mr_ent {
+        unsafe {
+            *sb = b'M';
+            let mut k = 0usize;
+            while k < 3 {
+                *sb.add(1 + k) = if k < st.entry_len as usize { b'0' + st.entry_digits[k] } else { b'_' };
+                k += 1;
+            }
+            core::slice::from_raw_parts(sb, 4)
+        }
     } else if is_mr {
         unsafe {
             *sb = b'M';
@@ -138,7 +149,12 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     } else {
         b"VFO"
     };
-    tt(api, 17, 17, left_lbl, ALIGN_LEFT);
+    if mr_ent {
+        rect(api, 16, 11, 20, 7, COLOR_FILL);
+        dtxt(api, 17, 17, left_lbl, FONT_TOMTHUMB | (COLOR_CLEAR << 3));
+    } else {
+        tt(api, 17, 17, left_lbl, ALIGN_LEFT);
+    }
     if is_mr && !ent && st.ch_icon_ok[su] != 0 {
         api.draw_bitmap_color(38, 10, 8, 8, &st.ch_icons[su], COLOR_FILL);
     }
@@ -163,7 +179,9 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     } else {
         23 + ((15 - hh) >> 1)
     };
-    let mut x = ((108 - (sw * 6 + 4)) >> 1) + 4 + slide;
+    let big_w = sw * 6 + 4;
+    let total_w = big_w + 14;
+    let mut x = ((128 - total_w) >> 1) + slide;
     let mut i = 0usize;
     while i < 6 {
         if i == 3 {
@@ -183,10 +201,10 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     dtxt(
         api,
-        124,
+        x + 2,
         y + hh,
         unsafe { core::slice::from_raw_parts(sb.add(12), 2) },
-        FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4),
+        FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_LEFT as u8) << 4),
     );
     if has_name && dm >= 2 && dm <= 4 {
         chain_page(PAGE_MEM_HUD, 2, 0)

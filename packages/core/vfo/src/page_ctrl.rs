@@ -148,7 +148,6 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             key::STAR => st.cursor_pos = if st.cursor_pos == 0 { 6 } else { 0 },
             key::HASH | key::AB => {
                 st.cfg.watch_mode = inc_wrap(st.cfg.watch_mode, 5);
-                select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
                 q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);
             }
             key::BAND => cycle_layout(st),

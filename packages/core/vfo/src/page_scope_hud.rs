@@ -95,6 +95,51 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
+    if cmd == 6 {
+        let ay = st.op_arg as i16;
+        let mut mb = [b'M', b'_', b'_', b'_'];
+        let el = (st.entry_len as usize).min(3);
+        let mut k = 0usize;
+        while k < el {
+            mb[1 + k] = b'0' + unsafe { *st.entry_digits.get_unchecked(k) };
+            k += 1;
+        }
+        rect(api, 1, ay - 6, 20, 7, COLOR_FILL);
+        dtxt(api, 2, ay, &mb, FONT_TOMTHUMB | (COLOR_CLEAR << 3));
+        return 1;
+    }
+    if cmd == 5 {
+        let max_d: u8 = if st.ch_total >= 1000 { 4 } else { 3 };
+        let el = st.entry_len;
+        if el < max_d {
+            unsafe { *st.entry_digits.get_unchecked_mut(el as usize) = st.op_arg & 0x0F; }
+            st.entry_len = el + 1;
+        }
+        let mut val = 0u16;
+        let mut k = 0usize;
+        while k < st.entry_len as usize {
+            val = val.saturating_mul(10).saturating_add(unsafe { *st.entry_digits.get_unchecked(k) } as u16);
+            k += 1;
+        }
+        if st.entry_len >= max_d || (st.ch_total > 0 && val > 0 && val * 10 > st.ch_total) {
+            return chain_page(PAGE_MEMORY, CMD_STO_JUMP_CH, 0);
+        }
+        return 1;
+    }
+    if cmd == 4 {
+        if st.cfg.layout_id == LAYOUT_TRIPLE && st.cfg.watch_mode != 0 {
+            st.cfg.watch_mode = 4;
+        }
+        select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
+        return 1;
+    }
+    if cmd == 3 {
+        let phys = st.ch_total.saturating_sub(1) as usize;
+        if !api.launch_pkg_arg(b"/apps/channels.pkg", 0x10000 | phys) {
+            api.show_toast(b"Channel Saved", 1000);
+        }
+        return 1;
+    }
     if cmd == 2 {
         if st.op_arg >= 3 {
             let mut si = 0usize;

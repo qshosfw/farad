@@ -29,12 +29,65 @@ fn call_text(api: &KrxApiTable, req: &KrxTextReq) -> i16 {
     api.call_op(Op::GfxText, req as *const KrxTextReq as usize, 0, 0) as i16
 }
 
+/// Pixel-dilation halo outline identical to `page_hud::apply_outline` (proper glyph halo,
+/// never a rectangle border around the text). Operates on the 16-row band starting at `y_top`.
+#[inline(never)]
+fn apply_name_halo(fb: *mut u8, x0: usize, x1: usize, y_top: usize, y_bot: usize) {
+    if fb.is_null() || x1 <= x0 || y_bot <= y_top {
+        return;
+    }
+    let p0 = y_top >> 3;
+    let p1 = ((y_bot - 1) >> 3).min(7);
+    let bit_lo = y_top & 7;
+    let band_h = (y_bot - y_top).min(16);
+    let band_mask = ((1u32 << band_h) - 1) << bit_lo;
+    let xs = x0.saturating_sub(2).max(1);
+    let xe = (x1 + 2).min(127);
+    unsafe {
+        let up = fb.add(p0 << 7);
+        let lo = if p1 > p0 { fb.add((p0 + 1) << 7) } else { up };
+        let mut l2 = 0u32;
+        let mut l1 = 0u32;
+        let mut cur = 0u32;
+        let mut r1 = 0u32;
+        let mut x = xs.saturating_sub(2);
+        while x < xe {
+            let cx = x + 2;
+            let mut r2 = 0u32;
+            if cx < xe {
+                let raw = (*up.add(cx) as u32)
+                    | if p1 > p0 { (*lo.add(cx) as u32) << 8 } else { 0 };
+                let ink = raw & band_mask;
+                let mut b = ink & ink.wrapping_neg();
+                while b != 0 && b <= ink {
+                    r2 |= b;
+                    b <<= 1;
+                }
+            }
+            if x >= xs {
+                let mut m = l1 | cur | r1;
+                m |= (m << 1) | (m >> 1) | l2 | r2;
+                m &= band_mask;
+                *up.add(x) ^= m as u8;
+                if p1 > p0 {
+                    *lo.add(x) ^= (m >> 8) as u8;
+                }
+            }
+            l2 = l1;
+            l1 = cur;
+            cur = r1;
+            r1 = r2;
+            x += 1;
+        }
+    }
+}
+
 /// `xy`: `(x0 as u16) | ((y as u16) << 16)`.
 /// `w_ls`: `(w_max as u32) | ((len as u32) << 8) | ((flags as u32) << 16) | ((slot as u32) << 24)`.
-/// `flags`: bits 0..1 font, bits 2..3 name style (0=Normal,1=Bold,2=Pill,3=Box),
-/// bit 4 tall, bit 5 icon, bit 6 halo outline (`CFG_FLAG_HALO`).
+/// `flags`: bits 0..1 font, bit 2 bold (`NAME_STYLE_BOLD`),
+/// bit 4 tall, bit 5 icon, bit 6 pixel-dilation halo (`CFG_FLAG_HALO`).
 #[inline(never)]
-fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_ls: u32) {
+fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_ls: u32) -> u32 {
     let x0 = (xy & 0xFFFF) as i16;
     let y = (xy >> 16) as i16;
     let w_max = (w_ls & 0xFF) as i16;
@@ -42,14 +95,10 @@ fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_
     let fl = ((w_ls >> 16) & 0xFF) as u8;
     let slot = (w_ls >> 24) as usize;
     let font = fl & 3;
-    let ns = (fl >> 2) & 3;
-    let is_bold = ns == NAME_STYLE_BOLD;
-    let is_pill = ns == NAME_STYLE_PILL;
-    let is_box = ns == NAME_STYLE_BOX;
+    let is_bold = ((fl >> 2) & 1) != 0;
     let is_tall = (fl & 16) != 0;
     let has_ico = (fl & 32) != 0;
     let has_halo = (fl & 64) != 0;
-    let framed = is_pill || is_box || has_halo;
 
     let req = unsafe { &mut *(st.io_buf.as_mut_ptr() as *mut KrxTextReq) };
     req.text = ptr;
@@ -66,8 +115,7 @@ fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_
         ink_w += len as i16;
     }
     let ico_w = if has_ico { 10i16 } else { 0 };
-    let pad = if framed { 3i16 } else { 0 };
-    let total_w = ico_w + ink_w + (pad << 1);
+    let total_w = ico_w + ink_w;
     let free = w_max - total_w;
 
     let mut box_x = x0;
@@ -95,21 +143,14 @@ fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_
 
     let box_w = total_w.min(w_max) as u8;
     let (py, ph) = if is_tall { (y - 8, 11u8) } else { (y - 7, 9u8) };
-    if framed {
-        let op = if is_pill { sub::gfx_draw::FILL_RECT } else { sub::gfx_draw::RECT };
-        gdraw(api, (op as usize) | ((COLOR_FILL as usize) << 8), box_x, py, box_w, ph);
-        gdraw(api, sub::gfx_draw::CLR_CORNER as usize, box_x, py, box_w, ph);
-    }
-
-    let fg = if is_pill { COLOR_CLEAR } else { COLOR_FILL };
-    let left_clip = box_x + pad;
-    let clip_r = (box_x + box_w as i16 - pad).min(x0 + w_max);
+    let left_clip = box_x;
+    let clip_r = (box_x + box_w as i16).min(x0 + w_max);
     let content_x = left_clip - scroll;
     if has_ico && content_x >= left_clip && content_x + 8 <= clip_r {
-        api.draw_bitmap_color(content_x, y - 7, 8, 8, &st.ch_icons[slot], fg);
+        api.draw_bitmap_color(content_x, y - 7, 8, 8, &st.ch_icons[slot], COLOR_FILL);
     }
     let mut cx = content_x + ico_w;
-    req.color = fg;
+    req.color = COLOR_FILL;
     if is_bold || scroll > 0 {
         let mut i = 0usize;
         while i < len as usize && cx < clip_r {
@@ -132,15 +173,8 @@ fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_
             cx += step;
             i += 1;
         }
-        // Cleanly mask any partial glyph pixels that started slightly left of `left_clip`.
-        if scroll > 0 {
-            if framed {
-                let bg = if is_pill { COLOR_FILL } else { COLOR_CLEAR };
-                rect(api, box_x + 1, py + 1, (pad - 1) as u8, ph - 2, bg);
-                rect(api, box_x, py + 1, 1, ph - 2, COLOR_FILL);
-            } else if box_x > 2 {
-                rect(api, box_x - 6, py, 6, ph, COLOR_CLEAR);
-            }
+        if scroll > 0 && box_x > 2 {
+            rect(api, box_x - 6, py, 6, ph, COLOR_CLEAR);
         }
     } else {
         req.x = cx;
@@ -149,19 +183,12 @@ fn draw_styled(api: &KrxApiTable, st: &mut VfoState, xy: u32, ptr: *const u8, w_
         let _ = call_text(api, req);
     }
 
-    // Outer double-ring halo when `Outline` (`CFG_FLAG_HALO`) is enabled with Pill or Box
-    // and there is vertical headroom (`is_tall` / Mono).
-    if has_halo && (is_pill || is_box) && is_tall && box_x >= 2 && (box_x + box_w as i16) <= 126 {
-        gdraw(
-            api,
-            (sub::gfx_draw::RECT as usize) | ((COLOR_FILL as usize) << 8),
-            box_x - 2,
-            py - 2,
-            box_w + 4,
-            ph + 4,
-        );
-        gdraw(api, sub::gfx_draw::CLR_CORNER as usize, box_x - 2, py - 2, box_w + 4, ph + 4);
+    if has_halo {
+        let hx0 = (box_x + ico_w).max(x0).max(0) as u32;
+        let hx1 = clip_r.max(0) as u32;
+        return hx0 | (hx1 << 8) | (1u32 << 16);
     }
+    0
 }
 
 #[inline(always)]
@@ -180,7 +207,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     let dm = st.cfg.ch_display_mode & 7;
-    let ns = st.cfg.text_font_id & 3;
+    let ns = st.cfg.text_font_id & 1;
     let slide = if st.cfg.anim_style != ANIM_NONE {
         (st.vfo_slide_q4 >> 4).min(4).max(-4)
     } else {
@@ -204,7 +231,10 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 FONT_MUMATRIX | (ns << 2) | (if dm == 1 { 16 } else { 0 }) | halo_bit,
             )
         };
-        draw_styled(api, st, pack_xy(6 + slide, ny), rp, pack_wls(116, nlen, fl, su));
+        let h = draw_styled(api, st, pack_xy(6 + slide, ny), rp, pack_wls(116, nlen, fl, su));
+        if h != 0 {
+            apply_name_halo(api.framebuffer_ptr(), (h & 0xFF) as usize, ((h >> 8) & 0xFF) as usize, (ny - 9).max(8) as usize, (ny + 3).min(64) as usize);
+        }
         return chain_page(PAGE_MONO_BAR, 0, 0);
     }
 
@@ -219,17 +249,19 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let ny = if name_only { y0 + 11 } else { y0 + 9 };
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
 
-    if dm == 5 {
+    let h = if dm == 5 {
         let cb = [b'C', b'H', b'-', unsafe { *p.add(1) }, unsafe { *p.add(2) }, unsafe { *p.add(3) }];
-        draw_styled(api, st, pack_xy(x0, ny), cb.as_ptr(), pack_wls(96, 6, fl, su));
+        draw_styled(api, st, pack_xy(x0, ny), cb.as_ptr(), pack_wls(96, 6, fl, su))
     } else {
-        draw_styled(api, st, pack_xy(x0, ny), rp, pack_wls(96, nlen, fl, su));
+        draw_styled(api, st, pack_xy(x0, ny), rp, pack_wls(96, nlen, fl, su))
+    };
+    if h != 0 {
+        apply_name_halo(api.framebuffer_ptr(), (h & 0xFF) as usize, ((h >> 8) & 0xFF) as usize, (ny - 9).max(8) as usize, (ny + 3).min(64) as usize);
     }
 
     if !name_only {
         let start = if dm == 4 { 0 } else { 5 + usize::from(unsafe { *p.add(5) } == b'0') };
-        let framed_sel = is_sel && (ns == NAME_STYLE_PILL || ns == NAME_STYLE_BOX || halo_bit != 0);
-        let fy = if framed_sel { y0 + 16 } else { y0 + 15 };
+        let fy = if is_sel && halo_bit != 0 { y0 + 16 } else { y0 + 15 };
         draw_styled(api, st, pack_xy(x0, fy), unsafe { p.add(start) }, pack_wls(96, (14 - start) as u16, FONT_TOMTHUMB, su));
     }
 
@@ -258,6 +290,9 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         req.color = COLOR_FILL;
     }
     let _ = call_text(api, req);
+    if is_sel && st.entry_len > 0 {
+        return chain_page(PAGE_SCOPE_HUD, 6, (y0 + 21) as u8);
+    }
     1
 }
 

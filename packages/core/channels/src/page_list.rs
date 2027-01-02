@@ -57,7 +57,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                         let is_split = rec.tx_frequency_hz != 0 && rec.tx_frequency_hz != rec.rx_frequency_hz;
                         let fb = unsafe { &mut *fb_u.as_mut_ptr() };
                         let freq_s = fmt_freq_trim(api, rec.rx_frequency_hz, fb);
-                        let title: &[u8] = if nl > 0 { &rec.name[..nl.min(12)] } else { freq_s };
+                        let title: &[u8] = if nl > 0 { &rec.name[..nl.min(16)] } else { freq_s };
 
                         let vp = vbuf_u.as_mut_ptr() as *mut u8;
                         let mut p = 0usize;

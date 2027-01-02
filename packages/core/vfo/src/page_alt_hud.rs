@@ -127,15 +127,6 @@ fn draw_aligned_name(
 }
 
 #[inline(never)]
-fn capsule_bar(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, fill: u8) {
-    rbox(api, x, y, w, h);
-    let fw = fill.min(w - 2);
-    if fw > 0 {
-        rect(api, x + 1, y + 1, fw, h - 2, COLOR_FILL);
-    }
-}
-
-#[inline(never)]
 fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_act: bool) {
     let su = slot.min(2) as usize;
     let is_mr = st.op_modes[su] != 0;
@@ -177,25 +168,38 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
         tt(api, 7, ry + 7, &tag, ALIGN_LEFT);
     }
     let mp = unsafe { st.io_buf.as_mut_ptr().add(48) };
+    let mr_ent = is_act && is_mr && st.entry_len > 0;
+    let live = st.radio.active_vfo == slot;
+    let slot_rx = live && (st.radio.squelch_open != 0 || (st.radio._reserved & 1) != 0);
+    let slot_tx = live && st.radio.ptt_active != 0;
+
+    // Right gutter top: Modulation
+    tt(api, 125, ry + 7, nth_packed_slice(MOD_NAMES, st.channels[su].modulation), ALIGN_RIGHT);
+
+    if (slot_rx || slot_tx) && !mr_ent {
+        queue_blk(st, PAGE_BAR, 2, (ry + 10) as u8);
+        if (slot_rx && st.cfg.rx_style != RX_STYLE_CLEAN) || (slot_tx && st.cfg.tx_style != TX_STYLE_CLEAN) {
+            rbox(api, 0, ry, 128, 18);
+        }
+        return;
+    }
+
     let left_lbl: &[u8] = if is_mr {
         unsafe { *mp = b'M'; }
         d3_into(st.mem_idx[su] + 1, unsafe { mp.add(1) });
+        if mr_ent {
+            let mut k = 0usize;
+            while k < 3 {
+                unsafe { *mp.add(1 + k) = if k < st.entry_len as usize { b'0' + *st.entry_digits.get_unchecked(k) } else { b'_' }; }
+                k += 1;
+            }
+        }
         unsafe { core::slice::from_raw_parts(mp, 4) }
     } else {
         b"VFO"
     };
     tt(api, 3, ry + 15, left_lbl, ALIGN_LEFT);
-
-    // Right gutter: Modulation + Step (active) / SQ (inactive) or live S/MIC bar
-    tt(api, 125, ry + 7, nth_packed_slice(MOD_NAMES, st.channels[su].modulation), ALIGN_RIGHT);
-    let rx_live = st.radio.squelch_open != 0 || (st.radio._reserved & 1) != 0;
-    let is_tx = st.radio.ptt_active != 0;
-    if is_act && (rx_live || is_tx) {
-        let seg = if is_tx { (st.mic_q4 >> 4) as u8 } else { (st.s_bar_q4 >> 4) as u8 };
-        capsule_bar(api, 74, ry + 11, 51, 5, seg.min(12) * 4);
-        rbox(api, 0, ry, 128, 18);
-        return;
-    }
+    if mr_ent { rect(api, 2, ry + 10, 20, 7, 2); }
     let sq = [b'S', b'Q', b'0' + st.channels[su].squelch_level.min(9)];
     let rlbl = if is_act { nth_packed_slice(STEP_NAMES, st.step_idx[su]) } else { &sq };
     tt(api, 125, ry + 15, rlbl, ALIGN_RIGHT);
@@ -247,13 +251,6 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     while s < 3 {
         let ry = 8 + (s as i16) * 19;
         draw_triple_row(api, st, s, ry, s == act);
-        if s < 2 {
-            let mut dx = 2i16;
-            while dx <= 125 {
-                rect(api, dx, ry + 18, 1, 1, COLOR_FILL);
-                dx += 2;
-            }
-        }
         s += 1;
     }
     1

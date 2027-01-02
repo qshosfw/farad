@@ -248,8 +248,9 @@ fn save_ch(api: &KrxApiTable, st: &mut VfoState) {
     let ok = fs_io(api, 4, st.io_buf.as_mut_ptr(), 64) == 0;
     if ok {
         st.ch_total = uid;
+    } else {
+        api.show_toast(b"Save Failed", 1000);
     }
-    api.show_toast(if ok { b"Channel Saved" } else { b"Save Failed" }, 1000);
 }
 
 fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
@@ -258,7 +259,11 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     if cmd == 1 {
+        let prev = st.ch_total;
         save_ch(api, st);
+        if st.ch_total > prev {
+            return chain_page(PAGE_SCOPE_HUD, 3, 0);
+        }
         return 1;
     }
     seed_all(api, st);

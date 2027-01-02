@@ -17,20 +17,20 @@ const ITEM_COUNT: u8 = 15;
 const TOGGLE_MASK: u16 = (1 << 2) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14);
 const ITEM_LABELS: &[u8] = b"Layout\0Digit Font\0Font Halo\0Channel\0Alignment\0Name Badge\0S-Meter\0RX Frame\0TX Frame\0Animation\0Watch\0Squelch Mark\0AFC Marker\0Live Tone\0Auto DX\0";
 // Single flat value pool (zero per-table fat-pointer overhead):
-// 0..5 Layout, 5..14 Font, 14..20 Channel, 20..23 Alignment, 23..27 NameBadge,
-// 27..31 S-Meter, 31..35 RxFrame, 35..38 TxFrame, 38..41 Animation, 41..46 Watch
+// 0..5 Layout, 5..14 Font, 14..20 Channel, 20..23 Alignment, 23..25 NameStyle,
+// 25..29 S-Meter, 29..33 RxFrame, 33..36 TxFrame, 36..39 Animation, 39..44 Watch
 const VAL_POOL: &[u8] = b"\
 Dual\0Mono\0Triple\0Scope\0DX / CW\0\
 Modern\0Classic\0Slashed\0Heavy\0Narrow\0Compact\0Terminus\0Rounded\07-Seg\0\
 Freq\0Name\0Name+Freq\0Freq+Name\0Name+#\0#+Freq\0\
 Center\0Left\0Right\0\
-Plain\0Bold\0Pill\0Box\0\
+Normal\0Bold\0\
 Segments\0Blocks\0Solid\0Slim\0\
 Border\0Dither\0Invert\0Clean\0\
 Invert\0Border\0Clean\0\
 Roll\0Slide\0Off\0\
 Off\0Dual\0Priority\0Adaptive\0Triple\0";
-const VAL_BASE: [u8; 15] = [0, 5, 0, 14, 20, 23, 27, 31, 35, 38, 41, 0, 0, 0, 0];
+const VAL_BASE: [u8; 15] = [0, 5, 0, 14, 20, 23, 25, 29, 33, 36, 39, 0, 0, 0, 0];
 // Byte offset inside `VfoCfg` for simple u8 settings (0xFF = special/toggle)
 const CFG_OFF: [u8; 15] = [12, 15, 0xFF, 0xFF, 0xFF, 16, 13, 56, 57, 58, 18, 0xFF, 0xFF, 0xFF, 0xFF];
 // For toggle rows, CFG_MAX holds the CFG_FLAG_* bit index (0=Halo, 1=SQL Caret, 2=AFC Pip, 4=Live Tone, 3=Auto DX).
@@ -147,8 +147,6 @@ fn adjust_setting(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
         unsafe { *p = wrap(*p, dir, max); }
         if idx == 1 {
             q(st, PAGE_FONTS, 0, 0);
-        } else if idx == 10 {
-            select_vfo_watch(api, st.active_slot, st.cfg.watch_mode);
         }
     }
     q(st, PAGE_STORAGE, CMD_STO_SAVE_CFG, 0);

@@ -75,9 +75,7 @@ pub const CH_ALIGN_COUNT: u8 = 3;
 
 pub const NAME_STYLE_NORMAL: u8 = 0;
 pub const NAME_STYLE_BOLD: u8 = 1;
-pub const NAME_STYLE_PILL: u8 = 2;
-pub const NAME_STYLE_BOX: u8 = 3;
-pub const NAME_STYLE_COUNT: u8 = 4;
+pub const NAME_STYLE_COUNT: u8 = 2;
 
 #[inline(always)]
 pub const fn ch_disp(m: u8) -> u8 {
@@ -554,6 +552,15 @@ pub fn is_handoff_valid(api: &KrxApiTable, buf: &mut [u8; 64]) -> bool {
         && buf[1] == b'F'
         && buf[2] == b'O'
         && buf[3] == b'H'
+}
+
+#[inline(always)]
+pub const fn effective_watch(layout_id: u8, watch_mode: u8) -> u8 {
+    if layout_id == LAYOUT_TRIPLE && watch_mode != 0 {
+        4
+    } else {
+        watch_mode
+    }
 }
 
 #[inline(always)]

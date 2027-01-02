@@ -71,15 +71,16 @@ fn draw_meter_bars(api: &KrxApiTable, ms: u8, y0: i16, level: u8) {
 }
 
 #[inline(never)]
-fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
-    let preview = st.ui_mode == UI_SETTINGS
+fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8, y_override: i16) {
+    let preview = y_override == 0
+        && st.ui_mode == UI_SETTINGS
         && st.menu_editing != 0
         && st.set_sel == 6
         && st.return_to_settings == 0;
-    let y0: i16 = if preview { 26 } else { 32 };
+    let y0: i16 = if y_override > 0 { y_override } else if preview { 26 } else { 32 };
     let ty = y0 + 5;
     rect(api, 0, y0, 128, 7, COLOR_CLEAR);
-    if !preview && (st.sniffing_tone & 1) != 0 {
+    if y_override == 0 && !preview && (st.sniffing_tone & 1) != 0 {
         rect(api, 0, 32, 128, 7, COLOR_FILL);
         let raw = st.sniffed_ctcss;
         if raw > 0 {
@@ -162,15 +163,19 @@ fn draw_center(api: &KrxApiTable, st: &VfoState, mic_db: u8) {
     txt(api, 126, ty, &rbuf[s..], COLOR_FILL, ALIGN_RIGHT);
 }
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() { return 0; }
     let st = unsafe { &mut *(arg as *mut VfoState) };
-    let sp = st.has_slot_plugin != 0;
+    let sp = cmd != 2 && st.has_slot_plugin != 0;
     let mic_db = if st.radio.ptt_active != 0 || sp {
         (api.prop_get32(prop::AUD_MIC_LEVEL) & 0x7F) as u8
     } else {
         0
     };
+    if cmd == 2 {
+        draw_center(api, st, mic_db, st.op_arg as i16);
+        return 1;
+    }
     let mut handled = false;
     if sp {
         let (rx_hz, mod_m, sql) = {
@@ -206,7 +211,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         let _ = try_slot(api, ctx);
     }
     if !handled {
-        draw_center(api, st, mic_db);
+        draw_center(api, st, mic_db, 0);
     }
     1
 }
