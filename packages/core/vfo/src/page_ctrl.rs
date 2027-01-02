@@ -85,7 +85,6 @@ fn handle_f_chord(st: &mut VfoState, k: u8) -> u32 {
     chain_page(PAGE_BOOT, 1, k)
 }
 
-#[inline(never)]
 fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     let k = packed & 0x3F;
     let state = (packed >> 6) as u32;
@@ -111,7 +110,9 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             return 1;
         }
     }
-    if state == key::STATE_PRESSED && !st.rep.is_active() {
+    if state == key::STATE_PRESSED && !st.rep.is_active()
+        && (st.ui_mode != UI_VFO || k > key::KEY9)
+    {
         const REP_MASK: u32 = (1 << key::UP)
             | (1 << key::DOWN)
             | (1 << key::KEY2)
@@ -139,8 +140,8 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
     }
     if state == key::STATE_RELEASED { return 0; }
     if state == key::STATE_HELD {
+        st.pending_num = 0;
         if k >= key::KEY0 && k <= key::KEY9 {
-            st.pending_num = 0;
             return handle_f_chord(st, k);
         }
         match k {

@@ -246,7 +246,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         | (if name_only { 16 } else { 0 })
         | (if st.ch_icon_ok[su] != 0 { 32 } else { 0 });
     let x0 = 16 + if is_sel { slide } else { 0 };
-    let ny = if name_only { y0 + 11 } else { y0 + 9 };
+    let ny = if name_only { y0 + 11 } else { y0 + 8 };
     let p = unsafe { st.io_buf.as_mut_ptr().add(32) };
 
     let h = if dm == 5 {
@@ -256,13 +256,14 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         draw_styled(api, st, pack_xy(x0, ny), rp, pack_wls(96, nlen, fl, su))
     };
     if h != 0 {
-        apply_name_halo(api.framebuffer_ptr(), (h & 0xFF) as usize, ((h >> 8) & 0xFF) as usize, (ny - 9).max(8) as usize, (ny + 3).min(64) as usize);
+        let hy0 = (ny - 8).max(y0) as usize;
+        let hy1 = (ny + 2).min(if name_only { y0 + 15 } else { y0 + 10 }) as usize;
+        apply_name_halo(api.framebuffer_ptr(), (h & 0xFF) as usize, ((h >> 8) & 0xFF) as usize, hy0, hy1);
     }
 
     if !name_only {
         let start = if dm == 4 { 0 } else { 5 + usize::from(unsafe { *p.add(5) } == b'0') };
-        let fy = if is_sel && halo_bit != 0 { y0 + 16 } else { y0 + 15 };
-        draw_styled(api, st, pack_xy(x0, fy), unsafe { p.add(start) }, pack_wls(96, (14 - start) as u16, FONT_TOMTHUMB, su));
+        draw_styled(api, st, pack_xy(x0, y0 + 15), unsafe { p.add(start) }, pack_wls(96, (14 - start) as u16, FONT_TOMTHUMB, su));
     }
 
     // Clear left gutter so marquee/slide never bleeds under [A]/[B] badge
