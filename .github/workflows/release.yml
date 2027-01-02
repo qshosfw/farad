@@ -77,10 +77,22 @@ jobs:
         with:
           key: release-build
 
-      - name: Install ARM GNU Toolchain
+      - name: Cache Arm GNU Toolchain (15.2.rel1)
+        id: arm-gcc-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/arm-gnu-toolchain-15.2.rel1
+          key: arm-gnu-toolchain-15.2.rel1-x86_64
+
+      - name: Install Arm GNU Toolchain (15.2.rel1)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi
+          if [[ "${{ steps.arm-gcc-cache.outputs.cache-hit }}" != "true" ]]; then
+            sudo mkdir -p /opt/arm-gnu-toolchain-15.2.rel1
+            curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz \
+              | sudo tar -xJ --strip-components=1 -C /opt/arm-gnu-toolchain-15.2.rel1
+          fi
+          echo "/opt/arm-gnu-toolchain-15.2.rel1/bin" >> "$GITHUB_PATH"
+          /opt/arm-gnu-toolchain-15.2.rel1/bin/arm-none-eabi-gcc --version | head -n 1
 
       - name: Determine release metadata
         id: meta

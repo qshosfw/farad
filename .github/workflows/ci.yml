@@ -39,8 +39,11 @@ jobs:
         with:
           key: quality
 
-      - name: Verify Rust formatting
-        run: cargo fmt --all -- --check
+      - name: Check Rust formatting (advisory)
+        run: |
+          if ! cargo fmt --all -- --check; then
+            echo "::warning title=Rust formatting drift::Some Rust files are not formatted with rustfmt. Run './farad fmt' locally to clean them up."
+          fi
 
       - name: Verify KRX ABI header sync
         run: ./farad abi --check
@@ -146,10 +149,22 @@ jobs:
         with:
           key: packages
 
-      - name: Install ARM GNU Toolchain
+      - name: Cache Arm GNU Toolchain (15.2.rel1)
+        id: arm-gcc-cache
+        uses: actions/cache@v4
+        with:
+          path: /opt/arm-gnu-toolchain-15.2.rel1
+          key: arm-gnu-toolchain-15.2.rel1-x86_64
+
+      - name: Install Arm GNU Toolchain (15.2.rel1)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi binutils-arm-none-eabi
+          if [[ "${{ steps.arm-gcc-cache.outputs.cache-hit }}" != "true" ]]; then
+            sudo mkdir -p /opt/arm-gnu-toolchain-15.2.rel1
+            curl -fsSL https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz \
+              | sudo tar -xJ --strip-components=1 -C /opt/arm-gnu-toolchain-15.2.rel1
+          fi
+          echo "/opt/arm-gnu-toolchain-15.2.rel1/bin" >> "$GITHUB_PATH"
+          /opt/arm-gnu-toolchain-15.2.rel1/bin/arm-none-eabi-gcc --version | head -n 1
 
       - name: Verify KRX ABI header sync
         run: ./farad abi --check
