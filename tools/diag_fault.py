@@ -203,87 +203,10 @@ def arena_memory_map(elf: Path = DEFAULT_ELF) -> dict[str, Any]:
 
 
 def audit_arena_packages(root: Path = ROOT_DIR) -> dict[str, Any]:
-    """Static KRX Arena Headroom Auditor across all built `.pkg`/`.dmn`/`.svc`/`.drv` packages."""
-    paths = sorted(
-        p
-        for pat in (
-            "packages/*/*/*.pkg",
-            "packages/*/*/*.dmn",
-            "packages/*/*/*.svc",
-            "packages/*/*/*.drv",
-        )
-        for p in glob.glob(str(root / pat))
-    )
-    entries: list[dict[str, Any]] = []
-    overflows: list[str] = []
+    """Static daemon-aware KRX Arena Headroom Auditor across all `.pkg`/`.mod`/`.dmn`/`.svc`/`.drv` packages."""
+    import arena_budget
 
-    for full in paths:
-        p = Path(full)
-        b = p.read_bytes()
-        if len(b) < 24 or b[:4] != b"\xC0\xDE\x01\xFE":
-            continue
-        hdr_len = struct.unpack_from("<H", b, 8)[0]
-        off = 24
-        exec_type = 1
-        min_heap = page_sz = cache_blks = payload_sz = got_off = profile = 0
-        while off + 4 <= hdr_len:
-            sid, slen = struct.unpack_from("<HH", b, off)
-            if slen < 4 or off + slen > hdr_len:
-                break
-            if sid == 2 and slen >= 32:
-                _ms, min_heap, page_sz, cache_blks, _dma, _entry, payload_sz, _ro, _rc, got_off = (
-                    struct.unpack_from("<HHHBBIIHHH", b, off + 4)
-                )
-                profile = b[off + 4 + 26]
-            elif sid == 9 and slen >= 8:
-                exec_type = b[off + 4]
-            off += (slen + 3) & ~3
-
-        is_bg = exec_type in (2, 3, 4) or p.suffix in (".dmn", ".svc", ".drv")
-        is_paged = profile == 0x13
-        root_bytes = (max(payload_sz, got_off) + min_heap + 7) & ~7
-        budget = ZONE_A_ARENA_BYTES if is_bg else TRANSIENT_ARENA_BYTES
-        req_slots = max(1, cache_blks) if is_paged and page_sz else 0
-        avail_for_p1 = max(0, budget - root_bytes)
-        active_slots = min(req_slots, avail_for_p1 // page_sz) if is_paged and page_sz else 0
-        p1_bytes = (page_sz * max(1, active_slots)) if is_paged and page_sz else 0
-        total = root_bytes + p1_bytes
-        free = budget - total
-        if free < 0 or (is_paged and page_sz and active_slots == 0):
-            status = "OVER"
-            overflows.append(f"{p.name}: {total} B > {budget} B")
-        elif not is_bg and total > TRANSIENT_SCRATCH_OFFSET:
-            status = "TAIL"
-        elif free < 128:
-            status = "TIGHT"
-        else:
-            status = "OK"
-
-        entries.append({
-            "name": p.name,
-            "path": str(p.relative_to(root)),
-            "zone": "Zone A" if is_bg else "Zone B",
-            "runtime": "paged" if is_paged else "resident",
-            "root_bytes": root_bytes,
-            "p1_bytes": p1_bytes,
-            "total_bytes": total,
-            "budget_bytes": budget,
-            "free_bytes": free,
-            "status": status,
-        })
-
-    zone_a = [e for e in entries if e["zone"] == "Zone A"]
-    zone_b = [e for e in entries if e["zone"] == "Zone B"]
-    max_a = max(zone_a, key=lambda e: e["total_bytes"], default=None)
-    max_b = max(zone_b, key=lambda e: e["total_bytes"], default=None)
-    return {
-        "ok": len(overflows) == 0,
-        "count": len(entries),
-        "overflows": overflows,
-        "worst_zone_a": max_a,
-        "worst_zone_b": max_b,
-        "packages": entries,
-    }
+    return arena_budget.audit_arena(root)
 
 
 def format_fault_frame(frame: list[int] | None, elf: Path = DEFAULT_ELF) -> str:

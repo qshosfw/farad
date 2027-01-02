@@ -36,6 +36,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import arena_budget  # noqa: E402
 import cli_ui  # noqa: E402
 import pack_krx  # noqa: E402
 import stackcheck  # noqa: E402
@@ -59,11 +60,12 @@ DEFAULT_STACK_MAX = 288
 DEFAULT_CALL_STACK_MAX = 544
 DEFAULT_BG_CALL_STACK_MAX = 320
 DEFAULT_COMBINED_STACK_MAX = 768
-TRANSIENT_ARENA_BYTES = 6144
-ZONE_A_MAX_BYTES = 4096
+_ARENA_LIMITS = arena_budget.load_arena_limits()
+TRANSIENT_ARENA_BYTES = _ARENA_LIMITS.transient_bytes
+ZONE_A_MAX_BYTES = _ARENA_LIMITS.zone_a_max_bytes
 # Foreground + resident driver pairs that MUST coexist simultaneously inside TRANSIENT_ARENA.
-COEXIST_PAIRS: tuple[tuple[str, str], ...] = (
-    ("apps/fmradio", "sys/bk1080"),
+COEXIST_PAIRS: tuple[tuple[str, str], ...] = tuple(
+    (fg, drv) for fg, drv, _ in arena_budget.MANDATORY_COEXIST_PAIRS
 )
 
 TYPES = {
@@ -814,40 +816,10 @@ def _pack_fingerprint(plan: PackagePlan, unit_results: list[UnitResult]) -> str:
 
 def _krx_arena_bytes(krx_path: str) -> tuple[int, bool] | None:
     """Measure exact runtime SRAM arena footprint from a built KRX2 binary header."""
-    if not os.path.isfile(krx_path):
+    info = arena_budget.measure_krx_file(krx_path)
+    if info is None:
         return None
-    data = open(krx_path, "rb").read()
-    if len(data) < 24 or data[:4] != b"\xC0\xDE\x01\xFE":
-        return None
-    sec_cnt, hdr_len = struct.unpack_from("<HH", data, 6)
-    off = 24
-    is_bg = False
-    exec_bytes: bytes | None = None
-    for _ in range(sec_cnt):
-        if off + 4 > hdr_len:
-            break
-        sid, slen = struct.unpack_from("<HH", data, off)
-        if slen < 4 or off + slen > hdr_len:
-            break
-        if sid == 9 and slen >= 5:
-            is_bg = data[off + 4] in (2, 3, 4)
-        elif sid == 2 and slen >= 32:
-            exec_bytes = data[off + 4 : off + 32]
-        off += (slen + 3) & ~3
-    if exec_bytes is None:
-        return None
-    # SectionExecution: entry(4), page_size(2), cache_blocks(1), flags(1), min_heap(4), payload_sz(4), min_stack(2), rpin(2), got_off(4), ...
-    page_sz, cache_blks = struct.unpack_from("<HB", exec_bytes, 4)
-    min_heap, pay_sz = struct.unpack_from("<II", exec_bytes, 8)
-    got_off = struct.unpack_from("<I", exec_bytes, 20)[0]
-    prof = exec_bytes[26]
-    if is_bg:
-        slot = max(pay_sz, got_off + 16) + min_heap
-        return ((slot + 7) & ~7), True
-    if prof == pack_krx.PROFILE_P1_PAGED:
-        root_end = (got_off + 7) & ~7
-        return root_end + (page_sz or 2048) * max(cache_blks, 1), False
-    return (((max(pay_sz, got_off + 16) + min_heap) + 7) & ~7), False
+    return int(info["total_bytes"]), bool(info["is_bg"])
 
 
 def _check_source_safety_gates(plan: PackagePlan) -> None:
@@ -922,7 +894,8 @@ def _finalize_package(plan: PackagePlan, unit_results: list[UnitResult], *, forc
         )
 
     coexist_info: dict[str, Any] | None = None
-    for fg_pkg, drv_pkg in COEXIST_PAIRS:
+    declared_peers = [(rel_name, p) for p in m.get("coexist", ()) if isinstance(p, str)]
+    for fg_pkg, drv_pkg in list(COEXIST_PAIRS) + declared_peers:
         if rel_name in (fg_pkg, drv_pkg):
             peer = drv_pkg if rel_name == fg_pkg else fg_pkg
             peer_toml = os.path.join(REPO_ROOT, "packages", peer, "krx.toml")

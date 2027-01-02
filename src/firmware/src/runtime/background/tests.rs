@@ -1053,3 +1053,32 @@ fn monkey_test_bg_daemon_wakes_service_bindings_and_parked_hooks() {
         reg.unbind_provider(Pid(p));
     }
 }
+
+#[test]
+fn p1_fmradio_anchored_at_zero_loads_bk1080_in_upper_tail_without_l7() {
+    let _g = BgTestGuard::lock();
+    crate::runtime::native_runner::init_native_slot();
+    let fg = crate::runtime::native_runner::slot_mut();
+    // Simulate `fmradio.pkg` (2,032 B root + 1 x 2,048 B P1 cache way = 4,080 B) anchored at 0
+    fg.is_loaded = true;
+    fg.is_paged = true;
+    fg.arena_off = 0;
+    fg.window.cache.configure(2048, 1, 2048, 2032, 0, 2672, 16_000, 0, 10);
+    assert_eq!(fg.window.cache.active_slots, 1);
+
+    // Loading `bk1080.drv` (1,952 B, Priority::Radio) MUST succeed in upper tail [4080..6032) without L7!
+    let (_idx, off) = BgManager::alloc_slot(
+        Pid(7),
+        KrxExecType::Driver,
+        Priority::Radio,
+        CapabilitySet::empty(),
+        1952,
+        0,
+    )
+    .expect("bk1080.drv must coexist with anchored P1 fmradio.pkg without L7 InsufficientRam");
+    assert_eq!(off, 4080);
+    assert!(off + 1952 <= crate::data::arena::TRANSIENT_ARENA_BYTES);
+    assert_eq!(BgManager::active_count(), 1);
+    BgManager::stop_pid(Pid(7));
+    crate::runtime::native_runner::init_native_slot();
+}

@@ -6,6 +6,7 @@ runtime = "paged"
 page_size = 2048
 cache_blocks = 1
 root_max = 2048
+coexist = ["sys/bk1080"]
 icon = "SIGNAL"
 caps = [
     "AUDIO_CAPTURE",

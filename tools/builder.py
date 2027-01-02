@@ -34,6 +34,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import boards  # noqa: E402
 import cli_ui  # noqa: E402
+import arena_budget  # noqa: E402
 import stackcheck  # noqa: E402
 import toolchain  # noqa: E402
 from concurrent.futures import ThreadPoolExecutor
@@ -553,6 +554,19 @@ def build_single_target(
                 sys.exit(cli_ui.EXIT_ERR)
         elif stack_info["free"] < 128:
             cli_ui.warn(f"Tight static stack margin: {stack_info['free']:+d} B free ({stack_info['pct']:.1f}% used).")
+
+    arena_res = arena_budget.audit_arena(root_dir)
+    if arena_res["count"] > 0:
+        if not arena_res["ok"]:
+            for ov in arena_res["overflows"]:
+                cli_ui.err(f"KRX Arena L7 overflow: {ov}")
+            if not args.size:
+                sys.exit(cli_ui.EXIT_ERR)
+        elif not args.quiet:
+            lim = arena_res["limits"]
+            cli_ui.ok(
+                f"KRX Arena OK ({arena_res['count']} pkgs · TRANSIENT {lim['transient_bytes']:,} B · ZONE_A {lim['zone_a_max_bytes']:,} B)"
+            )
 
     if inv_res is not None and inv_res.returncode != 0:
         cli_ui.err("Firmware architectural/safety invariants failed:")

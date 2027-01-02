@@ -183,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         # 1. Pre-flight Verification
         if not args.skip_tests:
             _run_checked([sys.executable, str(TOOLS_DIR / "farad_cli.py"), "abi", "--check"], "Verify ABI header sync")
+            _run_checked([sys.executable, str(TOOLS_DIR / "arena_budget.py")], "Audit KRX daemon-aware SRAM arena budget")
             _run_checked([sys.executable, str(TOOLS_DIR / "xfw.py"), "selftest"], "Run .xfw crypto/anti-brick selftest")
             _run_checked([sys.executable, str(TOOLS_DIR / "rigwire.py"), "test"], "Run RigWire protocol selftest")
             _run_checked([sys.executable, str(TOOLS_DIR / "farad_cli.py"), "test"], "Run Rust workspace unit tests")

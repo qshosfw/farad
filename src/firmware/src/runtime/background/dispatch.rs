@@ -232,13 +232,13 @@ impl BgManager {
                 reserved: 0,
                 payload: reason as u32,
             };
-            let t0 = py32_hal::delay::millis();
+            let t0 = bsp::time::millis();
             let _ = Self::invoke_slot_op(
                 idx,
                 kernel::proc::abi::KRX_OP_EVENT,
                 &raw const tick_ev as *const (),
             );
-            let elapsed = py32_hal::delay::millis().wrapping_sub(t0);
+            let elapsed = bsp::time::millis().wrapping_sub(t0);
             Self::enforce_budget(idx, elapsed, budget_ms, max_strikes);
         }
         has_ov
