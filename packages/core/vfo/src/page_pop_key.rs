@@ -72,7 +72,7 @@ fn render_zone_contact(api: &KrxApiTable, st: &mut VfoState) {
     rect(api, 4, y0 + 1, (tw + 2) as u8, 1, COLOR_FILL);
     rect(api, 5, y0 + 2, tw as u8, 5, COLOR_FILL);
     rect(api, 6, y0 + 7, (tw - 2) as u8, 1, COLOR_FILL);
-    txt(api, 5 + (tw >> 1), y0 + 6, title, COLOR_CLEAR, ALIGN_CENTER);
+    txt(api, 6 + (tw >> 1), y0 + 6, title, COLOR_CLEAR, ALIGN_CENTER);
 
     let n = ((st.tick_div >> 4) & 1) as i16;
     draw_ico(api, 9 - n, y0 + 12, (16 << 3) | 5);

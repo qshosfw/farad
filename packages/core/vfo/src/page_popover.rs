@@ -49,7 +49,7 @@ fn hang_tab(api: &KrxApiTable, y0: i16, title: &[u8]) {
     rect(api, 4, y0 + 1, (tw + 2) as u8, 1, COLOR_FILL);
     rect(api, 5, y0 + 2, tw as u8, 6, COLOR_FILL);
     dots(api, 5, 4 + tw, y0 + 7, tw - 1, COLOR_CLEAR);
-    txt(api, 5 + (tw >> 1), y0 + 6, title, COLOR_CLEAR, ALIGN_CENTER);
+    txt(api, 6 + (tw >> 1), y0 + 6, title, COLOR_CLEAR, ALIGN_CENTER);
 }
 
 /// Crisp 2px-thick animated Farad navigation chevrons `<` / `>`.
