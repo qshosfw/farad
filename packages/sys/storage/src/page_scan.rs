@@ -120,12 +120,12 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 1;
     }
 
-    // Incremental scan: cmd = 1..=9 scans ONE directory per tick so ToneSequencer never stalls
-    if st.ok == 0 || cmd > 9 {
+    // Incremental scan: cmd = 1..=17 scans ONE canonical directory per tick so ToneSequencer never stalls
+    if st.ok == 0 || cmd > 17 {
         return 0;
     }
-    const PATHS: &[u8] = b"/apps\0/user\0/user/media\0/pref\0/pref/app\0/sys\0/sys/log\0/log\0/ext\0";
-    const BUCKETS: [u8; 9] = [0, 1, 1, 2, 2, 3, 3, 4, 4];
+    const PATHS: &[u8] = b"/apps\0/user\0/user/media\0/user/splash\0/user/rogers\0/user/jingles\0/user/fonts\0/user/lang\0/user/scripts\0/user/dict\0/pref\0/pref/app\0/sys\0/sys/icons\0/sys/swap\0/log\0/ext\0";
+    const BUCKETS: [u8; 17] = [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3, 3, 3, 4, 4];
 
     let p = (cmd - 1) as u8;
     let dir = nth_packed_slice(PATHS, p);

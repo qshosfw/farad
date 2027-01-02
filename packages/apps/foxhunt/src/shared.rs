@@ -83,7 +83,7 @@ pub const FOX_PRESET_FREQS: [u32; 5] = [
 ];
 
 pub const PKG_PATH: &[u8] = b"/apps/foxhunt.pkg";
-pub const CFG_PATH: &[u8] = b"/pref/foxhunt.cfg";
+pub const CFG_PATH: &[u8] = b"/pref/app/foxhunt.cfg";
 pub const LOG_PATH: &[u8] = b"/user/foxhunt.fhl";
 pub const LOG_FOURCC: u32 = u32::from_le_bytes(*b"FOXL");
 pub const LOG_VER: u8 = 1;
@@ -156,7 +156,7 @@ pub const STO_APPLY_FREQ: u32 = 5;
 pub const STO_CYCLE_GAIN: u32 = 6;
 pub const STO_TOGGLE_ZOOM: u32 = 7;
 
-/// 32-byte power-of-two persistent configuration stored at `/pref/foxhunt.cfg`.
+/// 32-byte power-of-two persistent configuration stored at `/pref/app/foxhunt.cfg`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct HuntCfg {

@@ -1,4 +1,4 @@
-//! Block 8: `/user/spectrum.cfg` Persistence, `spectrum.plugin` Scanner & `/user/spectrum_hits.csv` Logger.
+//! Block 8: `/pref/app/spectrum.cfg` Persistence, `spectrum.plugin` Scanner & `/user/spectrum_hits.csv` Logger.
 #![no_std]
 #![no_main]
 

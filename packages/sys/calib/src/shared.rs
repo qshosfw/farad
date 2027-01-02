@@ -36,7 +36,7 @@ pub const MODAL_CALIB_ACT: u8 = 60;
 
 pub const SAFE_PA_MAX: u8 = 175;
 pub const EXT_IDENT: [u8; 4] = *b"CEXT";
-pub const EXT_PATH: &[u8] = b"/pref/calib_ext.dat";
+pub const EXT_PATH: &[u8] = b"/pref/app/calib.dat";
 
 // Self-calibration completion bitmask (`CalibExt::self_cal_flags`)
 pub const SC_SQL_VHF: u16 = 1 << 0;
@@ -52,7 +52,7 @@ pub const FLAG_OUTLINE: u8 = 1 << 2;
 pub const FLAG_ARROW_LEFT: u8 = 1 << 5;
 pub const FLAG_ARROW_RIGHT: u8 = 1 << 6;
 
-/// 256-byte (`2^8`) Extended Calibration record stored at `/pref/calib_ext.dat`.
+/// 256-byte (`2^8`) Extended Calibration record stored at `/pref/app/calib.dat`.
 /// Holds values beyond the 512 B factory sector: thermal observer, 8-point XTAL
 /// temperature LUT, FM deviation, subaudible/DTMF gains, AGC/RSSI/VOP/VDDA trims.
 #[repr(C, align(4))]

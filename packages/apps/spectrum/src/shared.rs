@@ -139,7 +139,7 @@ pub const FLAG_CHEVRON: u8 = 1 << 1;
 pub const FLAG_TOGGLE: u8 = 1 << 3;
 pub const FLAG_TOGGLE_ON: u8 = 1 << 4;
 
-pub const CFG_PATH: &[u8] = b"/user/spectrum.cfg";
+pub const CFG_PATH: &[u8] = b"/pref/app/spectrum.cfg";
 pub const BP_PATH: &[u8] = b"/user/bandplans.bnd";
 pub const CH_PATH: &[u8] = b"/user/channels.ch";
 pub const CFG_FOURCC: [u8; 4] = *b"SPC3";

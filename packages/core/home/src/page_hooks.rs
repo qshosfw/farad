@@ -1,4 +1,4 @@
-//! Block 7: `/user/home.cfg` Persistence & `home.quick` Extension Hook Scanner.
+//! Block 7: `/pref/app/home.cfg` Persistence & `home.quick` Extension Hook Scanner.
 #![no_std]
 #![no_main]
 

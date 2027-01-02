@@ -29,7 +29,7 @@ pub const BLK_STORAGE: usize = 6;
 pub const BLK_ROOM: usize = 7;
 
 pub const PKG_PATH: &[u8] = b"/apps/thermo.pkg";
-pub const CFG_PATH: &[u8] = b"/pref/thermo.cfg";
+pub const CFG_PATH: &[u8] = b"/pref/app/thermo.cfg";
 pub const LOG_CSV_PATH: &[u8] = b"/user/thermo.csv";
 pub const CFG_FOURCC: u32 = u32::from_le_bytes(*b"THRM");
 pub const CFG_VER: u8 = 2;
@@ -116,7 +116,7 @@ pub const K1_Q12_78: i32 = 52; // 4096 * (1 - e^(-1/78))
 pub const K1_Q12_90: i32 = 45; // 4096 * (1 - e^(-1/90))
 pub const K2_Q18: i32 = 156;   // 262144 * (1 - e^(-1/1680))
 
-/// 32-byte power-of-two persistent configuration stored at `/pref/thermo.cfg`.
+/// 32-byte power-of-two persistent configuration stored at `/pref/app/thermo.cfg`.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct ThermoCfg {

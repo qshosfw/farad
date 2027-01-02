@@ -36,7 +36,7 @@ const FLAG_RLE: u8 = 1 << 0;
 const BUCKETS: usize = 16;
 const MAX_PAYLOAD: usize = 256;
 const WEAR_COOLDOWN_MS: u32 = 5_000;
-const CFG_PATH: &[u8] = b"/pref/swap.cfg";
+const CFG_PATH: &[u8] = b"/pref/app/swap.cfg";
 const CFG_TAG: u8 = 0x53; // 'S'
 
 /// Compact `8 B` header + `48 B` payload (`56 B` slot, `336 B` total Tier-1 RAM).

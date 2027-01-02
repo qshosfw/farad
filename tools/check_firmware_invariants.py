@@ -525,6 +525,45 @@ def check_elf_sections(elf_path, strict_80k=False, hard_limit=None):
     return warnings, errors
 
 
+KERNFS_OS_PREF_ROOT = {
+    "/pref/display.cfg",
+    "/pref/audio.cfg",
+    "/pref/keys.cfg",
+    "/pref/system.cfg",
+    "/pref/battery.cfg",
+    "/pref/apps.cfg",
+    "/pref/lang.active",
+    "/pref/lang.idx",
+    "/pref/lang.fnt",
+}
+KERNFS_PKG_PATH_RE = re.compile(r'b?"(/(?:user|pref)/[^"\0\\]+)"')
+
+
+def check_kernfs_path_hygiene():
+    """Enforce canonical KernFS v2.1 layout across packages/*:
+    - All app/module/daemon preferences (.cfg, .ord, _ext.dat) must live in /pref/app/,
+      never dumped into /user/ or /pref/ root (which is reserved for the 6 OS domains).
+    """
+    errors = []
+    for rel, content in iter_rs_files("packages"):
+        src = strip_cfg_test(content)
+        for lineno, line in enumerate(src.splitlines(), 1):
+            code = line.split("//", 1)[0]
+            for m in KERNFS_PKG_PATH_RE.finditer(code):
+                path = m.group(1)
+                if path.startswith("/pref/app/"):
+                    continue
+                if path.startswith("/pref/") and path not in KERNFS_OS_PREF_ROOT:
+                    errors.append(
+                        f"{rel}:{lineno}: non-OS config path '{path}' in /pref/ root — move to /pref/app/"
+                    )
+                elif path.startswith("/user/") and path.endswith((".cfg", ".ord")):
+                    errors.append(
+                        f"{rel}:{lineno}: app config path '{path}' in /user/ — move to /pref/app/"
+                    )
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser(description="Verify Farad architectural, safety, timing, NDA, and ELF invariants.")
     ap.add_argument(
@@ -559,6 +598,7 @@ def main():
     tx_errors, rf_debt_files = check_single_tx_gate_invariants()
     all_errors.extend(tx_errors)
     all_errors.extend(check_no_raw_exit_badges())
+    all_errors.extend(check_kernfs_path_hygiene())
     hard_limit = args.flash_limit
     if hard_limit is None and args.target:
         try:

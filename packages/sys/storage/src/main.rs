@@ -23,7 +23,7 @@ fn on_event(api: &KrxApiTable, st: &mut StorageState, ev: &KrxEvent) -> u32 {
     match ev.kind {
         KRX_EV_TICK => {
             let mut dirty = 0u32;
-            if st.scanned < 10 {
+            if st.scanned < 18 {
                 let step = st.scanned;
                 st.scanned = step + 1;
                 let _ = call_paged(api, PAGE_SCAN, st, step);

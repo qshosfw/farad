@@ -536,6 +536,7 @@ def _provision_core_packages_if_present(emu: Emulator) -> list[str]:
     for src_rel, dst_path in (
         (Path("assets/media/sys_icons.icn"), "/sys/icons.icn"),
         (Path("assets/media/symbols.icn"), "/sys/icons/symbols.icn"),
+        (Path("assets/media/batteries.bat"), "/sys/batteries.bat"),
     ):
         full = REPO_ROOT / src_rel
         if full.is_file():

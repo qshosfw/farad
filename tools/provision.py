@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         icon_specs = [
             (f"icons:{icon_theme}", "/sys/icons.icn", media_dir / sys_fname),
             ("icons:symbols", "/sys/icons/symbols.icn", media_dir / "symbols.icn"),
-            ("icons:apps_16", "/sys/icons/apps_16.icn", media_dir / "apps_16.icn"),
+            ("sys:batteries", "/sys/batteries.bat", media_dir / "batteries.bat"),
         ]
         for label, remote, ipath in icon_specs:
             if ipath.is_file():

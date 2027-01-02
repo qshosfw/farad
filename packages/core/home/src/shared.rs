@@ -52,14 +52,14 @@ pub const MODAL_ANIM: u8 = 3;
 pub const MODAL_TRANS: u8 = 4;
 pub const MODAL_APP_ACTION: u8 = 5;
 
-pub const ORD_PATH: &[u8] = b"/user/home.ord";
+pub const ORD_PATH: &[u8] = b"/pref/app/home.ord";
 
 pub const FLAG_SELECTED: u8 = 1 << 0;
 pub const FLAG_CHEVRON: u8 = 1 << 1;
 pub const FLAG_TOGGLE: u8 = 1 << 3;
 pub const FLAG_TOGGLE_ON: u8 = 1 << 4;
 
-pub const CFG_PATH: &[u8] = b"/user/home.cfg";
+pub const CFG_PATH: &[u8] = b"/pref/app/home.cfg";
 pub const CFG_FOURCC: [u8; 4] = *b"HOME";
 
 pub const VIEW_NAMES: &[u8] = b"Icon Grid\0Kinetic List\0Focus\0";

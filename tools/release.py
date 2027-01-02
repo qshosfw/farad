@@ -60,6 +60,7 @@ RELEASE_MODULES: list[tuple[str, str, str]] = [
     ("packages/sys/rtc/rtc.mod", "/apps/rtc.mod", "always"),
     ("assets/media/sys_icons.icn", "/sys/icons.icn", "always"),
     ("assets/media/symbols.icn", "/sys/icons/symbols.icn", "always"),
+    ("assets/media/batteries.bat", "/sys/batteries.bat", "always"),
 ]
 
 

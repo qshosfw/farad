@@ -1,7 +1,7 @@
 //! `calib.mod` — Precision RF, Thermal, Audio & Hardware Calibration Workbench (`P1 v2`).
 //!
 //! Manages the 512 B factory `/sys/calib.dat` (atomic Ascon-128 MAC signed commits +
-//! `/sys/calib.bak` rollback) alongside the 256 B extended `/pref/calib_ext.dat` (thermal
+//! `/sys/calib.bak` rollback) alongside the 256 B extended `/pref/app/calib.dat` (thermal
 //! observer, 8-point XTAL temp LUT, FM deviation, subaudible/DTMF gains, VDDA/VOP trims)
 //! and autonomous self-calibration routines (Auto-SQL, AFC XTAL Auto-Zero, Auto-VOX,
 //! Room-Temp Thermal Self-Cal, 6-Pt Battery Curve Auto-Fit, and Safety Sanitizer).

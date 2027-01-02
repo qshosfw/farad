@@ -1,4 +1,4 @@
-//! Block 8: Home Shell `modald` App Action Menu & Persistent App Reordering (`/user/home.ord`).
+//! Block 8: Home Shell `modald` App Action Menu & Persistent App Reordering (`/pref/app/home.ord`).
 #![no_std]
 #![no_main]
 
