@@ -30,7 +30,7 @@ const BUILTIN_BANDS: [BandDef; 11] = [
     BandDef { start_hz: 433_050_000, end_hz: 434_790_000, step_hz: 25_000, mod_mode: 0, bw_idx: 1, span_idx: 4, flags: 1, name: *b"ISM 433\0" },
     BandDef { start_hz: 26_965_000, end_hz: 27_405_000, step_hz: 10_000, mod_mode: 1, bw_idx: 1, span_idx: 3, flags: 1, name: *b"CB 27M\0\0" },
     BandDef { start_hz: 151_820_000, end_hz: 154_600_000, step_hz: 12_500, mod_mode: 0, bw_idx: 1, span_idx: 5, flags: 1, name: *b"MURS VHF" },
-    BandDef { start_hz: 243_000_000, end_hz: 270_000_000, step_hz: 25_000, mod_mode: 0, bw_idx: 2, span_idx: 8, flags: 1, name: *b"SATCOM\0\0" },
+    BandDef { start_hz: 243_000_000, end_hz: 270_000_000, step_hz: 5_000, mod_mode: 0, bw_idx: 1, span_idx: 5, flags: 1, name: *b"SATCOM\0\0" },
 ];
 
 #[inline(always)]

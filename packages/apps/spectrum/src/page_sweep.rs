@@ -28,22 +28,18 @@ fn update_monitor(api: &KrxApiTable, st: &mut State, mode: u8) {
         let step = active_tune_step(st);
         let raw_hz = bin_freq_hz(st, st.cur_bin);
         let base = st.band_start_hz;
-        let tune_hz = if st.cfg.scan_mode != SCAN_MEM && raw_hz >= base {
+        let tune_hz = if st.cfg.scan_mode != SCAN_MEM && raw_hz >= base && st.cfg.span_idx >= 3 {
             base + api.udivmod(raw_hz - base + (step >> 1), step) * step
         } else {
             raw_hz
         };
         set_p(api, prop::RF_MODULATION, st.cfg.mod_mode);
-        set_p(api, prop::RF_AGC, st.cfg.agc_on);
         let _ = api.call_op(Op::RfTune, tune_hz as usize, bw_code, step as usize);
         st.mon_ctcss = 0;
         st.sweep_cnt = 0;
     }
-    let mon = u8::from(enable && st.muted == 0);
-    if !enable {
-        set_p(api, prop::RF_AGC, 1);
-    }
-    set_p(api, prop::RF_MONITOR, mon);
+    set_p(api, prop::RF_AGC, if enable { st.cfg.agc_on } else { 1 });
+    set_p(api, prop::RF_MONITOR, u8::from(enable && st.muted == 0));
     st.monitoring = mode;
 }
 
@@ -68,16 +64,18 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
         st.peak[idx] = v;
     }
 
-    if st.muted == 0 && st.cfg.sql_dbm > -128 {
-        set_p(api, prop::RF_MONITOR, u8::from(rssi >= st.cfg.sql_dbm as i16));
-    }
-    if st.monitoring == 2 && st.cfg.auto_listen == 1 {
-        if rssi >= sql_thr(st) - 3 {
-            st.sweep_cnt = 0;
-        } else {
-            st.sweep_cnt = st.sweep_cnt.saturating_add(1);
-            if st.sweep_cnt > 12 {
-                update_monitor(api, st, 0);
+    if st.monitoring == 2 {
+        if st.muted == 0 && st.cfg.sql_dbm > -128 {
+            set_p(api, prop::RF_MONITOR, u8::from(rssi >= st.cfg.sql_dbm as i16));
+        }
+        if st.cfg.auto_listen == 1 {
+            if rssi >= sql_thr(st) - 3 {
+                st.sweep_cnt = 0;
+            } else {
+                st.sweep_cnt = st.sweep_cnt.saturating_add(1);
+                if st.sweep_cnt > 12 {
+                    update_monitor(api, st, 0);
+                }
             }
         }
     }
