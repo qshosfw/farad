@@ -56,7 +56,9 @@ nominal_mv = 7_400
 warn_mv = 6_800
 shut_mv = 6_300
 min_tx_mv = 6_400
-packs_mah = [2500]
+packs_mah = [2500, 3000]
+default_pack = "BP6828SF"
+packs = ["BP6828SF", "BPK11-3000", "EXT-PSU"]
 soft_off = false
 vbat_rtc = false
 

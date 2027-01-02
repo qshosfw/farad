@@ -52,6 +52,8 @@ warn_mv = 6_800
 shut_mv = 6_300
 min_tx_mv = 6_400
 packs_mah = [2200, 2600, 3500]
+default_pack = "BP1826SA"
+packs = ["BP1826SA", "BPK5-2200", "BPK5-3500", "EXT-PSU"]
 soft_off = true
 vbat_rtc = true
 
@@ -63,7 +65,7 @@ ptt_count = 1
 
 [caps]
 rf = ["vhf_uhf", "hf_rx", "wfm_rx", "am_rx", "ssb_rx", "closed_loop_pa", "af_disc_tap", "fsk_modem"]
-io = ["usb_device", "uart_host", "wireless_link", "gnss", "rgb_backlight", "vbat_rtc", "soft_power_off"]
+io = ["usb_device", "uart_host", "wireless_link", "gnss", "rgb_backlight", "vbat_rtc", "soft_power_off", "side_key_3"]
 
 [dma1]
 ch1 = "ADC1"

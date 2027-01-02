@@ -1,0 +1,167 @@
+# Farad Declarative Battery Pack Catalog
+#
+# Single source of truth for real OEM and aftermarket transceiver battery packs.
+# Compiled into zero-Flash-overhead 32-byte `BAT1` records (`/sys/batteries.bat`)
+# by `tools/pack_media.py` for userland `power.mod` and Farad Dock.
+#
+# Fields:
+#   id               Stable u8 BatteryType ID (matches /pref/battery.cfg)
+#   model            Manufacturer / OEM pack model code (max 12 ASCII bytes)
+#   alt_codes        Known aftermarket / regional equivalent part numbers
+#   label            Human-readable short description
+#   chemistry        "li-ion" | "li-po" | "lifepo4" | "external"
+#   cells            Series cell count (e.g. 2 for 2S 7.4V; 0 for external DC)
+#   capacity_mah     Rated capacity in mAh (0 for external DC eliminator)
+#   nominal_mv       Nominal pack voltage (mV)
+#   charge_max_mv    Full-charge OCV ceiling (mV)
+#   cutoff_mv        Safe discharge cutoff (mV)
+#   ir_mohm          Typical pack internal resistance (mOhm, for TX sag compensation)
+#   usb_c            Pack integrates a direct USB Type-C charging port
+#   boards           Compatible board slugs from `src/board/*/board.toml`
+#   curve_mv         6-point OCV discharge curve [95%, 75%, 50%, 22%, 8%, 0%] in mV
+
+schema = 1
+
+[[pack]]
+id = 0
+model = "BPK5"
+alt_codes = ["BL-K5", "K5-1600"]
+label = "Quansheng BPK5 1600 mAh"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 1600
+nominal_mv = 7200
+charge_max_mv = 8380
+cutoff_mv = 6000
+ir_mohm = 210
+usb_c = false
+boards = ["uv-k1"]
+curve_mv = [8200, 7800, 7450, 7150, 6700, 6000]
+
+[[pack]]
+id = 1
+model = "BPK5-2200"
+alt_codes = ["K5-2200C", "K6-2200"]
+label = "Extended 2200 mAh USB-C"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 2200
+nominal_mv = 7400
+charge_max_mv = 8390
+cutoff_mv = 6000
+ir_mohm = 175
+usb_c = true
+boards = ["uv-k1", "uv-k10pro"]
+curve_mv = [8250, 7850, 7500, 7200, 6800, 6000]
+
+[[pack]]
+id = 2
+model = "BPK5-3500"
+alt_codes = ["K5-3500C", "BPK10-3500"]
+label = "High-Cap 3500 mAh USB-C"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 3500
+nominal_mv = 7400
+charge_max_mv = 8400
+cutoff_mv = 6000
+ir_mohm = 130
+usb_c = true
+boards = ["uv-k1", "uv-k10pro"]
+curve_mv = [8280, 7900, 7550, 7250, 6850, 6000]
+
+[[pack]]
+id = 3
+model = "BP01400"
+alt_codes = ["BP9614SD", "K1-1400", "K1-1500"]
+label = "Quansheng BP01400 1400 mAh"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 1400
+nominal_mv = 7400
+charge_max_mv = 8360
+cutoff_mv = 6000
+ir_mohm = 230
+usb_c = false
+boards = ["uv-k1"]
+curve_mv = [8180, 7780, 7420, 7120, 6680, 6000]
+
+[[pack]]
+id = 4
+model = "BPK1-2500"
+alt_codes = ["BP6828SF", "TK11-2500"]
+label = "Extended 2500 mAh USB-C"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 2500
+nominal_mv = 7400
+charge_max_mv = 8390
+cutoff_mv = 6000
+ir_mohm = 155
+usb_c = true
+boards = ["uv-k1", "tk11"]
+curve_mv = [8260, 7880, 7520, 7220, 6820, 6000]
+
+[[pack]]
+id = 5
+model = "EXT-PSU"
+alt_codes = ["ELIMINATOR", "DC-12V"]
+label = "External DC / Eliminator"
+chemistry = "external"
+cells = 0
+capacity_mah = 0
+nominal_mv = 7800
+charge_max_mv = 8400
+cutoff_mv = 0
+ir_mohm = 20
+usb_c = false
+boards = ["uv-k1", "uv-k10pro", "tk11"]
+curve_mv = [8400, 8000, 7600, 7200, 6800, 6000]
+
+[[pack]]
+id = 6
+model = "BP1826SA"
+alt_codes = ["K10-2600", "K10-2500"]
+label = "Quansheng BP1826SA 2600 mAh"
+chemistry = "li-po"
+cells = 2
+capacity_mah = 2600
+nominal_mv = 7400
+charge_max_mv = 8400
+cutoff_mv = 6000
+ir_mohm = 145
+usb_c = true
+boards = ["uv-k10pro"]
+curve_mv = [8270, 7890, 7530, 7230, 6830, 6000]
+
+[[pack]]
+id = 7
+model = "BP6828SF"
+alt_codes = ["TK11-5-2500"]
+label = "Quansheng BP6828SF 2500 mAh"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 2500
+nominal_mv = 7400
+charge_max_mv = 8400
+cutoff_mv = 6000
+ir_mohm = 150
+usb_c = true
+boards = ["tk11"]
+curve_mv = [8260, 7880, 7520, 7220, 6820, 6000]
+
+[[pack]]
+id = 8
+model = "BPK11-3000"
+alt_codes = ["TK11-8-3000"]
+label = "Quansheng TK11-8 3000 mAh"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 3000
+nominal_mv = 7400
+charge_max_mv = 8400
+cutoff_mv = 6000
+ir_mohm = 135
+usb_c = true
+boards = ["tk11"]
+curve_mv = [8270, 7890, 7540, 7240, 6840, 6000]

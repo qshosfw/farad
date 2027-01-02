@@ -49,7 +49,9 @@ nominal_mv = 7_400
 warn_mv = 6_800
 shut_mv = 6_300
 min_tx_mv = 6_400
-packs_mah = [1500, 1600, 2200, 2500, 3500]
+packs_mah = [1400, 1600, 2200, 2500, 3500]
+default_pack = "BP01400"
+packs = ["BP01400", "BPK5", "BPK5-2200", "BPK1-2500", "BPK5-3500", "EXT-PSU"]
 soft_off = false
 vbat_rtc = false
 

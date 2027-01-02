@@ -1238,6 +1238,9 @@ def main(argv: list[str] | None = None) -> int:
     p_chk.add_argument("out_dir", type=Path)
     p_chk.add_argument("--font", type=Path, required=True, help="Base .fnt pack (e.g. assets/media/tiny5.fnt) for glyph & width checks")
     p_chk.add_argument("--max-px", type=int, default=96)
+    p_bat = sub.add_parser("pack-batteries", help="Compile assets/hardware/batteries.toml into 32-byte BAT1 binary catalog")
+    p_bat.add_argument("src", type=Path, nargs="?", default=REPO_ROOT / "assets" / "hardware" / "batteries.toml")
+    p_bat.add_argument("dst", type=Path, nargs="?", default=REPO_ROOT / "assets" / "media" / "batteries.bat")
     p_in = sub.add_parser("inspect", help="Inspect, verify CRC-16, and optionally preview .icn, .fnt, or .lng pack")
     p_in.add_argument("file", type=Path)
     p_in.add_argument("--preview", action="store_true", help="Render 1-bit icons in terminal (for .icn packs)")
@@ -1295,6 +1298,33 @@ def main(argv: list[str] | None = None) -> int:
         if missing_total:
             return cli_ui.EXIT_ERR
         cli_ui.ok(f"Verified {len(tomls)} language packs cleanly (0 collisions, 0 missing glyphs in {args.font.name}).")
+    elif args.cmd == "pack-batteries":
+        doc = tomllib.loads(args.src.read_text(encoding="utf-8"))
+        packs = doc.get("pack", [])
+        chem_map = {"li-ion": 0, "li-po": 1, "lifepo4": 2, "external": 3}
+        payload = bytearray()
+        for pk in packs:
+            pid = int(pk["id"]) & 0xFF
+            chem = chem_map.get(str(pk.get("chemistry", "li-ion")).lower(), 0)
+            cells = int(pk.get("cells", 2)) & 0xFF
+            flags = 1 if pk.get("usb_c") else 0
+            cap = int(pk.get("capacity_mah", 0)) & 0xFFFF
+            nom = int(pk.get("nominal_mv", 7400)) & 0xFFFF
+            vmax10 = (int(pk.get("charge_max_mv", 8400)) // 10) & 0xFFFF
+            ir = int(pk.get("ir_mohm", 180)) & 0xFFFF
+            model_b = str(pk["model"]).encode("ascii")[:12].ljust(12, b"\x00")
+            curve = [max(0, min(255, (int(mv) // 10) - 600)) for mv in pk.get("curve_mv", [8200, 7800, 7450, 7150, 6700, 6000])[:6]]
+            curve += [0] * (6 - len(curve))
+            rec_body = struct.pack("<BBBBHHHH12s6B", pid, chem, cells, flags, cap, nom, vmax10, ir, model_b, *curve)
+            assert len(rec_body) == 30
+            rec = rec_body + struct.pack("<H", crc16_ccitt(rec_body))
+            assert len(rec) == 32
+            payload.extend(rec)
+        hdr = struct.pack("<4sHHBBBBHH", b"BAT1", 0x0100, len(packs), 32, 0, 0, 0, 0, crc16_ccitt(bytes(payload)))
+        assert len(hdr) == 16
+        args.dst.parent.mkdir(parents=True, exist_ok=True)
+        args.dst.write_bytes(hdr + payload)
+        print(f"Packed {len(packs)} battery models (32 B BAT1 records) -> {args.dst} ({len(hdr)+len(payload)} bytes)")
     elif args.cmd == "inspect":
         inspect_pack(args.file, as_json=args.as_json, preview=args.preview, limit=args.limit)
     return cli_ui.EXIT_OK

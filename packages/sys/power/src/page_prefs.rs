@@ -84,11 +84,34 @@ fn push_opt(dst: &mut [u8; 48], mut p: usize, tid: u8, ord: u8) -> usize {
     (p + 1).min(47)
 }
 
+fn lookup_bat1(api: &KrxApiTable, pack_id: u8, out_model: &mut [u8; 12]) -> Option<u16> {
+    let mut rec = [0u8; 32];
+    if api.read_file_at(b"/sys/batteries.bat", 16 + ((pack_id as u32) << 5), &mut rec) < 32
+        || rec[0] != pack_id
+    {
+        return None;
+    }
+    let _ = copy_bytes(out_model, 0, subslice(&rec, 12, 24));
+    Some(u16::from_le_bytes([rec[4], rec[5]]))
+}
+
 fn hydrate_choices(api: &KrxApiTable, st: &mut PowerState) {
     let raw = api.prop_get(prop::BATTERY_TYPE);
-    st.cap_mah = pack_capacity_mah(raw);
-    let (bt, bo) = batt_ord(st.is_k1, raw);
-    let mut p = push_opt(&mut st.choice_vals, 0, bt, bo);
+    let mut m_buf = [0u8; 12];
+    let mut p = if let Some(cap) = lookup_bat1(api, raw, &mut m_buf) {
+        st.cap_mah = cap;
+        let mut ml = 0usize;
+        while ml < 12 && m_buf[ml] != 0 {
+            ml += 1;
+        }
+        let end = copy_bytes(&mut st.choice_vals, 0, subslice(&m_buf, 0, ml));
+        set_byte(&mut st.choice_vals, end, 0);
+        (end + 1).min(47)
+    } else {
+        st.cap_mah = pack_capacity_mah(raw);
+        let (bt, bo) = batt_ord(st.is_k1, raw);
+        push_opt(&mut st.choice_vals, 0, bt, bo)
+    };
     p = push_opt(&mut st.choice_vals, p, 3, api.prop_get(prop::BATTERY_FORMAT));
     p = push_opt(&mut st.choice_vals, p, 4, api.prop_get(prop::AUTO_POWER_OFF));
     let _ = push_opt(&mut st.choice_vals, p, 5, api.prop_get(prop::POWER_PROFILE));

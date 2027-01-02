@@ -32,7 +32,7 @@ VALID_RF_CAPS = {
 VALID_IO_CAPS = {
     "usb_device", "uart_host", "wireless_link", "gnss", "torch",
     "rgb_backlight", "rgb_status_led", "vbat_rtc", "rotary_encoder",
-    "volume_pot", "external_power", "soft_power_off",
+    "volume_pot", "external_power", "soft_power_off", "side_key_3",
 }
 
 
@@ -218,7 +218,23 @@ def validate_board_toml(path: Path, platforms: dict[str, dict] | None = None) ->
             else:
                 seen_dma[p] = ch
 
-    # 5. RF chain bounds
+    # 5. Declarative battery pack catalog validation (assets/hardware/batteries.toml)
+    bat_toml = ROOT / "assets" / "hardware" / "batteries.toml"
+    pwr = data.get("power", {})
+    if bat_toml.is_file() and ("packs" in pwr or "default_pack" in pwr):
+        bat_doc = tomllib.loads(bat_toml.read_text(encoding="utf-8"))
+        known_models = {str(p.get("model", "")) for p in bat_doc.get("pack", [])}
+        decl_packs = [str(x) for x in pwr.get("packs", [])]
+        for mp in decl_packs:
+            if mp not in known_models:
+                errs.append(f"{rel}: power.packs references unknown battery model '{mp}' (not in assets/hardware/batteries.toml)")
+        def_pack = str(pwr.get("default_pack", ""))
+        if def_pack and def_pack not in known_models:
+            errs.append(f"{rel}: power.default_pack '{def_pack}' not found in assets/hardware/batteries.toml")
+        elif def_pack and decl_packs and def_pack not in decl_packs:
+            errs.append(f"{rel}: power.default_pack '{def_pack}' must be listed in power.packs")
+
+    # 6. RF chain bounds
     chains = data.get("rf", {}).get("chain", [])
     if not chains:
         errs.append(f"{rel}: must declare at least one [[rf.chain]]")
