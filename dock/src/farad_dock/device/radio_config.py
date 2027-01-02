@@ -7,8 +7,44 @@ Pure Python with zero GTK dependencies so CLI, tests, LanguagesView, and RadioSe
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 import struct
+import tomllib
 from typing import Any
+
+
+def _load_battery_pack_choices() -> tuple[str, ...]:
+    """Load real OEM battery pack labels from `assets/hardware/batteries.toml` (ordered by ID)."""
+    fallback = (
+        "BPK5 (1600 mAh)",
+        "BPK5-2200 (2200 mAh)",
+        "BPK5-3500 (3500 mAh)",
+        "BP01400 (1400 mAh)",
+        "BPK1-2500 (2500 mAh)",
+        "EXT-PSU (External)",
+        "BP1826SA (2600 mAh)",
+        "BP6828SF (2500 mAh)",
+        "BPK11-3000 (3000 mAh)",
+    )
+    try:
+        toml_path = Path(__file__).resolve().parents[4] / "assets" / "hardware" / "batteries.toml"
+        if not toml_path.is_file():
+            return fallback
+        doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        by_id: dict[int, str] = {}
+        for pk in doc.get("pack", []):
+            pid = int(pk["id"])
+            model = str(pk.get("model", f"Pack {pid}"))
+            cap = int(pk.get("capacity_mah", 0))
+            by_id[pid] = f"{model} ({cap} mAh)" if cap > 0 else f"{model} (External)"
+        if not by_id:
+            return fallback
+        return tuple(by_id.get(i, f"Pack {i}") for i in range(max(by_id) + 1))
+    except Exception:
+        return fallback
+
+
+BATTERY_PACK_CHOICES: tuple[str, ...] = _load_battery_pack_choices()
 
 # Canonical SystemConfig (domain 3) language field offsets
 SYS_DOMAIN_IDX = 3
@@ -115,7 +151,7 @@ CONFIG_DOMAINS: tuple[DomainSpec, ...] = (
     DomainSpec(
         4, "battery", "Power", "battery-good-symbolic", "/pref/battery.cfg",
         (
-            FieldSpec("battery_type", 1, "choice", "Battery Pack", choices=("1600 mAh", "2200 mAh", "3500 mAh", "1500 mAh (K1)", "2500 mAh (K1)", "External"), section="Power Management"),
+            FieldSpec("battery_type", 1, "choice", "Battery Pack", choices=BATTERY_PACK_CHOICES, section="Power Management"),
             FieldSpec("power_profile", 3, "choice", "Power Mode", choices=("Power Saver", "Balanced", "Performance"), section="Power Management"),
             FieldSpec("auto_power_off_min", 4, "choice", "Auto Power Off", choices=("Off", "15 min", "30 min", "1 hour"), section="Power Management"),
             FieldSpec("charging_detect", 5, "switch", "Charge Detection", "Detect USB-C or cradle charging", section="Power Management"),
