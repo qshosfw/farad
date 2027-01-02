@@ -52,6 +52,7 @@ checksum = "46afbd2983a5d5a7bd740ccb198caf5b82f45c40c09c0eed36052d91cb92e719"
 name = "bsp-tk11"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "ap8048-hal",
  "ap8048-pac",
  "kern-platform-traits",
@@ -61,6 +62,7 @@ dependencies = [
 name = "bsp-uv-k1"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "calib",
  "cortex-m",
  "kern-platform-traits",
@@ -72,6 +74,7 @@ dependencies = [
 name = "bsp-uv-k10pro"
 version = "0.1.0"
 dependencies = [
+ "abi",
  "calib",
  "cortex-m",
  "kern-platform-traits",

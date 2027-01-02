@@ -7,6 +7,7 @@ Generates strictly aligned, CRC32-verified .pkg binary packages for ARM Cortex-M
 
 import argparse
 import os
+from pathlib import Path
 import struct
 import sys
 import zlib
@@ -109,6 +110,30 @@ def resolve_runtime_mode(mode: str) -> tuple[int, int]:
         raise ValueError(f"Unknown KRX runtime mode '{mode}'; expected one of: resident, paged, fixed, declare")
     return RUNTIME_MODES[key]
 
+# Target ISA codes stored in `SectionExecution.reserved[1]` matching `abi::TargetGeometry::ARCH_*`.
+# `0` = legacy/universal ARMv6-M (admitted on M0+, M3, M4F).
+ARCH_UNIVERSAL = 0
+ARCH_ARMV6M = 1
+ARCH_ARMV7M = 2
+ARCH_ARMV7EM = 3
+
+ARCH_NAMES = {
+    ARCH_UNIVERSAL: "thumbv6m",
+    ARCH_ARMV6M: "thumbv6m",
+    ARCH_ARMV7M: "thumbv7m",
+    ARCH_ARMV7EM: "thumbv7em",
+}
+
+ARCH_BY_NAME = {
+    "thumbv6m": ARCH_UNIVERSAL,
+    "armv6m": ARCH_UNIVERSAL,
+    "universal": ARCH_UNIVERSAL,
+    "thumbv7m": ARCH_ARMV7M,
+    "armv7m": ARCH_ARMV7M,
+    "thumbv7em": ARCH_ARMV7EM,
+    "armv7em": ARCH_ARMV7EM,
+}
+
 # Section IDs
 SEC_IDENTITY = 0x0001
 SEC_EXECUTION = 0x0002
@@ -199,6 +224,7 @@ class KrxPackageBuilder:
         self.got_offset = 0
         self.reloc_offset = 0
         self.reloc_count = 0
+        self.target_arch = ARCH_UNIVERSAL
         self.auto_page = False
         self.caps = resolve_mask("KRX_CAP", "DISPLAY_DIRECT|KEYPAD")
         self.payload = bytearray()
@@ -298,11 +324,21 @@ class KrxPackageBuilder:
         """Encode relocation offsets into delta relocation stream v2 with 16-bit escapes."""
         if not reloc_offsets:
             return
+        if len(reloc_offsets) > 0xFFFF:
+            raise ValueError(f"Too many relocations ({len(reloc_offsets)} > 65535)")
         relocs = sorted(reloc_offsets)
         stream = bytearray()
         prev = 0
-        for off in relocs:
+        for idx, off in enumerate(relocs):
+            if off <= 0:
+                raise ValueError(f"Invalid relocation offset {off}: must be > 0 (0 is stream terminator)")
+            if (off & 3) != 0:
+                raise ValueError(f"Unaligned relocation offset 0x{off:X}: must be 4-byte aligned")
             delta = off - prev
+            if idx > 0 and delta == 0:
+                raise ValueError(f"Duplicate relocation offset 0x{off:X}")
+            if delta > 0xFFFF:
+                raise ValueError(f"Relocation delta {delta} exceeds 16-bit escape maximum (65535)")
             prev = off
             if delta < 0xFF:
                 stream.append(delta)
@@ -470,7 +506,7 @@ class KrxPackageBuilder:
         exec_body.extend(struct.pack("<H", 0))  # rt_pin_mask
         exec_body.extend(struct.pack("<H", 0))  # max_fault_latency_us
         exec_body.append(self.profile)          # reserved[0] = explicit profile
-        exec_body.append(0)                     # reserved[1]
+        exec_body.append(self.target_arch)      # reserved[1] = target ISA (0=v6m, 1=v7m, 2=v7em)
         assert len(exec_body) == 28
         sections.append((SEC_EXECUTION, exec_body))
 
@@ -599,7 +635,7 @@ class KrxPackageBuilder:
         return bytes(full_package)
 
 
-def verify_package(package_bytes: bytes) -> dict:
+def verify_package(package_bytes: bytes, seal_key: bytes | None = None) -> dict:
     """Rigorous pre-flight verification of a packed KRX binary."""
     if len(package_bytes) < 24:
         raise ValueError("Package is shorter than normative preamble size (24 B)")
@@ -614,8 +650,8 @@ def verify_package(package_bytes: bytes) -> dict:
     section_count, total_header_len, flags, payload_crc, header_crc, link_base = struct.unpack(
         "<HHHIII", package_bytes[6:24]
     )
-    if total_header_len < 24 or (total_header_len & 3) != 0:
-        raise ValueError(f"Unaligned or invalid total header length: {total_header_len}")
+    if total_header_len < 24 or total_header_len > 1024 or (total_header_len & 3) != 0:
+        raise ValueError(f"Unaligned or out-of-range total header length: {total_header_len}")
     if len(package_bytes) < total_header_len:
         raise ValueError(f"Truncated file: size {len(package_bytes)} < header {total_header_len}")
 
@@ -629,14 +665,24 @@ def verify_package(package_bytes: bytes) -> dict:
     if payload_crc != 0 and actual_payload_crc != payload_crc:
         raise ValueError(f"Payload CRC32 mismatch: expected 0x{payload_crc:08X}, calculated 0x{actual_payload_crc:08X}")
 
-    # Inspect sections
+    # Inspect sections with duplicate-TLV smuggling detection
     offset = 24
     seen_sections = []
+    seen_ids: set[int] = set()
     profile_code = None
+    target_arch = ARCH_ARMV6M
     exec_type = EXEC_APP
     exec_payload_size = len(payload)
     exec_min_heap = 0
     exec_got_offset = 0
+    exec_entry = 0
+    exec_page_size = 0
+    exec_reloc_offset = 0
+    exec_reloc_count = 0
+    ident_name = "App"
+    ident_min_abi = 0
+    declared_caps = 0
+    seal_body: bytes | None = None
     has_service_exports = False
     while offset + 4 <= total_header_len:
         sec_id, sec_len = struct.unpack("<HH", package_bytes[offset : offset + 4])
@@ -644,22 +690,101 @@ def verify_package(package_bytes: bytes) -> dict:
             break  # string pool reached
         if sec_len < 4 or offset + sec_len > total_header_len:
             raise ValueError(f"Invalid section 0x{sec_id:04X} length: {sec_len}")
+        if sec_id in seen_ids:
+            raise ValueError(f"Duplicate section 0x{sec_id:04X} ({SEC_NAMES[sec_id]})")
+        seen_ids.add(sec_id)
         if sec_id == SEC_LEAF_MAP:
             raise ValueError("Retired P0 LeafMap section (0x000A) is unsupported; rebuild with runtime = 'paged'.")
-        if sec_id == SEC_EXECUTION and sec_len >= 32:
-            body = package_bytes[offset + 4 : offset + 32]
-            _min_stack, exec_min_heap, _page_sz, _cache_blks, _dma, _entry, exec_payload_size, _ro, _rc, exec_got_offset = (
+        body = package_bytes[offset + 4 : offset + sec_len]
+        if sec_id == SEC_IDENTITY:
+            if len(body) < 40:
+                raise ValueError(f"Truncated Identity section: {len(body)} B < 40 B")
+            name_off = struct.unpack_from("<H", body, 0)[0]
+            if name_off < 24 or name_off >= total_header_len:
+                raise ValueError(f"Identity name_str offset {name_off} outside header [24..{total_header_len})")
+            ident_name = package_bytes[name_off:total_header_len].split(b"\x00", 1)[0].decode("utf-8", "replace")
+            ident_min_abi = struct.unpack_from("<H", body, 5)[0]
+        elif sec_id == SEC_EXECUTION:
+            if len(body) < 28:
+                raise ValueError(f"Truncated Execution section: {len(body)} B < 28 B")
+            (_min_stack, exec_min_heap, exec_page_size, _cache_blks, _dma, exec_entry,
+             exec_payload_size, exec_reloc_offset, exec_reloc_count, exec_got_offset) = (
                 struct.unpack_from("<HHHBBIIHHH", body, 0)
             )
             profile_code = body[26]
+            target_arch = body[27]
             if profile_code == RETIRED_PROFILE_P0:
                 raise ValueError("Retired P0 profile (0x11) is unsupported; rebuild with runtime = 'paged'.")
-        elif sec_id == SEC_TYPE_LIFECYCLE and sec_len >= 8:
-            exec_type = package_bytes[offset + 4]
+            if target_arch not in ARCH_NAMES:
+                raise ValueError(f"Unknown target ISA code 0x{target_arch:02X} in Execution.reserved[1]")
+            if (exec_got_offset & 3) != 0:
+                raise ValueError(f"Unaligned GOT offset 0x{exec_got_offset:X} (must be 4-byte aligned)")
+            if exec_reloc_count > 0 and exec_reloc_offset >= len(payload):
+                raise ValueError(
+                    f"Relocation stream offset {exec_reloc_offset} out of payload bounds ({len(payload)} B)"
+                )
+        elif sec_id == SEC_TYPE_LIFECYCLE:
+            if len(body) < 12:
+                raise ValueError(f"Truncated TypeLifecycle section: {len(body)} B < 12 B")
+            exec_type = body[0]
+            if exec_type not in EXEC_TYPE_NAMES:
+                raise ValueError(f"Invalid execution type {exec_type}")
+            declared_caps = struct.unpack_from("<I", body, 8)[0]
+        elif sec_id == SEC_BLOCK_MAP:
+            if len(body) % 8 != 0:
+                raise ValueError(f"BlockMap body length {len(body)} is not a multiple of 8 B")
+            for pos in range(0, len(body), 8):
+                _bid, _bflags, bsize, b_off = struct.unpack_from("<BBHI", body, pos)
+                if bsize == 0 or b_off < total_header_len or b_off + bsize > len(package_bytes):
+                    raise ValueError(
+                        f"BlockMap entry {_bid} out of bounds (off={b_off}, size={bsize}, file={len(package_bytes)})"
+                    )
+        elif sec_id == SEC_SEAL:
+            if len(body) < 32:
+                raise ValueError(f"Truncated Seal section: {len(body)} B < 32 B")
+            seal_body = body
         elif sec_id == SEC_SERVICE_EXPORTS and sec_len > 4:
             has_service_exports = True
         seen_sections.append((sec_id, SEC_NAMES.get(sec_id, f"0x{sec_id:04X}"), sec_len))
         offset += (sec_len + 3) & ~3
+
+    if section_count != len(seen_sections):
+        raise ValueError(f"Preamble section_count ({section_count}) != parsed sections ({len(seen_sections)})")
+    if SEC_IDENTITY not in seen_ids:
+        raise ValueError("Missing required Identity section (0x0001)")
+    if SEC_EXECUTION not in seen_ids:
+        raise ValueError("Missing required Execution section (0x0002)")
+
+    # Validate paged geometry and entry-point bounds
+    is_paged = (profile_code == PROFILE_P1_PAGED) or (profile_code is None and app_class == CLASS_PAGED)
+    if is_paged and exec_page_size not in (0, 256, 512, 1024, 2048, 4096):
+        raise ValueError(f"Invalid paged page_size {exec_page_size} (expected power of two in 256..=4096)")
+    entry_limit = max(exec_payload_size, 2) if is_paged else (
+        min(exec_got_offset, len(payload)) if exec_got_offset > 0 else len(payload)
+    )
+    if (is_paged or exec_payload_size > 0) and (exec_entry & ~1) >= entry_limit and entry_limit > 0:
+        raise ValueError(f"Entry point 0x{exec_entry:X} exceeds executable region ({entry_limit} B)")
+
+    # Validate SEC_SEAL binding (and Ascon-128 MAC when key supplied)
+    seal_valid: bool | None = None
+    if seal_body is not None:
+        s_ver, s_alg, _s_flags, s_caps, s_pcrc, s_abi, s_etype, s_prof = struct.unpack_from("<BBHIIHBB", seal_body, 0)
+        eff_prof = profile_code if profile_code is not None else (
+            PROFILE_P1_PAGED if is_paged else PROFILE_N1_PIC
+        )
+        if s_ver != 1 or s_alg not in (1, 2):
+            raise ValueError(f"Unsupported Seal version/alg ({s_ver}/{s_alg})")
+        if (s_caps != declared_caps or s_pcrc == 0 or s_pcrc != payload_crc
+                or s_abi != ident_min_abi or s_etype != exec_type or s_prof != eff_prof):
+            raise ValueError("Seal header-binding mismatch (tampered caps, CRC, ABI, type, or profile)")
+        if s_alg == 1 and seal_key is not None:
+            nonce = ident_name.encode("utf-8")[:16].ljust(16, b"\x00")
+            expected_tag = compute_ascon128_mac(seal_key, nonce, KRX_SEAL_DOMAIN, seal_body[:16])
+            if seal_body[16:32] != expected_tag:
+                raise ValueError("Seal Ascon-128 MAC verification failed")
+            seal_valid = True
+        else:
+            seal_valid = True
 
     # Enforce exact resident arena bounds matching `src/firmware/src/runtime/loader.rs`.
     is_resident = profile_code in (PROFILE_N0_FIXED, PROFILE_N1_PIC) or (
@@ -697,6 +822,9 @@ def verify_package(package_bytes: bytes) -> dict:
         "class_name": CLASS_NAMES.get(app_class, f"Unknown ({app_class})"),
         "profile": profile_code,
         "runtime": PROFILE_NAMES.get(profile_code, f"Unknown ({profile_code})"),
+        "arch": target_arch,
+        "arch_name": ARCH_NAMES.get(target_arch, f"0x{target_arch:02X}"),
+        "seal_valid": seal_valid,
         "version": version,
         "sections": seen_sections,
         "header_len": total_header_len,
@@ -768,6 +896,12 @@ def main():
         help="Declare app setting: <offset>:<toggle|choice|range>:<def>:<min>:<max>:<step>:<label>[:aux]",
     )
     parser.add_argument("--sign", action="store_true", help="Emit Ascon-128 SEC_SEAL section")
+    parser.add_argument(
+        "--arch",
+        choices=sorted(ARCH_BY_NAME.keys()),
+        default="thumbv6m",
+        help="Target ISA recorded in Execution.reserved[1] (default: thumbv6m universal)",
+    )
     parser.add_argument("--verify", action="store_true", help="Print detailed verification report")
 
     args = parser.parse_args()
@@ -784,6 +918,7 @@ def main():
     builder = KrxPackageBuilder(args.name, app_class, profile_code)
     builder.auto_page = args.auto_page
     builder.sign = args.sign
+    builder.target_arch = ARCH_BY_NAME[args.arch]
 
     ver_parts = [int(p) for p in args.version.split(".")[:3]]
     while len(ver_parts) < 3:

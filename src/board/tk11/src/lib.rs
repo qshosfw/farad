@@ -22,6 +22,7 @@ pub use ap8048_pac as pac;
 pub mod factory;
 pub mod safety;
 
+use abi::platform::{BoardCapabilities, TargetGeometry};
 use ap8048_hal::gpio::{Pin, Port};
 use ap8048_pac::Ap8048BootHeader;
 use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
@@ -68,6 +69,69 @@ pub const HW_CAPS: HwCaps = HwCaps::new(
         .union(IoCaps::TORCH)
         .union(IoCaps::VOLUME_POT),
 );
+
+/// Declarative 64-byte ABI target geometry owned by the Quansheng TK11 BSP.
+pub const TARGET_GEOMETRY: TargetGeometry = TargetGeometry {
+    size: 64,
+    arch_id: TargetGeometry::ARCH_THUMB_V7M,
+    mcu_id: 4,
+    board_id: 0x0120,
+    hw_rev: 1,
+    app_flash_base: APP_VTOR_BASE,
+    app_flash_limit: 0x0008_0000,
+    kboot_base: 0,
+    flash_page_bytes: 256,
+    sram_size_kb: 128,
+    ext_storage_kb: 2048,
+    display_w: 128,
+    display_h: 64,
+    display_mode: TargetGeometry::DISP_MONO_1BPP,
+    key_layout: 0x54,
+    reserved: 0,
+    rf_caps: TargetGeometry::RF_VHF_UHF
+        | TargetGeometry::RF_HF_RX
+        | TargetGeometry::RF_WFM_RX
+        | TargetGeometry::RF_AM_RX
+        | TargetGeometry::RF_SSB_RX
+        | TargetGeometry::RF_DUAL_RX
+        | TargetGeometry::RF_FSK_MODEM
+        | TargetGeometry::RF_FREQ_COUNTER
+        | TargetGeometry::RF_EXT_CONVERTER,
+    io_caps: TargetGeometry::IO_UART_KPLUG
+        | TargetGeometry::IO_TORCH_LED
+        | TargetGeometry::IO_VOLUME_POT
+        | TargetGeometry::IO_DUAL_PTT
+        | TargetGeometry::IO_AUDIO_DSP,
+    board_tag: *b"TK11\0\0\0\0",
+    pad: [0; 12],
+};
+
+/// Declarative 32-byte ABI board capability descriptor owned by the Quansheng TK11 BSP.
+pub const BOARD_CAPS: BoardCapabilities = BoardCapabilities {
+    schema_ver: 1,
+    isa_id: BoardCapabilities::ISA_ARMV7M,
+    rf_chains: 3,
+    display_format: TargetGeometry::DISP_MONO_1BPP,
+    board_id: 0x0120,
+    display_width: 128,
+    display_height: 64,
+    input_flags: 0x000F,
+    rf_mode_mask: 0x00FF,
+    tx_safety_flags: BoardCapabilities::TX_SAFE_PA_DEFAULT_OFF
+        | BoardCapabilities::TX_SAFE_BOOT_PTT_LOCKOUT
+        | BoardCapabilities::TX_SAFE_PVD_QUENCH,
+    declared_features: BoardCapabilities::FEAT_RF_TRANSCEIVER
+        | BoardCapabilities::FEAT_BROADCAST_FM
+        | BoardCapabilities::FEAT_DUAL_RX
+        | BoardCapabilities::FEAT_EXT_CONVERTER
+        | BoardCapabilities::FEAT_DUAL_PTT
+        | BoardCapabilities::FEAT_AUDIO_DSP
+        | BoardCapabilities::FEAT_DMA_AUDIO,
+    internal_flash_kb: 2048,
+    sram_kb: 128,
+    ext_flash_kb: 0,
+    _reserved: 0,
+};
 
 /// Canonical AP8048 metadata block required at `APP_VTOR_BASE + 0x80`.
 pub const BOOT_HEADER: Ap8048BootHeader = Ap8048BootHeader::TK11_DEFAULT;

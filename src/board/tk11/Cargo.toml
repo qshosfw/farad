@@ -8,4 +8,5 @@ description = "Board Support Package foundations for Quansheng TK11 (MVSilicon A
 [dependencies]
 ap8048-pac = { path = "../../mcu/ap8048/pac" }
 ap8048-hal = { path = "../../mcu/ap8048/hal" }
+abi = { path = "../../abi" }
 kern-platform-traits = { path = "../../hal-traits" }

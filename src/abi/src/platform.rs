@@ -83,8 +83,8 @@ const _: () = assert!(core::mem::size_of::<AbiStructHdr>() == 4);
 
 // ── 3. Runtime Target Geometry (64 B, 2^6) ──────────────────────────────────
 
-/// Runtime hardware & memory geometry queried by packages so one binary runs
-/// cleanly across `UV-K1`, `UV-K5v3`, `UV-K10 Pro`, `DP32G030`, and color rigs.
+/// Runtime hardware & memory geometry queried by packages so one binary adapts
+/// cleanly across any handheld transceiver target without hardcoding board names in `abi`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct TargetGeometry {
@@ -116,22 +116,13 @@ const _: () = {
 };
 
 impl TargetGeometry {
+    // CPU ISA / execution-slice identifiers (shared with KRX multi-arch loader).
     pub const ARCH_THUMB_V6M: u8 = 1;
     pub const ARCH_THUMB_V7M: u8 = 2;
     pub const ARCH_THUMB_V7EM: u8 = 3;
     pub const ARCH_RV32IMC: u8 = 4;
 
-    pub const MCU_PY32F071XB: u8 = 1;
-    pub const MCU_PY32F071C1: u8 = 2;
-    pub const MCU_DP32G030: u8 = 3;
-    pub const MCU_AP8048: u8 = 4;
-
-    pub const BOARD_UV_K1: u16 = 0x0101;
-    pub const BOARD_UV_K5V3: u16 = 0x0102;
-    pub const BOARD_UV_K10PRO: u16 = 0x0110;
-    pub const BOARD_TK11: u16 = 0x0120;
-    pub const BOARD_UV_K5_DP32: u16 = 0x0201;
-
+    // Display pixel/backlight modes.
     pub const DISP_MONO_1BPP: u8 = 0;
     pub const DISP_GRAY_2BPP_FRC: u8 = 1;
     pub const DISP_MONO_RGB_BL: u8 = 2;
@@ -147,6 +138,8 @@ impl TargetGeometry {
     pub const RF_SSB_RX: u32 = 1 << 6;
     pub const RF_DUAL_RX: u32 = 1 << 7;
     pub const RF_FSK_MODEM: u32 = 1 << 8;
+    pub const RF_FREQ_COUNTER: u32 = 1 << 9;
+    pub const RF_EXT_CONVERTER: u32 = 1 << 10;
 
     // Orthogonal I/O & power capability bits (mirror `kern_platform_traits::caps::IoCaps`).
     pub const IO_USB_CDC: u32 = 1 << 0;
@@ -161,98 +154,28 @@ impl TargetGeometry {
     pub const IO_VOLUME_POT: u32 = 1 << 9;
     pub const IO_EXTERNAL_POWER: u32 = 1 << 10;
     pub const IO_SOFT_POWER_OFF: u32 = 1 << 11;
+    pub const IO_DUAL_PTT: u32 = 1 << 12;
+    pub const IO_AUDIO_DSP: u32 = 1 << 13;
 
-    pub const fn uv_k1() -> Self {
-        Self {
-            size: 64,
-            arch_id: Self::ARCH_THUMB_V6M,
-            mcu_id: Self::MCU_PY32F071XB,
-            board_id: Self::BOARD_UV_K1,
-            hw_rev: 1,
-            app_flash_base: 0x0800_2800,
-            app_flash_limit: 0x0802_0000,
-            kboot_base: 0x0801_E800,
-            flash_page_bytes: 256,
-            sram_size_kb: 16,
-            ext_storage_kb: 2048,
-            display_w: 128,
-            display_h: 64,
-            display_mode: Self::DISP_MONO_1BPP,
-            key_layout: 0x44,
-            reserved: 0,
-            rf_caps: Self::RF_VHF_UHF,
-            io_caps: Self::IO_USB_CDC | Self::IO_UART_KPLUG | Self::IO_TORCH_LED,
-            board_tag: *b"UVK1\0\0\0\0",
-            pad: [0; 12],
+    /// Returns `true` when this host ISA can natively execute a KRX slice compiled for `pkg_arch`.
+    /// ARMv6-M Thumb-1 (`ARCH_THUMB_V6M`) is a binary subset of ARMv7-M and ARMv7E-M.
+    #[inline(always)]
+    pub const fn admits_arch(host_arch: u8, pkg_arch: u8) -> bool {
+        if host_arch == pkg_arch {
+            return true;
         }
+        pkg_arch == Self::ARCH_THUMB_V6M
+            && (host_arch == Self::ARCH_THUMB_V7M || host_arch == Self::ARCH_THUMB_V7EM)
     }
 
-    pub const fn uv_k10pro() -> Self {
-        Self {
-            size: 64,
-            arch_id: Self::ARCH_THUMB_V6M,
-            mcu_id: Self::MCU_PY32F071C1,
-            board_id: Self::BOARD_UV_K10PRO,
-            hw_rev: 1,
-            app_flash_base: 0x0800_2000,
-            app_flash_limit: 0x0802_0000,
-            kboot_base: 0x0801_E800,
-            flash_page_bytes: 256,
-            sram_size_kb: 16,
-            ext_storage_kb: 2048,
-            display_w: 128,
-            display_h: 64,
-            display_mode: Self::DISP_MONO_RGB_BL,
-            key_layout: 0x54,
-            reserved: 0,
-            rf_caps: Self::RF_VHF_UHF
-                | Self::RF_HF_RX
-                | Self::RF_WFM_RX
-                | Self::RF_AM_RX
-                | Self::RF_SSB_RX
-                | Self::RF_CLOSED_LOOP_PA
-                | Self::RF_DISC_AF_TAP,
-            io_caps: Self::IO_USB_CDC
-                | Self::IO_UART_KPLUG
-                | Self::IO_BLE_WIRELESS
-                | Self::IO_GNSS
-                | Self::IO_RGB_BACKLIGHT
-                | Self::IO_VBAT_RTC
-                | Self::IO_SOFT_POWER_OFF,
-            board_tag: *b"UVK10PRO",
-            pad: [0; 12],
-        }
+    #[inline(always)]
+    pub const fn has_rf(&self, mask: u32) -> bool {
+        (self.rf_caps & mask) == mask
     }
 
-    pub const fn tk11() -> Self {
-        Self {
-            size: 64,
-            arch_id: Self::ARCH_THUMB_V7M,
-            mcu_id: Self::MCU_AP8048,
-            board_id: Self::BOARD_TK11,
-            hw_rev: 1,
-            app_flash_base: 0x0000_8000,
-            app_flash_limit: 0x0008_0000,
-            kboot_base: 0,
-            flash_page_bytes: 256,
-            sram_size_kb: 64,
-            ext_storage_kb: 2048,
-            display_w: 128,
-            display_h: 64,
-            display_mode: Self::DISP_MONO_1BPP,
-            key_layout: 0x54,
-            reserved: 0,
-            rf_caps: Self::RF_VHF_UHF
-                | Self::RF_HF_RX
-                | Self::RF_WFM_RX
-                | Self::RF_AM_RX
-                | Self::RF_SSB_RX
-                | Self::RF_DUAL_RX
-                | Self::RF_FSK_MODEM,
-            io_caps: Self::IO_UART_KPLUG | Self::IO_TORCH_LED | Self::IO_VOLUME_POT,
-            board_tag: *b"TK11\0\0\0\0",
-            pad: [0; 12],
-        }
+    #[inline(always)]
+    pub const fn has_io(&self, mask: u32) -> bool {
+        (self.io_caps & mask) == mask
     }
 }
 
@@ -556,70 +479,28 @@ const _: () = {
 };
 
 impl BoardCapabilities {
-    pub const ISA_ARMV6M: u8 = 1;
-    pub const ISA_ARMV7EM: u8 = 2;
-    pub const ISA_RV32IMC: u8 = 3;
+    pub const ISA_ARMV6M: u8 = TargetGeometry::ARCH_THUMB_V6M;
+    pub const ISA_ARMV7M: u8 = TargetGeometry::ARCH_THUMB_V7M;
+    pub const ISA_ARMV7EM: u8 = TargetGeometry::ARCH_THUMB_V7EM;
+    pub const ISA_RV32IMC: u8 = TargetGeometry::ARCH_RV32IMC;
 
     pub const TX_SAFE_PA_DEFAULT_OFF: u16 = 1 << 0;
     pub const TX_SAFE_BOOT_PTT_LOCKOUT: u16 = 1 << 1;
     pub const TX_SAFE_PVD_QUENCH: u16 = 1 << 2;
 
-    pub const FEAT_RADIO_BK4829: u32 = 1 << 0;
-    pub const FEAT_FM_BK1080: u32 = 1 << 1;
-    pub const FEAT_HF_SI4732: u32 = 1 << 2;
+    // Chip-agnostic orthogonal hardware feature bits (each BSP declares its own `const BOARD_CAPS`).
+    pub const FEAT_RF_TRANSCEIVER: u32 = 1 << 0;
+    pub const FEAT_BROADCAST_FM: u32 = 1 << 1;
+    pub const FEAT_WIDEBAND_HF: u32 = 1 << 2;
     pub const FEAT_GNSS: u32 = 1 << 3;
-    pub const FEAT_BLE_SERIAL: u32 = 1 << 4;
+    pub const FEAT_WIRELESS_SERIAL: u32 = 1 << 4;
     pub const FEAT_RGB_BACKLIGHT: u32 = 1 << 5;
     pub const FEAT_USB_CDC: u32 = 1 << 6;
     pub const FEAT_DMA_AUDIO: u32 = 1 << 7;
-
-    /// Reference Quansheng UV-K1 / UV-K5 v3 (PY32F071xB, single BK4829, 128×64 mono).
-    pub const UV_K1: Self = Self {
-        schema_ver: 1,
-        isa_id: Self::ISA_ARMV6M,
-        rf_chains: 1,
-        display_format: 0,
-        board_id: 0x0001,
-        display_width: 128,
-        display_height: 64,
-        input_flags: 0x0003,
-        rf_mode_mask: 0x007F,
-        tx_safety_flags: Self::TX_SAFE_PA_DEFAULT_OFF
-            | Self::TX_SAFE_BOOT_PTT_LOCKOUT
-            | Self::TX_SAFE_PVD_QUENCH,
-        declared_features: Self::FEAT_RADIO_BK4829 | Self::FEAT_FM_BK1080 | Self::FEAT_USB_CDC,
-        internal_flash_kb: 128,
-        sram_kb: 16,
-        ext_flash_kb: 2048,
-        _reserved: 0,
-    };
-
-    /// Reference Quansheng UV-K10 Pro (PY32F071xB, BK4829 + Si4732 + GNSS + BLE + RGB).
-    pub const UV_K10_PRO: Self = Self {
-        schema_ver: 1,
-        isa_id: Self::ISA_ARMV6M,
-        rf_chains: 2,
-        display_format: 0,
-        board_id: 0x0002,
-        display_width: 128,
-        display_height: 64,
-        input_flags: 0x0007,
-        rf_mode_mask: 0x00FF,
-        tx_safety_flags: Self::TX_SAFE_PA_DEFAULT_OFF
-            | Self::TX_SAFE_BOOT_PTT_LOCKOUT
-            | Self::TX_SAFE_PVD_QUENCH,
-        declared_features: Self::FEAT_RADIO_BK4829
-            | Self::FEAT_HF_SI4732
-            | Self::FEAT_GNSS
-            | Self::FEAT_BLE_SERIAL
-            | Self::FEAT_RGB_BACKLIGHT
-            | Self::FEAT_USB_CDC
-            | Self::FEAT_DMA_AUDIO,
-        internal_flash_kb: 128,
-        sram_kb: 16,
-        ext_flash_kb: 2048,
-        _reserved: 0,
-    };
+    pub const FEAT_DUAL_RX: u32 = 1 << 8;
+    pub const FEAT_EXT_CONVERTER: u32 = 1 << 9;
+    pub const FEAT_DUAL_PTT: u32 = 1 << 10;
+    pub const FEAT_AUDIO_DSP: u32 = 1 << 11;
 
     /// Verify `compiled_features ⊆ board_declared_features` at compile time or boot.
     #[inline(always)]
@@ -643,32 +524,62 @@ mod tests {
     }
 
     #[test]
-    fn target_geometries_match_board_flash_maps() {
-        let k1 = TargetGeometry::uv_k1();
-        let k10 = TargetGeometry::uv_k10pro();
-        assert_eq!(k1.app_flash_base, 0x0800_2800);
-        assert_eq!(k10.app_flash_base, 0x0800_2000);
-        assert_ne!(k1.io_caps & TargetGeometry::IO_TORCH_LED, 0);
-        assert_eq!(k10.io_caps & TargetGeometry::IO_TORCH_LED, 0);
-        assert_ne!(k10.io_caps & TargetGeometry::IO_RGB_BACKLIGHT, 0);
-        assert_ne!(k10.rf_caps & TargetGeometry::RF_HF_RX, 0);
-        let tk = TargetGeometry::tk11();
-        assert_ne!(tk.rf_caps & TargetGeometry::RF_DUAL_RX, 0);
+    fn target_geometry_arch_admission_is_board_agnostic() {
+        // Universal ARMv6-M runs on v6M, v7M, and v7EM, but not RV32IMC.
+        assert!(TargetGeometry::admits_arch(
+            TargetGeometry::ARCH_THUMB_V6M,
+            TargetGeometry::ARCH_THUMB_V6M
+        ));
+        assert!(TargetGeometry::admits_arch(
+            TargetGeometry::ARCH_THUMB_V7M,
+            TargetGeometry::ARCH_THUMB_V6M
+        ));
+        assert!(TargetGeometry::admits_arch(
+            TargetGeometry::ARCH_THUMB_V7EM,
+            TargetGeometry::ARCH_THUMB_V6M
+        ));
+        assert!(!TargetGeometry::admits_arch(
+            TargetGeometry::ARCH_THUMB_V6M,
+            TargetGeometry::ARCH_THUMB_V7M
+        ));
+        assert!(!TargetGeometry::admits_arch(
+            TargetGeometry::ARCH_RV32IMC,
+            TargetGeometry::ARCH_THUMB_V6M
+        ));
+        assert!(TargetGeometry::admits_arch(
+            TargetGeometry::ARCH_RV32IMC,
+            TargetGeometry::ARCH_RV32IMC
+        ));
     }
 
     #[test]
     fn board_capabilities_validates_compiled_feature_subset() {
-        assert!(BoardCapabilities::UV_K1.admits_compiled_features(
-            BoardCapabilities::FEAT_RADIO_BK4829 | BoardCapabilities::FEAT_USB_CDC
+        let generic = BoardCapabilities {
+            schema_ver: 1,
+            isa_id: BoardCapabilities::ISA_ARMV7M,
+            rf_chains: 2,
+            display_format: 0,
+            board_id: 0x0100,
+            display_width: 128,
+            display_height: 64,
+            input_flags: 0x0003,
+            rf_mode_mask: 0x00FF,
+            tx_safety_flags: BoardCapabilities::TX_SAFE_PA_DEFAULT_OFF
+                | BoardCapabilities::TX_SAFE_BOOT_PTT_LOCKOUT
+                | BoardCapabilities::TX_SAFE_PVD_QUENCH,
+            declared_features: BoardCapabilities::FEAT_RF_TRANSCEIVER
+                | BoardCapabilities::FEAT_DUAL_RX
+                | BoardCapabilities::FEAT_AUDIO_DSP,
+            internal_flash_kb: 2048,
+            sram_kb: 128,
+            ext_flash_kb: 0,
+            _reserved: 0,
+        };
+        assert!(generic.admits_compiled_features(
+            BoardCapabilities::FEAT_RF_TRANSCEIVER | BoardCapabilities::FEAT_DUAL_RX
         ));
-        assert!(!BoardCapabilities::UV_K1.admits_compiled_features(
-            BoardCapabilities::FEAT_RADIO_BK4829 | BoardCapabilities::FEAT_BLE_SERIAL
-        ));
-        assert!(BoardCapabilities::UV_K10_PRO.admits_compiled_features(
-            BoardCapabilities::FEAT_RADIO_BK4829
-                | BoardCapabilities::FEAT_HF_SI4732
-                | BoardCapabilities::FEAT_BLE_SERIAL
-                | BoardCapabilities::FEAT_DMA_AUDIO
+        assert!(!generic.admits_compiled_features(
+            BoardCapabilities::FEAT_RF_TRANSCEIVER | BoardCapabilities::FEAT_WIRELESS_SERIAL
         ));
     }
 }

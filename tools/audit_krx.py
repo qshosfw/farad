@@ -34,26 +34,31 @@ CRITICAL_CAPS = {
     "RADIO_TX",
     "POWER_MANAGE",
     "TASK_CONTROL",
-    "CALIB_WRITE",
-    "RAW_FLASH",
-    "SYS_RAW",
-    "FLASH_RAW",
-    "HW_DIRECT",
+    "FACTORY_CALIB",
+    "RAW_PERIPHERAL",
+    "STORAGE_ADMIN",
+    "BUS_ACCESS",
+    "GPIO_ACCESS",
 }
 HIGH_CAPS = {
     "RADIO_RX",
-    "AUDIO",
+    "BROAD_BAND_RX",
+    "BROADCAST_FM",
+    "AUDIO_OUTPUT",
+    "AUDIO_CAPTURE",
     "STORAGE_WRITE",
-    "SERIAL",
+    "SERIAL_COMM",
+    "USB_COMM",
+    "WIRELESS_LINK",
     "SERVICE_REGISTRY",
-    "USB",
-    "NETWORK",
 }
 MEDIUM_CAPS = {
     "STORAGE_READ",
     "PREFERENCES",
-    "CRYPTO",
-    "TELEMETRY",
+    "CRYPTO_AEAD",
+    "GNSS_LOCATION",
+    "REAL_TIME_CLOCK",
+    "HARDWARE_CRC",
 }
 
 
@@ -67,6 +72,7 @@ class AuditReport:
     version: str
     exec_type: str
     runtime: str
+    arch: str
     size_bytes: int
     signed: bool
     block_count: int
@@ -109,7 +115,7 @@ def audit_file(path: str) -> AuditReport:
     except OSError as exc:
         return AuditReport(
             path=rel, valid=False, error=str(exc), name="", author="", version="",
-            exec_type="", runtime="", size_bytes=0, signed=False, block_count=0,
+            exec_type="", runtime="", arch="", size_bytes=0, signed=False, block_count=0,
             hook_count=0, has_icon_8=False, has_icon_16=False, caps=[],
             risk_tier="INVALID", advisories=[str(exc)],
         )
@@ -119,7 +125,7 @@ def audit_file(path: str) -> AuditReport:
     except ValueError as exc:
         return AuditReport(
             path=rel, valid=False, error=str(exc), name="", author="", version="",
-            exec_type="", runtime="", size_bytes=len(raw), signed=False, block_count=0,
+            exec_type="", runtime="", arch="", size_bytes=len(raw), signed=False, block_count=0,
             hook_count=0, has_icon_8=False, has_icon_16=False, caps=[],
             risk_tier="INVALID", advisories=[str(exc)],
         )
@@ -149,10 +155,8 @@ def audit_file(path: str) -> AuditReport:
             maj, minor, patch = body[2], body[3], body[4]
             version = f"{maj}.{minor}.{patch}"
             author = body[7:19].split(b"\x00", 1)[0].decode("utf-8", "replace")
-        elif sid == pack_krx.SEC_CAP_IMPORTS and len(body) >= 4:
-            cap_mask |= struct.unpack_from("<I", body, 0)[0]
         elif sid == pack_krx.SEC_SEAL:
-            signed = True
+            signed = bool(info.get("seal_valid"))
         elif sid == pack_krx.SEC_BLOCK_MAP:
             block_count = len(body) // 8
         elif sid == pack_krx.SEC_TYPE_LIFECYCLE and len(body) >= 12:
@@ -167,13 +171,15 @@ def audit_file(path: str) -> AuditReport:
                 pos += 32
         elif sid == pack_krx.SEC_ASSETS:
             pos = 0
-            while pos + 8 <= len(body):
-                aid, _fmt, _w, _h, alen = struct.unpack_from("<HBBHH", body, pos)
-                if aid == 1:
+            while pos + 4 <= len(body):
+                kind, _w, _h, alen = struct.unpack_from("<BBBB", body, pos)
+                if pos + 4 + alen > len(body):
+                    break
+                if kind == 1:
                     has_icon_8 = True
-                elif aid == 2:
+                elif kind == 2:
                     has_icon_16 = True
-                pos += 8 + alen
+                pos += (4 + alen + 3) & ~3
         off += (slen + 3) & ~3
 
     caps = decode_caps(cap_mask)
@@ -197,6 +203,7 @@ def audit_file(path: str) -> AuditReport:
         version=version,
         exec_type=exec_type,
         runtime=runtime,
+        arch=info.get("arch_name", "thumbv6m"),
         size_bytes=len(raw),
         signed=signed,
         block_count=block_count,

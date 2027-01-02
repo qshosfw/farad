@@ -16,15 +16,14 @@ pub mod audio_dma;
 pub mod ble;
 pub mod pins;
 
+use abi::platform::{BoardCapabilities, TargetGeometry};
 use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
 use kern_platform_traits::coproc::{
     CoprocBusKind, CoprocClass, CoprocDescriptor, CoprocIsa, CoprocProtocol,
 };
 use kern_platform_traits::display::BacklightOutput;
 use kern_platform_traits::power::{BatteryChemistry, PowerSource, PowerSpec};
-use kern_platform_traits::radio::{
-    ChainId, RfBackendKind, RfChainDescriptor, RfTopology, rf_cap,
-};
+use kern_platform_traits::radio::{ChainId, RfBackendKind, RfChainDescriptor, RfTopology, rf_cap};
 use py32_hal::gpio::Pin;
 use py32_pac::gpio;
 
@@ -71,6 +70,72 @@ pub const HW_CAPS: HwCaps = HwCaps::new(
         .union(IoCaps::VBAT_RTC)
         .union(IoCaps::SOFT_POWER_OFF),
 );
+
+/// Declarative 64-byte ABI target geometry owned by the UV-K10 Pro BSP.
+pub const TARGET_GEOMETRY: TargetGeometry = TargetGeometry {
+    size: 64,
+    arch_id: TargetGeometry::ARCH_THUMB_V6M,
+    mcu_id: 2,
+    board_id: 0x0110,
+    hw_rev: 1,
+    app_flash_base: APP_VTOR_BASE,
+    app_flash_limit: 0x0802_0000,
+    kboot_base: 0x0801_E800,
+    flash_page_bytes: 256,
+    sram_size_kb: 16,
+    ext_storage_kb: 2048,
+    display_w: 128,
+    display_h: 64,
+    display_mode: TargetGeometry::DISP_MONO_RGB_BL,
+    key_layout: 0x54,
+    reserved: 0,
+    rf_caps: TargetGeometry::RF_VHF_UHF
+        | TargetGeometry::RF_HF_RX
+        | TargetGeometry::RF_WFM_RX
+        | TargetGeometry::RF_AM_RX
+        | TargetGeometry::RF_SSB_RX
+        | TargetGeometry::RF_CLOSED_LOOP_PA
+        | TargetGeometry::RF_DISC_AF_TAP
+        | TargetGeometry::RF_FSK_MODEM
+        | TargetGeometry::RF_FREQ_COUNTER,
+    io_caps: TargetGeometry::IO_USB_CDC
+        | TargetGeometry::IO_UART_KPLUG
+        | TargetGeometry::IO_BLE_WIRELESS
+        | TargetGeometry::IO_GNSS
+        | TargetGeometry::IO_RGB_BACKLIGHT
+        | TargetGeometry::IO_VBAT_RTC
+        | TargetGeometry::IO_SOFT_POWER_OFF,
+    board_tag: *b"UVK10PRO",
+    pad: [0; 12],
+};
+
+/// Declarative 32-byte ABI board capability descriptor owned by the UV-K10 Pro BSP.
+pub const BOARD_CAPS: BoardCapabilities = BoardCapabilities {
+    schema_ver: 1,
+    isa_id: BoardCapabilities::ISA_ARMV6M,
+    rf_chains: 3,
+    display_format: TargetGeometry::DISP_MONO_RGB_BL,
+    board_id: 0x0110,
+    display_width: 128,
+    display_height: 64,
+    input_flags: 0x0007,
+    rf_mode_mask: 0x00FF,
+    tx_safety_flags: BoardCapabilities::TX_SAFE_PA_DEFAULT_OFF
+        | BoardCapabilities::TX_SAFE_BOOT_PTT_LOCKOUT
+        | BoardCapabilities::TX_SAFE_PVD_QUENCH,
+    declared_features: BoardCapabilities::FEAT_RF_TRANSCEIVER
+        | BoardCapabilities::FEAT_BROADCAST_FM
+        | BoardCapabilities::FEAT_WIDEBAND_HF
+        | BoardCapabilities::FEAT_GNSS
+        | BoardCapabilities::FEAT_WIRELESS_SERIAL
+        | BoardCapabilities::FEAT_RGB_BACKLIGHT
+        | BoardCapabilities::FEAT_USB_CDC
+        | BoardCapabilities::FEAT_DMA_AUDIO,
+    internal_flash_kb: 128,
+    sram_kb: 16,
+    ext_flash_kb: 2048,
+    _reserved: 0,
+};
 
 /// Zero-sized platform-agnostic RF topology descriptor for Quansheng UV-K10 Pro.
 ///

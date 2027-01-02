@@ -341,7 +341,7 @@ pub fn build_flat_data_path(path_buf: &mut [u8], name: &[u8]) -> usize {
     let mut i = 0usize;
     while i < name.len() {
         let b = byte_at(name, i);
-        if b == b'/' || b == b'\\' || b == b'.' {
+        if b <= b' ' || b >= 0x7F || b == b'/' || b == b'\\' || b == b'.' {
             return 0;
         }
         i += 1;

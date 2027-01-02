@@ -988,3 +988,62 @@ fn fuzz_p1_window_cache_and_shadow_stack_resilience() {
         );
     }
 }
+
+#[test]
+fn summarize_rejects_duplicate_sections_and_retired_leaf_map() {
+    use super::image::{KrxLaunchError, KrxPreamble, SECTION_TYPE_LIFECYCLE};
+
+    // Build minimal header with two SECTION_TYPE_LIFECYCLE sections
+    let mut buf = [0u8; 64];
+    buf[0..4].copy_from_slice(&super::image::KRX_IDENT);
+    buf[4] = 0; // Native
+    buf[5] = 5; // format v5
+    buf[6..8].copy_from_slice(&2u16.to_le_bytes()); // section_count
+    buf[8..10].copy_from_slice(&56u16.to_le_bytes()); // header_len = 24 + 16 + 16
+    // First SEC_TYPE_LIFECYCLE at 24
+    buf[24..26].copy_from_slice(&SECTION_TYPE_LIFECYCLE.to_le_bytes());
+    buf[26..28].copy_from_slice(&16u16.to_le_bytes());
+    buf[28] = 1; // App
+    // Duplicate SEC_TYPE_LIFECYCLE at 40
+    buf[40..42].copy_from_slice(&SECTION_TYPE_LIFECYCLE.to_le_bytes());
+    buf[42..44].copy_from_slice(&16u16.to_le_bytes());
+    buf[44] = 1;
+    assert_eq!(
+        KrxPreamble::summarize(&buf[..56]).err(),
+        Some(KrxLaunchError::InvalidPreamble)
+    );
+
+    // Replace second section with retired SECTION_LEAF_MAP (0x000A) -> UnsupportedProfile
+    buf[40..42].copy_from_slice(&0x000Au16.to_le_bytes());
+    assert_eq!(
+        KrxPreamble::summarize(&buf[..56]).err(),
+        Some(KrxLaunchError::UnsupportedProfile)
+    );
+}
+
+#[test]
+fn reloc_fail_fast_does_not_corrupt_memory_past_expect_count() {
+    use super::reloc::{RelocError, apply_relocs};
+
+    #[repr(C, align(4))]
+    struct Buf([u8; 32]);
+    let mut buf = Buf([0u8; 32]);
+    buf.0[4..8].copy_from_slice(&0x1000u32.to_le_bytes());
+    buf.0[8..12].copy_from_slice(&0x2000u32.to_le_bytes());
+    // Stream has 2 relocs (at 4 and 8), but expect_count = 1
+    let res = unsafe { apply_relocs(buf.0.as_mut_ptr(), 32, &[4, 4, 0], 0x100, 1) };
+    assert_eq!(res, Err(RelocError::RelocCountMismatch));
+    // Second slot must NOT have been mutated!
+    assert_eq!(u32::from_le_bytes(buf.0[8..12].try_into().unwrap()), 0x2000);
+
+    // expect_count = 0 with non-zero load_delta and empty stream succeeds
+    assert_eq!(
+        unsafe { apply_relocs(buf.0.as_mut_ptr(), 32, &[], 0x100, 0) },
+        Ok(())
+    );
+    // expect_count = 0 with non-zero stream fails cleanly
+    assert_eq!(
+        unsafe { apply_relocs(buf.0.as_mut_ptr(), 32, &[4, 0], 0x100, 0) },
+        Err(RelocError::RelocCountMismatch)
+    );
+}

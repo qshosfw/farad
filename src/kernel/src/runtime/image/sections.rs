@@ -192,6 +192,17 @@ impl SectionExecution {
     pub const fn profile(&self) -> Option<KrxProfile> {
         KrxProfile::from_raw_code(self.reserved[0])
     }
+
+    /// Target ISA required by the payload (`reserved[1]`: `0` = legacy/universal ARMv6-M,
+    /// otherwise `abi::TargetGeometry::ARCH_THUMB_*`).
+    #[inline(always)]
+    pub const fn target_arch(&self) -> u8 {
+        if self.reserved[1] == 0 {
+            ::abi::TargetGeometry::ARCH_THUMB_V6M
+        } else {
+            self.reserved[1]
+        }
+    }
 }
 
 /// CapBinding Record (6 or 8 bytes on flash, naturally aligned in RAM)

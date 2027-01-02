@@ -6,6 +6,48 @@
 
 pub const ABI_VERSION: u32 = 5;
 
+/// Target ISA identifiers matching `abi::TargetGeometry::ARCH_*` / `SectionExecution.reserved[1]`.
+pub const TargetArch = struct {
+    pub const UNIVERSAL: u8 = 0; // Legacy/default universal ARMv6-M (runs on M0+, M3, M4F)
+    pub const ARMV6M: u8 = 1; // Explicit ARMv6-M Thumb-1
+    pub const ARMV7M: u8 = 2; // Cortex-M3 (e.g. TK11 AP8048)
+    pub const ARMV7EM: u8 = 3; // Cortex-M4F
+};
+
+/// Canonical ABI v5 error codes (`0 = Ok`, negative `-code` on failure).
+pub const Status = struct {
+    pub const OK: u8 = 0;
+    pub const INVALID_ARG: u8 = 1;
+    pub const BAD_PTR: u8 = 2;
+    pub const BAD_LENGTH: u8 = 3;
+    pub const PERMISSION_DENIED: u8 = 4;
+    pub const BUSY: u8 = 5;
+    pub const NOT_FOUND: u8 = 6;
+    pub const ALREADY_EXISTS: u8 = 7;
+    pub const NO_SPACE: u8 = 8;
+    pub const CORRUPT_DATA: u8 = 9;
+    pub const IO_ERROR: u8 = 10;
+    pub const TIMEOUT: u8 = 11;
+    pub const LOW_POWER: u8 = 12;
+    pub const SAFETY_BLOCKED: u8 = 13;
+    pub const UNSUPPORTED: u8 = 14;
+    pub const BAD_SESSION: u8 = 15;
+    pub const INCOMPATIBLE_ABI: u8 = 16;
+    pub const FAULTED: u8 = 17;
+    pub const MAX: u8 = 17;
+
+    pub inline fn isErr(raw: u32) bool {
+        const s: i32 = @bitCast(raw);
+        return s < 0 and s >= -@as(i32, MAX);
+    }
+
+    pub inline fn code(raw: u32) u8 {
+        if (!isErr(raw)) return OK;
+        const s: i32 = @bitCast(raw);
+        return @intCast(-s);
+    }
+};
+
 pub const OpLifecycle = enum(u32) {
     start  = 0,
     event  = 1,
@@ -88,7 +130,18 @@ pub const SubSysProp = struct {
 };
 
 pub const Prop = struct {
+    pub const OS_VERSION: u32 = 192;
     pub const TICKS_MS: u32 = 193;
+    pub const CPU_HZ: u32 = 194;
+    pub const STACK_FREE: u32 = 195;
+    pub const RAND32: u32 = 196;
+    pub const BATT_MV: u32 = 197;
+    pub const BATT_PCT: u32 = 198;
+    pub const MCU_TEMP: u32 = 202;
+    pub const RF_FREQ: u32 = 224;
+    pub const RF_RSSI: u32 = 225;
+    pub const RF_CARRIER: u32 = 226;
+    pub const RF_SQUELCH: u32 = 229;
 };
 
 pub const SubAud = struct {

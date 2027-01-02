@@ -146,12 +146,16 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
             } else {
                 a0 as u8
             };
-            ret = api.prop_get(pid) as i32;
+            ret = api.call_op(Op::SysProp, pid as usize, 0, 0) as i32;
         }
         BI_TICK => ret = st.tick_ctr as i32,
         BI_RAND => {
             st.rng_state = st.rng_state.wrapping_mul(1664525).wrapping_add(1013904223);
-            ret = udiv_mod(api, st.rng_state, a0 as u32).1 as i32;
+            ret = if a0 > 0 {
+                udiv_mod(api, st.rng_state, a0 as u32).1 as i32
+            } else {
+                (st.rng_state & 0x7FFF_FFFF) as i32
+            };
         }
         BI_LAUNCH => ret = i32::from(api.launch_pkg(str_arg(&st.str_pool, a0))),
         BI_HANDOFF => ret = i32::from(api.ipc_handoff_put(a0 as u8, str_arg(&st.str_pool, a1))),
@@ -175,9 +179,16 @@ fn exec_bi(api: &KrxApiTable, st: &mut ScriptState) {
             };
         }
         BI_TUNE => {
-            let _ = api.call_op(Op::RfTune, (a0 as u32).saturating_mul(1000) as usize, 0, 12_500);
+            if a0 > 0 {
+                let hz = if a0 >= 1_000_000 {
+                    a0 as u32
+                } else {
+                    (a0 as u32).saturating_mul(1000)
+                };
+                let _ = api.call_op(Op::RfTune, hz as usize, 0, 12_500);
+            }
         }
-        BI_ABS => ret = a0.abs(),
+        BI_ABS => ret = a0.wrapping_abs(),
         BI_MIN => ret = a0.min(a1),
         BI_MAX => ret = a0.max(a1),
         BI_CLAMP => ret = if a1 <= a2 { a0.max(a1).min(a2) } else { a1 },

@@ -27,6 +27,9 @@ pub(super) fn validate_krx_layout<'a>(
         return Err(KrxLaunchError::CapabilityDenied(None));
     }
     let exec = summary.exec().ok_or(KrxLaunchError::MissingExecution)?;
+    if !::abi::TargetGeometry::admits_arch(bsp::TARGET_GEOMETRY.arch_id, exec.target_arch()) {
+        return Err(KrxLaunchError::UnsupportedProfile);
+    }
     let priv_needed = required_caps.raw() & kernel::runtime::PRIVILEGED_CAP_MASK;
     if enforce_caps
         && !user_priv_granted

@@ -15,6 +15,7 @@ pub mod platform_api;
 pub use ap8048_hal as hal;
 pub use ap8048_pac as pac;
 pub use bsp_tk11 as board;
+pub use bsp_tk11::{BOARD_CAPS, TARGET_GEOMETRY};
 
 pub use backlight::Tk11Backlight;
 pub use buses::{Tk11DualRadioBus, Tk11FlashStorage, Tk11LcdBus};

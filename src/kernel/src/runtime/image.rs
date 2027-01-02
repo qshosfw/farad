@@ -520,6 +520,8 @@ impl KrxPreamble {
             ),
         ];
 
+        const SECTION_LEAF_MAP_RETIRED: u16 = 0x000A;
+        let mut seen_mask: u16 = 0;
         let mut rest = unsafe { hdr.get_unchecked(Self::SIZE..) };
         while rest.len() >= SectionHeader::SIZE {
             let rp = rest.as_ptr();
@@ -527,6 +529,17 @@ impl KrxPreamble {
             let sec_len = unsafe { u16::from_le_bytes([*rp.add(2), *rp.add(3)]) } as usize;
             if sec_len < SectionHeader::SIZE || sec_len > rest.len() {
                 break;
+            }
+            if sec_id == SECTION_LEAF_MAP_RETIRED {
+                return Err(KrxLaunchError::UnsupportedProfile);
+            }
+            // Reject duplicate core/aux sections.
+            if sec_id >= 1 && sec_id <= 0x000B {
+                let bit = 1u16 << sec_id;
+                if (seen_mask & bit) != 0 {
+                    return Err(KrxLaunchError::InvalidPreamble);
+                }
+                seen_mask |= bit;
             }
             let body = unsafe { rest.get_unchecked(SectionHeader::SIZE..sec_len) };
             let bp = body.as_ptr();

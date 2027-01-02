@@ -22,7 +22,7 @@ fn read_u16(st: &mut ScriptState) -> u16 {
 #[inline(never)]
 fn vm_err(st: &mut ScriptState, code: u8) {
     st.cmp_err = code;
-    st.err_line = 0;
+    st.err_line = line_for_pc(st, st.pc.saturating_sub(1));
     st.gfx_mode = 0;
     st.vm_state = VM_ERR;
 }
@@ -96,6 +96,10 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
             OP_LOAD | OP_STORE => {
                 let slot = byte_at(&st.code, st.pc as usize) as usize;
                 st.pc += 1;
+                if slot >= MAX_VARS {
+                    vm_err(st, ERR_SYNTAX);
+                    return 1;
+                }
                 if op == OP_LOAD {
                     push(st, unsafe { *st.vars.get_unchecked(slot) });
                 } else {
@@ -145,6 +149,10 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
             OP_JMP | OP_JZ => {
                 let tgt = read_u16(st);
                 if op == OP_JMP || pop(st) == 0 {
+                    if (tgt as usize) > clen {
+                        vm_err(st, ERR_SYNTAX);
+                        return 1;
+                    }
                     st.pc = tgt;
                 }
             }
@@ -214,28 +222,40 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
                         push(st, 0);
                     }
                     BI_WAIT => {
-                        st.wait_ms = (st.bi_args[0] as u16).min(5000);
+                        st.wait_ms = st.bi_args[0].clamp(0, 5000) as u16;
                         push(st, 0);
                         return 1;
                     }
-                    BI_KEY => {
-                        let k = st.last_key as i32;
-                        st.last_key = 0;
-                        push(st, k);
-                    }
-                    BI_WAITKEY => {
-                        if st.last_key != 0 {
+                    BI_KEY | BI_WAITKEY | BI_KEYS => {
+                        if (st.active_perms & PERM_INPUT) == 0 {
+                            vm_err(st, ERR_PERM);
+                            return 1;
+                        }
+                        if bi == BI_KEY {
                             let k = st.last_key as i32;
                             st.last_key = 0;
                             push(st, k);
+                        } else if bi == BI_WAITKEY {
+                            if st.last_key != 0 {
+                                let k = st.last_key as i32;
+                                st.last_key = 0;
+                                push(st, k);
+                            } else {
+                                st.wait_key = 1;
+                                return 1;
+                            }
                         } else {
-                            st.wait_key = 1;
-                            return 1;
+                            push(st, api.call_op(Op::IoKey, sub::io_key::MATRIX as usize, 0, 0) as i32);
                         }
                     }
-                    BI_KEYS => push(st, api.call_op(Op::IoKey, sub::io_key::MATRIX as usize, 0, 0) as i32),
-                    BI_TICK => push(st, st.tick_ctr as i32),
-                    BI_ABS => push(st, st.bi_args[0].abs()),
+                    BI_TICK => {
+                        if (st.active_perms & PERM_SYS) == 0 {
+                            vm_err(st, ERR_PERM);
+                            return 1;
+                        }
+                        push(st, st.tick_ctr as i32);
+                    }
+                    BI_ABS => push(st, st.bi_args[0].wrapping_abs()),
                     _ => {
                         return if bi < 36 {
                             PAGE_BI as u32
@@ -251,6 +271,10 @@ fn step_vm(api: &KrxApiTable, st: &mut ScriptState) -> u32 {
                 let w = read_u16(st);
                 let fi = (w & 0xFF) as usize;
                 let argc = (w >> 8) as usize;
+                if fi >= MAX_FUNCS {
+                    vm_err(st, ERR_SYNTAX);
+                    return 1;
+                }
                 let base = unsafe { *st.func_param_base.get_unchecked(fi) } as usize;
                 let pcnt = unsafe { *st.func_param_cnt.get_unchecked(fi) } as usize;
                 let mut k = argc;

@@ -80,7 +80,7 @@ def _print_help() -> int:
         ("--full", "Full pre-PR gate (all suites except heavy fuzzing)"),
         ("--all", "Run every suite including high-volume adversarial fuzzing"),
         ("--suite A,B", "Run only the specified comma-separated suites"),
-        ("--list", "List all 13 verification suites and exit"),
+        ("--list", f"List all {len(SUITES)} verification suites and exit"),
         ("--build", "Force a fresh Cortex-M0+ release build before budget/stack check"),
         ("--serial", "Run suites sequentially instead of in parallel"),
         ("--fail-fast", "Stop immediately after the first failing suite (implies --serial)"),
@@ -127,11 +127,13 @@ def main(argv: list[str] | None = None) -> int:
     while i < len(args):
         a = args[i]
         if a == "--suite" and i + 1 < len(args):
-            selected_names = [x.strip() for x in args[i + 1].split(",") if x.strip()]
+            items = [x.strip() for x in args[i + 1].split(",") if x.strip()]
+            selected_names = (selected_names or []) + items
             i += 2
             continue
         if a.startswith("--suite="):
-            selected_names = [x.strip() for x in a.split("=", 1)[1].split(",") if x.strip()]
+            items = [x.strip() for x in a.split("=", 1)[1].split(",") if x.strip()]
+            selected_names = (selected_names or []) + items
         elif a == "--junit" and i + 1 < len(args):
             junit_path = Path(args[i + 1])
             i += 2
@@ -219,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         print(_format_markdown(results, total_s))
         return cli_ui.EXIT_OK if not failed else cli_ui.EXIT_ERR
 
-    cli_ui.header("Farad Automated Verification Suite", "UV-K1 / UV-K10Pro · Zero-Heap Cortex-M0+ Microkernel")
+    cli_ui.header("Farad Automated Verification Suite", "Zero-Heap Portable Microkernel · Multi-Target Verification")
     cli_ui.table(
         ("Suite", "Status", "Summary", "Time"),
         (

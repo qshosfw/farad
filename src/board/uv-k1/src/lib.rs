@@ -7,11 +7,10 @@
 
 pub mod pins;
 
+use abi::platform::{BoardCapabilities, TargetGeometry};
 use kern_platform_traits::caps::{HwCaps, IoCaps, RfCaps};
 use kern_platform_traits::power::{BatteryChemistry, PowerSource, PowerSpec};
-use kern_platform_traits::radio::{
-    ChainId, RfBackendKind, RfChainDescriptor, RfTopology, rf_cap,
-};
+use kern_platform_traits::radio::{ChainId, RfBackendKind, RfChainDescriptor, RfTopology, rf_cap};
 
 pub const BOARD_NAME: &str = "Quansheng UV-K1";
 pub const HW_PROFILE_ID: u8 = 0x01;
@@ -49,6 +48,60 @@ pub const HW_CAPS: HwCaps = HwCaps::new(
         .union(IoCaps::TORCH)
         .union(IoCaps::VOLUME_POT),
 );
+
+/// Declarative 64-byte ABI target geometry owned by the UV-K1 / UV-K5 v3 BSP.
+pub const TARGET_GEOMETRY: TargetGeometry = TargetGeometry {
+    size: 64,
+    arch_id: TargetGeometry::ARCH_THUMB_V6M,
+    mcu_id: 1,
+    board_id: 0x0101,
+    hw_rev: 1,
+    app_flash_base: APP_VTOR_BASE,
+    app_flash_limit: 0x0802_0000,
+    kboot_base: 0x0801_E800,
+    flash_page_bytes: 256,
+    sram_size_kb: 16,
+    ext_storage_kb: 2048,
+    display_w: 128,
+    display_h: 64,
+    display_mode: TargetGeometry::DISP_MONO_1BPP,
+    key_layout: 0x44,
+    reserved: 0,
+    rf_caps: TargetGeometry::RF_VHF_UHF
+        | TargetGeometry::RF_WFM_RX
+        | TargetGeometry::RF_AM_RX
+        | TargetGeometry::RF_FSK_MODEM
+        | TargetGeometry::RF_FREQ_COUNTER,
+    io_caps: TargetGeometry::IO_USB_CDC
+        | TargetGeometry::IO_UART_KPLUG
+        | TargetGeometry::IO_TORCH_LED
+        | TargetGeometry::IO_VOLUME_POT,
+    board_tag: *b"UVK1\0\0\0\0",
+    pad: [0; 12],
+};
+
+/// Declarative 32-byte ABI board capability descriptor owned by the UV-K1 BSP.
+pub const BOARD_CAPS: BoardCapabilities = BoardCapabilities {
+    schema_ver: 1,
+    isa_id: BoardCapabilities::ISA_ARMV6M,
+    rf_chains: 2,
+    display_format: TargetGeometry::DISP_MONO_1BPP,
+    board_id: 0x0101,
+    display_width: 128,
+    display_height: 64,
+    input_flags: 0x0003,
+    rf_mode_mask: 0x007F,
+    tx_safety_flags: BoardCapabilities::TX_SAFE_PA_DEFAULT_OFF
+        | BoardCapabilities::TX_SAFE_BOOT_PTT_LOCKOUT
+        | BoardCapabilities::TX_SAFE_PVD_QUENCH,
+    declared_features: BoardCapabilities::FEAT_RF_TRANSCEIVER
+        | BoardCapabilities::FEAT_BROADCAST_FM
+        | BoardCapabilities::FEAT_USB_CDC,
+    internal_flash_kb: 128,
+    sram_kb: 16,
+    ext_flash_kb: 2048,
+    _reserved: 0,
+};
 
 /// Zero-sized platform-agnostic RF topology descriptor for Quansheng UV-K1 / UV-K5 v3.
 ///

@@ -29,8 +29,12 @@ pub unsafe fn apply_relocs(
     load_delta: u32,
     expect_count: u16,
 ) -> Result<(), RelocError> {
-    if load_delta == 0 && expect_count == 0 {
-        return Ok(());
+    if expect_count == 0 {
+        return if stream.is_empty() || stream[0] == 0 {
+            Ok(())
+        } else {
+            Err(RelocError::RelocCountMismatch)
+        };
     }
     if ((data_base as usize) & 3) != 0 {
         return Err(RelocError::UnalignedTarget);
@@ -45,6 +49,9 @@ pub unsafe fn apply_relocs(
         i += 1;
         if d == 0 {
             break;
+        }
+        if count >= expect_count {
+            return Err(RelocError::RelocCountMismatch);
         }
 
         let delta: usize = if d == 0xFF {
