@@ -345,9 +345,7 @@ impl<R> Radio<R> {
         }
         let ch = self.slot(slot);
         let carrier_here = self.carrier_open && self.listening_vfo == slot;
-        let tone_here = ch.has_rx_subaudible()
-            && self.tone_matched
-            && self.listening_vfo == slot;
+        let tone_here = ch.has_rx_subaudible() && self.tone_matched && self.listening_vfo == slot;
         TxGate::check(
             ch,
             env,
@@ -685,6 +683,7 @@ impl<R: RadioService> Radio<R> {
         self.sweep_hold_ticks = 0;
         if enabled {
             self.listening_vfo = self.active_vfo;
+            self.applied.rx_gen = 0;
             self.applied.audio_muted = true;
         }
         self.monitor = enabled;

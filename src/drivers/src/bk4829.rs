@@ -514,6 +514,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     /// or an external audio source (`prop::AUD_PATH = 1`, e.g. BK1080 FM) owns the PA.
     pub fn finish_tone_teardown(&mut self, rx_pwr: u16) {
         self.rmw_reg_bit(REG_MOD_CTRL, 1 << 0, self.active_demod_af == AfType::Am);
+        self.update_gpio_reg(0, 0x0040);
         self.write_reg(REG_SYS_POWER, 0x0000);
         self.write_reg(REG_SYS_POWER, rx_pwr | 0x8000);
         self.restore_af_level();
@@ -825,7 +826,11 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
 
         // 4. Base GPIO state: RX enable (Pin 28) on, PA enable (Pin 29) off.
         // Preserve GPIO5/GPIO6 when discrete BK4829 LEDs are disabled (K10 Pro BT_EN/GPS_EN).
-        let clear_mask = if self.disable_gpio_led { 0x0020 } else { 0x0023 };
+        let clear_mask = if self.disable_gpio_led {
+            0x0020
+        } else {
+            0x0023
+        };
         self.update_gpio_reg(clear_mask, 0x0040);
 
         self.clear_interrupts();
@@ -966,7 +971,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub fn get_rssi(&mut self) -> u16 {
-        self.read_reg(REG_RSSI_VAL)
+        (self.read_reg(REG_RSSI_VAL) << 7) >> 7
     }
 
     pub fn get_rssi_dbm(&mut self) -> i16 {
