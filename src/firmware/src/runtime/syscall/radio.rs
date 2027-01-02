@@ -77,7 +77,14 @@ pub fn radio_prop_get(id: u8) -> usize {
     let r = crate::services::radio_mut();
     match id {
         prop::RF_FREQ => r.active().rx_frequency_hz as usize,
-        prop::RF_BANDWIDTH => r.active().bandwidth().in_hz() as usize,
+        prop::RF_BANDWIDTH => {
+            let bw50 = r.active().bandwidth_50hz;
+            if bw50 > 0 {
+                (bw50 as usize) * 50
+            } else {
+                r.active().bandwidth().in_hz() as usize
+            }
+        }
         prop::RF_MODULATION => r.active().modulation as usize,
         prop::RF_SQUELCH => r.active().squelch_level as usize,
         prop::RF_TX_POWER => r.active().power_level() as usize,
@@ -105,7 +112,11 @@ pub fn radio_prop_get(id: u8) -> usize {
             };
             let raw = r.read_diag_reg(reg);
             if id == prop::RF_CTCSS_SCAN {
-                drivers::bk4829::subaudible::reg_to_ctcss_deci_hz(raw) as usize
+                if (raw & 0x8000) == 0 {
+                    drivers::bk4829::subaudible::reg_to_ctcss_deci_hz(raw) as usize
+                } else {
+                    0
+                }
             } else if id.wrapping_sub(prop::RF_GLITCH) <= (prop::RF_NOISE - prop::RF_GLITCH) {
                 (raw & 0xFF) as usize
             } else {
@@ -222,20 +233,25 @@ pub unsafe fn op_rf_tune(a0: usize, a1: usize, a2: usize) -> usize {
     use kernel::service::radio::{Bandwidth, StepSetting};
     let r = crate::services::radio_mut();
     if a0 >= 16 {
+        let Some(step) = StepSetting::from_request_hz(a2 as u32) else {
+            return 1;
+        };
+        let slot = r.active_vfo;
         const BW_MAP: [Bandwidth; 4] = [
             Bandwidth::Narrow12k5,
             Bandwidth::Wide25k,
             Bandwidth::Narrow6k25,
             Bandwidth::WideOpen,
         ];
-        let Some(&bandwidth) = BW_MAP.get(a1) else {
+        let bw = if a1 >= 16 {
+            r.slot_mut(slot).set_bandwidth_50hz(a1 as u16);
+            None
+        } else if let Some(&b) = BW_MAP.get(a1) {
+            Some(b)
+        } else {
             return 1;
         };
-        let Some(step) = StepSetting::from_request_hz(a2 as u32) else {
-            return 1;
-        };
-        let slot = r.active_vfo;
-        r.tune(slot, a0 as u32, Some(bandwidth), Some(step));
+        r.tune(slot, a0 as u32, bw, Some(step));
         return 0;
     }
     let sub = a0 as u8;
@@ -366,7 +382,8 @@ pub unsafe fn op_rf_bulk(
     let r = crate::services::radio_mut();
     match sub {
         rf_bulk::SWEEP => {
-            // Never hijack the BK4829 PLL during TX or while another actor holds PRIMARY.
+            // Never hijack the BK4829 PLL during TX, while another actor holds PRIMARY,
+            // or while a key/alert beep is actively sounding (prevents sizzle & stutter).
             let actor = caller_actor();
             if r.is_tx()
                 || r.claims
@@ -374,6 +391,15 @@ pub unsafe fn op_rf_bulk(
                     .is_some_and(|c| c.actor != actor)
             {
                 return 0;
+            }
+            {
+                let seq = &mut crate::radio_state().tone_seq;
+                if seq.is_sounding() {
+                    return 0;
+                }
+                if seq.is_in_pa_hold() {
+                    seq.abort(r);
+                }
             }
             let Some(req) = (unsafe { ptr_ref(a1 as *const KrxSweepReq) }) else {
                 return 0;
@@ -390,21 +416,17 @@ pub unsafe fn op_rf_bulk(
                 core::slice::from_raw_parts_mut(bytes.as_mut_ptr() as *mut i16, req.count as usize)
             };
             let mut done = 0usize;
-            let streaming = crate::system::is_wire_streaming();
-            let total = if streaming {
+            let mut cur_hz = req.start_hz;
+            let total = if crate::system::is_wire_streaming() {
                 slice.len().min(16)
             } else {
                 slice.len()
             };
             while done < total {
                 let chunk = (total - done).min(8);
-                let n = r.sweep_rssi(
-                    req.start_hz
-                        .saturating_add((done as u32).saturating_mul(req.step_hz)),
-                    req.step_hz,
-                    &mut slice[done..done + chunk],
-                );
+                let n = r.sweep_rssi(cur_hz, req.step_hz, &mut slice[done..done + chunk]);
                 done += n;
+                cur_hz = cur_hz.saturating_add((n as u32).wrapping_mul(req.step_hz));
                 if n < chunk || crate::system::has_pending_wire_io() {
                     break;
                 }

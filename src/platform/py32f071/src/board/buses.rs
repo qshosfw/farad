@@ -110,8 +110,10 @@ impl RadioBus {
 
     #[inline(always)]
     fn delay_read() {
-        // ~3.1 µs turnaround & falling-edge settle for BK4829 SDATA readback (chip propagation is ~2.25 µs)
-        cortex_m::asm::delay(hal::rcc::radio_half_bit_cycles() * 7);
+        // ~4.1 µs turnaround & falling-edge settle for BK4829 SDATA readback:
+        // K10 Pro's PF6 bus has high capacitance / slow BK4829 SDA high drive (~3.5 µs),
+        // so shorter delays drop 1-bits on REG_67 RSSI and volatile REG_30/REG_33 RMWs.
+        cortex_m::asm::delay(hal::rcc::radio_half_bit_cycles() * 18);
     }
 
     fn bitbang_write_bits(data: u16, bits: u8) {

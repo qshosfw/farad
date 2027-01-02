@@ -141,7 +141,8 @@ fn update_band_edges(api: &KrxApiTable, st: &mut State) {
 }
 
 fn init_from_vfo(api: &KrxApiTable, st: &mut State) {
-    st.saved_freq_hz = api.prop_get32(prop::RF_FREQ).max(145_500_000);
+    let cur = api.prop_get32(prop::RF_FREQ);
+    st.saved_freq_hz = if cur != 0 { cur } else { 145_500_000 };
     st.saved_mod = api.prop_get(prop::RF_MODULATION);
     let bw_hz = api.prop_get32(prop::RF_BANDWIDTH);
     let (vfo_bw_idx, vfo_bw_code): (u8, u8) = if bw_hz <= 6_250 {

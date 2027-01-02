@@ -102,7 +102,6 @@ impl<R: RadioService> Radio<R> {
         self.sweep_hold_ticks = 0;
         if matches!(self.tx_phase, TxPhase::Tail { .. }) {
             self.tx_phase = TxPhase::Active { payload };
-            self.chip.tx_unmute_source(payload != TxPayload::Voice);
             self.chip.mute_mic(false);
             return TxRefusal::Granted;
         }
@@ -213,8 +212,12 @@ impl<R: RadioService> Radio<R> {
                 PttOutcome::Started(res)
             }
             Some(false) => {
-                self.request_tx_stop();
-                PttOutcome::Stopped
+                if self.is_tx() {
+                    self.request_tx_stop();
+                    PttOutcome::Stopped
+                } else {
+                    PttOutcome::None
+                }
             }
             None => PttOutcome::None,
         }

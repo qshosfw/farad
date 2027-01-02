@@ -297,7 +297,8 @@ impl BatteryDriver {
             } else {
                 2227
             };
-            let eff_adc = utils::math::div7600_u32(ocv as u32 * cal) as u16;
+            // Exact 32-bit reciprocal for `(ocv * cal) / 7600` (eliminates 64-bit `__aeabi_lmul`).
+            let eff_adc = (((((ocv as u32 * cal) >> 6) * 2208) + 131_072) >> 18) as u16;
             calib::calculate_battery_percentage(eff_adc, &self.calib_curve)
         } else {
             mv_to_percentage(ocv, self.battery_type.get())

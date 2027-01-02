@@ -387,6 +387,25 @@ fn k10pro_factory_calibration_detection_and_translation() {
     // Erased flash sector must be rejected by both formats
     let mut blank = [0xFFu8; 512];
     assert_eq!(normalize_any_factory_calib(&mut blank), None);
+
+    // K10 Pro garbage/negative trailing bytes (e.g. 0xFE2A..0xFFFF) must NEVER pin S-meter to S0
+    let mut bad = raw;
+    for band in [2usize, 5usize] {
+        let o = band * 24 + 16;
+        for (i, &w) in [0xFE2Au16, 0xFE50, 0xFF00, 0xFFFF].iter().enumerate() {
+            bad[o + i * 2..o + i * 2 + 2].copy_from_slice(&w.to_le_bytes());
+        }
+    }
+    let repaired = CalibrationBlock::from_k10pro_factory(&bad);
+    assert!(CalibrationBlock::is_valid_rssi_table(&repaired.rssi_vhf));
+    assert!(CalibrationBlock::is_valid_rssi_table(&repaired.rssi_uhf));
+    let dbm = repaired.raw_rssi_to_dbm(433_500_000, 160);
+    assert!((-100..=-60).contains(&dbm), "expected realistic dBm, got {dbm}");
+    // Even an already-corrupted in-memory table must safely fall back instead of returning -32000 dBm
+    assert_eq!(
+        CalibrationBlock::rssi_to_dbm_with_table(&[0xFE2A, 0xFE50, 0xFF00, 0xFFFF], 160),
+        -80
+    );
 }
 
 #[test]

@@ -18,6 +18,9 @@ impl<R: RadioService> Radio<R> {
             self.chip.mute_audio(true);
             self.applied.audio_muted = true;
         }
+        self.carrier_open = false;
+        self.tone_matched = false;
+        self.ste_muted = false;
         self.applied.rx_gen = 0;
         self.sweep_hold_ticks = 6; // 60 ms holdoff before automatic VFO convergence
         self.chip
@@ -100,12 +103,15 @@ impl<R: RadioService> Radio<R> {
 
     pub fn set_dual_tones_hz(&mut self, t1: u16, g1: u8, t2: u16, g2: u8) {
         use super::super::tone_gen::calc_tone_word;
-        self.chip
-            .set_dual_tones_raw(calc_tone_word(t1), g1, calc_tone_word(t2), g2);
+        self.set_dual_tones_raw(calc_tone_word(t1), g1, calc_tone_word(t2), g2);
     }
 
-    #[inline(always)]
     pub fn set_dual_tones_raw(&mut self, t1: u16, g1: u8, t2: u16, g2: u8) {
+        if self.is_tx() {
+            // Orthogonal TX tone arbitration: isolate MIC ADC while modulating tones onto live RF carrier.
+            self.chip.tx_unmute_source(t1 != 0 || t2 != 0);
+            self.chip.mute_mic(false);
+        }
         self.chip.set_dual_tones_raw(t1, g1, t2, g2);
     }
 

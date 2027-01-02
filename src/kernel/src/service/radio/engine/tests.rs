@@ -8,6 +8,8 @@ struct MockChip {
     rx_hz: u32,
     tx_hz: u32,
     carrier: bool,
+    tone_matched: bool,
+    sniff_dcs: Option<u32>,
     muted: bool,
     tx_on: bool,
     pa_level: u8,
@@ -23,6 +25,8 @@ impl MockChip {
             rx_hz: 0,
             tx_hz: 0,
             carrier: false,
+            tone_matched: false,
+            sniff_dcs: None,
             muted: true,
             tx_on: false,
             pa_level: 0,
@@ -97,9 +101,12 @@ impl RfSubaudible for MockChip {
     fn set_rx_subaudible(&mut self, _: SubaudibleTone) {}
     fn set_tx_subaudible(&mut self, _: SubaudibleTone) {}
     fn is_subaudible_matched(&mut self) -> bool {
-        false
+        self.tone_matched
     }
     fn send_css_tail(&mut self, _: CssTailMode) {}
+    fn poll_subdata_rx(&mut self) -> Option<u32> {
+        self.sniff_dcs
+    }
 }
 impl RfFskPhy for MockChip {
     fn fsk_configure_phy(&mut self, _: &FskPhyConfig) -> Result<(), ()> {
@@ -128,6 +135,7 @@ impl RfFskPhy for MockChip {
     }
 }
 impl RfToneGenerator for MockChip {
+    fn set_tone1(&mut self, _: u16, _: u8) {}
     fn set_tone1_raw(&mut self, _: u16, _: u8, _: bool) {}
     fn set_tone2_raw(&mut self, _: u16, _: u8, _: bool) {}
     fn set_tone1_freq_word(&mut self, _: u16) {}
@@ -498,4 +506,85 @@ fn dual_and_tri_ptt_key_explicit_vfo_slots() {
         PttOutcome::Stopped
     );
     assert!(!r.is_tx());
+}
+
+#[test]
+fn tx_locked_ptt_release_does_not_return_stopped() {
+    let mut r = Radio::new(MockChip::new());
+    let mut env = RadioEnv::NOMINAL;
+    env.tx_locked = true;
+
+    assert_eq!(
+        r.handle_ptt_on_slot(None, PttMode::Momentary, true, 100, Actor::INPUT, &env),
+        PttOutcome::Started(TxRefusal::TxLocked)
+    );
+    assert!(!r.is_tx());
+    // Releasing PTT after a refused TX must return PttOutcome::None (never trigger roger!)
+    assert_eq!(
+        r.handle_ptt_on_slot(None, PttMode::Momentary, false, 200, Actor::INPUT, &env),
+        PttOutcome::None
+    );
+}
+
+#[test]
+fn orthogonal_tx_dual_tone_isolates_mic_while_keyed() {
+    let mut r = Radio::new(MockChip::new());
+    let env = RadioEnv::NOMINAL;
+
+    assert_eq!(
+        r.handle_ptt_on_slot(None, PttMode::Momentary, true, 100, Actor::INPUT, &env),
+        PttOutcome::Started(TxRefusal::Granted)
+    );
+    assert!(r.is_tx());
+    // Userland app (vfo.pkg / pttid.mod) modulates over-the-air roger tone onto live RF carrier:
+    r.set_dual_tones_hz(1318, 85, 0, 0);
+    assert!(r.is_tx());
+    assert!(r.chip().tx_on);
+    // Clearing tone restores voice TX path, then normal stop unkeys cleanly:
+    r.set_dual_tones_hz(0, 0, 0, 0);
+    assert_eq!(
+        r.handle_ptt_on_slot(None, PttMode::Momentary, false, 200, Actor::INPUT, &env),
+        PttOutcome::Stopped
+    );
+    assert!(!r.is_tx());
+    assert!(!r.chip().tx_on);
+}
+
+#[test]
+fn coded_squelch_strict_mute_and_two_hit_sniff_mode() {
+    let mut r = Radio::new(MockChip::new());
+    let env = RadioEnv::NOMINAL;
+    r.set_subaudible(true, false, SubaudibleTone::Ctcss(885));
+
+    // Bare carrier without matching tone MUST remain strictly muted and LED off!
+    r.chip_mut().carrier = true;
+    r.chip_mut().tone_matched = false;
+    let (ev1, view1) = r.tick_10ms(&env);
+    assert_eq!(ev1, RadioEvent::None);
+    assert!(r.chip().muted, "coded squelch must NOT unsquelch without tone match");
+    assert_eq!(r.chip().led, RfLedState::Off);
+    assert!(!view1.is_rx_open());
+
+    // Once tone matches, squelch opens cleanly!
+    r.chip_mut().tone_matched = true;
+    let (ev2, view2) = r.tick_10ms(&env);
+    assert_eq!(ev2, RadioEvent::CarrierOpened(VfoSlot::VfoA));
+    assert!(!r.chip().muted);
+    assert_eq!(r.chip().led, RfLedState::RxGreen);
+    assert!(view2.is_rx_open());
+
+    // Clearing RX coded squelch (as VFO Tone Sniff does via Op::RfTune SUBAUDIBLE) unsquelches
+    // even without tone match and exposes raw DCS/CTCSS hardware streams!
+    r.chip_mut().tone_matched = false;
+    r.set_subaudible(true, false, SubaudibleTone::None);
+    let (_, view3) = r.tick_10ms(&env);
+    assert!(!r.chip().muted, "Sniff mode must unsquelch to hear all");
+    assert!(view3.is_rx_open());
+    let cw025 = super::super::tone::dcs_octal_to_golay23(0o025);
+    let rot = ((cw025 >> 5) | (cw025 << 18)) & 0x007F_FFFF;
+    r.chip_mut().sniff_dcs = Some(rot);
+    assert_eq!(
+        super::super::tone::match_dcs_word23(r.poll_subdata_rx().unwrap()),
+        Some(SubaudibleTone::DcsNormal(0o025))
+    );
 }

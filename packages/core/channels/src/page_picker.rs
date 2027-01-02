@@ -10,7 +10,7 @@ use shared::*;
 
 const OFF_SHEET: &[u8] = b"Simplex\0-600 kHz\0+600 kHz\0-5.0 MHz\0+5.0 MHz\0-7.6 MHz\0+7.6 MHz\0";
 const PWR_SHEET: &[u8] = b"Low (0.5W)\0Mid (2W)\0High (5W)\0";
-const BW_SHEET: &[u8] = b"Wide (25 kHz)\0Narrow (12.5k)\0VNar (6.25k)\0Open (40 kHz)\0";
+const BW_SHEET: &[u8] = b"4.5 kHz\05.5 kHz\06.25 kHz\07.0 kHz\08.33 kHz (AM)\09.0 kHz\010 kHz\012.5 kHz (NFM)\014 kHz\017 kHz\020 kHz\023 kHz\025 kHz (WFM)\026 kHz\0Open (40 kHz)\0";
 
 #[inline(never)]
 fn show_pick(api: &KrxApiTable, tag: u8, title: &[u8], items: &[u8], cur: u8) {

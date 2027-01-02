@@ -211,52 +211,15 @@ impl<B: UsbBus> UsbDriver<B> {
             self.ep0_start_string_transfer(s, max_len);
             return;
         }
-        // Stream "MAC: XX:XX:XX:XX:XX:XX" (22 ASCII chars -> 46 B UTF-16LE) directly into EP0 FIFO
-        // with 0 B stack buffer so the USB IRQ frame stays lean under Cortex-M0+ nested-IRQ budgets.
-        const TOTAL_BYTES: usize = 2 + 22 * 2;
-        const PREFIX: &[u8; 5] = b"MAC: ";
-        let total = TOTAL_BYTES.min(max_len as usize);
-        self.ep0_rem = 0;
-        self.ep0_need_zlp = needs_ep0_zlp(total, max_len);
-        if total == 0 {
-            self.ep0_send_zlp();
-            return;
+        // Format "MAC: XX:XX:XX:XX:XX:XX" (22 B) and reuse `ep0_start_string_transfer`.
+        let mut buf = *b"MAC: 00:00:00:00:00:00";
+        let hex = utils::format::HEX_CHARS;
+        for i in 0..6usize {
+            let b = self.mac_addr[i];
+            buf[5 + i * 3] = hex[(b >> 4) as usize];
+            buf[6 + i * 3] = hex[(b & 0x0F) as usize];
         }
-        self.ep0_write_csr(EP0_SVRXPKTRDY);
-        for i in 0..total {
-            let b = if i == 0 {
-                TOTAL_BYTES as u8
-            } else if i == 1 {
-                DESC_TYPE_STRING
-            } else if (i & 1) != 0 {
-                0
-            } else {
-                let c = (i - 2) >> 1;
-                if c < 5 {
-                    PREFIX[c]
-                } else {
-                    let m = c - 5;
-                    let q = (m * 11) >> 5; // exact m / 3 for m in 0..=16 (zero division on M0+)
-                    let r = m - q * 3;
-                    if r == 2 {
-                        b':'
-                    } else {
-                        let byte = self.mac_addr[q];
-                        let nib = if r == 0 { byte >> 4 } else { byte & 0x0F };
-                        utils::format::HEX_CHARS[nib as usize]
-                    }
-                }
-            };
-            self.bus.fifo_write_byte(0, b);
-        }
-        self.wr(
-            0x10,
-            if self.ep0_need_zlp {
-                EP0_TXPKTRDY
-            } else {
-                EP0_TXPKTRDY | EP0_DATAEND
-            },
-        );
+        self.ep0_start_string_transfer(&buf, max_len);
     }
 
     fn handle_get_descriptor(&mut self, w_value: u16, w_length: u16) {
@@ -340,47 +303,50 @@ impl<B: UsbBus> UsbDriver<B> {
         self.ep0_stall();
     }
 
+    fn wr_pairs(&self, pairs: &[(u8, u8)]) {
+        for &(reg, val) in pairs {
+            self.wr(reg as usize, val);
+        }
+    }
+
     fn configure_endpoints(&mut self) {
         #[cfg(feature = "usb_cdc")]
         {
-            let notif_ep = descriptors::CDC_EP_NOTIF & 0x07;
-            let in_ep = descriptors::CDC_EP_IN & 0x07;
-            let out_ep = descriptors::CDC_EP_OUT & 0x07;
-
-            // CDC Notification Interrupt EP
-            self.wr(0x0E, notif_ep);
-            self.wr(0x14, INCSR2_MODE);
-            self.wr(0x16, 2); // 16 bytes
-
-            // CDC Data IN Bulk
-            self.wr(0x0E, in_ep);
-            self.wr(0x15, INCSR1_CLRDT | INCSR1_FLUSHFIFO);
-            self.wr(0x14, INCSR2_MODE);
-            self.wr(0x16, 8); // 64 bytes
-            self.wr(0x0A, self.rd(0x0A) | (1 << in_ep));
-
-            // CDC Data OUT Bulk
-            self.wr(0x0E, out_ep);
-            if in_ep != out_ep {
+            const NOTIF_EP: u8 = descriptors::CDC_EP_NOTIF & 0x07;
+            const IN_EP: u8 = descriptors::CDC_EP_IN & 0x07;
+            const OUT_EP: u8 = descriptors::CDC_EP_OUT & 0x07;
+            const CDC_INIT: [(u8, u8); 10] = [
+                (0x0E, NOTIF_EP),
+                (0x14, INCSR2_MODE),
+                (0x16, 2),
+                (0x0E, IN_EP),
+                (0x15, INCSR1_CLRDT | INCSR1_FLUSHFIFO),
+                (0x14, INCSR2_MODE),
+                (0x16, 8),
+                (0x0E, OUT_EP),
+                (0x19, OUTCSR1_CLRDT | OUTCSR1_FLUSHFIFO),
+                (0x1A, 8),
+            ];
+            self.wr_pairs(&CDC_INIT);
+            if IN_EP != OUT_EP {
                 self.wr(0x14, 0);
             }
-            self.wr(0x19, OUTCSR1_CLRDT | OUTCSR1_FLUSHFIFO);
-            self.wr(0x1A, 8); // 64 bytes
-            self.wr(0x09, self.rd(0x09) | (1 << out_ep));
+            self.wr(0x0A, self.rd(0x0A) | (1 << IN_EP));
+            self.wr(0x09, self.rd(0x09) | (1 << OUT_EP));
         }
 
         if !self.ext.is_null() {
-            // Class modules own two dedicated single-direction 64 B bulk endpoints (EP4 IN,
-            // EP5 OUT). No interrupts are enabled: the module drains them from thread mode and
-            // the PHY NAKs the host until it does.
-            self.wr(0x0E, EXT_EP_IN);
-            self.wr(0x14, INCSR2_MODE);
-            self.wr(0x16, 8);
-            self.wr(0x15, INCSR1_CLRDT | INCSR1_FLUSHFIFO);
-            self.wr(0x0E, EXT_EP_OUT);
-            self.wr(0x14, 0);
-            self.wr(0x1A, 8);
-            self.wr(0x19, OUTCSR1_CLRDT | OUTCSR1_FLUSHFIFO);
+            const EXT_INIT: [(u8, u8); 8] = [
+                (0x0E, EXT_EP_IN),
+                (0x14, INCSR2_MODE),
+                (0x16, 8),
+                (0x15, INCSR1_CLRDT | INCSR1_FLUSHFIFO),
+                (0x0E, EXT_EP_OUT),
+                (0x14, 0),
+                (0x1A, 8),
+                (0x19, OUTCSR1_CLRDT | OUTCSR1_FLUSHFIFO),
+            ];
+            self.wr_pairs(&EXT_INIT);
         }
     }
 

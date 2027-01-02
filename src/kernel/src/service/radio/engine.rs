@@ -191,16 +191,21 @@ impl<R> Radio<R> {
         unsafe {
             init_chip(core::ptr::addr_of_mut!((*ptr).chip));
             let s = &mut *ptr;
-            const INIT_CH: [(u32, RfPowerLevel, Bandwidth); 3] = [
-                (433_500_000, RfPowerLevel::High, Bandwidth::Narrow12k5),
-                (145_500_000, RfPowerLevel::Low, Bandwidth::Wide25k),
-                (144_800_000, RfPowerLevel::Low, Bandwidth::Narrow12k5),
+            const INIT_CH: [(u32, u16, u16, u16); 3] = [
+                (433_500_000, 5000, 250, 0),
+                (145_500_000, 500, 500, ChannelRecord::FLAG_WIDE_FILTER),
+                (144_800_000, 500, 250, 0),
             ];
-            for (i, &(freq, power, bw)) in INIT_CH.iter().enumerate() {
-                let mut ch = ChannelRecord::new(freq);
-                ch.set_power_level(power);
-                ch.set_bandwidth(bw);
-                s.channels[i] = ch;
+            for (i, &(freq, power_mw, bw50, flags)) in INIT_CH.iter().enumerate() {
+                let ch = &mut s.channels[i];
+                ch.rx_frequency_hz = freq;
+                ch.power_mw = power_mw;
+                ch.bandwidth_50hz = bw50;
+                ch.flags = flags;
+                ch.step_hz_x10 = 1250;
+                ch.squelch_level = 4;
+                ch.zone_mask = 1;
+                ch.ste = super::tone::CssTailMode::Tone55Hz as u8;
             }
             s.mem_index[1] = Some(1);
             s.bclo = BcloPolicy::CarrierOnly;
@@ -340,7 +345,7 @@ impl<R> Radio<R> {
         }
         let ch = self.slot(slot);
         let carrier_here = self.carrier_open && self.listening_vfo == slot;
-        let tone_here = ch.effective_rx_subaudible() != SubaudibleTone::None
+        let tone_here = ch.has_rx_subaudible()
             && self.tone_matched
             && self.listening_vfo == slot;
         TxGate::check(
@@ -387,17 +392,19 @@ impl<R> Radio<R> {
         let prof_muted =
             self.profile_owner != 0 && self.active_profile.audio_route == ::abi::RF_ROUTE_MUTED;
 
+        let squelch_passed = self.is_rx_audio_open(target_slot as usize);
+
         let audio_muted = if prof_muted {
             true
         } else if self.monitor || prof_force_open {
             false
-        } else if claim_mutes || !self.carrier_open || self.ste_muted {
+        } else if claim_mutes || !squelch_passed || self.ste_muted {
             true
         } else {
             false
         };
 
-        let led = if self.carrier_open || self.monitor {
+        let led = if squelch_passed || self.monitor {
             RfLedState::RxGreen
         } else {
             RfLedState::Off
@@ -410,12 +417,19 @@ impl<R> Radio<R> {
         }
     }
 
+    #[inline(always)]
+    fn is_rx_audio_open(&self, slot_idx: usize) -> bool {
+        self.carrier_open && (!self.channels[slot_idx].has_rx_subaudible() || self.tone_matched)
+    }
+
     /// Build a lock-free 32-byte `RadioView` snapshot for UI, syscalls, and RigWire.
     #[inline(never)]
     pub fn snapshot(&self, raw_rssi: u16, noise: u8, glitch: u8) -> RadioView {
         let act = self.active();
+        let lidx = self.listening_vfo.index().min(2);
+        let rx_open = self.is_rx_audio_open(lidx);
         let flags = (self.is_tx() as u8) * RADIO_FLAG_TX
-            | (self.carrier_open as u8) * RADIO_FLAG_RX_OPEN
+            | (rx_open as u8) * RADIO_FLAG_RX_OPEN
             | (self.tone_matched as u8) * RADIO_FLAG_SUBAUDIBLE
             | ((self.watch_mode != WatchMode::Off) as u8) * RADIO_FLAG_DUAL_WATCH;
         let rssi_dbm = self.rssi(self.listening_vfo);
@@ -560,6 +574,7 @@ impl<R: RadioService> Radio<R> {
 
     #[inline(never)]
     fn commit_rx(&mut self) {
+        self.sweep_hold_ticks = 0;
         self.bump_rx_gen();
         self.reconcile();
     }
@@ -712,6 +727,7 @@ impl<R: RadioService> Radio<R> {
             };
             self.bclo = m;
         }
+        self.sweep_hold_ticks = 0;
         self.reconcile();
         true
     }
@@ -846,31 +862,38 @@ impl<R: RadioService> Radio<R> {
 
         let mut ev = RadioEvent::None;
 
+        let tone_cfg = self.channels[idx].has_rx_subaudible();
+
         if carrier {
             self.activity[idx] = self.activity[idx].saturating_add(1);
             self.watch.hold_rx();
-            if !self.carrier_open {
+            let first = !self.carrier_open;
+            if first {
                 self.carrier_open = true;
-                self.tone_matched = false;
                 self.ste.reset();
                 self.ste_muted = false;
-                need_reconcile = true;
-                ev = RadioEvent::CarrierOpened(self.listening_vfo);
-            } else {
-                let tone_cfg = self.channels[idx].rx_subaudible != 0;
-                if tone_cfg {
-                    let prev_tone = self.tone_matched;
-                    let prev_ste = self.ste_muted;
-                    let present = self.chip.is_subaudible_matched();
-                    self.tone_matched = present;
+            }
+            if tone_cfg {
+                let prev_tone = !first && self.tone_matched;
+                let prev_ste = self.ste_muted;
+                let present = self.chip.is_subaudible_matched();
+                self.tone_matched = present;
+                if !first {
                     let tail = self.chip.has_tail_burst_detected();
                     if let Some(m) = self.ste.process_tick_with_tail(true, true, present, tail) {
                         self.ste_muted = m;
                     }
-                    if self.tone_matched != prev_tone || self.ste_muted != prev_ste {
-                        need_reconcile = true;
-                    }
                 }
+                if !prev_tone && present && !self.ste_muted {
+                    ev = RadioEvent::CarrierOpened(self.listening_vfo);
+                }
+                if present != prev_tone || self.ste_muted != prev_ste {
+                    need_reconcile = true;
+                }
+            } else if first {
+                self.tone_matched = false;
+                need_reconcile = true;
+                ev = RadioEvent::CarrierOpened(self.listening_vfo);
             }
         } else if self.carrier_open {
             self.carrier_open = false;

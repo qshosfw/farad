@@ -259,6 +259,6 @@ impl ActiveCalib {
 
     #[inline(always)]
     pub fn raw_rssi_to_dbm(&self, raw: u16) -> i16 {
-        CalibrationBlock::rssi_to_dbm_with_table(self.rssi_th, raw)
+        CalibrationBlock::rssi_to_dbm_with_table(&self.rssi_th, raw)
     }
 }

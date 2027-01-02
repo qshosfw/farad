@@ -100,9 +100,9 @@ fn stream_file_crc32<D: kernfs::BlockDevice>(
     let mut off = 0usize;
     while off < size {
         let to_read = (size - off).min(buf.len());
-        match fs.read_fd(fd, off, &mut buf[..to_read]) {
-            Ok(n) if n > 0 => {
-                crc = crypto::crc::CrcEngine::crc32_update(crc, &buf[..n]);
+        match fs.read_fd(fd, off, unsafe { buf.get_unchecked_mut(..to_read) }) {
+            Ok(n) if n > 0 && n <= to_read => {
+                crc = crypto::crc::CrcEngine::crc32_update(crc, unsafe { buf.get_unchecked(..n) });
                 off += n;
             }
             _ => break,
@@ -128,20 +128,22 @@ fn flush_stream_pages<D: kernfs::BlockDevice, H: WireDataHost>(
     t: &mut ActiveTransfer,
     host: &mut H,
 ) -> Result<(), Status> {
-    let cnt = t.stream_cnt as usize;
+    let cnt = (t.stream_cnt as usize).min(8);
     if cnt == 0 {
         return Ok(());
     }
     t.stream_cnt = 0;
     let mut pages = [0u16; 8];
     let st = host.staging_buf();
-    for (k, slot) in pages.iter_mut().take(cnt).enumerate() {
-        *slot = u16::from_le_bytes([st[k * 2], st[k * 2 + 1]]);
+    for (slot, pair) in pages.iter_mut().take(cnt).zip(st.chunks_exact(2)) {
+        *slot = u16::from_le_bytes([pair[0], pair[1]]);
     }
     let start_lpage = t.stream_start_lpage as usize;
     let end_bytes = ((start_lpage + cnt) << 8) as u32;
-    fs.commit_stream_pages(active_write_path(t), start_lpage, &pages[..cnt], end_bytes)
-        .map_err(map_fs_err)
+    fs.commit_stream_pages(active_write_path(t), start_lpage, unsafe {
+        pages.get_unchecked(..cnt)
+    }, end_bytes)
+    .map_err(map_fs_err)
 }
 
 #[inline(never)]
@@ -153,15 +155,17 @@ fn flush_write_stage<D: kernfs::BlockDevice, H: WireDataHost>(
     if t.stream_cnt > 0 {
         flush_stream_pages(fs, t, host)?;
     }
-    let len = t.stage_len as usize;
+    let len = (t.stage_len as usize).min(512);
     if len == 0 || t.is_calib {
         return Ok(());
     }
     let off = t.stage_off as usize;
     t.stage_len = 0;
     let staging = host.staging_buf();
-    fs.write_at(active_write_path(t), off, &staging[..len])
-        .map_err(map_fs_err)
+    fs.write_at(active_write_path(t), off, unsafe {
+        staging.get_unchecked(..len)
+    })
+    .map_err(map_fs_err)
 }
 
 #[inline(never)]
@@ -186,12 +190,17 @@ fn require_active_transfer(t: &mut ActiveTransfer, tid: u16, now: u32) -> Result
     Ok(())
 }
 
+#[inline(always)]
+fn clear_transfer_state(t: &mut ActiveTransfer) {
+    t.active = false;
+    t.stage_len = 0;
+    t.stream_cnt = 0;
+}
+
 #[inline(never)]
 fn require_no_write_transfer(t: &mut ActiveTransfer, now: u32) -> Result<(), Status> {
     if t.active && now.wrapping_sub(t.last_activity_ms) >= 5_000 {
-        t.active = false;
-        t.stage_len = 0;
-        t.stream_cnt = 0;
+        clear_transfer_state(t);
     }
     if t.active && t.mode == TRANSFER_MODE_WRITE {
         return Err(Status::Busy);
@@ -558,9 +567,7 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             let tid = c.rd_u16()?;
             let _ = c.rd_u8()?;
             if t.active && t.transfer_id == tid {
-                t.active = false;
-                t.stage_len = 0;
-                t.stream_cnt = 0;
+                clear_transfer_state(t);
                 let path = t.path_str();
                 if t.mode == TRANSFER_MODE_WRITE && !t.is_calib {
                     if t.is_staged {
@@ -615,8 +622,10 @@ pub fn dispatch_data_op<D: kernfs::BlockDevice, H: WireDataHost>(
             c.wr_u8(count as u8);
             let buf = &mut host.staging_buf()[..256];
             for page in start_page..start_page + count {
-                let n = fs.read_fd(fd, page << 8, buf).unwrap_or(0);
-                c.wr_u32(crypto::crc::CrcEngine::crc32(&buf[..n]));
+                let n = fs.read_fd(fd, page << 8, buf).unwrap_or(0).min(256);
+                c.wr_u32(crypto::crc::CrcEngine::crc32(unsafe {
+                    buf.get_unchecked(..n)
+                }));
             }
             Ok(())
         }

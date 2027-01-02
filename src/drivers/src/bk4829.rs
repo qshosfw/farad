@@ -74,28 +74,35 @@ pub enum SquelchType {
     Cdcss = 2,
 }
 
-/// Map 50 Hz-unit channel bandwidth (`125` = 6.25 kHz .. `800` = 40 kHz Open)
-/// to the bench-calibrated BK4829 `REG_43` IF/AF filter control word.
+/// Map 50 Hz-unit channel bandwidth (`90` = 4.5 kHz .. `800` = 40 kHz Open)
+/// to the bench-calibrated BK4829 `REG_43` IF/AF filter control word across all hardware steps.
 #[inline(never)]
 fn filter_bw_reg_50hz(bw_50hz: u16) -> u16 {
-    const STEPS: [(u16, u16); 12] = [
-        (130, 0x2058), // 6.25 kHz
-        (150, 0x109C), // 7.0 kHz
-        (173, 0x345C), // 8.33 kHz (Airband AM)
-        (190, 0x120C), // 9.0 kHz
-        (225, 0x34CC), // 10.0 kHz
-        (265, 0x4048), // 12.5 kHz (Narrow FM)
-        (310, 0x2428), // 14.0 kHz
-        (370, 0x35E8), // 17.0 kHz
-        (430, 0x47A8), // 20.0 kHz
-        (480, 0x5968), // 23.0 kHz
-        (510, 0x3028), // 25.0 kHz (Wide FM)
-        (600, 0x7D28), // 26.0 kHz
+    // Thresholds in 200 Hz units (`bw_50hz >> 2`) paired with bench-calibrated BK4829 `REG_43` words.
+    const LIM_200HZ: [u8; 14] = [24, 28, 32, 37, 43, 47, 56, 66, 77, 92, 107, 120, 127, 150];
+    const REGS: [u16; 14] = [
+        0x0058, // 4.5 kHz (narrowest IF code 0, BW_MODE=01)
+        0x1058, // 5.5 kHz (IF code 1, BW_MODE=01)
+        0x2058, // 6.25 kHz (VNAR)
+        0x109C, // 7.0 kHz
+        0x345C, // 8.33 kHz (Airband AM +6dB AF)
+        0x120C, // 9.0 kHz
+        0x34CC, // 10.0 kHz
+        0x4048, // 12.5 kHz (Narrow FM)
+        0x2428, // 14.0 kHz (Wide code 2)
+        0x35E8, // 17.0 kHz (Wide code 3)
+        0x47A8, // 20.0 kHz (Wide code 4)
+        0x5968, // 23.0 kHz (Wide code 5)
+        0x3028, // 25.0 kHz (Wide FM)
+        0x7D28, // 26.0 kHz (Wide code 7)
     ];
-    for &(limit, reg) in &STEPS {
-        if bw_50hz <= limit {
-            return reg;
+    let q = (bw_50hz >> 2).min(255) as u8;
+    let mut i = 0usize;
+    while i < 14 {
+        if q <= LIM_200HZ[i] {
+            return REGS[i];
         }
+        i += 1;
     }
     0x7E28 // 40 kHz Open
 }
@@ -202,6 +209,9 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub(crate) fn apply_demod_af(&mut self, unmuted: bool) {
+        if self.bus.is_held_by(pa_owner::TONE) {
+            return;
+        }
         if unmuted {
             self.set_af(self.active_demod_af);
             self.write_reg(REG_TX_MUTE, 0x3B18);
@@ -228,20 +238,8 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         self.current_freq_hz = freq_hz;
         let new_uhf = freq_hz >= 174_000_000;
         self.write_pll_words(low, high);
-        self.update_gpio_reg(0x000C, if uhf_path { 0x0008 } else { 0x0004 });
-        // Trigger BK4829 VCO tank re-calibration (REG_30 bit 15 rising edge) so PLL always locks.
-        // Skip while ToneSequencer holds `pa_owner::TONE` (`REG_30 = 0x0302`, speaker PA open at
-        // beep gain): `finish_tone_teardown` pulses VCO calib cleanly after restoring AF gain.
-        if !self.bus.is_held_by(pa_owner::TONE) {
-            let reg30 = self.read_reg(REG_SYS_POWER);
-            if reg30 != 0 && reg30 != 0xFFFF {
-                self.write_reg(
-                    REG_SYS_POWER,
-                    if band_jump { 0x0000 } else { reg30 & !0x8000 },
-                );
-                self.write_reg(REG_SYS_POWER, reg30 | 0x8000);
-            }
-        }
+        self.set_filter_path(if uhf_path { 280_000_000 } else { 0 });
+        self.recal_vco(band_jump);
         if old_uhf != new_uhf && self.squelch_level > 0 {
             <Self as kernel::service::radio::RfSquelch>::set_squelch_level(
                 self,
@@ -305,7 +303,12 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         let ctrl = match tone {
             kernel::service::radio::SubaudibleTone::None => {
                 self.write_reg(REG_CXCSS_FREQ, subaudible::CTC2_55HZ_DETECT_REG);
-                0x0000
+                if tx_enable {
+                    0x0000
+                } else {
+                    self.write_reg(REG_CXCSS_FREQ, subaudible::CDCSS_134_4HZ_BAUD_REG);
+                    0x0300
+                }
             }
             kernel::service::radio::SubaudibleTone::Ctcss(deci_hz) => {
                 self.write_reg(REG_CXCSS_FREQ, subaudible::CTC2_55HZ_DETECT_REG);
@@ -320,11 +323,13 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
             | kernel::service::radio::SubaudibleTone::DcsInverted(code) => {
                 self.write_reg(REG_CXCSS_FREQ, subaudible::CDCSS_134_4HZ_BAUD_REG);
                 self.write_cdcss_golay_code(code);
-                if matches!(tone, kernel::service::radio::SubaudibleTone::DcsInverted(_)) {
+                let base = if matches!(tone, kernel::service::radio::SubaudibleTone::DcsInverted(_))
+                {
                     subaudible::CXCSS_CTRL_CDCSS_INV
                 } else {
                     subaudible::CXCSS_CTRL_CDCSS_NORM
-                }
+                };
+                if tx_enable { base } else { base & !0x8000 }
             }
         };
         self.write_reg(REG_CXCSS_CTRL, ctrl);
@@ -359,7 +364,11 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
             }
         }
         let val = (11u16 << 12) | ((rx_gain2 as u16 & 0x3F) << 4) | (dac_gain as u16 & 0x0F);
-        self.write_reg(REG_AF_LEVEL, val);
+        if self.bus.is_held_by(pa_owner::TONE) || self.saved_tx_af_level != 0 {
+            self.saved_tx_af_level = val;
+        } else {
+            self.write_reg(REG_AF_LEVEL, val);
+        }
         self.sync_rx_pa();
     }
 
@@ -404,32 +413,26 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     }
 
     pub fn set_mic_gain(&mut self, gain_db: u8) {
+        const DEF_MIC: [u8; 5] = [8, 14, 19, 24, 30];
         let val = if gain_db < 5 {
-            if let Some(calib) = self.calib {
-                calib.mic_gain_db(gain_db)
-            } else {
-                match gain_db {
-                    0 => 8,
-                    1 => 14,
-                    2 => 19,
-                    3 => 24,
-                    _ => 30,
-                }
-            }
+            self.calib
+                .map_or(DEF_MIC[gain_db as usize], |c| c.mic_gain_db(gain_db))
         } else {
             gain_db
         };
-        let gain_bits = (val.min(31) as u16) & 0x1F;
-        self.write_reg(REG_MIC_GAIN, 0xE940 | gain_bits);
+        self.write_reg(REG_MIC_GAIN, 0xE940 | (val.min(31) as u16));
     }
 
     /// Set UI beep loudness (`0` = muted, `1..=10` = ~30 dB monotonic `REG_70` + `REG_48<3:0>` curve).
     pub fn set_tone_gain(&mut self, gain: u8) {
         self.tone_gain = gain.min(10);
-        if self.saved_tx_af_level != 0 && self.tone_gain != 0 {
+        if self.saved_tx_af_level != 0 && self.tone_gain != 0 && self.bus.is_held_by(pa_owner::TONE)
+        {
             self.apply_tone_af_level();
-            let (dev, _) = Self::beep_gain_regs(self.tone_gain);
-            self.write_reg(REG_TONE_GAIN, 0x8000 | (dev << 8));
+            if (self.read_reg(REG_TONE_GAIN) & 0x8000) != 0 {
+                let (dev, _) = Self::beep_gain_regs(self.tone_gain);
+                self.write_reg(REG_TONE_GAIN, 0x8000 | (dev << 8));
+            }
         }
     }
 
@@ -456,12 +459,11 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     /// Apply BK4829 AF emphasis/filter mode (`REG_2B`):
     /// `0=Standard`, `1=Flat Data`, `2=Bright`, `3=Deep Bass`, `4=Raw Disc`.
     pub fn set_af_filter(&mut self, filter: u8) {
-        let reg = match filter {
-            1 => 0x0101, // Bypass RX de-emphasis + TX pre-emphasis (packet/APRS/SSTV)
-            2 => 0x1000, // RX_AF_FILTER=01: +5.8 dB @ 2.5 kHz crisp voice lift
-            3 => 0x0400, // HPF300_DIS=1: +8 dB @ 400 Hz warm full-body audio
-            4 => 0x0707, // Full RX+TX HPF/LPF/emphasis bypass (raw discriminator)
-            _ => 0x0000, // Standard 300 Hz HPF + 3 kHz LPF + 6 dB/oct emphasis
+        const FILT_REGS: [u16; 5] = [0x0000, 0x0101, 0x1000, 0x0400, 0x0707];
+        let reg = if (filter as usize) < FILT_REGS.len() {
+            FILT_REGS[filter as usize]
+        } else {
+            0x0000
         };
         self.write_reg(REG_FILTERS, reg);
     }
@@ -541,17 +543,22 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
 
     pub fn step_tone_note(&mut self, freq_hz: u16) {
         if freq_hz == 0 {
-            self.write_reg(REG_TX_MUTE, 0xBB18);
+            self.mute_tone_note();
             self.write_reg(REG_TONE1_FREQ, 0x0000);
         } else {
+            let (dev, _) = Self::beep_gain_regs(self.tone_gain);
             let reg_val = af::tone_freq_to_reg(freq_hz);
-            self.write_reg(REG_TONE1_FREQ, reg_val);
-            self.write_reg(REG_TX_MUTE, 0x3B18);
+            self.apply_reg_vals_packed(&[
+                r3(REG_TONE_GAIN, 0x8000 | (dev << 8)),
+                r3(REG_TONE1_FREQ, reg_val),
+                r3(REG_TX_MUTE, 0x3B18),
+            ]);
         }
     }
 
     pub fn mute_tone_note(&mut self) {
         self.write_reg(REG_TX_MUTE, 0xBB18);
+        self.write_reg(REG_TONE_GAIN, 0x0000);
     }
 
     pub fn set_xtal_freq_trim(&mut self, trim: i16) {
@@ -821,8 +828,10 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         ]);
         self.apply_demod_af(false);
 
-        // 4. Base GPIO state: RX enable (Pin 28) on, PA enable (Pin 29) off, LEDs off
-        self.update_gpio_reg(0x0023, 0x0040);
+        // 4. Base GPIO state: RX enable (Pin 28) on, PA enable (Pin 29) off.
+        // Preserve GPIO5/GPIO6 when discrete BK4829 LEDs are disabled (K10 Pro BT_EN/GPS_EN).
+        let clear_mask = if self.disable_gpio_led { 0x0020 } else { 0x0023 };
+        self.update_gpio_reg(clear_mask, 0x0040);
 
         self.clear_interrupts();
     }
@@ -904,7 +913,11 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
     ///
     /// Returns `true` if a VCO tank re-calibration was issued (caller should allow ~2 ms lock
     /// settle instead of the ~0.8 ms in-band PLL settle).
+    #[inline(never)]
     fn recal_vco(&mut self, full_reset: bool) {
+        if self.bus.is_held_by(pa_owner::TONE) {
+            return;
+        }
         let reg30 = self.read_reg(REG_SYS_POWER);
         if reg30 != 0 && reg30 != 0xFFFF {
             self.write_reg(
@@ -927,7 +940,7 @@ impl<'a, B: Bk4829Bus> Bk4829<'a, B> {
         let (low, high) = tuning::calculate_pll_dividers(freq);
         self.write_pll_words(low, high);
         if band_jump || prev == 0 {
-            self.update_gpio_reg(0x000C, if uhf_path { 0x0008 } else { 0x0004 });
+            self.set_filter_path(f);
         }
         if needs_vco_cal {
             self.recal_vco(band_jump);

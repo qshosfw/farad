@@ -40,7 +40,7 @@ fn adjust(st: &mut ChState, dir: i8) {
             const MW: [u16; 3] = [500, 2000, 5000];
             ch.power_mw = MW[wrap(cur, dir, 3, true) as usize];
         }
-        8 => set_ch_bw(ch, wrap(ch_bw_idx(ch), dir, 4, true)),
+        8 => set_ch_bw(ch, wrap(ch_bw_idx(ch), dir, BW_COUNT, true)),
         9 => {
             let next = wrap(ch_step_idx(ch.step_hz_x10), dir, 8, true);
             ch.step_hz_x10 = STEP_VALS_X10[next as usize];

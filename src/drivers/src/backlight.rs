@@ -36,6 +36,10 @@ static RGB_DUTY_R: AtomicU16 = AtomicU16::new(256);
 static RGB_DUTY_G: AtomicU16 = AtomicU16::new(72);
 #[cfg(feature = "rgb_backlight")]
 static RGB_DUTY_B: AtomicU16 = AtomicU16::new(0);
+/// Hardware RGB status-LED override for radios without discrete BK4829 GPIO5/6 LEDs:
+/// `0 = Normal backlight theme`, `1 = RX Green`, `2 = TX Red`.
+#[cfg(feature = "rgb_backlight")]
+static RF_LED_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 
 /// 8 eye-calibrated gamma steps (`0..=7`) over `0..=256`.
 /// Tuned to keep step `1` clearly visible through the K10 Pro DTC114EE + 100 nF RC drivers
@@ -227,6 +231,23 @@ impl<O: BacklightOutput> BacklightController<O> {
         self.apply_hardware();
     }
 
+    /// Drive RGB backlight as RX Green (`1`) / TX Red (`2`) status indicator on RGB-equipped
+    /// platforms (0 B no-op on monochrome targets with discrete BK4829 LEDs).
+    #[inline(always)]
+    pub fn set_rf_led(&mut self, led: u8) {
+        #[cfg(feature = "rgb_backlight")]
+        {
+            if RF_LED_OVERRIDE.load(Ordering::Relaxed) != led {
+                RF_LED_OVERRIDE.store(led, Ordering::Relaxed);
+                self.apply_hardware();
+            }
+        }
+        #[cfg(not(feature = "rgb_backlight"))]
+        {
+            let _ = led;
+        }
+    }
+
     pub fn set_mode(&mut self, mode: BacklightMode) {
         if self.mode == mode {
             return;
@@ -329,6 +350,13 @@ impl<O: BacklightOutput> BacklightController<O> {
         matches!(self.mode, BacklightMode::Auto(_)) && !self.is_active
     }
 
+    /// True when the user explicitly disabled the LED backlight (`BacklightMode::Off`)
+    /// to read the reflective LCD unlit.
+    #[inline(always)]
+    pub fn is_off_mode(&self) -> bool {
+        !self.held_dark && self.mode == BacklightMode::Off
+    }
+
     /// Trigger smooth backlight wake-up on key press or system event.
     /// Fades smoothly from `current_level` (0 on cold boot) with no abrupt step-jump.
     pub fn wake(&mut self) {
@@ -397,13 +425,34 @@ impl<O: BacklightOutput> BacklightController<O> {
     }
 
     fn apply_hardware(&mut self) {
-        let level = if self.held_dark {
+        #[cfg_attr(not(feature = "rgb_backlight"), allow(unused_mut))]
+        let mut level = if self.held_dark {
             0
         } else {
             self.current_level.min(DUTY_MAX)
         };
         BACKLIGHT_DUTY.store(level, Ordering::Relaxed);
-        self.output.set_pwm(level, current_rgb_duties());
+        #[cfg(feature = "rgb_backlight")]
+        let rgb = if !self.held_dark {
+            match RF_LED_OVERRIDE.load(Ordering::Relaxed) {
+                2 => {
+                    // TX Red always shines clearly, even when display backlight is dimmed/off.
+                    level = level.max(24);
+                    [256, 0, 0]
+                }
+                1 => {
+                    // RX Green shines clearly on squelch open even during fade-in or dim mode.
+                    level = level.max(20);
+                    [0, 256, 32]
+                }
+                _ => current_rgb_duties(),
+            }
+        } else {
+            current_rgb_duties()
+        };
+        #[cfg(not(feature = "rgb_backlight"))]
+        let rgb = current_rgb_duties();
+        self.output.set_pwm(level, rgb);
     }
 }
 

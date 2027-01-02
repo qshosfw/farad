@@ -371,6 +371,18 @@ impl<'a> SystemHardware<'a> {
             if env.pvd_quenched && !tx_now {
                 crate::PVD_TX_QUENCHED.store(false, core::sync::atomic::Ordering::Release);
             }
+            let rf_led = if tx_now {
+                2u8
+            } else if view.is_rx_open() || self.radio.monitor {
+                1u8
+            } else {
+                0u8
+            };
+            self.backlight.set_rf_led(rf_led);
+            drop(_g);
+            if matches!(radio_ev, kernel::service::radio::RadioEvent::CarrierOpened(_)) {
+                crate::system::wake_and_notify_activity(self);
+            }
             crate::services::radio::RADIO_VIEW.write(view);
             if let Some(bus_ev) = radio_ev.to_bus_event(2) {
                 crate::system::enqueue_event(kernel::event::Event::Bus(bus_ev));

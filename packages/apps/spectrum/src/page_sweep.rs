@@ -32,7 +32,6 @@ fn update_monitor(api: &KrxApiTable, st: &mut State, mode: u8) {
         st.sweep_cnt = 0;
     }
     let mon = u8::from(enable && st.muted == 0);
-    set_p(api, prop::RF_AF_MODE, mon);
     set_p(api, prop::RF_MONITOR, mon);
     st.monitoring = mode;
 }

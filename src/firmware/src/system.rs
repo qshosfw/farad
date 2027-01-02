@@ -77,7 +77,8 @@ use crate::services::power::PowerService;
 use kernel::event::Event;
 use py32_hal::adc::Adc;
 
-fn wake_and_notify_activity(hw: &mut SystemHardware) {
+#[inline(never)]
+pub(crate) fn wake_and_notify_activity(hw: &mut SystemHardware) {
     hw.backlight.wake();
     crate::power_service().notify_activity();
     hw.orchestrator.notify_activity();
@@ -148,24 +149,23 @@ pub(crate) fn post_krx_notify_ext(
     body: &[u8],
     arg0: u8,
 ) {
-    let mut n = ::abi::KrxNotify {
-        tag_id,
-        flags,
-        icon_id,
-        timeout_ms,
-        title: [0; 12],
-        body: [0; 26],
-        action_pkg: [0; 12],
-        action_arg: [arg0, 0, 0, 0, 0, 0, 0, 0],
-    };
-    let tl = title.len().min(n.title.len());
-    n.title[..tl].copy_from_slice(&title[..tl]);
-    let bl = body.len().min(n.body.len());
-    n.body[..bl].copy_from_slice(&body[..bl]);
+    let mut n = core::mem::MaybeUninit::<::abi::KrxNotify>::zeroed();
+    let p = n.as_mut_ptr();
+    unsafe {
+        (*p).tag_id = tag_id;
+        (*p).flags = flags;
+        (*p).icon_id = icon_id;
+        (*p).timeout_ms = timeout_ms;
+        let tl = title.len().min(12);
+        core::ptr::copy_nonoverlapping(title.as_ptr(), (*p).title.as_mut_ptr(), tl);
+        let bl = body.len().min(26);
+        core::ptr::copy_nonoverlapping(body.as_ptr(), (*p).body.as_mut_ptr(), bl);
+        (*p).action_arg[0] = arg0;
+    }
     let _ = crate::runtime::syscall::service::dispatch_kernel_hook(
         ::abi::SVC_NOTIFY,
         ::abi::NOTIFY_OP_POST,
-        &raw const n as *const (),
+        p as *const (),
     );
 }
 
@@ -245,7 +245,7 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
                         advance_usb_notify(1);
                     }
                     // Index 3 = 48 MHz (HSI 16 MHz * PLL 3X, CTC SOF-locked).
-                    (py32_hal::rcc::sysclk_hz() != 48_000_000).then_some(3)
+                    (bsp::clk::sysclk_hz() != 48_000_000).then_some(3)
                 }
                 kernel::event::UsbEvent::Disconnected => {
                     #[cfg(feature = "krx_native")]
@@ -257,7 +257,7 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
                 _ => None,
             };
             if let Some(clk_idx) = new_clk {
-                py32_hal::rcc::set_sysclk_index(clk_idx);
+                bsp::clk::set_sysclk_index(clk_idx);
             }
             enqueue_event(Event::Usb(usb_ev));
         }
@@ -296,7 +296,7 @@ pub(crate) fn poll_usb_and_wire(hw: &mut SystemHardware, now: u32, dirty_render:
         }
         // Cooperative spam/flood yield: cap wire dwell to <= 8 ms per loop iteration so
         // WDT, 5 ms keypad scanning, audio_dma wakes, and RF safety are never starved.
-        if py32_hal::delay::millis().wrapping_sub(now) >= 8 {
+        if bsp::time::millis().wrapping_sub(now) >= 8 {
             break;
         }
     }
@@ -451,7 +451,10 @@ fn drain_events_and_render(
         *dirty_render = true;
     }
 
-    if *dirty_render && (is_ui_live || *dimmed_dirty) {
+    // The reflective ST7565 panel remains powered and visible even when the LED backlight is
+    // off or dimmed in Auto mode; flush dirty frames (clock ticks, VFO RX/freq, toasts) whenever
+    // the panel is not headless, relying on ST7565 tile-diff DMA to send 0 bytes if unchanged.
+    if *dirty_render && (is_ui_live || !is_headless() || *dimmed_dirty) {
         hw.render_frame();
         *dirty_render = false;
         *dimmed_dirty = false;
@@ -537,7 +540,7 @@ fn poll_periodic_services(
         );
     }
     #[cfg(all(feature = "krx_native", feature = "uart"))]
-    if py32_hal::uart::is_readable()
+    if bsp::uart::is_readable()
         && crate::hardware::serial_router_mut().ports[kernel::service::PortId::Uart0 as usize].mode
             != kernel::service::PortMode::RigWire
     {
@@ -579,7 +582,9 @@ fn poll_periodic_services(
         ls.crash_loop_cleared = true;
     }
 
-    let key_period = if hw.backlight.is_active() || hw.key_scanner.is_any_key_down() {
+    let is_display_awake =
+        !is_headless() && (hw.backlight.is_active() || hw.backlight.is_off_mode());
+    let key_period = if is_display_awake || hw.key_scanner.is_any_key_down() {
         5
     } else {
         20
@@ -591,7 +596,6 @@ fn poll_periodic_services(
         headless::service_deferred(hw, &mut ls.dirty_render);
     }
 
-    let is_display_awake = !is_headless() && hw.backlight.is_active();
     if is_display_awake && !ls.was_display_awake {
         ls.dirty_render = true;
     }
@@ -660,14 +664,14 @@ fn poll_periodic_services(
     };
     if timer_due(&mut ls.last_battery_tick, now, batt_interval).is_some() {
         poll_battery_tick(hw, adc, &mut ls.dirty_render);
-        if !is_display_awake && !hw.audio.is_active() && !py32_hal::audio_dma::is_rx_active() {
+        if !is_display_awake && !hw.audio.is_active() && !bsp::audio_dma::is_rx_active() {
             Adc::power_down();
         }
     }
 
     if timer_due(&mut ls.last_tick, now, 1000).is_some() {
         power::handle_one_second_tick(hw, &mut ls.low_batt_warning_timer);
-        if is_ui_live {
+        if is_ui_live || !is_headless() {
             ls.dirty_render = true;
         }
     }
@@ -676,7 +680,7 @@ fn poll_periodic_services(
 }
 
 pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) -> ! {
-    let t0 = py32_hal::delay::millis();
+    let t0 = bsp::time::millis();
     let ls = unsafe {
         let p = (*core::ptr::addr_of_mut!(LOOP_STATE)).as_mut_ptr();
         p.write(LoopState {
@@ -719,8 +723,8 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
     }
 
     loop {
-        py32_hal::wdt::Watchdog::feed();
-        let now = py32_hal::delay::millis();
+        bsp::wdt::Watchdog::feed();
+        let now = bsp::time::millis();
         let (is_ui_live, is_anim) = poll_periodic_services(hw, &adc, ls, now, boot_start_ms);
         #[cfg(all(feature = "wire", any(feature = "uart", feature = "usb_cdc")))]
         crate::services::wire::service_pending_actions(hw, &mut ls.dirty_render);
@@ -735,7 +739,7 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
         );
         #[cfg(feature = "grayscale")]
         if rendered {
-            ls.last_subframe_tick = py32_hal::delay::millis();
+            ls.last_subframe_tick = bsp::time::millis();
         }
         #[cfg(not(feature = "grayscale"))]
         let _ = rendered;
@@ -745,7 +749,7 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
             continue;
         }
         #[cfg(feature = "uart")]
-        if py32_hal::uart::is_readable() {
+        if bsp::uart::is_readable() {
             continue;
         }
         #[cfg(feature = "krx_native")]
@@ -774,14 +778,14 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
             if is_display_awake || is_anim || cfg.battery.power_profile >= 2 {
                 locks.acquire(WakeLocks::UI_ANIM);
             }
-            if hw.audio.is_active() || py32_hal::audio_dma::is_any_active() {
+            if hw.audio.is_active() || bsp::audio_dma::is_any_active() {
                 locks.acquire(WakeLocks::RX_AUDIO);
             }
             if !hw.key_scanner.is_quiescent() {
                 locks.acquire(WakeLocks::KEYPAD_ACTIVE);
             }
             #[cfg(feature = "uart")]
-            let uart_busy = py32_hal::uart::is_readable() || py32_hal::uart::is_active(2_000);
+            let uart_busy = bsp::uart::is_readable() || bsp::uart::is_active(2_000);
             #[cfg(not(feature = "uart"))]
             let uart_busy = false;
             if uart_busy || remote::is_remote_control_active(hw, now) {
@@ -790,7 +794,7 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
             let want_low = !locks.any(WakeLocks::NO_STOP_MASK)
                 && ls.power_gov.evaluate(now, locks, 0) == PowerTarget::ActiveLow;
             if want_low && !ls.clk_scaled_down {
-                py32_hal::rcc::set_sysclk_16mhz();
+                bsp::clk::set_sysclk_16mhz();
                 ls.clk_scaled_down = true;
             } else if !want_low && ls.clk_scaled_down {
                 let target_clk = if cfg!(feature = "overclock_72mhz") {
@@ -798,7 +802,7 @@ pub fn run_system_loop(hw: &mut SystemHardware, adc: Adc, boot_start_ms: u32) ->
                 } else {
                     cfg.system.cpu_clock.min(3)
                 };
-                py32_hal::rcc::set_sysclk_index(target_clk);
+                bsp::clk::set_sysclk_index(target_clk);
                 ls.clk_scaled_down = false;
             }
         }

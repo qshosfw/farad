@@ -424,11 +424,8 @@ unsafe fn switch_to_hsi_disable_pll() {
     }
 }
 
-unsafe fn enable_pll_and_switch(pll_mul: u32, ws: u32) {
+unsafe fn enable_pll_and_switch(pll_mul: u32) {
     unsafe {
-        let acr = pac::flash::FLASH_ACR.read_volatile();
-        pac::flash::FLASH_ACR.write_volatile((acr & !pac::flash::ACR_LATENCY_MASK) | ws);
-
         let pllcfgr = rcc::RCC_PLLCFGR.read_volatile();
         let new_pllcfgr = (pllcfgr & !(rcc::PLLCFGR_PLLSRC_MASK | rcc::PLLCFGR_PLLMUL_MASK))
             | rcc::PLLCFGR_PLLSRC_HSI
@@ -470,10 +467,7 @@ unsafe fn set_hsi_fs_code(target_fs: u32) {
         };
 
         rcc::RCC_ICSCR.write_volatile((icscr & !0xFFFF) | val);
-
-        while (rcc::RCC_CR.read_volatile() & rcc::CR_HSIRDY) == 0 {
-            core::hint::spin_loop();
-        }
+        rcc_wait_bits(0x00, rcc::CR_HSIRDY, rcc::CR_HSIRDY);
         crate::flash::InternalFlash::sync_timing_for_hsi(target_fs >= 3);
     }
 }
@@ -498,10 +492,10 @@ pub fn set_sysclk_index(idx: u8) {
         (3, 1, 0, 4_424),    // 5: 44.24 MHz Beat-Shift (22.12 * PLL 2X)
     ];
     let idx = if idx > 5 { 3 } else { idx };
-    let usb_ctc_ready =
-        || unsafe { idx == 3 && (rcc::RCC_APB1ENR.read_volatile() & rcc::APB1ENR_USBD) != 0 };
+    let usb_ctc =
+        idx == 3 && unsafe { (rcc::RCC_APB1ENR.read_volatile() & rcc::APB1ENR_USBD) != 0 };
     if CURRENT_SYSCLK_IDX.load(Ordering::Relaxed) == idx {
-        if usb_ctc_ready() {
+        if usb_ctc {
             set_ctc_usb_sof(true);
         }
         return;
@@ -513,19 +507,18 @@ pub fn set_sysclk_index(idx: u8) {
         unsafe {
             switch_to_hsi_disable_pll();
             set_hsi_fs_code(fs as u32);
+            let acr = pac::flash::FLASH_ACR.read_volatile();
+            pac::flash::FLASH_ACR
+                .write_volatile((acr & !pac::flash::ACR_LATENCY_MASK) | ws as u32);
             if pll_code != 0xFF {
                 let mul = if pll_code != 0 {
                     rcc::PLLCFGR_PLLMUL_3X
                 } else {
                     rcc::PLLCFGR_PLLMUL_2X
                 };
-                enable_pll_and_switch(mul, ws as u32);
-            } else {
-                let acr = pac::flash::FLASH_ACR.read_volatile();
-                pac::flash::FLASH_ACR
-                    .write_volatile((acr & !pac::flash::ACR_LATENCY_MASK) | ws as u32);
+                enable_pll_and_switch(mul);
             }
-            if usb_ctc_ready() {
+            if usb_ctc {
                 set_ctc_usb_sof(true);
             }
         }

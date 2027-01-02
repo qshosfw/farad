@@ -14,12 +14,26 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RfChannel for Bk4829<'a, B> {
     #[inline(never)]
     fn configure_channel(&mut self, config: &kernel::service::radio::ChannelRecord) {
         let was_rx_active = self.rx_demod_active;
+        let tone_active = self.bus.is_held_by(pa_owner::TONE);
         if was_rx_active {
             self.bus.release(pa_owner::RX);
-            self.set_af(AfType::Mute);
+            if !tone_active {
+                self.set_af(AfType::Mute);
+            }
         }
         self.silent_pa = false;
-        self.apply_reg_vals_packed(&[r3(0x2B, 0x0000), r3(REG_IF_COEFF, 0x2AAB)]);
+        // Guarantee RX power & antenna switch are healthy when returning from sweep/Spectrum/TX.
+        if !tone_active {
+            self.update_gpio_reg(0, 0x0040);
+            if (self.read_reg(REG_SYS_POWER) & 0x0011) != 0x0011 {
+                self.write_reg(REG_SYS_POWER, SYS_POWER_RX);
+            }
+        }
+        self.apply_reg_vals_packed(&[
+            r3(REG_POWER_CTRL, POWER_CTRL_RX),
+            r3(0x2B, 0x0000),
+            r3(REG_IF_COEFF, 0x2AAB),
+        ]);
         self.rmw_reg_bit(REG_AFC, 1 << 4, false);
         self.set_rx_frequency(config.effective_rx_freq());
         <Self as kernel::service::radio::RfModulation>::set_modulation(

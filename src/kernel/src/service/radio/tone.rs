@@ -54,24 +54,12 @@ impl CssTailMode {
     }
 }
 
-/// Compute the 23-bit TIA-603 Golay (23,12) codeword for an octal DCS code (e.g., `23` for D023N).
+/// Compute the 23-bit TIA-603 Golay (23,12) codeword for a 9-bit octal DCS code (e.g., `0o023` for D023N).
 ///
-/// Uses fast reciprocal multiplication for digit extraction and the standard
-/// DCS generator polynomial `g(x) = 0xC75` in 12 shift-XOR steps with zero lookup tables.
+/// Uses the standard DCS generator polynomial `g(x) = 0xC75` in 12 shift-XOR steps with zero lookup tables.
 pub const fn dcs_octal_to_golay23(octal_code: u16) -> u32 {
-    // Fast reciprocal division: ((x * 0xCCCD) >> 19) exact for all x <= 65,535
-    let q1 = ((octal_code as u32 * 0xCCCD) >> 19) as u16;
-    let d0 = (octal_code - q1 * 10) as u8;
-    let d2 = ((q1 as u32 * 0xCCCD) >> 19) as u16;
-    let d1 = (q1 - d2 * 10) as u8;
-
-    let code_9bit = if octal_code > 0 && d0 < 8 && d1 < 8 && d2 < 8 && octal_code <= 777 {
-        ((d2 as u32) << 6) | ((d1 as u32) << 3) | (d0 as u32)
-    } else {
-        (octal_code & 0x01FF) as u32
-    };
-
-    let info12 = (0b100u32 << 9) | (code_9bit as u32);
+    let code_9bit = (octal_code & 0x01FF) as u32;
+    let info12 = (0b100u32 << 9) | code_9bit;
     let mut rem = info12;
     let mut i = 0;
     while i < 12 {
@@ -83,6 +71,50 @@ pub const fn dcs_octal_to_golay23(octal_code: u16) -> u32 {
         i += 1;
     }
     ((rem & 0x07FF) << 12) | info12
+}
+
+/// Match an unaligned 23/24-bit sliding CDCSS stream (`REG_69`/`REG_6A`) against all valid
+/// normal and inverted 23-bit Golay (23,12) DCS codewords with zero lookup tables.
+pub fn match_dcs_word23(raw_word24: u32) -> Option<SubaudibleTone> {
+    let base = raw_word24 & 0x007F_FFFF;
+    if base == 0 || base == 0x007F_FFFF {
+        return None;
+    }
+    for inv in [false, true] {
+        let mut rot = if inv { !base & 0x007F_FFFF } else { base };
+        for _ in 0..23 {
+            if ((rot >> 9) & 0x7) == 0b100 {
+                let code = (rot & 0x01FF) as u16;
+                if code >= 0o023 && dcs_octal_to_golay23(code) == rot {
+                    return Some(if inv {
+                        SubaudibleTone::DcsInverted(code)
+                    } else {
+                        SubaudibleTone::DcsNormal(code)
+                    });
+                }
+            }
+            rot = ((rot >> 1) | ((rot & 1) << 22)) & 0x007F_FFFF;
+        }
+    }
+    None
+}
+
+/// Snap a measured CTCSS frequency in deci-Hz (`0.1 Hz`) to the nearest standard EIA/TIA tone
+/// within `±1.5 Hz` (`±15` deci-Hz).
+pub fn snap_ctcss_deci_hz(deci_hz: u16) -> Option<u16> {
+    if !(655..=2560).contains(&deci_hz) {
+        return None;
+    }
+    let mut best = 0u16;
+    let mut best_err = 16u16;
+    for &t in &CTCSS_TONES {
+        let err = t.abs_diff(deci_hz);
+        if err < best_err {
+            best_err = err;
+            best = t;
+        }
+    }
+    if best != 0 { Some(best) } else { None }
 }
 
 /// 50 Standard EIA/TIA CTCSS Frequencies (in deci-Hz: 67.0 Hz to 254.1 Hz).
@@ -350,9 +382,19 @@ mod tests {
 
     #[test]
     fn test_dcs_octal_to_golay23() {
-        // D023N (octal 023 = 0x013, with bit 9 marker = 0x813) produces 23-bit codeword
-        let cw023 = dcs_octal_to_golay23(23);
+        // D023N (octal 0o023 = 0x013, with bit 9 marker = 0x813) produces 23-bit codeword
+        let cw023 = dcs_octal_to_golay23(0o023);
         assert_eq!(cw023 & 0x0FFF, (0b100 << 9) | 0o023);
         assert_ne!(cw023 >> 12, 0);
+        // D025N (octal 0o025 = 21 decimal) must NOT be misparsed as base-10 0o021!
+        let cw025 = dcs_octal_to_golay23(0o025);
+        assert_eq!(cw025 & 0x0FFF, (0b100 << 9) | 0o025);
+        // Rotated normal & inverted 23-bit streams decode cleanly
+        let rot = ((cw025 >> 7) | (cw025 << 16)) & 0x007F_FFFF;
+        assert_eq!(match_dcs_word23(rot), Some(SubaudibleTone::DcsNormal(0o025)));
+        let rot_inv = !rot & 0x007F_FFFF;
+        assert_eq!(match_dcs_word23(rot_inv), Some(SubaudibleTone::DcsInverted(0o025)));
+        assert_eq!(snap_ctcss_deci_hz(887), Some(885));
+        assert_eq!(snap_ctcss_deci_hz(500), None);
     }
 }

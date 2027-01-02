@@ -192,7 +192,7 @@ pub const CALIB_BAND_LIMITS: [(u32, u32, u32); 7] = [
 ];
 
 /// Identify calibration frequency band index (0..6) for a given frequency in Hz.
-#[inline]
+#[inline(never)]
 pub fn get_band_index(freq_hz: u32) -> usize {
     let mut band = 0;
     while band < 6 && freq_hz >= CALIB_BAND_LIMITS[band + 1].0 {
@@ -342,6 +342,15 @@ impl CalibrationBlock {
             repaired |= CALIB_REPAIR_TX_POWER;
         }
 
+        // RSSI S-meter 4-point curve sanity: BK4829 REG_67 is 9-bit (typical 40..300).
+        // Rejects erased 0xFFFF or non-RSSI K10 Pro factory bytes that otherwise pin S-meter to S0.
+        const NOMINAL_RSSI: [u16; 4] = [74, 106, 154, 174];
+        for t in [&mut self.rssi_uhf, &mut self.rssi_vhf] {
+            if !Self::is_valid_rssi_table(t) {
+                *t = NOMINAL_RSSI;
+            }
+        }
+
         // Battery 6-point curve monotonicity & bounds check (1000..=3500 ADC counts)
         let mut bat_bad = self.battery_curve[0] < 1000 || self.battery_curve[5] > 3500;
         for i in 0..5 {
@@ -437,9 +446,15 @@ impl CalibrationBlock {
         }
     }
 
+    /// Returns `true` when a 4-point BK4829 RSSI table lies within valid 9-bit counts (`20..=511`, `th[3] > th[0]`).
+    #[inline(always)]
+    pub fn is_valid_rssi_table(th: &[u16; 4]) -> bool {
+        th[0] >= 20 && th[3] > th[0] && (th[0] | th[1] | th[2] | th[3]) < 512
+    }
+
     /// Convert raw register 0x67 RSSI count into calibrated dBm using a 4-point RSSI table.
-    pub fn rssi_to_dbm_with_table(th: [u16; 4], raw: u16) -> i16 {
-        if th[0] == 0 || th[3] == 0 || th[3] <= th[0] {
+    pub fn rssi_to_dbm_with_table(th: &[u16; 4], raw: u16) -> i16 {
+        if !Self::is_valid_rssi_table(th) {
             return (raw >> 1) as i16 - 160;
         }
         if raw <= th[0] {
@@ -465,7 +480,8 @@ impl CalibrationBlock {
     /// Convert raw register 0x67 RSSI count into calibrated dBm using 4-point calibration curve.
     #[inline(always)]
     pub fn raw_rssi_to_dbm(&self, freq_hz: u32, raw: u16) -> i16 {
-        Self::rssi_to_dbm_with_table(self.get_rssi_thresholds(freq_hz), raw)
+        let th = self.get_rssi_thresholds(freq_hz);
+        Self::rssi_to_dbm_with_table(&th, raw)
     }
 
     /// Zero-copy view of this 512-byte calibration block as raw bytes.
@@ -577,11 +593,12 @@ impl CalibrationBlock {
             for (i, tbl) in tables.into_iter().enumerate() {
                 tbl[0] = LVL0[i];
                 let clamp7 = i == 2 || i == 3;
-                let base = pairs[2 * i];
-                let step = pairs[2 * i + 1];
+                let base = pairs[2 * i] as i16;
+                let step = pairs[2 * i + 1] as i8 as i16;
+                let max_v = if clamp7 { 127 } else { 255 };
                 for lvl in 1usize..=9 {
-                    let v = base.wrapping_add(((lvl - 1) as u8).wrapping_mul(step));
-                    tbl[lvl] = if clamp7 && v > 127 { 127 } else { v };
+                    let v = (base + ((lvl - 1) as i16) * step).clamp(0, max_v) as u8;
+                    tbl[lvl] = v;
                 }
             }
         }

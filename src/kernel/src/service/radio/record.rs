@@ -461,6 +461,23 @@ impl ChannelRecord {
     }
 
     #[inline(always)]
+    pub const fn has_rx_subaudible(&self) -> bool {
+        let raw = if self.reverse() && !self.talkaround() {
+            self.tx_subaudible
+        } else {
+            self.rx_subaudible
+        };
+        (raw & Self::SUBAUDIBLE_VALUE_MASK) != 0
+    }
+
+    #[inline(always)]
+    pub fn set_bandwidth_50hz(&mut self, bw_50hz: u16) {
+        let clamped = bw_50hz.clamp(90, 800);
+        self.bandwidth_50hz = clamped;
+        self.set_flag(Self::FLAG_WIDE_FILTER, clamped >= 280);
+    }
+
+    #[inline(always)]
     pub const fn in_zone(&self, zone_index: u8) -> bool {
         zone_index < 16 && (self.zone_mask & (1u16 << zone_index)) != 0
     }

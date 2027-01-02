@@ -146,23 +146,35 @@ pub fn hdr_count(hdr: &[u8; 16]) -> u16 {
     }
 }
 
+pub const BW_COUNT: u8 = 15;
+pub const BW_50HZ: [u16; 15] = [90, 110, 125, 140, 167, 180, 200, 250, 280, 340, 400, 460, 500, 520, 800];
+
 #[inline(always)]
 pub fn ch_bw_idx(ch: &ChannelRec) -> u8 {
-    if ch.bandwidth_50hz >= 700 {
-        3
-    } else if ch.bandwidth_50hz == 125 {
-        2
-    } else {
-        u8::from((ch.flags & CH_FLAG_WIDE) == 0)
+    let bw = ch.bandwidth_50hz;
+    if bw == 0 {
+        return if (ch.flags & CH_FLAG_WIDE) != 0 { 12 } else { 7 };
     }
+    let mut best = 0u8;
+    let mut best_d = u16::MAX;
+    let mut i = 0usize;
+    while i < BW_50HZ.len() {
+        let d = BW_50HZ[i].abs_diff(bw);
+        if d < best_d {
+            best_d = d;
+            best = i as u8;
+        }
+        i += 1;
+    }
+    best
 }
 
 #[inline(always)]
 pub fn set_ch_bw(ch: &mut ChannelRec, idx: u8) {
-    const BW_50HZ: [u16; 4] = [500, 250, 125, 800];
-    let i = idx & 3;
-    ch.bandwidth_50hz = BW_50HZ[i as usize];
-    if i == 0 || i == 3 {
+    let i = (idx as usize).min(BW_50HZ.len() - 1);
+    let bw = BW_50HZ[i];
+    ch.bandwidth_50hz = bw;
+    if bw >= 280 {
         ch.flags |= CH_FLAG_WIDE;
     } else {
         ch.flags &= !CH_FLAG_WIDE;
@@ -188,7 +200,8 @@ pub const CH_FLAG_FAVORITE: u16 = 1 << 10;
 pub const CH_FLAG_WIDE: u16 = 1 << 13;
 
 pub const MOD_NAMES: &[u8] = b"FM\0AM\0AMB\0USB\0DSB\0CW\0WFM\0PKT\0DIG\0RAW\0BYP\0";
-pub const BW_NAMES: &[u8] = b"25k\012.5\06.25\0OPEN\0";
+pub const BW_NAMES: &[u8] =
+    b"4.5k\05.5k\06.25\07.0k\08.33\09.0k\010k\012.5\014k\017k\020k\023k\025k\026k\0OPEN\0";
 pub const PWR_NAMES: &[u8] = b"LOW\0MID\0HIGH\0";
 pub const COMP_NAMES: &[u8] = b"Off\0TX\0RX\0RX+TX\0";
 
