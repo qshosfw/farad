@@ -268,7 +268,9 @@ fn on_tick(api: &KrxApiTable, st: &mut VfoState) -> u32 {
 
     let rk = tick_rep(api, st);
     let rf_free = st.radio.ptt_active == 0 && st.radio.lock_active == 0;
-    if (st.scanning | st.scan_dirty) != 0 && rf_free {
+    if st.roger_phase != 0 {
+        q(st, PAGE_PTT, 1, 0);
+    } else if (st.scanning | st.scan_dirty) != 0 && rf_free {
         q(st, PAGE_SCAN, 0, 0);
         dirty = true;
     } else if st.sniffing_tone != 0 && rf_free && (st.tick_div & 3) == 0 {

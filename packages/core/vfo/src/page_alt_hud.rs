@@ -223,7 +223,7 @@ fn draw_triple_row(api: &KrxApiTable, st: &mut VfoState, slot: u8, ry: i16, is_a
         } else {
             b'L'
         };
-        let bw = nth_packed_slice(BW_NAMES, ch_bw_idx(ch));
+        let bw = nth_packed_slice(BW_NAMES, ch_bw_tier(ch));
         let ab = [
             p,
             b' ',

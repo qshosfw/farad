@@ -13,10 +13,10 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, KrxSweepReq, Op, krx_entry, sub};
+use kern_sdk::{KrxApiTable, KrxSweepReq, Op, krx_entry, prop, sub};
 use shared::*;
 
-const VFO_BURST: usize = 32;
+const VFO_BURST: usize = 8;
 const MEM_BURST_MAX: u8 = 32;
 const MEM_BUDGET_MS: u32 = 16;
 const SCAN_CONFIRM_HANG: u8 = 5;
@@ -220,11 +220,96 @@ fn mem_burst_scan(api: &KrxApiTable, st: &mut VfoState, s: usize) {
     }
 }
 
-fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+#[inline(never)]
+fn match_dcs23(raw: u32) -> u16 {
+    let base = raw & 0x007F_FFFF;
+    if base == 0 || base == 0x007F_FFFF {
+        return 0;
+    }
+    let mut inv = 0u8;
+    while inv < 2 {
+        let mut rot = if inv != 0 { !base & 0x007F_FFFF } else { base };
+        let mut b = 0u8;
+        while b < 23 {
+            if ((rot >> 9) & 7) == 4 {
+                let code = (rot & 0x01FF) as u16;
+                if code >= 0o023 {
+                    let info = (4u32 << 9) | (code as u32);
+                    let mut rem = info;
+                    let mut j = 0u8;
+                    while j < 12 {
+                        rem = if (rem & 1) != 0 { (rem >> 1) ^ 0x0C75 } else { rem >> 1 };
+                        j += 1;
+                    }
+                    if (((rem & 0x07FF) << 12) | info) == rot {
+                        return SUBAUDIBLE_DCS_FLAG
+                            | if inv != 0 { SUBAUDIBLE_DCS_INV_FLAG } else { 0 }
+                            | code;
+                    }
+                }
+            }
+            rot = ((rot >> 1) | ((rot & 1) << 22)) & 0x007F_FFFF;
+            b += 1;
+        }
+        inv += 1;
+    }
+    0
+}
+
+#[inline(never)]
+fn poll_sniff(api: &KrxApiTable, st: &mut VfoState) -> u32 {
+    let want = st.sniffing_tone & 1;
+    let armed = (st.sniffing_tone >> 7) & 1;
+    if want != armed {
+        st.sniffing_tone = want | (want << 7);
+        st.io_buf[120] = 0;
+        if want != 0 {
+            let _ = api.call_op(Op::RfTune, sub::rf_tune::SUBAUDIBLE as usize, 1, 0);
+        } else {
+            push_channel_to_radio(api, st, st.active_slot);
+            return 0;
+        }
+    }
+    let dcs_raw = api.prop_get32(prop::RF_SUBDATA_RX);
+    let mut det: u16 = if (dcs_raw & 0x8000_0000) != 0 {
+        match_dcs23(dcs_raw)
+    } else {
+        0
+    };
+    if det == 0 {
+        let ct = api.prop_get32(prop::RF_CTCSS_SCAN) as u16;
+        if ct >= 655 && ct <= 2560 {
+            det = ct;
+        }
+    }
+    if det != 0 {
+        let prev = u16::from_le_bytes([st.io_buf[121], st.io_buf[122]]);
+        if det.abs_diff(prev) <= 4 {
+            if st.io_buf[120] < 2 {
+                st.io_buf[120] += 1;
+            }
+            if st.io_buf[120] >= 2 && det != st.sniffed_ctcss {
+                st.sniffed_ctcss = det;
+                return 1;
+            }
+        } else {
+            st.io_buf[120] = 1;
+            let b = det.to_le_bytes();
+            st.io_buf[121] = b[0];
+            st.io_buf[122] = b[1];
+        }
+    }
+    0
+}
+
+fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 1;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
+    if cmd as u8 == 1 {
+        return poll_sniff(api, st);
+    }
     let s = (st.active_slot & 3).min(2) as usize;
     if st.scanning == 0 {
         let flags = st.scan_dirty;

@@ -64,7 +64,7 @@ fn tick_seq(api: &KrxApiTable, s: &mut PttState) -> u32 {
         };
         const DURS: [u16; 4] = [40, 60, 70, 100];
         let dur = DURS[(s.cfg[4] & 3) as usize];
-        let _ = api.call_op(Op::Aud, sub::aud::TONE as usize, hz as usize, dur as usize);
+        let _ = api.call_op(Op::Aud, (sub::aud::TONE as usize) | ((hz as usize) << 8), dur as usize, 0);
         s.seq_rem_ms = dur;
         s.seq_step += 1;
         return 1;

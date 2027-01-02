@@ -64,9 +64,9 @@ FNT_MAGIC = b"FNT1"
 _MEDIA_HDR_STRUCT = struct.Struct("<4sHHBBBBHH")  # 16 bytes
 
 DISPLAY_CFG_VERSION = 5
-AUDIO_CFG_VERSION = 5
+AUDIO_CFG_VERSION = 6
 _DISPLAY_STRUCT = struct.Struct("<16B32s12xI")  # 64 bytes
-_AUDIO_STRUCT = struct.Struct("<16B32s32sI")  # 84 bytes (AudioConfig v5 with 4-band EQ)
+_AUDIO_STRUCT = struct.Struct("<17B3x32s32sI")  # 88 bytes (AudioConfig v6 with 4-band EQ + roger_monitor)
 
 KT_MAGIC = b"KT"
 KT_VERSION = 1
@@ -842,7 +842,7 @@ def patch_display_cfg(data: bytes | None, **updates: Any) -> bytes:
 def default_audio_cfg_bytes() -> bytes:
     body = _AUDIO_STRUCT.pack(
         AUDIO_CFG_VERSION, 5, 1, 20, 0, 1, 5, 1, 0, 0, 0, 1,
-        4, 4, 4, 4,
+        4, 4, 4, 4, 1,
         _encode_cstr("/user/rogers/01_classic.ton", 32),
         _encode_cstr("/user/jingles/01_chime.ton", 32),
         0,
@@ -870,8 +870,9 @@ def parse_audio_cfg(data: bytes | None) -> dict[str, Any]:
         "eq_rx_hi": vals[13],
         "eq_tx_lo": vals[14],
         "eq_tx_hi": vals[15],
-        "roger_path": _read_cstr(vals[16]),
-        "jingle_path": _read_cstr(vals[17]),
+        "roger_monitor": vals[16],
+        "roger_path": _read_cstr(vals[17]),
+        "jingle_path": _read_cstr(vals[18]),
     }
 
 
@@ -895,6 +896,7 @@ def patch_audio_cfg(data: bytes | None, **updates: Any) -> bytes:
         int(cfg["eq_rx_hi"]),
         int(cfg["eq_tx_lo"]),
         int(cfg["eq_tx_hi"]),
+        int(cfg["roger_monitor"]),
         _encode_cstr(str(cfg["roger_path"]), 32),
         _encode_cstr(str(cfg["jingle_path"]), 32),
         0,

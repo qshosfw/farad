@@ -140,9 +140,14 @@ fn render_sheet(api: &KrxApiTable, st: &VfoState) {
     };
     txt(api, 64, y0 + 17, s, COLOR_FILL, ALIGN_CENTER);
     dots(api, 0, 127, y0 + 20, 2, COLOR_FILL);
-    badge(api, 3, y0 + 22, b'*', b"Type");
-    badge(api, 40, y0 + 22, b'#', b"RX/TX");
-    badge(api, 102, y0 + 22, b'M', b"Set");
+    const B_X: [i16; 4] = [2, 34, 64, 102];
+    const B_K: [u8; 4] = [b'*', b'#', b'0', b'M'];
+    const B_L: &[u8] = b"Type\0Dir\0Snif\0Set\0";
+    let mut i = 0u8;
+    while i < 4 {
+        badge(api, B_X[i as usize], y0 + 22, B_K[i as usize], nth_packed_slice(B_L, i));
+        i += 1;
+    }
 }
 
 #[inline(never)]
@@ -178,8 +183,8 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
             st.tone_target = if st.tone_target >= 2 { 0 } else { st.tone_target + 1 };
             load_from_ch(st);
         }
-        key::SIDE1 => {
-            st.sniffing_tone = 1;
+        key::SIDE1 | key::KEY0 => {
+            st.sniffing_tone |= 1;
             st.sniffed_ctcss = 0;
             st.ui_mode = UI_VFO;
         }

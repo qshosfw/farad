@@ -417,6 +417,7 @@
 #define KRX_PROP_EQ_RX_HI          45u
 #define KRX_PROP_EQ_TX_LO          46u
 #define KRX_PROP_EQ_TX_HI          47u
+#define KRX_PROP_ROGER_MONITOR     48u
 #define KRX_PROP_NAV_LAYOUT        65u
 #define KRX_PROP_AUTO_LOCK         66u
 #define KRX_PROP_F_KEY_TIMEOUT     67u

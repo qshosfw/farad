@@ -71,6 +71,7 @@ CONFIG_DOMAINS: tuple[DomainSpec, ...] = (
             FieldSpec("key_beep", 2, "choice", "Keypad Tone", choices=("Off", "Tone", "Click", "Double", "Warning", "Scroll", "Custom"), section="Volume & Alerts"),
             FieldSpec("beep_gain", 6, "spin", "Tone Volume", lo=0, hi=10, section="Volume & Alerts"),
             FieldSpec("roger_beep", 4, "switch", "Roger Beep", "Play tone at end of transmission", section="Volume & Alerts"),
+            FieldSpec("roger_monitor", 16, "switch", "Hear Own Roger", "Play roger tone locally through speaker after unkeying", section="Volume & Alerts"),
             FieldSpec("voice_prompt", 5, "switch", "Voice Prompts", section="Volume & Alerts"),
             FieldSpec("boot_jingle", 7, "choice", "Power-On Chime", choices=("Off", "Chime", "Classic", "Chirp", "Retro"), section="Volume & Alerts"),
             FieldSpec("audio_profile", 8, "choice", "Equalizer", choices=("Flat", "Clean", "Mid", "Boost", "Max", "Custom"), section="Signal Processing"),
@@ -81,8 +82,8 @@ CONFIG_DOMAINS: tuple[DomainSpec, ...] = (
             FieldSpec("eq_rx_hi", 13, "spin", "Custom RX 3 kHz EQ", "0–8 (−4 to +4 dB, 4 = flat)", lo=0, hi=8, section="Signal Processing", advanced=True),
             FieldSpec("eq_tx_lo", 14, "spin", "Custom TX 300 Hz EQ", "0–8 (−4 to +4 dB, 4 = flat)", lo=0, hi=8, section="Signal Processing", advanced=True),
             FieldSpec("eq_tx_hi", 15, "spin", "Custom TX 3 kHz EQ", "0–8 (−4 to +4 dB, 4 = flat)", lo=0, hi=8, section="Signal Processing", advanced=True),
-            FieldSpec("roger_path", 16, "str", "Roger Tone File", "KernFS path to .ton file", length=32, section="Volume & Alerts", advanced=True),
-            FieldSpec("jingle_path", 48, "str", "Boot Jingle File", "KernFS path to .ton file", length=32, section="Volume & Alerts", advanced=True),
+            FieldSpec("roger_path", 20, "str", "Roger Tone File", "KernFS path to .ton file", length=32, section="Volume & Alerts", advanced=True),
+            FieldSpec("jingle_path", 52, "str", "Boot Jingle File", "KernFS path to .ton file", length=32, section="Volume & Alerts", advanced=True),
         ),
     ),
     DomainSpec(

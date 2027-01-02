@@ -1,7 +1,7 @@
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AudioConfig {
-    pub version: u8,           // 5
+    pub version: u8,           // 6
     pub volume: u8,            // 0..10: AF Preamp / DAC Gain (Reg 0x48)
     pub key_beep: u8,          // 0=Off, 1=Tone, 2=Click, 3=Double, 4=Warning, 5=Scroll, 6=Custom
     pub mic_gain: u8,          // 0..31 dB (Reg 0x7D)
@@ -17,6 +17,8 @@ pub struct AudioConfig {
     pub eq_rx_hi: u8,          // Custom RX 3 kHz EQ:  0..=8 (-4..=+4 dB, 4 = 0 dB)
     pub eq_tx_lo: u8,          // Custom TX 300 Hz EQ: 0..=8 (-4..=+4 dB, 4 = 0 dB)
     pub eq_tx_hi: u8,          // Custom TX 3 kHz EQ:  0..=8 (-4..=+4 dB, 4 = 0 dB)
+    pub roger_monitor: u8,     // 0=RF Only (Silent local), 1=Hear Own Roger locally
+    pub _pad: [u8; 3],
     pub roger_path: [u8; 32],  // e.g. "/user/rogers/01_classic.ton" (up to 32 chars)
     pub jingle_path: [u8; 32], // e.g. "/user/jingles/01_chime.ton" (up to 32 chars)
     pub crc32: u32,
@@ -27,7 +29,7 @@ impl AudioConfig {
 
     pub const fn new() -> Self {
         let mut cfg = Self {
-            version: 5,
+            version: 6,
             volume: 5,
             key_beep: 1,
             mic_gain: 20,     // 20 dB standard mic gain
@@ -43,6 +45,8 @@ impl AudioConfig {
             eq_rx_hi: 4,      // 0 dB
             eq_tx_lo: 4,      // 0 dB
             eq_tx_hi: 4,      // 0 dB
+            roger_monitor: 1, // Hear own roger locally by default
+            _pad: [0; 3],
             roger_path: [0; 32],
             jingle_path: [0; 32],
             crc32: 0,
@@ -71,4 +75,4 @@ impl AudioConfig {
     }
 }
 
-crate::config_block!(AudioConfig, "/pref/audio.cfg", 5);
+crate::config_block!(AudioConfig, "/pref/audio.cfg", 6);

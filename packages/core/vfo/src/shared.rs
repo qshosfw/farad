@@ -45,6 +45,7 @@ pub const PAGE_SCOPE_HUD: u8 = 22;
 pub const PAGE_MONO_BAR: u8 = 23;
 pub const PAGE_MEM_HUD: u8 = 24;
 pub const PAGE_SCAN: u8 = 25;
+pub const PAGE_PTT: u8 = 26;
 
 pub const CMD_CTRL_TICK: u8 = 0;
 pub const CMD_CTRL_KEY: u8 = 1;
@@ -208,7 +209,12 @@ pub const STEP_NAMES: &[u8] =
     b"10Hz\050Hz\0100Hz\0250Hz\0500Hz\01k\02.5k\05k\06.25k\08.33k\09k\010k\012.5k\020k\025k\050k\0";
 pub const MOD_NAMES: &[u8] =
     b"FM\0AM\0AMB\0USB\0DSB\0CW\0WFM\0PKT\0DIG\0RAW\0BYP\0";
+pub const BW_COUNT: u8 = 15;
+/// Bandwidths in 200 Hz units (`>> 2` of `bandwidth_50hz`): exact 15-byte table, zero division!
+pub const BW_200HZ: [u8; 15] = [22, 27, 31, 35, 41, 45, 50, 62, 70, 85, 100, 115, 125, 130, 200];
 pub const BW_NAMES: &[u8] = b"WIDE\0NAR\0VNAR\0OPEN\0";
+pub const BW_15_NAMES: &[u8] =
+    b"4.5k\05.5k\06.25\07k\08.33\09k\010k\012.5\014k\017k\020k\023k\025k\026k\0OPEN\0";
 pub const PWR_NAMES: &[u8] = b"LOW\0MID\0HIGH\0";
 pub const WATCH_NAMES: &[u8] = b"Off\0Dual\0Prio\0Adap\0Trip\0";
 pub const LAYOUT_NAMES: &[u8] = b"Dual\0Mono\0Triple\0Scope\0DX/CW\0";
@@ -405,8 +411,9 @@ pub struct VfoState {
     pub q_tail: u8,
     pub q: [[u8; 3]; 8],
     pub scan_dirty: u8,
-    pub _io_pad: u8,
-    // Shared 4-byte-aligned 160 B .bss scratch buffer so P1 v2 pages never allocate large structs/I/O buffers on stack!
+    pub roger_phase: u8,
+    // Shared 4-byte-aligned 160 B .bss scratch buffer:
+    // [0..112] general I/O, [112..128] PTT/Roger meta & Sniff debounce, [128..160] 8×u32 roger notes
     pub io_buf: [u8; 160],
     // Per-slot last-flushed CRC-32 for 0-read wear-leveled VFO persistence
     pub last_vfo_crc: [u32; 3],
@@ -428,23 +435,31 @@ pub fn active_ch_mut(st: &mut VfoState) -> &mut ChannelRec {
     unsafe { st.channels.get_unchecked_mut(i) }
 }
 
+/// Compact 4-tier HUD bandwidth tag (`0=WIDE, 1=NAR, 2=VNAR, 3=OPEN`).
 #[inline(always)]
-pub fn ch_bw_idx(ch: &ChannelRec) -> u8 {
-    if ch.bandwidth_50hz >= 700 {
-        3
-    } else if ch.bandwidth_50hz == 125 {
-        2
-    } else {
-        u8::from((ch.flags & CH_FLAG_WIDE) == 0)
-    }
+pub fn ch_bw_tier(ch: &ChannelRec) -> u8 {
+    if ch.bandwidth_50hz >= 700 { 3 }
+    else if ch.bandwidth_50hz == 125 { 2 }
+    else { u8::from((ch.flags & CH_FLAG_WIDE) == 0) }
 }
 
-#[inline(always)]
+pub fn ch_bw_idx(ch: &ChannelRec) -> u8 {
+    if ch.bandwidth_50hz == 0 {
+        return if (ch.flags & CH_FLAG_WIDE) != 0 { 12 } else { 7 };
+    }
+    let q = (ch.bandwidth_50hz >> 2).min(255) as u8;
+    let mut i = 0usize;
+    while i < 14 && q > unsafe { *BW_200HZ.get_unchecked(i) } + 2 {
+        i += 1;
+    }
+    i as u8
+}
+
 pub fn set_ch_bw(ch: &mut ChannelRec, idx: u8) {
-    const BW_50HZ: [u16; 4] = [500, 250, 125, 800];
-    let i = idx & 3;
-    ch.bandwidth_50hz = BW_50HZ[i as usize];
-    if i == 0 || i == 3 {
+    let i = (idx as usize).min(14);
+    let bw = (unsafe { *BW_200HZ.get_unchecked(i) } as u16) << 2;
+    ch.bandwidth_50hz = bw;
+    if bw >= 280 {
         ch.flags |= CH_FLAG_WIDE;
     } else {
         ch.flags &= !CH_FLAG_WIDE;

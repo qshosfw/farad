@@ -17,11 +17,6 @@ fn rect(api: &KrxApiTable, x: i16, y: i16, w: u8, h: u8, c: u8) {
 }
 
 #[inline(never)]
-fn call_text(api: &KrxApiTable, req: &KrxTextReq) -> i16 {
-    api.call_op(Op::GfxText, req as *const KrxTextReq as usize, 0, 0) as i16
-}
-
-#[inline(never)]
 fn split3(v: u16, out: *mut u8) {
     let (q, r) = div_rem_10_u16(v);
     let (d2, d1) = div_rem_10(q as u8);
@@ -93,7 +88,7 @@ fn dtxt(api: &KrxApiTable, x: i16, y: i16, s: &[u8], fca: u8) {
         flags: 0,
         _pad: 0,
     };
-    let _ = call_text(api, &req);
+    let _ = api.call_op(Op::GfxText, &req as *const KrxTextReq as usize, 0, 0);
 }
 
 #[inline(always)]
@@ -208,7 +203,43 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let fm_y = (y + 4).min(tail_y - 8);
     txt(api, 126, fm_y, nth_packed_slice(MOD_NAMES, ch_mod), ALIGN_RIGHT);
     dtxt(api, 126, tail_y, &digs[6..8], FONT_MUMATRIX | (COLOR_FILL << 3) | ((ALIGN_RIGHT as u8) << 4));
+    if is_sel && (st.cfg.flags & CFG_FLAG_HALO) != 0 {
+        let p0 = if slot == 0 { 1usize } else { 5usize };
+        apply_outline(fb, 104 - (st.hero_w.min(13) as usize) * 6, p0);
+    }
     1
+}
+
+#[inline(never)]
+fn apply_outline(fb: *mut u8, x0: usize, p0: usize) {
+    if fb.is_null() { return; }
+    unsafe {
+        let up = fb.add(p0 << 7);
+        let lo = fb.add((p0 + 1) << 7);
+        let x_start = x0.saturating_sub(2).max(15);
+        let mut l2 = 0u32;
+        let mut l1 = 0u32;
+        let mut cur = 0u32;
+        let mut r1 = 0u32;
+        let mut x = x_start - 2;
+        while x < 112 {
+            let cx = x + 2;
+            let mut r2 = 0u32;
+            if cx < 112 {
+                let ink = (*up.add(cx) as u32) | ((*lo.add(cx) as u32) << 8);
+                let mut b = ink & ink.wrapping_neg();
+                while b != 0 && b <= ink { r2 |= b; b <<= 1; }
+            }
+            if x >= x_start {
+                let mut m = l1 | cur | r1;
+                m |= (m << 1) | (m >> 1) | l2 | r2;
+                *up.add(x) ^= m as u8;
+                *lo.add(x) ^= (m >> 8) as u8;
+            }
+            l2 = l1; l1 = cur; cur = r1; r1 = r2;
+            x += 1;
+        }
+    }
 }
 
 krx_entry!(entry);

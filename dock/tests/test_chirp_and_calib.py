@@ -293,7 +293,7 @@ class TestChirpAndStockCalib(unittest.TestCase):
         assert len(restored["vfos"]) == 1 and restored["vfos"][0].mem_idx == 42
         assert restored["rogers"]["02_mototrbo.ton"] == ton_bytes
 
-        # 5. AudioConfig v5 84-byte binary parity between media.py and radio_config.py
+        # 5. AudioConfig v6 88-byte binary parity between media.py and radio_config.py
         aud_raw = patch_audio_cfg(
             None,
             roger_beep=1,
@@ -303,7 +303,7 @@ class TestChirpAndStockCalib(unittest.TestCase):
             roger_path="/user/rogers/02_mototrbo.ton",
             jingle_path="/user/jingles/01_chime.ton",
         )
-        assert len(aud_raw) == 84 and aud_raw[0] == AUDIO_CFG_VERSION == 5
+        assert len(aud_raw) == 88 and aud_raw[0] == AUDIO_CFG_VERSION == 6
         aud_parsed = parse_audio_cfg(aud_raw)
         assert aud_parsed["roger_path"] == "/user/rogers/02_mototrbo.ton"
         assert aud_parsed["eq_rx_lo"] == 6 and aud_parsed["eq_tx_hi"] == 7

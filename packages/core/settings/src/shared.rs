@@ -67,16 +67,16 @@ pub const CAT_NAMES: &[u8] =
     b"Display\0Audio\0Buttons\0Battery\0Storage\0Device\0Apps\0Language\0Calibration\0System\0Security\0Information\0USB\0\0Bluetooth\0Radio\0";
 pub const CAT_SLICES: [(u8, u8); 12] = [
     (0, 6),  // Display
-    (6, 11), // Audio (Volume, Mic, Equalizer, AF Filter, Compander, STE, Key Tones, Beep Vol, Alert, Roger, Chime)
-    (17, 7), // Buttons (Shortcuts, Auto Lock, PTT Mode, Nav Layout, F-Key Drawer, Sticky F-Key, Hold & Repeat)
+    (6, 12), // Audio (Volume, Mic, Equalizer, AF Filter, Compander, STE, Key Tones, Beep Vol, Alert, Roger, Hear Own Roger, Chime)
+    (18, 7), // Buttons (Shortcuts, Auto Lock, PTT Mode, Nav Layout, F-Key Drawer, Sticky F-Key, Hold & Repeat)
     (0, 0),  // Battery     (direct hook "settings.battery" -> power.mod)
     (0, 0),  // Storage     (direct hook "settings.storage" -> storage.mod)
-    (24, 5), // Device
-    (29, 5), // Apps        (dynamic "Packages" FIRST + Home Style, Startup App, Key Badges, App Titles, Runtime)
+    (25, 5), // Device
+    (30, 5), // Apps        (dynamic "Packages" FIRST + Home Style, Startup App, Key Badges, App Titles, Runtime)
     (0, 0),  // Language    (direct sheet)
     (0, 0),  // Calibration (direct hook "settings.calibration" -> calib.mod)
-    (34, 8), // System      (Date & Time, USB, Bluetooth, CPU Clock, UART Baud, TX Lock, Reset, Restart + "settings.system" hooks)
-    (42, 5), // Security
+    (35, 8), // System      (Date & Time, USB, Bluetooth, CPU Clock, UART Baud, TX Lock, Reset, Restart + "settings.system" hooks)
+    (43, 5), // Security
     (0, 0),  // Information (direct hook "settings.info" -> sysinfo.pkg, ALWAYS LAST)
 ];
 pub const SUB_SLICES: [(u8, u8); 5] = [
@@ -377,6 +377,10 @@ pub struct SharedState {
     pub fmt_buf: [u8; 20],
     pub cache: ViewCache,
     pub hook_win: [kern_sdk::KrxHookEntry; HOOK_WIN],
+    pub roger_notes: [u32; 8],
+    pub roger_rem_ms: u16,
+    pub roger_idx: u8,
+    pub roger_len: u8,
 }
 
 impl SharedState {
@@ -435,6 +439,10 @@ impl SharedState {
             fmt_buf: [0; 20],
             cache: ViewCache { raw: [0; 292] },
             hook_win: [kern_sdk::KrxHookEntry::empty(); HOOK_WIN],
+            roger_notes: [0; 8],
+            roger_rem_ms: 0,
+            roger_idx: 0,
+            roger_len: 0,
         }
     }
 

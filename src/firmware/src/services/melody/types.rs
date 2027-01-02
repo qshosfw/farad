@@ -13,6 +13,7 @@ pub enum RogerType {
     Off = 0,
     Classic = 1,
     Tiny = 2,
+    Dual = 3,
     CustomFile = 12,
 }
 
@@ -22,8 +23,9 @@ impl RogerType {
             0 => RogerType::Off,
             1 => RogerType::Classic,
             2 => RogerType::Tiny,
+            3 => RogerType::Dual,
             10 | 12 => RogerType::CustomFile,
-            _ => RogerType::Off,
+            _ => RogerType::Classic,
         }
     }
 }

@@ -23,7 +23,7 @@ fn load_short_asset(path: &[u8], active: bool, out: &mut [u8; 12]) {
     }
 }
 
-fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
+fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
         return 0;
     }
@@ -31,8 +31,8 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     fill_bytes(&mut st.str_fields[3], 0);
     let _ = copy_bytes(&mut st.str_fields[3], 0, b"English");
 
-    let cfg = unsafe { &mut *(st.sheet_buf.as_mut_ptr() as *mut [u8; 80]) };
-    if api.read_file(b"/pref/system.cfg", cfg) >= 80 {
+    let cfg = unsafe { &mut *(st.sheet_buf.as_mut_ptr() as *mut [u8; 88]) };
+    if api.read_file(b"/pref/system.cfg", subslice_mut(cfg, 0, 80)) >= 80 {
         st.dev_model_idx = byte_at(cfg, 1);
         let radio_id = u32::from_le_bytes([
             byte_at(cfg, 4), byte_at(cfg, 5), byte_at(cfg, 6), byte_at(cfg, 7),
@@ -97,9 +97,29 @@ fn page_entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if api.read_file(b"/pref/display.cfg", subslice_mut(cfg, 0, 64)) >= 64 {
         load_short_asset(cstr_slice(subslice(cfg, 16, 48)), byte_at(cfg, 7) != 0, &mut st.str_fields[0]);
     }
-    if api.read_file(b"/pref/audio.cfg", cfg) >= 80 {
-        load_short_asset(cstr_slice(subslice(cfg, 12, 44)), byte_at(cfg, 4) != 0, &mut st.str_fields[1]);
-        load_short_asset(cstr_slice(subslice(cfg, 44, 76)), byte_at(cfg, 7) != 0, &mut st.str_fields[2]);
+    if api.read_file(b"/pref/audio.cfg", cfg) >= 88 {
+        let rpath = cstr_slice(subslice(cfg, 20, 52));
+        let ron = byte_at(cfg, 4) != 0;
+        load_short_asset(rpath, ron, &mut st.str_fields[1]);
+        load_short_asset(cstr_slice(subslice(cfg, 52, 84)), byte_at(cfg, 7) != 0, &mut st.str_fields[2]);
+        if st.arg0 != 0 && ron && st.asset_domain == ASSET_ROGER && !rpath.is_empty() {
+            st.arg0 = 0;
+            let mut kt = [0u8; 36];
+            let n = api.read_file_at(rpath, 0, &mut kt);
+            if n >= 8 && kt[0] == b'K' && kt[1] == b'T' && kt[2] == 1 {
+                let cnt = ((n - 4) >> 2).min(if kt[3] > 0 { kt[3] as usize } else { 8 }).min(8);
+                let mut k = 0usize;
+                while k < cnt {
+                    let o = 4 + (k << 2);
+                    st.roger_notes[k] = (u16::from_be_bytes([kt[o], kt[o + 1]]) as u32)
+                        | ((u16::from_be_bytes([kt[o + 2], kt[o + 3]]).min(1500) as u32) << 16);
+                    k += 1;
+                }
+                st.roger_idx = 0xFF;
+                st.roger_rem_ms = 0;
+                st.roger_len = cnt as u8;
+            }
+        }
     }
     if let Some((tag, confirmed, n)) = kern_sdk::textinput::take_result_with_scratch(
         api,

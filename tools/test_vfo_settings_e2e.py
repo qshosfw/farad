@@ -208,11 +208,11 @@ def main() -> None:
         fb_ret_home = _press(emu, "exit", hold_ms=90, settle_ms=250)
         _assert_no_crash(emu, "after Settings -> Radio -> hook -> EXIT chain")
 
-        # 12. Verify 84 B /pref/audio.cfg exists and is valid
+        # 12. Verify 88 B /pref/audio.cfg exists and is valid
         aud_cfg = emu.wire().pull_bytes("/pref/audio.cfg", quiet=True)
-        if len(aud_cfg) != 84:
-            sys.exit(f"FAIL: /pref/audio.cfg expected 84 B, got {len(aud_cfg)} B")
-        print("  PASS  Settings -> Radio -> hook -> EXIT chain & 84 B /pref/audio.cfg verified")
+        if len(aud_cfg) != 88:
+            sys.exit(f"FAIL: /pref/audio.cfg expected 88 B, got {len(aud_cfg)} B")
+        print("  PASS  Settings -> Radio -> hook -> EXIT chain & 88 B /pref/audio.cfg verified")
 
         print("\n  ALL VFO + CHANNELS + SETTINGS E2E TESTS PASSED WITH 0 CRASHES!")
 

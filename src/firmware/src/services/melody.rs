@@ -312,21 +312,7 @@ impl ToneSequencer {
 
     /// Compact 4-register AAPCS entry point (`r0..r3`, zero stack spills) for UI/system tones.
     pub fn enqueue<H: ToneHardware>(&mut self, hw: &mut H, notes: &[ToneNote]) {
-        self.enqueue_at(hw, AudioPriority::UiTone, notes, py32_hal::delay::millis());
-    }
-
-    /// Load a roger melody file directly into `self.notes` (zero stack copy) and play.
-    pub fn enqueue_roger_file<H: ToneHardware>(
-        &mut self,
-        hw: &mut H,
-        storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
-        path: &str,
-    ) {
-        let prio = AudioPriority::TxRoger as u8;
-        if self.can_preempt(hw, prio) {
-            let n = load_roger_notes_slice(storage, path, &mut self.notes);
-            self.arm_loaded(hw, prio, n, py32_hal::delay::millis());
-        }
+        self.enqueue_at(hw, AudioPriority::UiTone, notes, bsp::time::millis());
     }
 
     /// Advance the sequencer when `now_ms` reaches `deadline_ms`. Safe across `u32` wraparound.
@@ -366,14 +352,26 @@ impl ToneSequencer {
     /// Drain an active cue synchronously before deep-sleep clock shutdown.
     pub fn drain_blocking<H: ToneHardware>(&mut self, hw: &mut H) {
         while self.is_active() {
-            py32_hal::wdt::Watchdog::feed();
-            let now = py32_hal::delay::millis();
+            bsp::wdt::Watchdog::feed();
+            let now = bsp::time::millis();
             if self.phase == TonePhase::PaHold {
                 self.deadline_ms = now;
             }
             self.tick(hw, now);
             cortex_m::asm::wfi();
         }
+    }
+
+    /// True while a note or PA warm-up is actively playing (not idle and not in silent `PaHold`).
+    #[inline(always)]
+    pub const fn is_sounding(&self) -> bool {
+        matches!(self.phase, TonePhase::PaWarmup | TonePhase::NoteOn)
+    }
+
+    /// True while holding the speaker PA warm & muted after a cue.
+    #[inline(always)]
+    pub const fn is_in_pa_hold(&self) -> bool {
+        matches!(self.phase, TonePhase::PaHold | TonePhase::Teardown)
     }
 
     /// Immediately silence any in-flight tone and restore RX power/AF state (e.g. on PTT TX start).
@@ -387,10 +385,9 @@ impl ToneSequencer {
     }
 }
 
-fn read_kt_file(
+pub fn read_kt_file(
     storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
     path: &str,
-    allow_krgr: bool,
     out: &mut [ToneNote],
 ) -> usize {
     if path.is_empty() {
@@ -405,7 +402,7 @@ fn read_kt_file(
         let Ok(n) = storage.read_file(path, raw_buf) else {
             return 0;
         };
-        parse_kt_bytes(&raw_buf[..n], allow_krgr, out)
+        parse_kt_bytes(&raw_buf[..n], out)
     }
     #[cfg(test)]
     {
@@ -413,56 +410,34 @@ fn read_kt_file(
         let Ok(n) = storage.read_file(path, &mut raw_buf) else {
             return 0;
         };
-        parse_kt_bytes(&raw_buf[..n], allow_krgr, out)
+        parse_kt_bytes(&raw_buf[..n], out)
     }
 }
 
-fn parse_kt_bytes(raw: &[u8], allow_krgr: bool, out: &mut [ToneNote]) -> usize {
+fn parse_kt_bytes(raw: &[u8], out: &mut [ToneNote]) -> usize {
     let n = raw.len();
-    let (mut pos, count_raw) = if n >= 4 && &raw[0..2] == b"KT" && raw[2] == 1 {
-        let count = if raw[3] > 0 {
-            raw[3] as usize
-        } else {
-            (n - 4) >> 2
-        };
-        (4usize, count)
-    } else if allow_krgr && n >= 16 && &raw[0..4] == b"KRGR" {
-        (16usize, raw[5] as usize)
-    } else {
+    if n < 8 || raw[0] != b'K' || raw[1] != b'T' || raw[2] != 1 {
         return 0;
+    }
+    let count_raw = if raw[3] > 0 {
+        raw[3] as usize
+    } else {
+        (n - 4) >> 2
     };
-    let count = count_raw.min(out.len());
-    let mut written = 0usize;
-    while pos + 4 <= n && written < count {
+    let count = count_raw.min(out.len()).min((n - 4) >> 2);
+    for (i, dst) in out.iter_mut().take(count).enumerate() {
+        let pos = 4 + (i << 2);
         let freq = u16::from_be_bytes([raw[pos], raw[pos + 1]]);
         let dur = u16::from_be_bytes([raw[pos + 2], raw[pos + 3]]).min(1500);
-        out[written] = ToneNote::new(freq, dur);
-        written += 1;
-        pos += 4;
-    }
-    written
-}
-
-fn fill_notes(slice: &[ToneNote], out: &mut [ToneNote]) -> usize {
-    let count = slice.len().min(out.len());
-    let mut i = 0;
-    while i < count {
-        out[i] = slice[i];
-        i += 1;
+        *dst = ToneNote::new(freq, dur);
     }
     count
 }
 
-pub fn load_roger_notes_slice(
-    storage: &mut kernfs::KernFS<'_, drivers::py25q16::Py25q16FlashDriver<bsp::FlashBus>>,
-    path: &str,
-    out: &mut [ToneNote],
-) -> usize {
-    let n = read_kt_file(storage, path, true, out);
-    if n > 0 {
-        return n;
-    }
-    fill_notes(pool_slice(RANGE_ROGER_CLASSIC), out)
+fn fill_notes(slice: &[ToneNote], out: &mut [ToneNote]) -> usize {
+    let count = slice.len().min(out.len());
+    out[..count].copy_from_slice(&slice[..count]);
+    count
 }
 
 pub struct MelodyEngine;
@@ -508,7 +483,7 @@ mod tests {
             b'K', b'T', 1, 2, 0x03, 0xE8, 0x00, 0x32, 0x07, 0xD0, 0x00, 0x64,
         ];
         let mut out = [ToneNote::new(0, 0); MAX_MELODY_NOTES];
-        assert_eq!(parse_kt_bytes(&explicit, false, &mut out), 2);
+        assert_eq!(parse_kt_bytes(&explicit, &mut out), 2);
         assert_eq!(out[0], ToneNote::new(1000, 50));
         assert_eq!(out[1], ToneNote::new(2000, 100));
 
@@ -516,7 +491,7 @@ mod tests {
         let dynamic = [
             b'K', b'T', 1, 0, 0x01, 0xB8, 0x00, 0x28, 0x02, 0x58, 0x00, 0x50,
         ];
-        assert_eq!(parse_kt_bytes(&dynamic, false, &mut out), 2);
+        assert_eq!(parse_kt_bytes(&dynamic, &mut out), 2);
         assert_eq!(out[0], ToneNote::new(440, 40));
         assert_eq!(out[1], ToneNote::new(600, 80));
     }

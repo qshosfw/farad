@@ -43,7 +43,7 @@ fn set_key(api: &KrxApiTable, s: &mut CwState, down: bool) {
         if mode == TX_FSK && s.base_freq_hz >= 18_000_000 {
             let _ = api.call_op(Op::RfTune, (s.base_freq_hz + pitch as u32) as usize, 0, 12500);
         }
-        let _ = api.call_op(Op::Aud, sub::aud::TONE as usize, pitch, 180);
+        let _ = api.call_op(Op::Aud, (sub::aud::TONE as usize) | (pitch << 8), 180, 0);
     } else {
         let _ = api.call_op(Op::Aud, sub::aud::TONE as usize, 0, 0);
         if mode == TX_FSK && s.base_freq_hz >= 18_000_000 {

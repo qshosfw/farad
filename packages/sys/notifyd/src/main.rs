@@ -164,7 +164,7 @@ fn draw_body(api: &KrxApiTable, n: &KrxNotify, x: i16, y_icon: i16, y_t: i16, y_
     let (tx, align) = if n.flags & NOTIFY_FLAG_BIG_ICON != 0 {
         draw_usb_hero(api, x, y_icon - 2, fg);
         (x + 18, ALIGN_LEFT)
-    } else if n.icon_id != 0 {
+    } else if n.icon_id != 0 && n.icon_id != 0xFF {
         api.draw_icon(x, y_icon, n.icon_id, fg);
         (x + 12, ALIGN_LEFT)
     } else if center_no_icon {
@@ -481,7 +481,7 @@ fn render_pill(api: &KrxApiTable, s: &State) {
     let n = &s.cur;
     let tlen = str_len(&n.title);
     let blen = str_len(&n.body);
-    let has_icon = n.icon_id != 0;
+    let has_icon = n.icon_id != 0 && n.icon_id != 0xFF;
     let both = tlen > 0 && blen > 0 && (tlen + blen) <= 22;
     let chars = if both {
         tlen + 1 + blen

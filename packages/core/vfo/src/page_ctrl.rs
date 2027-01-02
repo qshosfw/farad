@@ -223,17 +223,17 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         key::MENU => {
             if st.entry_len > 0 {
                 q(st, PAGE_TUNING, CMD_TUN_COMMIT_DIG, 0);
-            } else if st.sniffing_tone != 0 && st.sniffed_ctcss > 0 {
+            } else if (st.sniffing_tone & 1) != 0 && st.sniffed_ctcss > 0 {
                 let t = st.sniffed_ctcss;
                 let ch = active_ch_mut(st);
                 ch.rx_subaudible = t;
                 ch.tx_subaudible = t;
+                st.sniffing_tone &= !1;
                 push_ch(api, st);
-                st.sniffing_tone = 0;
                 api.show_toast(b"Tone Applied", 1000);
             } else {
                 st.ui_mode = UI_FLOAT_MENU;
-                q(st, PAGE_FLOAT_MENU, CMD_MENU_OPEN, 0);
+                q(st, PAGE_MENU_OPS, CMD_MENU_OPEN, 0);
             }
         }
         key::HASH | key::AB => swap_vfo(api, st),

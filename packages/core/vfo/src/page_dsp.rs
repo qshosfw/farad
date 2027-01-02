@@ -18,8 +18,8 @@ const TOGGLE_MASK: u8 = (1 << 6) | (1 << 7);
 const LABELS: &[u8] =
     b"Scrambler\0Compander\0Bandwidth\0Tail Elim\0Roger Beep\0Mic Gain\0Busy Lock\0TX Inhibit\0";
 const SCRAM_NAMES: &[u8] =
-    b"Off\02600Hz\02700Hz\02800Hz\02900Hz\03000Hz\03100Hz\03200Hz\03300Hz\03400Hz\03500Hz\0";
-const COMP_NAMES: &[u8] = b"Off\0TX Only\0RX Only\0RX+TX\0";
+    b"Off\02.6k\02.7k\02.8k\02.9k\03.0k\03.1k\03.2k\03.3k\03.4k\03.5k\0";
+const COMP_NAMES: &[u8] = b"Off\0TX\0RX\0RX+TX\0";
 const STE_NAMES: &[u8] = b"Off\055 Hz\0120 deg\0180 deg\0240 deg\0";
 const ROGER_NAMES: &[u8] = b"Off\0Classic\0Chirp\0Dual\0";
 
@@ -37,14 +37,6 @@ fn wrap(cur: u8, dir: i8, max: u8) -> u8 {
     } else {
         cur + 1
     }
-}
-
-#[inline(never)]
-fn bw_idx(ch: &ChannelRec) -> u8 {
-    if ch.bandwidth_50hz >= 700 { 3 }
-    else if ch.bandwidth_50hz >= 400 || (ch.flags & CH_FLAG_WIDE) != 0 { 0 }
-    else if ch.bandwidth_50hz > 0 && ch.bandwidth_50hz <= 150 { 2 }
-    else { 1 }
 }
 
 #[inline(never)]
@@ -67,7 +59,7 @@ fn render_dsp(api: &KrxApiTable, st: &VfoState) {
         let val: &[u8] = match idx {
             0 => nth(SCRAM_NAMES, if ch.scram_mode == 0 { 0 } else { ch.scram_param.clamp(1, 10) }),
             1 => nth(COMP_NAMES, ch.compand & 3),
-            2 => nth(BW_NAMES, bw_idx(ch)),
+            2 => nth(BW_15_NAMES, ch_bw_idx(ch)),
             3 => nth(STE_NAMES, ch.ste.min(4)),
             4 => nth(ROGER_NAMES, ch.roger & 3),
             5 => {
@@ -106,10 +98,8 @@ fn adjust_dsp(api: &KrxApiTable, st: &mut VfoState, dir: i8) {
         }
         1 => ch.compand = wrap(ch.compand & 3, dir, 4),
         2 => {
-            const BW_50: [u16; 4] = [500, 250, 125, 800];
-            let next = wrap(bw_idx(ch), dir, 4);
-            ch.bandwidth_50hz = BW_50[next as usize];
-            if next == 0 || next == 3 { ch.flags |= CH_FLAG_WIDE; } else { ch.flags &= !CH_FLAG_WIDE; }
+            let next = wrap(ch_bw_idx(ch), dir, BW_COUNT);
+            set_ch_bw(ch, next);
         }
         3 => ch.ste = wrap(ch.ste.min(4), dir, 5),
         4 => ch.roger = wrap(ch.roger & 3, dir, 4),

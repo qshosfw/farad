@@ -130,7 +130,7 @@ fn draw_attrs(api: &KrxApiTable, ch: &ChannelRec) {
         1
     };
     emit_id(api, &mut x, p_id);
-    emit_tok(api, &mut x, nth_packed_slice(BW_NAMES, ch_bw_idx(ch)));
+    emit_tok(api, &mut x, nth_packed_slice(BW_15_NAMES, ch_bw_idx(ch)));
     let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
     if sub != 0 {
         let sid = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 {

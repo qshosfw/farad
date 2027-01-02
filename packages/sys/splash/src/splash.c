@@ -193,8 +193,8 @@ static u32 load_jingle(const KrxApiTable* api, u8 mode, SplashNote* out, u32 max
 
     if (mode == 0u || krx_prop_get(api, KRX_PROP_VOLUME) == 0u) return 0u;
 
-    /* Read only jingle_path (offset 44..76) from /pref/audio.cfg via ABI offset read */
-    if (krx_fs_read_at(api, (const u8*)"/pref/audio.cfg", 15u, 44u, g_work, 32u) == 32u) {
+    /* Read only jingle_path (offset 52..84 in AudioConfig v6) from /pref/audio.cfg via ABI offset read */
+    if (krx_fs_read_at(api, (const u8*)"/pref/audio.cfg", 15u, 52u, g_work, 32u) == 32u) {
         u8 plen = (u8)trimmed_len(g_work, 32u);
         if (plen > 0u && krx_fs_size(api, g_work, plen) >= 8u) {
             u8* kt = &g_work[64];

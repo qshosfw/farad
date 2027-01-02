@@ -58,6 +58,7 @@ const SPECS: &[ItemSpec] = &[
     ItemSpec::number("Beep Volume", prop::BEEP_GAIN, UNIT_RAW),
     ItemSpec::toggle("Alert Tones", prop::VOICE_PROMPT),
     ItemSpec::action("Roger Tone", ACT_ASSET_ROGER),
+    ItemSpec::toggle("Hear Own Roger", prop::ROGER_MONITOR),
     ItemSpec::action("Startup Chime", ACT_ASSET_JINGLE),
     // Buttons (12..19)
     ItemSpec::action("Shortcuts", ACT_SHORTCUTS),

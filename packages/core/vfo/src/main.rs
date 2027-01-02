@@ -63,6 +63,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
             st.menu_expanded = 0;
             st.menu_editing = 0;
             st.rep.held_key = 0;
+            st.roger_phase = 0;
             st.start_arg = arg as usize;
             run_root(api, st, PAGE_BOOT, 0, 0)
         }
@@ -101,7 +102,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 }
                 KRX_EV_KEY => {
                     if ev.key == key::PTT {
-                        0
+                        run_root(api, st, PAGE_PTT, 0, ev.payload as u8)
                     } else {
                         let packed = (ev.key & 0x3F) | ((ev.payload as u8) << 6);
                         run_root(api, st, PAGE_CTRL, CMD_CTRL_KEY, packed)
@@ -153,8 +154,7 @@ fn app_entry(op: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         KRX_OP_EXIT => {
             st.scanning = 0;
-            st.sniffing_tone = 0;
-            let _ = api.prop_set(prop::RF_TX, 0);
+            let _ = run_root(api, st, PAGE_PTT, 2, 0);
             let _ = api.prop_set(prop::RF_UNLOCK_VFO, 0);
             if st.dirty_vfo_ticks > 0 {
                 st.dirty_vfo_ticks = 0;

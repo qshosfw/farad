@@ -10,7 +10,7 @@ use shared::*;
 const DIRS: &[u8] = b"/user/splash\0/user/rogers\0/user/jingles\0/user/lang\0";
 const FILES: &[u8] = b"/pref/display.cfg\0/pref/audio.cfg\0/pref/audio.cfg\0/pref/system.cfg\0";
 const TITLES: &[u8] = b"Splash Image\0Roger Beep\0Boot Jingle\0Language\0";
-const META: [[u8; 3]; 4] = [[64, 7, 16], [84, 4, 12], [84, 7, 44], [80, 40, 44]];
+const META: [[u8; 3]; 4] = [[64, 7, 16], [88, 4, 20], [88, 7, 52], [80, 40, 44]];
 
 fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     if arg.is_null() {
@@ -87,15 +87,14 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     if pick == 0 {
         set_byte(cfg, flag_off as usize, 0);
-    } else if pick - 1 < st.asset_count as usize {
-        let target = pick - 1;
+    } else if pick <= st.asset_count as usize {
         let mut off = 0u32;
-        let mut seen = 0usize;
+        let mut seen = 1usize;
         while api.list_dir_page(dir, off, core::slice::from_mut(ent)) > 0 {
             off += 1;
             let raw = cstr_slice(&ent.name);
             if ent.is_dir == 0 && asset_matches(d, raw) {
-                if seen == target {
+                if seen == pick {
                     set_byte(cfg, flag_off as usize, 1);
                     let po = path_off as usize;
                     let dst = subslice_mut(cfg, po, po + 31);
@@ -110,7 +109,7 @@ fn page_entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
     }
     save_cfg_crc(api, file, cfg, clen);
-    chain_page(PAGE_BOOT, CMD_ASSETS_BOOT, 0)
+    chain_page(PAGE_BOOT, CMD_ASSETS_BOOT, 1)
 }
 
 krx_entry!(page_entry);

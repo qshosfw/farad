@@ -177,7 +177,7 @@ pub fn on_systick_audio(now: u32) {
     let rs = crate::radio_state();
     if rs.tone_seq.is_due(now) || rs.dac_seq.is_due(now) {
         // SCB_ICSR.PENDSVSET (bit 28)
-        unsafe { (py32_pac::SCB_ICSR as *mut u32).write_volatile(1 << 28) };
+        bsp::irq::trigger_pendsv();
     }
 }
 
@@ -188,7 +188,7 @@ pub fn on_pendsv_audio() {
     if AUDIO_IRQ_LOCK.load(core::sync::atomic::Ordering::Relaxed) != 0 {
         return;
     }
-    let now = py32_hal::delay::millis();
+    let now = bsp::time::millis();
     let rs = crate::radio_state();
     rs.tone_seq.tick(&mut crate::kern_hw().radio, now);
     if rs.dac_seq.is_active() {
@@ -252,44 +252,6 @@ pub fn play_dialog_sound(sound: melody::DialogSoundType) {
     }
 }
 
-/// Play roger beep melody from file path with automatic fallback (non-blocking).
-pub fn play_roger_path(path: &str) {
-    let _g = AudioIrqGuard::lock();
-    crate::radio_state()
-        .tone_seq
-        .enqueue_roger_file(radio_mut(), storage_mut(), path);
-}
-
-/// Play a built-in roger beep preset by mode ID (non-blocking via `ToneSequencer`).
-#[inline(never)]
-fn play_roger_preset(mode: u8) {
-    let _g = AudioIrqGuard::lock();
-    let notes = melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(mode));
-    crate::radio_state().tone_seq.enqueue_at(
-        radio_mut(),
-        kernel::service::AudioPriority::TxRoger,
-        notes,
-        py32_hal::delay::millis(),
-    );
-}
-
-/// Play currently configured active roger beep (non-blocking).
-/// Prefers the configured `/user/rogers/*.ton` file when present; falls back cleanly to built-in
-/// `Tiny` (`2`) or `Classic` (`1`) presets.
-pub fn play_active_roger() {
-    let audio = &config().audio;
-    let mode = audio.roger_beep;
-    if mode == 0 {
-        return;
-    }
-    let path = audio.roger_path_str();
-    if !path.is_empty() && storage_mut().file_size(path).is_ok() {
-        play_roger_path(path);
-    } else {
-        play_roger_preset(mode);
-    }
-}
-
 /// Play customized frequency tone note (non-blocking via `ToneSequencer`).
 pub fn play_tone(freq_hz: u16, duration_ms: u16) {
     let note = [melody::ToneNote::new(freq_hz, duration_ms)];
@@ -307,7 +269,7 @@ impl melody::DacVoiceHw for BspDacVoice {
     fn is_capture_busy(&self) -> bool {
         #[cfg(feature = "audio_dma")]
         {
-            py32_hal::audio_dma::is_dac_busy()
+            bsp::audio_dma::is_dac_busy()
         }
         #[cfg(not(feature = "audio_dma"))]
         {
@@ -358,7 +320,7 @@ pub fn play_dac_tone(freq_hz: u16, duration_ms: u16) {
         &mut BspDacVoice,
         freq_hz,
         duration_ms.min(DAC_NOTE_MAX_MS),
-        py32_hal::delay::millis(),
+        bsp::time::millis(),
     );
 }
 
@@ -388,7 +350,7 @@ pub fn handle_system_ptt_slot(
     state: kernel::event::KeyState,
 ) {
     use kernel::event::KeyState;
-    use kernel::service::radio::{Actor, PttMode, PttOutcome, TxRefusal, VfoSlot};
+    use kernel::service::radio::{Actor, PttMode, PttOutcome, VfoSlot};
 
     let pressed = match state {
         KeyState::Pressed => true,
@@ -404,47 +366,44 @@ pub fn handle_system_ptt_slot(
     };
     let key_beep = cfg.audio.key_beep;
     let roger_beep = cfg.audio.roger_beep;
-    let now_ms = py32_hal::delay::millis();
+    let roger_monitor = cfg.audio.roger_monitor;
+    let now_ms = bsp::time::millis();
     let env = radio::radio_env();
-    let outcome = {
+
+    let (outcome, ch_roger) = {
         let _g = AudioIrqGuard::lock();
         let r = radio_mut();
         if pressed {
             abort_tones_on(r);
             abort_dac_tone();
         }
+        let ch_r = r.slot(r.tx_slot).roger;
         let out = r.handle_ptt_on_slot(eff_slot, mode, pressed, now_ms, Actor::INPUT, &env);
         crate::TX_ACTIVE_IRQ.store(r.is_tx(), core::sync::atomic::Ordering::Release);
-        out
+        (out, ch_r)
     };
     #[cfg(feature = "krx_native")]
     crate::runtime::background::BgManager::notify_mask(::abi::sub::wake::RF_RX);
     match outcome {
         PttOutcome::Started(refusal) if !refusal.is_granted() => {
-            if refusal == TxRefusal::TxLocked && !crate::system::is_headless() {
-                crate::orchestrator::compositor::active_modal_mut().show_toast("TX Lock", 900);
+            if refusal == kernel::service::radio::TxRefusal::TxLocked && !crate::system::is_headless() {
+                crate::orchestrator::compositor::active_modal_mut().show_toast("TX Locked", 1000);
             }
-            const WARN_MASK: u16 = (1 << TxRefusal::BusyChannel as u8)
-                | (1 << TxRefusal::TotPenalty as u8)
-                | (1 << TxRefusal::BatteryCritical as u8)
-                | (1 << TxRefusal::TxInhibited as u8)
-                | (1 << TxRefusal::TxLocked as u8)
-                | (1 << TxRefusal::ThermalCutoff as u8)
-                | (1 << TxRefusal::ModeRxOnly as u8);
-            if key_beep != 0 && (WARN_MASK & (1u16 << (refusal as u8))) != 0 {
+            if key_beep != 0 {
                 play_dialog_sound(melody::DialogSoundType::Warning);
             }
         }
         PttOutcome::Stopped => {
             LAST_TX_MS.store(
-                py32_hal::delay::millis() | 1,
+                bsp::time::millis() | 1,
                 core::sync::atomic::Ordering::Relaxed,
             );
-            let ch_roger = radio_mut().active().roger;
-            if roger_beep != 0 {
-                play_active_roger();
-            } else if ch_roger != 0 {
-                play_roger_preset(ch_roger);
+            let rmode = if roger_beep != 0 { roger_beep } else { ch_roger };
+            if roger_monitor != 0 && rmode != 0 {
+                enqueue_tones_on(
+                    radio_mut(),
+                    melody::MelodyEngine::roger_notes(melody::RogerType::from_u8(rmode)),
+                );
             }
         }
         _ => {}
@@ -458,13 +417,13 @@ fn tx_rf_blanking_active() -> bool {
     #[cfg(all(feature = "radio", not(test)))]
     if crate::kern_hw().radio.is_tx() {
         LAST_TX_MS.store(
-            py32_hal::delay::millis() | 1,
+            bsp::time::millis() | 1,
             core::sync::atomic::Ordering::Relaxed,
         );
         return true;
     }
     let last = LAST_TX_MS.load(core::sync::atomic::Ordering::Relaxed);
-    last != 0 && py32_hal::delay::millis().wrapping_sub(last) < 1500
+    last != 0 && bsp::time::millis().wrapping_sub(last) < 1500
 }
 
 pub fn draw_status_bar_right_mode(canvas: &mut gfx::Canvas, inverted: bool, partial: bool) -> i16 {
@@ -481,8 +440,8 @@ pub fn draw_status_bar_right_mode(canvas: &mut gfx::Canvas, inverted: bool, part
         (usb_conn, orch.is_f_active(), orch.is_keypad_locked())
     };
 
-    let serial_active = !headless && !tx_rf_blanking_active() && py32_hal::uart::is_active(800);
-    let anim_step = ((py32_hal::delay::millis() >> 8) & 0xFF) as u8;
+    let serial_active = !headless && !tx_rf_blanking_active() && bsp::uart::is_active(800);
+    let anim_step = ((bsp::time::millis() >> 8) & 0xFF) as u8;
     let extra_flags = ((serial_active as u8) << 3)
         | ((is_f as u8) << 4)
         | ((is_locked as u8) << 5)

@@ -160,8 +160,8 @@ const _: () = {
     assert!(core::mem::size_of::<AppsConfig>() <= 96);
     assert!(core::mem::size_of::<DisplayConfig>() == 64);
     assert!(core::mem::offset_of!(DisplayConfig, crc32) == 60);
-    assert!(core::mem::size_of::<AudioConfig>() == 84);
-    assert!(core::mem::offset_of!(AudioConfig, crc32) == 80);
+    assert!(core::mem::size_of::<AudioConfig>() == 88);
+    assert!(core::mem::offset_of!(AudioConfig, crc32) == 84);
     assert!(core::mem::size_of::<KeyConfig>() == 64);
     assert!(core::mem::offset_of!(KeyConfig, crc32) == 60);
     assert!(core::mem::size_of::<SystemConfig>() == 80);
@@ -442,8 +442,8 @@ impl MasterConfig {
     pub fn sanitize(&mut self) -> u8 {
         let mut repaired = 0u8;
 
+        let tweak = self.battery.calib_tweak_mv;
         for (i, meta) in CONFIG_METAS.iter().enumerate() {
-            let tweak = self.battery.calib_tweak_mv;
             let ver = unsafe { *self.config_bytes(i).get_unchecked(0) };
             if ver != meta.version || (i == 4 && !(-500..=500).contains(&tweak)) {
                 decode_default_range(meta.offset as usize, self.config_bytes_mut(i));

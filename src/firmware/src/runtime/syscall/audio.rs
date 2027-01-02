@@ -45,7 +45,7 @@ fn owners() -> &'static mut AudOwners {
 #[cfg(all(feature = "krx_native", feature = "audio_dma"))]
 #[inline(never)]
 pub(crate) fn poll_dma_wakes() {
-    let rdy = py32_hal::audio_dma::ready_mask();
+    let rdy = bsp::audio_dma::ready_mask();
     if rdy == 0 {
         return;
     }
@@ -70,7 +70,7 @@ fn stop_channels(mask: u8) {
         o.rx_dma = 0;
         o.rx_pa4 = false;
         #[cfg(all(feature = "audio_dma", target_arch = "arm"))]
-        py32_hal::audio_dma::stop_rx_dma();
+        bsp::audio_dma::stop_rx_dma();
         #[cfg(not(feature = "audio_dma"))]
         crate::audio_capture_mut().stop_capture();
     }
@@ -78,7 +78,7 @@ fn stop_channels(mask: u8) {
         o.tx_dma = 0;
         #[cfg(all(feature = "audio_dma", target_arch = "arm"))]
         {
-            py32_hal::audio_dma::stop_tx_dma();
+            bsp::audio_dma::stop_tx_dma();
             bsp::BspAudioPa.release(pa_owner::DAC);
         }
     }
@@ -103,7 +103,7 @@ pub(crate) fn release_for_pid(pid: u8) {
 #[cfg(feature = "audio_dma")]
 fn check_dma_rate(a1: usize, default: u32) -> Result<u32, usize> {
     let rate = if a1 == 0 { default } else { a1 as u32 };
-    if (py32_hal::audio_dma::AUDIO_MIN_RATE_HZ..=py32_hal::audio_dma::AUDIO_MAX_RATE_HZ)
+    if (bsp::audio_dma::AUDIO_MIN_RATE_HZ..=bsp::audio_dma::AUDIO_MAX_RATE_HZ)
         .contains(&rate)
     {
         Ok(rate)
@@ -157,7 +157,7 @@ fn read_rx_dma(a1: usize, max_raw: usize, signed: bool, blocking: bool) -> usize
     let dst = unsafe { core::slice::from_raw_parts_mut(a1 as *mut u16, max) };
     let mut filled = 0usize;
     loop {
-        if let Some(half) = py32_hal::audio_dma::poll_rx_half() {
+        if let Some(half) = bsp::audio_dma::poll_rx_half() {
             if blocking {
                 bsp::Board::wdt_feed();
             }
@@ -198,9 +198,9 @@ fn start_dma_stream(a0: usize, a1: usize, a2: usize, pid: u8) -> usize {
         Err(e) => return e,
     };
     let samples = if is_tx {
-        py32_hal::audio_dma::AUDIO_TX_BUF_SAMPLES
+        bsp::audio_dma::AUDIO_TX_BUF_SAMPLES
     } else {
-        py32_hal::audio_dma::AUDIO_RX_BUF_SAMPLES
+        bsp::audio_dma::AUDIO_RX_BUF_SAMPLES
     };
     let ring = match resolve_dma_ring(buf_ptr, samples) {
         Ok(p) => p,
@@ -226,8 +226,8 @@ fn start_dma_stream(a0: usize, a1: usize, a2: usize, pid: u8) -> usize {
             if (arg & 1) != 0 {
                 bsp::BspAudioPa.claim(pa_owner::DAC);
             }
-            py32_hal::audio_dma::start_tx_dma_at(
-                py32_hal::rcc::sysclk_hz(),
+            bsp::audio_dma::start_tx_dma_at(
+                bsp::clk::sysclk_hz(),
                 rate,
                 (arg & 2) == 0,
                 ring,
@@ -239,7 +239,7 @@ fn start_dma_stream(a0: usize, a1: usize, a2: usize, pid: u8) -> usize {
         o.rx_dma = pid;
         o.rx_pa4 = uses_pa4;
         #[cfg(target_arch = "arm")]
-        py32_hal::audio_dma::start_rx_dma_at(py32_hal::rcc::sysclk_hz(), rate, arg, ring);
+        bsp::audio_dma::start_rx_dma_at(bsp::clk::sysclk_hz(), rate, arg, ring);
         #[cfg(not(target_arch = "arm"))]
         let _ = (rate, ring);
     }
@@ -295,7 +295,7 @@ pub unsafe fn op_aud(a0: usize, a1: usize, a2: usize) -> usize {
             let max_raw = if is_cap {
                 raw
             } else {
-                raw.min(py32_hal::audio_dma::AUDIO_RX_HALF_SAMPLES)
+                raw.min(bsp::audio_dma::AUDIO_RX_HALF_SAMPLES)
             };
             #[cfg(target_arch = "arm")]
             {
@@ -330,7 +330,7 @@ pub unsafe fn op_aud(a0: usize, a1: usize, a2: usize) -> usize {
         aud::TX_DMA_WRITE => {
             let count = match check_u16_buf(
                 a1,
-                (a2 as u16 as usize).min(py32_hal::audio_dma::AUDIO_TX_HALF_SAMPLES),
+                (a2 as u16 as usize).min(bsp::audio_dma::AUDIO_TX_HALF_SAMPLES),
                 false,
             ) {
                 Ok(0) => return 0,
@@ -338,7 +338,7 @@ pub unsafe fn op_aud(a0: usize, a1: usize, a2: usize) -> usize {
                 Err(e) => return e,
             };
             #[cfg(target_arch = "arm")]
-            if let Some(half) = py32_hal::audio_dma::poll_tx_half() {
+            if let Some(half) = bsp::audio_dma::poll_tx_half() {
                 let signed = ((a0 >> 8) & 1) != 0;
                 let src = unsafe { core::slice::from_raw_parts(a1 as *const u16, count) };
                 for (slot, &v) in half[..count].iter_mut().zip(src.iter()) {
@@ -348,7 +348,7 @@ pub unsafe fn op_aud(a0: usize, a1: usize, a2: usize) -> usize {
                         v & 0x0FFF
                     };
                 }
-                half[count..].fill(py32_hal::audio_dma::DAC_MID_RAIL);
+                half[count..].fill(bsp::audio_dma::DAC_MID_RAIL);
                 return count;
             }
             let _ = count;

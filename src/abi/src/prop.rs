@@ -109,6 +109,7 @@ props! {
         EQ_RX_HI             = (1, 13) 0..=8   / 1,
         EQ_TX_LO             = (1, 14) 0..=8   / 1,
         EQ_TX_HI             = (1, 15) 0..=8   / 1,
+        ROGER_MONITOR        = (1, 16) 0..=1   / 1,
         // Keys (domain 2)
         NAV_LAYOUT           = (2, 1)  0..=1   / 1,
         AUTO_LOCK            = (2, 2)  0..=4   / 1,

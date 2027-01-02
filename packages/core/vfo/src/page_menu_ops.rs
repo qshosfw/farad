@@ -5,7 +5,10 @@
 
 mod shared;
 
-use kern_sdk::{KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_OPEN, key, krx_entry, nav::nav_dir, prop};
+use kern_sdk::{
+    KrxApiTable, VFO_MENU_OP_ADJUST, VFO_MENU_OP_COUNT, VFO_MENU_OP_OPEN, key, krx_entry,
+    nav::nav_dir, prop,
+};
 use shared::*;
 
 const BASE_ITEMS: u8 = 15;
@@ -50,7 +53,7 @@ fn adjust_base(api: &KrxApiTable, st: &mut VfoState, idx: u8, dir: i8) {
             st.channels[s].step_hz_x10 = STEPS_10HZ[st.step_idx[s] as usize];
         }
         4 => {
-            let next = wrap(ch_bw_idx(&st.channels[s]), dir, 4);
+            let next = wrap(ch_bw_idx(&st.channels[s]), dir, BW_COUNT);
             set_ch_bw(&mut st.channels[s], next);
             push_channel_to_radio(api, st, st.active_slot);
         }
@@ -81,6 +84,15 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         return 0;
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
+    if cmd as u8 == CMD_MENU_OPEN {
+        st.menu_editing = 0;
+        st.plugin_menu_count =
+            SVC_MENU.call(api, VFO_MENU_OP_COUNT, core::ptr::null()).unwrap_or(0).min(6) as u8;
+        let tx = if st.menu_expanded != 0 { 0 } else { 46 << 4 };
+        st.menu_target_x_q4 = tx;
+        st.menu_x_q4 = if st.anim_speed == 0 { tx } else { 96 << 4 };
+        return 1;
+    }
     if cmd as u8 == CMD_MENU_APPLY_SHIFT {
         let s = (st.active_slot & 3).min(2) as usize;
         let ch = &mut st.channels[s];

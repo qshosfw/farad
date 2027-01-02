@@ -52,8 +52,8 @@ fn seed_roger_files(api: &KrxApiTable) {
 
 #[inline(never)]
 fn sync_audio_roger(api: &KrxApiTable, roger_idx: u8) {
-    let mut cfg = [0u8; 84];
-    if api.read_file(b"/pref/audio.cfg", &mut cfg) < 84 {
+    let mut cfg = [0u8; 88];
+    if api.read_file(b"/pref/audio.cfg", &mut cfg) < 88 {
         return;
     }
     if roger_idx == 0 {
@@ -64,12 +64,12 @@ fn sync_audio_roger(api: &KrxApiTable, roger_idx: u8) {
         let plen = build_roger_path(roger_idx - 1, &mut path);
         let mut i = 0usize;
         while i < 32 {
-            cfg[16 + i] = if i < plen { path[i] } else { 0 };
+            cfg[20 + i] = if i < plen { path[i] } else { 0 };
             i += 1;
         }
     }
-    let crc = api.crc32(&cfg[..80]).to_le_bytes();
-    cfg[80] = crc[0]; cfg[81] = crc[1]; cfg[82] = crc[2]; cfg[83] = crc[3];
+    let crc = api.crc32(&cfg[..84]).to_le_bytes();
+    cfg[84] = crc[0]; cfg[85] = crc[1]; cfg[86] = crc[2]; cfg[87] = crc[3];
     if api.write_file(b"/pref/audio.cfg", &cfg) {
         let _ = api.reload_config();
     }

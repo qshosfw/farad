@@ -95,7 +95,7 @@ fn render_attrs(api: &KrxApiTable, st: &VfoState, slot: u8) {
         let pi = if ch.power_mw >= 4000 { 2 } else if ch.power_mw >= 1500 { 1 } else { 0 };
         toks[n] = 6 + pi; n += 1;
     }
-    toks[n] = 9 + ch_bw_idx(&ch); n += 1;
+    toks[n] = 9 + ch_bw_tier(&ch); n += 1;
     let sub = if ch.rx_subaudible != 0 { ch.rx_subaudible } else { ch.tx_subaudible };
     if sub != 0 {
         toks[n] = if (sub & SUBAUDIBLE_DCS_FLAG) == 0 { 0 } else if (sub & SUBAUDIBLE_DCS_INV_FLAG) != 0 { 2 } else { 1 };

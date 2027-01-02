@@ -101,14 +101,7 @@ fn entry(cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     }
     let st = unsafe { &mut *(arg as *mut VfoState) };
     match cmd as u8 {
-        CMD_OPS_SNIFF_TONE => {
-            let ctcss = api.prop_get32(prop::RF_CTCSS_SCAN) as u16;
-            if ctcss >= 600 && ctcss <= 2600 && ctcss != st.sniffed_ctcss {
-                st.sniffed_ctcss = ctcss;
-                return 1;
-            }
-            return 0;
-        }
+        CMD_OPS_SNIFF_TONE => return chain_page(PAGE_SCAN, 1, 0),
         CMD_OPS_BURST => {
             let dur = if st.op_arg != 0 { 500usize } else { 0usize };
             let _ = api.call_op(Op::RfTune, sub::rf_tune::BURST as usize, 0, dur);
