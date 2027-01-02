@@ -261,8 +261,8 @@ fn on_key(api: &KrxApiTable, st: &mut VfoState, packed: u8) -> u32 {
         key::SIDE3 => toggle_rev(api, st),
         key::EXIT => {
             if st.entry_len > 0 { st.entry_len -= 1; st.exit_swallow = 1; }
-            else if st.scanning != 0 || st.sniffing_tone != 0 {
-                st.scanning = 0; st.sniffing_tone = 0; st.exit_swallow = 1;
+            else if (st.scanning | st.sniffing_tone) != 0 {
+                st.scanning = 0; st.sniffing_tone &= !1; st.exit_swallow = 1;
             }
             else { return 0; }
         }

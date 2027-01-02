@@ -503,6 +503,11 @@ impl KeypadLockManager {
             let top = (28 + y_offset.max(0)) as u8;
             if top < 64 {
                 super::compositor::draw_modal_frame(canvas, top, 64 - top, title, msg);
+                if show_bar && top < 55 {
+                    let by = top + 24;
+                    canvas.draw_rect(13, by, 102, 6, gfx::Color::Fill);
+                    canvas.fill_rect(14, by + 1, lv.pct, 4, gfx::Color::Fill);
+                }
             }
         }
     }
