@@ -86,6 +86,7 @@ fn block_entry(cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         if sel {
             api.fill_rect(sx + 3, ry, sw.saturating_sub(9), 9, COLOR_FILL);
             api.clear_corners(sx + 3, ry, sw.saturating_sub(9), 9);
+            api.clear_corners(sx + 3, ry, sw.saturating_sub(9), 9);
         }
         let col = if sel { COLOR_CLEAR } else { COLOR_FILL };
         let lbl: &[u8] = if idx < BASE_MENU_ITEMS {

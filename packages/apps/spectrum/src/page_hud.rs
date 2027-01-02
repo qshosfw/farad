@@ -60,7 +60,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     if param.is_null() {
         return 0;
     }
-    let st = unsafe { &*(param as *const State) };
+    let st = unsafe { &mut *(param as *mut State) };
     let fb = api.framebuffer_ptr();
     if fb.is_null() {
         return 0;
@@ -196,9 +196,13 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
         } else {
             0
         };
-        let dbm = val_to_dbm(cv);
+        // Rate-limit numeric HUD pill (~4 Hz) or while cursor glides so numbers stay crisp on STN LCD
+        if (st.tick & 7) == 0 || st.disp_val == 0 {
+            st.disp_val = cv;
+        }
+        let dbm = val_to_dbm(st.disp_val);
+        let snr = (st.disp_val as i16) - (st.nf_val as i16);
         q = push_i16(&mut pbuf, q, dbm);
-        let snr = (cv as i16) - (st.nf_val as i16);
         if snr >= 6 {
             q = copy_bytes(&mut pbuf, q, b" +");
             push_i16(&mut pbuf, q, snr)

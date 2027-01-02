@@ -25,9 +25,17 @@ fn update_monitor(api: &KrxApiTable, st: &mut State, mode: u8) {
     let enable = mode != 0;
     if enable {
         let bw_code = ((0x3102u16 >> ((st.cfg.bw_idx & 3) << 2)) & 3) as usize;
-        set_p(api, prop::RF_AGC, st.cfg.agc_on);
-        let _ = api.call_op(Op::RfTune, bin_freq_hz(st, st.cur_bin) as usize, bw_code, active_tune_step(st) as usize);
+        let step = active_tune_step(st);
+        let raw_hz = bin_freq_hz(st, st.cur_bin);
+        let base = st.band_start_hz;
+        let tune_hz = if st.cfg.scan_mode != SCAN_MEM && raw_hz >= base {
+            base + api.udivmod(raw_hz - base + (step >> 1), step) * step
+        } else {
+            raw_hz
+        };
         set_p(api, prop::RF_MODULATION, st.cfg.mod_mode);
+        set_p(api, prop::RF_AGC, st.cfg.agc_on);
+        let _ = api.call_op(Op::RfTune, tune_hz as usize, bw_code, step as usize);
         st.mon_ctcss = 0;
         st.sweep_cnt = 0;
     }
@@ -72,7 +80,6 @@ fn tick_monitor(api: &KrxApiTable, st: &mut State) {
     }
 }
 
-#[inline(never)]
 fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
     let mask = (1u8 << (st.cfg.wf_div & 3)) - 1;
     st.sweep_cnt = st.sweep_cnt.wrapping_add(1);
@@ -90,11 +97,10 @@ fn push_waterfall_row(api: &KrxApiTable, st: &mut State) {
     let gamma = st.cfg.wf_gamma;
     let mut b = 0usize;
     while b < NUM_BINS {
-        let v = (st.smooth_q4[b] >> 4) as i16;
+        let v = (unsafe { *st.smooth_q4.get_unchecked(b) } >> 4) as i16;
         let rel = (v - nf - 3).clamp(0, rng as i16) as u32;
         let raw_lvl = api.udivmod(rel * 15, rng) as u8;
-        let lvl = wf_apply_gamma(raw_lvl, gamma);
-        wf_set_nibble(st, head as usize, b, lvl);
+        wf_set_nibble(st, head as usize, b, wf_apply_gamma(raw_lvl, gamma));
         b += 1;
     }
 }
@@ -141,15 +147,16 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     let mut rssi_buf = core::mem::MaybeUninit::<[i16; 64]>::uninit();
     let buf_ptr = rssi_buf.as_mut_ptr() as *mut i16;
     let mut k = 0usize;
-    let step = if mem { 0 } else { bin_step_hz(st) };
+    let mut req = KrxSweepReq {
+        start_hz: 0,
+        step_hz: if mem { 0 } else { bin_step_hz(st) },
+        count: if mem { 1 } else { count as u16 },
+        _pad: 0,
+        out_rssi: buf_ptr,
+    };
     while k < count {
-        let req = KrxSweepReq {
-            start_hz: bin_freq_hz(st, (pos + k) as u8),
-            step_hz: step,
-            count: if mem { 1 } else { count as u16 },
-            _pad: 0,
-            out_rssi: unsafe { buf_ptr.add(k) },
-        };
+        req.start_hz = bin_freq_hz(st, (pos + k) as u8);
+        req.out_rssi = unsafe { buf_ptr.add(k) };
         let n = api.call_op(
             Op::RfBulk,
             sub::rf_bulk::SWEEP as usize,
@@ -159,12 +166,9 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
         if n == 0 {
             break;
         }
-        k += n.min(count - k);
-        if !mem {
-            break;
-        }
+        k += n;
     }
-    let got = k;
+    let got = k.min(count);
     if got == 0 {
         return;
     }
@@ -214,12 +218,12 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     let mask_ptr = (&raw const st.spur_mask) as *const u32;
     let mut b = 0usize;
     while b < limit {
-        let v = st.raw[b & 63];
+        let v = unsafe { *st.raw.get_unchecked(b) };
         sum += v as u32;
         if v < min_v {
             min_v = v;
         }
-        let masked = ((unsafe { *mask_ptr.add((b >> 5) & 1) } >> (b & 31)) & 1) != 0;
+        let masked = ((unsafe { *mask_ptr.add(b >> 5) } >> (b & 31)) & 1) != 0;
         if !masked && v > pk_v {
             pk_v = v;
             pk_b = b as u8;
@@ -230,16 +234,12 @@ fn sweep_slice(api: &KrxApiTable, st: &mut State) {
     st.peak_val = pk_v;
 
     let fm = st.cfg.floor_mode;
-    if fm == 0 {
-        let target_nf = ((min_v as u16 * 3 + (sum >> 6) as u16) >> 2) as u8;
-        if target_nf > st.nf_val {
-            st.nf_val += 1;
-        } else if target_nf < st.nf_val {
-            st.nf_val -= 1;
-        }
+    st.nf_val = if fm == 0 {
+        let t = ((min_v as u16 * 3 + (sum >> 6) as u16) >> 2) as u8;
+        st.nf_val.wrapping_add(u8::from(t > st.nf_val)).wrapping_sub(u8::from(t < st.nf_val))
     } else {
-        st.nf_val = 25 + fm * 10;
-    }
+        25 + fm * 10
+    };
     st.dyn_rng = 32 + st.cfg.range_idx * 12;
 
     push_waterfall_row(api, st);

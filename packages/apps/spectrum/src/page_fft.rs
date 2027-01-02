@@ -135,6 +135,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let lw = (api.measure_text(&buf[..p], FONT_TOMTHUMB) + 4).min(62) as u8;
     api.fill_rect(2, 10, lw, 7, COLOR_FILL);
     api.clear_corners(2, 10, lw, 7);
+    api.clear_corners(2, 10, lw, 7);
     api.draw_text(4, 15, &buf[..p], FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
 
     let mut fbuf = [0u8; 14];
@@ -144,6 +145,7 @@ fn block_entry(_cmd: u32, api: &KrxApiTable, param: *const ()) -> u32 {
     let rw = (api.measure_text(&fbuf[..fp], FONT_TOMTHUMB) + 4).min(58) as u8;
     let rx = 126 - (rw as i16);
     api.fill_rect(rx, 10, rw, 7, COLOR_FILL);
+    api.clear_corners(rx, 10, rw, 7);
     api.clear_corners(rx, 10, rw, 7);
     api.draw_text(124, 15, &fbuf[..fp], FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_RIGHT);
 

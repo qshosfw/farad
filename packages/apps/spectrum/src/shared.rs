@@ -297,6 +297,7 @@ pub struct State {
     pub freq_edit: u8,
     pub freq_len: u8,
     pub freq_buf: [u8; 8],
+    pub disp_val: u8,
     pub repeat_ms: u16,
     pub band_flags: u16,
     pub band_start_hz: u32,
@@ -417,8 +418,8 @@ pub fn dbm_to_val(dbm: i16) -> u8 {
 pub fn wf_apply_gamma(lvl: u8, gamma: u8) -> u8 {
     let v = lvl.min(15);
     match gamma {
-        1 => if v == 0 { 0 } else { (v + ((15 - v) >> 1)).min(15) },
-        2 => ((v.saturating_sub(2) * 5) >> 2).min(15),
+        1 => if v == 0 { 0 } else { v + ((15 - v) >> 1) },
+        2 => if v <= 2 { 0 } else { (((v - 2) * 5) >> 2).min(15) },
         3 => if v < 3 { 0 } else { (v + 1).min(15) },
         _ => v,
     }

@@ -1001,9 +1001,9 @@ impl<'a, B: Bk4829Bus> kernel::service::radio::RadioService for Bk4829<'a, B> {
         let mut freq = start_hz;
         for dst in out.iter_mut() {
             let vco_cal = self.tune_sweep_fast(Frequency::new(freq));
-            // True in-band fractional-N hops skip REG_30 reset -> 550 µs settle (~1,500 ch/s);
-            // VCO tank re-cal (>= 2 MHz jump or VHF<->UHF) gets 1,600 µs lock settle.
-            self.bus.delay_us(if vco_cal { 1_600 } else { 550 });
+            // True in-band fractional-N hops skip REG_30 reset -> 950 µs settle prevents
+            // strong-carrier RSSI bleed/peak-shift across adjacent bins; VCO re-cal gets 1,600 µs.
+            self.bus.delay_us(if vco_cal { 1_600 } else { 950 });
             *dst = self.get_rssi_dbm();
             freq = freq.saturating_add(step_hz);
         }

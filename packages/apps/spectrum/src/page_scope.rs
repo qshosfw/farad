@@ -40,6 +40,10 @@ fn poll_dma(api: &KrxApiTable, st: &mut State) -> u32 {
         start_dma(api, st);
         return 0;
     }
+    // Pace scope capture to ~12-15 Hz so 1-bit STN LCD glass never fades the waveform.
+    if (st.tick & 3) != 0 {
+        return 0;
+    }
     let a0 = (sub::aud::RX_DMA_READ as usize) | (1usize << 8); // bit 8 = signed i16
     let buf = unsafe { &mut st.aux.scope.buf };
     let got = api.call_op(Op::Aud, a0, buf.as_mut_ptr() as usize, 96);
@@ -78,12 +82,14 @@ fn poll_dma(api: &KrxApiTable, st: &mut State) -> u32 {
         prev = s;
         i += 1;
     }
-    st.scope_vpp = ((hi - lo).clamp(0, 65535) >> 4) as u16;
-    st.scope_hz = if st.scope_vpp < 24 {
-        0
-    } else {
-        api.udivmod(crossings * (SCOPE_RATE_HZ as u32), got as u32) as u16
-    };
+    if (st.tick & 15) == 0 || st.scope_vpp == 0 {
+        st.scope_vpp = ((hi - lo).clamp(0, 65535) >> 4) as u16;
+        st.scope_hz = if st.scope_vpp < 24 {
+            0
+        } else {
+            api.udivmod(crossings * (SCOPE_RATE_HZ as u32), got as u32) as u16
+        };
+    }
     1
 }
 
@@ -120,27 +126,8 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
         gx += 32;
     }
 
-    // Configurable edge trigger (Rising / Falling / Free Run) in first 20 samples
-    let sbuf = unsafe { &st.aux.scope.buf };
-    let mut trig = 0usize;
-    if st.cfg.scope_trig != 2 {
-        let falling = st.cfg.scope_trig == 1;
-        let mut i = 1usize;
-        while i < 20 {
-            let hit = if falling {
-                sbuf[i - 1] > 0 && sbuf[i] <= 0
-            } else {
-                sbuf[i - 1] < 0 && sbuf[i] >= 0
-            };
-            if hit {
-                trig = i;
-                break;
-            }
-            i += 1;
-        }
-    }
-
     // Configurable Vertical Gain (0=Auto AGC, 1=1x, 2=2x, 3=4x)
+    let sbuf = unsafe { &st.aux.scope.buf };
     let mut peak = match st.cfg.scope_gain {
         1 => 16_384i32,
         2 => 8_192i32,
@@ -160,6 +147,27 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
     };
     if peak < 64 {
         peak = 64;
+    }
+
+    // Schmitt-trigger hysteresis edge sync over first 48 samples (locks down to ~250 Hz!)
+    let mut trig = 0usize;
+    if st.cfg.scope_trig != 2 {
+        let falling = st.cfg.scope_trig == 1;
+        let hyst = (peak >> 4).max(16) as i16;
+        let mut armed = false;
+        let mut i = 1usize;
+        while i < 48 {
+            let s = sbuf[i];
+            if !armed {
+                if (falling && s >= hyst) || (!falling && s <= -hyst) {
+                    armed = true;
+                }
+            } else if (falling && s <= 0) || (!falling && s >= 0) {
+                trig = i;
+                break;
+            }
+            i += 1;
+        }
     }
 
     // Draw CRT Phosphor persistence trail (previous frame stippled at ~35%)
@@ -192,7 +200,7 @@ fn render_waveform(api: &KrxApiTable, fb: *mut u8, st: &mut State) {
             unsafe { st.aux.scope.trail[sx >> 1] = y as u8 };
         }
         let y0 = if sx == 0 { y } else { y.min(prev_y) };
-        let y1 = if sx == 0 { y } else { y.max(prev_y) };
+        let y1 = if sx == 0 { (y + 1).min(bot) } else { y.max(prev_y).max((y + 1).min(bot)) };
         let mut yy = y0;
         while yy <= y1 {
             unsafe { fb_set(fb, sx, yy) };
@@ -208,6 +216,7 @@ fn scope_pill(api: &KrxApiTable, right: bool, s: &[u8]) {
     let w = ((s.len() as u8) * 4 + 4).min(72);
     let x = if right { 126 - (w as i16) } else { 2 };
     api.fill_rect(x, 10, w, 7, COLOR_FILL);
+    api.clear_corners(x, 10, w, 7);
     api.draw_text(x + 2, 15, s, FONT_TOMTHUMB, COLOR_CLEAR, ALIGN_LEFT);
 }
 
