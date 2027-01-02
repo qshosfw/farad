@@ -386,7 +386,9 @@ pub fn handle_system_ptt_slot(
     crate::runtime::background::BgManager::notify_mask(::abi::sub::wake::RF_RX);
     match outcome {
         PttOutcome::Started(refusal) if !refusal.is_granted() => {
-            if refusal == kernel::service::radio::TxRefusal::TxLocked && !crate::system::is_headless() {
+            if refusal == kernel::service::radio::TxRefusal::TxLocked
+                && !crate::system::is_headless()
+            {
                 crate::orchestrator::compositor::active_modal_mut().show_toast("TX Locked", 1000);
             }
             if key_beep != 0 {
@@ -398,7 +400,11 @@ pub fn handle_system_ptt_slot(
                 bsp::time::millis() | 1,
                 core::sync::atomic::Ordering::Relaxed,
             );
-            let rmode = if roger_beep != 0 { roger_beep } else { ch_roger };
+            let rmode = if roger_beep != 0 {
+                roger_beep
+            } else {
+                ch_roger
+            };
             if roger_monitor != 0 && rmode != 0 {
                 enqueue_tones_on(
                     radio_mut(),

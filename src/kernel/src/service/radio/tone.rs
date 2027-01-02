@@ -391,9 +391,15 @@ mod tests {
         assert_eq!(cw025 & 0x0FFF, (0b100 << 9) | 0o025);
         // Rotated normal & inverted 23-bit streams decode cleanly
         let rot = ((cw025 >> 7) | (cw025 << 16)) & 0x007F_FFFF;
-        assert_eq!(match_dcs_word23(rot), Some(SubaudibleTone::DcsNormal(0o025)));
+        assert_eq!(
+            match_dcs_word23(rot),
+            Some(SubaudibleTone::DcsNormal(0o025))
+        );
         let rot_inv = !rot & 0x007F_FFFF;
-        assert_eq!(match_dcs_word23(rot_inv), Some(SubaudibleTone::DcsInverted(0o025)));
+        assert_eq!(
+            match_dcs_word23(rot_inv),
+            Some(SubaudibleTone::DcsInverted(0o025))
+        );
         assert_eq!(snap_ctcss_deci_hz(887), Some(885));
         assert_eq!(snap_ctcss_deci_hz(500), None);
     }

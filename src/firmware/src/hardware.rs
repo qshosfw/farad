@@ -380,7 +380,10 @@ impl<'a> SystemHardware<'a> {
             };
             self.backlight.set_rf_led(rf_led);
             drop(_g);
-            if matches!(radio_ev, kernel::service::radio::RadioEvent::CarrierOpened(_)) {
+            if matches!(
+                radio_ev,
+                kernel::service::radio::RadioEvent::CarrierOpened(_)
+            ) {
                 crate::system::wake_and_notify_activity(self);
             }
             crate::services::radio::RADIO_VIEW.write(view);

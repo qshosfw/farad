@@ -595,7 +595,11 @@ impl BgManager {
     /// Pick the best evictable non-`Safety` Zone A slot whose priority is `< max_prio`
     /// (or `== max_prio` with `wake_mask == 0` when `allow_dormant_eq` is true).
     #[inline(never)]
-    pub(crate) fn pick_victim(max_prio: u8, prefer_high_end: bool, allow_dormant_eq: bool) -> Option<usize> {
+    pub(crate) fn pick_victim(
+        max_prio: u8,
+        prefer_high_end: bool,
+        allow_dormant_eq: bool,
+    ) -> Option<usize> {
         let slots = slots_ref();
         let mut victim: Option<usize> = None;
         for (idx, s) in slots.iter().enumerate() {
@@ -697,7 +701,10 @@ impl BgManager {
         let mut err = BgError::OutOfArena;
         for _ in 0..=MAX_BG_SLOTS {
             let free_idx = slots_ref().iter().position(|s| !s.active);
-            if let (Some(idx), Some(base_off)) = (free_idx, free_idx.and_then(|_| Self::find_zone_a_gap(aligned_len))) {
+            if let (Some(idx), Some(base_off)) = (
+                free_idx,
+                free_idx.and_then(|_| Self::find_zone_a_gap(aligned_len)),
+            ) {
                 chosen = Some((idx, base_off, def_wake));
                 break;
             }

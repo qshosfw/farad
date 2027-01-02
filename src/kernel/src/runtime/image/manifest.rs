@@ -232,4 +232,3 @@ impl KrxActionDecl {
         utils::format::ascii_str(&self.label[..len]).unwrap_or("")
     }
 }
-

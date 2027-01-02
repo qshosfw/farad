@@ -508,8 +508,7 @@ pub fn set_sysclk_index(idx: u8) {
             switch_to_hsi_disable_pll();
             set_hsi_fs_code(fs as u32);
             let acr = pac::flash::FLASH_ACR.read_volatile();
-            pac::flash::FLASH_ACR
-                .write_volatile((acr & !pac::flash::ACR_LATENCY_MASK) | ws as u32);
+            pac::flash::FLASH_ACR.write_volatile((acr & !pac::flash::ACR_LATENCY_MASK) | ws as u32);
             if pll_code != 0xFF {
                 let mul = if pll_code != 0 {
                     rcc::PLLCFGR_PLLMUL_3X

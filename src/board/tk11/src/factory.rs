@@ -103,7 +103,11 @@ impl FactorySquelchBand {
         let lv = level as i16;
         let calc = |base: u8, slope: i8, max: i16| -> Option<u8> {
             let v = (base as i16) + (slope as i16) * lv;
-            if v >= 0 && v <= max { Some(v as u8) } else { None }
+            if v >= 0 && v <= max {
+                Some(v as u8)
+            } else {
+                None
+            }
         };
         let rssi_open = calc(self.rssi_open_base, self.rssi_open_slope, 255)?;
         let rssi_close = calc(self.rssi_close_base, self.rssi_close_slope, 255)?;
@@ -268,12 +272,18 @@ mod tests {
     fn squelch_band_eval_and_rejection() {
         // Real TK11 400-470 MHz example: base 95, slope +2 => L1=97, L9=113.
         let raw = [
-            95u8, 2u8, // RSSI open: 95 + 2*L
-            90u8, 2u8, // RSSI close: 90 + 2*L
-            55u8, (-3i8) as u8, // Noise open: 55 - 3*L
-            60u8, (-3i8) as u8, // Noise close: 60 - 3*L
-            35u8, (-3i8) as u8, // Glitch open: 35 - 3*L
-            45u8, (-3i8) as u8, // Glitch close: 45 - 3*L
+            95u8,
+            2u8, // RSSI open: 95 + 2*L
+            90u8,
+            2u8, // RSSI close: 90 + 2*L
+            55u8,
+            (-3i8) as u8, // Noise open: 55 - 3*L
+            60u8,
+            (-3i8) as u8, // Noise close: 60 - 3*L
+            35u8,
+            (-3i8) as u8, // Glitch open: 35 - 3*L
+            45u8,
+            (-3i8) as u8, // Glitch close: 45 - 3*L
         ];
         let band = FactorySquelchBand::parse_and_validate(&raw).unwrap();
         let l1 = band.eval(1).unwrap();
@@ -304,15 +314,36 @@ mod tests {
 
         // UHF Low1..Low3 reduce PA gain below driver saturation threshold.
         assert_eq!(
-            band.reg36_params(435_000_000, 400_000_000, 435_000_000, 470_000_000, TxPowerStep::Low1, true),
+            band.reg36_params(
+                435_000_000,
+                400_000_000,
+                435_000_000,
+                470_000_000,
+                TxPowerStep::Low1,
+                true
+            ),
             (22, 0x00)
         );
         assert_eq!(
-            band.reg36_params(435_000_000, 400_000_000, 435_000_000, 470_000_000, TxPowerStep::Low2, true),
+            band.reg36_params(
+                435_000_000,
+                400_000_000,
+                435_000_000,
+                470_000_000,
+                TxPowerStep::Low2,
+                true
+            ),
             (22, 0x02)
         );
         assert_eq!(
-            band.reg36_params(435_000_000, 400_000_000, 435_000_000, 470_000_000, TxPowerStep::Low3, true),
+            band.reg36_params(
+                435_000_000,
+                400_000_000,
+                435_000_000,
+                470_000_000,
+                TxPowerStep::Low3,
+                true
+            ),
             (22, 0x04)
         );
     }

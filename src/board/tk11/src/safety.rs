@@ -177,8 +177,16 @@ impl Tk11TxGate {
         } else if reg == 0x36 {
             let raw_bias = (val >> 8) as u8;
             let raw_gain = (val & 0x3F) as u8;
-            let bias = if raw_bias < self.max_bias { raw_bias } else { self.max_bias };
-            let gain = if raw_gain < self.max_gain { raw_gain } else { self.max_gain };
+            let bias = if raw_bias < self.max_bias {
+                raw_bias
+            } else {
+                self.max_bias
+            };
+            let gain = if raw_gain < self.max_gain {
+                raw_gain
+            } else {
+                self.max_gain
+            };
             (val & 0x00C0) | ((bias as u16) << 8) | (gain as u16)
         } else {
             val

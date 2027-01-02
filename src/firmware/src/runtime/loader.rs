@@ -629,18 +629,15 @@ pub fn compact_zone_a() {
 pub fn autostart_daemons() {
     let mut targets = [0u16; super::background::MAX_BG_SLOTS];
     let mut n = 0usize;
-    let _ = crate::services::storage_mut().list_dir(
-        "/apps",
-        0,
-        &mut |name, size, _, is_dir, ino| {
+    let _ =
+        crate::services::storage_mut().list_dir("/apps", 0, &mut |name, size, _, is_dir, ino| {
             let b = name.as_bytes();
             if !is_dir && size != 0 && ino != 0 && b.len() <= 16 && b.ends_with(b".dmn") {
                 targets[n] = ino;
                 n += 1;
             }
             n < targets.len()
-        },
-    );
+        });
     if n > 0 {
         spawn_apps_matching(&targets[..n]);
     }

@@ -70,7 +70,9 @@ pub fn init_stage1(buart_baud: u32, enable_buart_rx: bool) {
     bsp_tk11::LCD_A0.set_low();
     bsp_tk11::LCD_A0.configure_output(DriveStrength::Low8mA);
 
-    clk::enable_modules(clk::module::SPIM | clk::module::BUART | clk::module::TIMER0 | clk::module::TIMER1);
+    clk::enable_modules(
+        clk::module::SPIM | clk::module::BUART | clk::module::TIMER0 | clk::module::TIMER1,
+    );
     pinmux::configure_spim(Some(1));
     bsp_tk11::LCD_SCK.configure_output(DriveStrength::Low8mA);
     bsp_tk11::LCD_MOSI.configure_output(DriveStrength::Low8mA);

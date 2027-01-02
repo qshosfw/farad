@@ -561,7 +561,10 @@ fn coded_squelch_strict_mute_and_two_hit_sniff_mode() {
     r.chip_mut().tone_matched = false;
     let (ev1, view1) = r.tick_10ms(&env);
     assert_eq!(ev1, RadioEvent::None);
-    assert!(r.chip().muted, "coded squelch must NOT unsquelch without tone match");
+    assert!(
+        r.chip().muted,
+        "coded squelch must NOT unsquelch without tone match"
+    );
     assert_eq!(r.chip().led, RfLedState::Off);
     assert!(!view1.is_rx_open());
 

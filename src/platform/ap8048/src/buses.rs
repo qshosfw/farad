@@ -326,13 +326,17 @@ impl BlockDevice for Tk11FlashStorage {
     }
 
     fn erase_sector(&mut self, sector: u32) -> Result<(), StorageError> {
-        let addr = sector.checked_mul(SECTOR_BYTES).ok_or(StorageError::OutOfBounds)?;
+        let addr = sector
+            .checked_mul(SECTOR_BYTES)
+            .ok_or(StorageError::OutOfBounds)?;
         self.flash
             .validate_write(addr, SECTOR_BYTES, true)
             .map_err(Self::map_err)?;
         #[cfg(target_arch = "arm")]
         {
-            self.flash.erase_sectors(addr, SECTOR_BYTES).map_err(Self::map_err)?;
+            self.flash
+                .erase_sectors(addr, SECTOR_BYTES)
+                .map_err(Self::map_err)?;
         }
         Ok(())
     }

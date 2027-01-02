@@ -276,7 +276,10 @@ mod tests {
     #[test]
     fn spim_mode3_1m5_encoding() {
         // Mode 3 (CPOL=1 bit5, CPHA=1 bit4), clk_div=4 (1.5 MHz), enabled (bit10)
-        assert_eq!(spim::encode_spcr(3, 4, true), (1 << 10) | (1 << 5) | (1 << 4) | 4);
+        assert_eq!(
+            spim::encode_spcr(3, 4, true),
+            (1 << 10) | (1 << 5) | (1 << 4) | 4
+        );
     }
 
     #[test]

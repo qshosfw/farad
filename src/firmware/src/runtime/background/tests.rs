@@ -1064,7 +1064,9 @@ fn p1_fmradio_top_aligned_loads_bk1080_in_contiguous_zone_a_without_l7() {
     fg.is_loaded = true;
     fg.is_paged = true;
     fg.arena_off = 4624;
-    fg.window.cache.configure(2048, 1, 2048, 2576, 0, 2672, 16_000, 0, 10);
+    fg.window
+        .cache
+        .configure(2048, 1, 2048, 2576, 0, 2672, 16_000, 0, 10);
     assert_eq!(fg.window.cache.active_slots, 1);
 
     // Loading `bk1080.drv` (1,952 B, Priority::Radio) succeeds cleanly in Zone A [0..1,952)!
@@ -1118,7 +1120,9 @@ fn real_radio_multi_daemon_coexistence_allows_fmradio_plus_bk1080_without_l7() {
     fg.is_loaded = true;
     fg.is_paged = true;
     fg.arena_off = 4624;
-    fg.window.cache.configure(2048, 1, 2048, 2576, 0, 2672, 16_000, 0, 10);
+    fg.window
+        .cache
+        .configure(2048, 1, 2048, 2576, 0, 2672, 16_000, 0, 10);
 
     // Now `fmradio` loads `bk1080.drv` (1,952 B, Priority::Radio): Step 2 evicts lower-priority
     // `notifyd` (Priority::Idle) and loads `bk1080.drv` cleanly at [0..1,952) with ZERO L7!

@@ -139,7 +139,13 @@ pub mod clk {
     /// Set system clock divider (`1..=256`; only `1` or even divisors supported on AP8048).
     #[inline]
     pub fn set_sys_div(div: u32) {
-        let d = if div < 1 { 1 } else if div > 256 { 256 } else { div };
+        let d = if div < 1 {
+            1
+        } else if div > 256 {
+            256
+        } else {
+            div
+        };
         unsafe {
             wr(SYS_DIV_EN, 0);
             wr(SYS_DIV, d - 1);

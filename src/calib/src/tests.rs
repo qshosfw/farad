@@ -400,7 +400,10 @@ fn k10pro_factory_calibration_detection_and_translation() {
     assert!(CalibrationBlock::is_valid_rssi_table(&repaired.rssi_vhf));
     assert!(CalibrationBlock::is_valid_rssi_table(&repaired.rssi_uhf));
     let dbm = repaired.raw_rssi_to_dbm(433_500_000, 160);
-    assert!((-100..=-60).contains(&dbm), "expected realistic dBm, got {dbm}");
+    assert!(
+        (-100..=-60).contains(&dbm),
+        "expected realistic dBm, got {dbm}"
+    );
     // Even an already-corrupted in-memory table must safely fall back instead of returning -32000 dBm
     assert_eq!(
         CalibrationBlock::rssi_to_dbm_with_table(&[0xFE2A, 0xFE50, 0xFF00, 0xFFFF], 160),

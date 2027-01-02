@@ -75,14 +75,21 @@ impl ProtectedFlash {
     }
 
     /// Validate a write or erase operation against capacity and write-fence rules.
-    pub fn validate_write(&self, addr: u32, len: u32, require_sector_align: bool) -> Result<(), FlashError> {
+    pub fn validate_write(
+        &self,
+        addr: u32,
+        len: u32,
+        require_sector_align: bool,
+    ) -> Result<(), FlashError> {
         let Some(end) = addr.checked_add(len) else {
             return Err(FlashError::OutOfBounds);
         };
         if end > FLASH_CAPACITY_BYTES {
             return Err(FlashError::OutOfBounds);
         }
-        if require_sector_align && ((addr & (SECTOR_BYTES - 1)) != 0 || (len & (SECTOR_BYTES - 1)) != 0) {
+        if require_sector_align
+            && ((addr & (SECTOR_BYTES - 1)) != 0 || (len & (SECTOR_BYTES - 1)) != 0)
+        {
             return Err(FlashError::Unaligned);
         }
         if overlaps_protected(addr, len, self.protected) {
@@ -105,7 +112,11 @@ impl ProtectedFlash {
             let f: RomReadFn = core::mem::transmute(fshc::ROM_FLASH_READ as usize);
             f(&self.info, addr, dst.as_mut_ptr(), dst.len() as u32)
         });
-        if rc == 0 { Ok(()) } else { Err(FlashError::RomError(rc)) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(FlashError::RomError(rc))
+        }
     }
 
     /// Program bytes via the on-chip BootROM routine (`0x007C_0415`) after fence validation.
@@ -125,7 +136,11 @@ impl ProtectedFlash {
             (fshc::CLK_GATES_REG as *mut u32).write_volatile(gates);
             r
         });
-        if rc == 0 { Ok(()) } else { Err(FlashError::RomError(rc)) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(FlashError::RomError(rc))
+        }
     }
 
     /// Erase one or more 4 KiB sectors via the on-chip BootROM routine (`0x007C_0419`).
@@ -141,7 +156,11 @@ impl ProtectedFlash {
             (fshc::CLK_GATES_REG as *mut u32).write_volatile(gates);
             r
         });
-        if rc == 0 { Ok(()) } else { Err(FlashError::RomError(rc)) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(FlashError::RomError(rc))
+        }
     }
 }
 
@@ -158,12 +177,30 @@ mod tests {
     #[test]
     fn write_fencing_blocks_bootloader_cal_and_signature() {
         let fl = ProtectedFlash::new(SpiFlashInfo::default(), TK11_FENCES);
-        assert_eq!(fl.validate_write(0x00_0000, 4096, true), Err(FlashError::ProtectedRegion));
-        assert_eq!(fl.validate_write(0x07_F000, 8192, true), Err(FlashError::ProtectedRegion));
-        assert_eq!(fl.validate_write(0x0A_0340, 4, false), Err(FlashError::ProtectedRegion));
-        assert_eq!(fl.validate_write(0x1F_F000, 4096, true), Err(FlashError::ProtectedRegion));
-        assert_eq!(fl.validate_write(0x0B_0001, 4096, true), Err(FlashError::Unaligned));
-        assert_eq!(fl.validate_write(0x20_0000, 4096, true), Err(FlashError::OutOfBounds));
+        assert_eq!(
+            fl.validate_write(0x00_0000, 4096, true),
+            Err(FlashError::ProtectedRegion)
+        );
+        assert_eq!(
+            fl.validate_write(0x07_F000, 8192, true),
+            Err(FlashError::ProtectedRegion)
+        );
+        assert_eq!(
+            fl.validate_write(0x0A_0340, 4, false),
+            Err(FlashError::ProtectedRegion)
+        );
+        assert_eq!(
+            fl.validate_write(0x1F_F000, 4096, true),
+            Err(FlashError::ProtectedRegion)
+        );
+        assert_eq!(
+            fl.validate_write(0x0B_0001, 4096, true),
+            Err(FlashError::Unaligned)
+        );
+        assert_eq!(
+            fl.validate_write(0x20_0000, 4096, true),
+            Err(FlashError::OutOfBounds)
+        );
         // KernFS user region (0x0B0000..0x1FEFFF) is permitted.
         assert_eq!(fl.validate_write(0x0B_0000, 4096, true), Ok(()));
         assert_eq!(fl.validate_write(0x1F_E000, 256, false), Ok(()));

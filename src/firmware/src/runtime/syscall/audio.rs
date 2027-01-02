@@ -103,9 +103,7 @@ pub(crate) fn release_for_pid(pid: u8) {
 #[cfg(feature = "audio_dma")]
 fn check_dma_rate(a1: usize, default: u32) -> Result<u32, usize> {
     let rate = if a1 == 0 { default } else { a1 as u32 };
-    if (bsp::audio_dma::AUDIO_MIN_RATE_HZ..=bsp::audio_dma::AUDIO_MAX_RATE_HZ)
-        .contains(&rate)
-    {
+    if (bsp::audio_dma::AUDIO_MIN_RATE_HZ..=bsp::audio_dma::AUDIO_MAX_RATE_HZ).contains(&rate) {
         Ok(rate)
     } else {
         Err(Status::InvalidArg.to_raw())
@@ -226,12 +224,7 @@ fn start_dma_stream(a0: usize, a1: usize, a2: usize, pid: u8) -> usize {
             if (arg & 1) != 0 {
                 bsp::BspAudioPa.claim(pa_owner::DAC);
             }
-            bsp::audio_dma::start_tx_dma_at(
-                bsp::clk::sysclk_hz(),
-                rate,
-                (arg & 2) == 0,
-                ring,
-            );
+            bsp::audio_dma::start_tx_dma_at(bsp::clk::sysclk_hz(), rate, (arg & 2) == 0, ring);
         }
         #[cfg(not(target_arch = "arm"))]
         let _ = (rate, ring);

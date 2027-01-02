@@ -42,7 +42,12 @@ impl Tk11Backlight {
     /// Advance the sigma-delta accumulator by `elapsed_cycles` and return the new LED state.
     #[inline(always)]
     pub fn step_cycles(&mut self, elapsed_cycles: i32) -> bool {
-        let delta = elapsed_cycles * self.duty_32 - if self.lit { elapsed_cycles * DUTY_LEVELS } else { 0 };
+        let delta = elapsed_cycles * self.duty_32
+            - if self.lit {
+                elapsed_cycles * DUTY_LEVELS
+            } else {
+                0
+            };
         self.owed = (self.owed + delta).clamp(-48_000, 48_000);
         self.lit = self.owed > 0;
         self.lit
