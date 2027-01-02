@@ -43,9 +43,12 @@ static void zero_s(u8* d, u32 n) {
 }
 
 __attribute__((noinline))
-static void draw_page_line(const KrxApiTable* api, u8* fb, u8 page, i16 x, u8 align, const char* s, u16 len) {
+static void draw_page_line(const KrxApiTable* api, u8* fb, u8 page, u8 left, const char* s, u16 len) {
     zero_s(fb + ((u32)page << 7), 128u);
-    krx_draw_str_align(api, x, (i16)((page << 3) + 7u), (const u8*)s, len, KRX_FONT_TOMTHUMB, 1u, align);
+    krx_draw_str_align(
+        api, left ? (i16)DFU_FLASH_PREFIX_X : 64, (i16)((page << 3) + 7u),
+        (const u8*)s, len, KRX_FONT_TOMTHUMB, 1u, left ? KRX_ALIGN_LEFT : KRX_ALIGN_CENTER
+    );
 }
 
 __attribute__((visibility("default"), section(".text.entry")))
@@ -61,11 +64,11 @@ u32 leaf3_entry(u32 op, const KrxApiTable* api, void* param) {
     u8 k10 = (bk == KBHP_BL_STOCK_K10PRO);
     u8 tools = (!k10 && st->has_recovery);
     st->ui.softbar(api, tools ? "MENU" : "", tools ? "Tools" : "", k10 ? "PWR" : "EXIT", "Reboot");
-    draw_page_line(api, fb, 4u, 64, KRX_ALIGN_CENTER, (const char*)(DFU_STRIPS_PACKED + sizeof(DFU_BANNERS_DATA)), 8u);
+    draw_page_line(api, fb, 4u, 0u, (const char*)(DFU_STRIPS_PACKED + sizeof(DFU_BANNERS_DATA)), 8u);
 
     if (st->keys_held) {
         static const char rel[] = "Release keys...";
-        draw_page_line(api, fb, 5u, 64, KRX_ALIGN_CENTER, rel, sizeof(rel) - 1u);
+        draw_page_line(api, fb, 5u, 0u, rel, sizeof(rel) - 1u);
         krx_commit_frame(api);
         for (u32 t = 0u; t < 300u && krx_poll_key(api) != 0u; t++) {
             krx_delay_ms(api, 10u);
@@ -73,7 +76,7 @@ u32 leaf3_entry(u32 op, const KrxApiTable* api, void* param) {
         krx_delay_ms(api, 20u);
     }
 
-    draw_page_line(api, fb, 5u, 64, KRX_ALIGN_CENTER, (const char*)(DFU_STRIPS_PACKED + 1), 18u);
+    draw_page_line(api, fb, 5u, 0u, (const char*)(DFU_STRIPS_PACKED + 1), 18u);
     krx_commit_frame(api);
 
     if (bk == KBHP_BL_STOCK_K1 || k10) {
@@ -103,10 +106,9 @@ u32 leaf3_entry(u32 op, const KrxApiTable* api, void* param) {
         u8* dst = fb;
         for (u8 idx = 0u; idx < 13u; idx++) {
             u32 len = *p++;
-            u8 l = (idx == 4u);
             u32 w = (idx < 8u) ? 80u : 64u;
-            u32 col = (idx < 8u) ? 24u : 32u;
-            draw_page_line(api, fb, 7u, l ? (i16)DFU_FLASH_PREFIX_X : 64, l ? KRX_ALIGN_LEFT : KRX_ALIGN_CENTER, (const char*)p, (u16)len);
+            u32 col = 64u - (w >> 1);
+            draw_page_line(api, fb, 7u, idx == 4u, (const char*)p, (u16)len);
             p += len;
             copy_s(dst, fb + (7u << 7) + col, w);
             dst += w;

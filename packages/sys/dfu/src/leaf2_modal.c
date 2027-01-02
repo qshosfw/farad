@@ -4,17 +4,20 @@
 #include "dfu_shared.h"
 
 __attribute__((noinline))
-static void put_txt(const KrxApiTable* api, i16 x, i16 y, const char* s, u8 align) {
-    KrxTextReq tr;
-    tr.text = (const u8*)s; tr.x = x; tr.y = y; tr.len = krx_strlen(s);
-    tr.arg = (i16)align; tr.font = KRX_FONT_TOMTHUMB; tr.color = 1u; tr.flags = 0u; tr._pad = 0u;
-    krx_call(api, OP_GFX_TEXT, (u32)&tr, 0u, 0u);
+static u32 pget(const KrxApiTable* api, u8 prop) {
+    return krx_prop_get32(api, prop);
 }
 
 __attribute__((noinline))
 static void draw_kv(const KrxApiTable* api, i16 y, const char* k, const char* v) {
-    put_txt(api, 4, y, k, KRX_ALIGN_LEFT);
-    put_txt(api, 123, y, v, KRX_ALIGN_RIGHT);
+    for (u32 i = 0u; i < 2u; i++) {
+        const char* s = i ? v : k;
+        KrxTextReq tr;
+        tr.text = (const u8*)s; tr.x = i ? 123 : 4; tr.y = y; tr.len = krx_strlen(s);
+        tr.arg = (i16)(i ? KRX_ALIGN_RIGHT : KRX_ALIGN_LEFT);
+        tr.font = KRX_FONT_TOMTHUMB; tr.color = 1u; tr.flags = 0u; tr._pad = 0u;
+        krx_call(api, OP_GFX_TEXT, (u32)&tr, 0u, 0u);
+    }
 }
 
 static const char DFU_TITLE[] = "DFU Update";
@@ -26,8 +29,8 @@ static void open_confirm(const KrxApiTable* api) {
     static const char lbl_hold[] = "Hold";
     static const char lbl_exit[] = "Cancel";
 
-    u32 is_low = krx_prop_get32(api, KRX_PROP_BATT_LOW) | krx_prop_get32(api, KRX_PROP_BATT_CRIT);
-    const char* msg = (is_low && !krx_prop_get32(api, KRX_PROP_CHARGING)) ? msg_low : msg_ok;
+    u32 is_low = pget(api, KRX_PROP_BATT_LOW) | pget(api, KRX_PROP_BATT_CRIT);
+    const char* msg = (is_low && !pget(api, KRX_PROP_CHARGING)) ? msg_low : msg_ok;
 
     krx_ui_show_confirm_labels(
         api, TAG_CONFIRM_DFU,
@@ -60,9 +63,9 @@ u32 leaf2_entry(u32 op, const KrxApiTable* api, void* param) {
     if (st->op == KRX_OP_RENDER) {
         krx_clear(api);
 
-        u32 pct = krx_prop_get32(api, KRX_PROP_BATT_PCT);
-        u32 chg = krx_prop_get32(api, KRX_PROP_CHARGING);
-        u32 usb = krx_prop_get32(api, KRX_PROP_USB_CONNECTED);
+        u32 pct = pget(api, KRX_PROP_BATT_PCT);
+        u32 chg = pget(api, KRX_PROP_CHARGING);
+        u32 usb = pget(api, KRX_PROP_USB_CONNECTED);
         u8 fac_ok = (*(const volatile u32*)(dfu_app_flash_base() - 0x100u) != 0xFFFFFFFFu);
 
         char bbuf[8];
