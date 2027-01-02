@@ -36,7 +36,7 @@ def _load_battery_pack_choices() -> tuple[str, ...]:
             pid = int(pk["id"])
             model = str(pk.get("model", f"Pack {pid}"))
             cap = int(pk.get("capacity_mah", 0))
-            by_id[pid] = f"{model} ({cap} mAh)" if cap > 0 else f"{model} (External)"
+            by_id[pid] = f"{cap} mAh · {model}" if cap > 0 else f"External · {model}"
         if not by_id:
             return fallback
         return tuple(by_id.get(i, f"Pack {i}") for i in range(max(by_id) + 1))

@@ -165,3 +165,51 @@ ir_mohm = 135
 usb_c = true
 boards = ["tk11"]
 curve_mv = [8270, 7890, 7540, 7240, 6840, 6000]
+
+[[pack]]
+id = 9
+model = "BPK5-2000"
+alt_codes = ["K5-2000C", "K6-2000"]
+label = "Aftermarket 2000 mAh USB-C"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 2000
+nominal_mv = 7400
+charge_max_mv = 8390
+cutoff_mv = 6000
+ir_mohm = 185
+usb_c = true
+boards = ["uv-k1"]
+curve_mv = [8240, 7840, 7490, 7190, 6780, 6000]
+
+[[pack]]
+id = 10
+model = "BPK5-3800"
+alt_codes = ["K5-3800C", "K6-3800"]
+label = "Extended Thick 3800 mAh USB-C"
+chemistry = "li-ion"
+cells = 2
+capacity_mah = 3800
+nominal_mv = 7400
+charge_max_mv = 8400
+cutoff_mv = 6000
+ir_mohm = 125
+usb_c = true
+boards = ["uv-k1", "uv-k10pro"]
+curve_mv = [8290, 7910, 7560, 7260, 6860, 6000]
+
+[[pack]]
+id = 11
+model = "LIFEPO4-2S"
+alt_codes = ["LFP-2S", "6.4V-LFP"]
+label = "2S LiFePO4 1500 mAh Field Pack"
+chemistry = "lifepo4"
+cells = 2
+capacity_mah = 1500
+nominal_mv = 6400
+charge_max_mv = 7200
+cutoff_mv = 5600
+ir_mohm = 95
+usb_c = false
+boards = ["uv-k1", "uv-k10pro", "tk11"]
+curve_mv = [6800, 6620, 6520, 6420, 6200, 5600]
