@@ -160,24 +160,20 @@ fn tick_animations(api: &KrxApiTable, st: &mut State, dt_ms: u16) -> u32 {
         animating = true;
     }
 
-    if st.active_view == VIEW_SETTINGS {
-        let d = st.set_target_y - st.set_scroll_y;
+    if st.active_view == VIEW_SETTINGS || st.active_view == VIEW_LIST {
+        let is_set = st.active_view == VIEW_SETTINGS;
+        let (cur, tgt) = if is_set {
+            (&mut st.set_scroll_y, st.set_target_y)
+        } else {
+            (&mut st.list_scroll_y, st.list_target_y)
+        };
+        let d = tgt - *cur;
         if d != 0 {
-            if d.abs() > 52 {
-                st.set_scroll_y = st.set_target_y;
+            *cur = if (!is_set && anim == 0) || d.abs() > 52 {
+                tgt
             } else {
-                st.set_scroll_y += if d > 0 { (d + 3) >> 2 } else { (d - 3) >> 2 };
-            }
-            animating = true;
-        }
-    } else if st.active_view == VIEW_LIST {
-        let ld = st.list_target_y - st.list_scroll_y;
-        if ld != 0 {
-            if anim == 0 || ld.abs() > 52 {
-                st.list_scroll_y = st.list_target_y;
-            } else {
-                st.list_scroll_y += if ld > 0 { (ld + 3) >> 2 } else { (ld - 3) >> 2 };
-            }
+                *cur + if d > 0 { (d + 3) >> 2 } else { (d - 3) >> 2 }
+            };
             animating = true;
         }
     } else {

@@ -17,6 +17,10 @@ pub const HANDOFF_RES: u8 = 0x52; // 'R'
 pub const FLAG_DIGITS_ONLY: u8 = 1 << 0;
 pub const FLAG_SINGLE_LINE: u8 = 1 << 1;
 pub const FLAG_UPPER: u8 = 1 << 2;
+/// Render as a `modald`-style slide-up popup dialog over the dimmed caller screen instead of full-screen.
+pub const FLAG_DIALOG: u8 = 1 << 3;
+/// Render text with the compact `FONT_TOMTHUMB` (3x5) font with tiny cursors and more visible lines.
+pub const FLAG_TINY_TEXT: u8 = 1 << 4;
 
 /// Stage a binary TextInput request in volatile SRAM and launch a known `os.textinput` provider.
 ///

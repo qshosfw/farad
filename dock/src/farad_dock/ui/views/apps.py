@@ -291,11 +291,11 @@ class AppsView:
             description="Installed radio apps match your catalogs.",
         )
         self.updates_empty.add_css_class("compact")
-        b_chk = Gtk.Button(label="Check for Updates", halign=Gtk.Align.CENTER)
-        b_chk.add_css_class("pill")
-        b_chk.add_css_class("suggested-action")
-        b_chk.connect("clicked", lambda _b: self._check_all_updates())
-        self.updates_empty.set_child(b_chk)
+        self._btn_check_updates = Gtk.Button(label="Check for Updates", halign=Gtk.Align.CENTER)
+        self._btn_check_updates.add_css_class("pill")
+        self._btn_check_updates.add_css_class("suggested-action")
+        self._btn_check_updates.connect("clicked", lambda _b: self._check_all_updates())
+        self.updates_empty.set_child(self._btn_check_updates)
         self.updates_stack.add_named(self.updates_empty, "empty")
 
         # Main Updates PreferencesPage (Apps only — Firmware lives in the Firmware tab)
@@ -303,13 +303,13 @@ class AppsView:
 
         self.grp_app_updates = Adw.PreferencesGroup(title="App Updates")
         upd_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6, valign=Gtk.Align.CENTER)
-        b_ref = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check for updates")
-        b_ref.add_css_class("flat")
-        b_ref.connect("clicked", lambda _b: self._check_all_updates())
+        self._btn_updates_refresh = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Check for updates")
+        self._btn_updates_refresh.add_css_class("flat")
+        self._btn_updates_refresh.connect("clicked", lambda _b: self._check_all_updates())
         self.btn_updates_tab_all = Gtk.Button(label="Update All", valign=Gtk.Align.CENTER)
         self.btn_updates_tab_all.add_css_class("suggested-action")
         self.btn_updates_tab_all.connect("clicked", lambda _b: self._confirm_update_all())
-        upd_hdr.append(b_ref)
+        upd_hdr.append(self._btn_updates_refresh)
         upd_hdr.append(self.btn_updates_tab_all)
         self.grp_app_updates.set_header_suffix(upd_hdr)
 
@@ -328,17 +328,44 @@ class AppsView:
         elif self._on_open_tab is not None:
             self._on_open_tab("firmware")
 
+    def _set_checking_updates(self, checking: bool) -> None:
+        if hasattr(self, "_btn_check_updates"):
+            self._btn_check_updates.set_sensitive(not checking)
+            self._btn_check_updates.set_label("Checking…" if checking else "Check for Updates")
+        if hasattr(self, "_btn_updates_refresh"):
+            self._btn_updates_refresh.set_sensitive(not checking)
+
     def _check_all_updates(self) -> None:
+        self._set_checking_updates(True)
         self._scan_workspace()
-        self.refresh_apps(force_headers=True)
         enabled = [s for s in self._catalog_sources if s.enabled]
-        if enabled:
-            self._sync_sources(enabled, force=True)
+
+        def _after_apps() -> None:
+            if enabled:
+                self._sync_sources(enabled, force=True, on_done=self._finish_update_check)
+            else:
+                self._finish_update_check()
+
+        self.refresh_apps(force_headers=True, on_done=_after_apps)
+
+    def _finish_update_check(self) -> None:
+        self._set_checking_updates(False)
+        lk = self.runtime.link
+        online = lk.connected and lk.link_mode == "rigwire"
+        if not online:
+            self._on_toast("Checked local workspace builds (radio offline)")
+            return
+        n_upd = len(self._outdated_packages())
+        if n_upd > 0:
+            self._on_toast(f"{n_upd} update(s) ready to install")
         else:
-            self._on_toast("Checked local workspace & radio packages")
+            self._on_toast(f"All {len(self._installed_apps)} app(s) are up to date")
 
     def open_updates_tab(self) -> None:
         self.view_stack.set_visible_child_name("updates")
+        self._render_updates()
+        if self.runtime.link.connected and self.runtime.link.link_mode == "rigwire" and self._dirty:
+            self.refresh_apps(force_headers=False)
 
     def _build_catalog_tab(self) -> Adw.PreferencesPage:
         page = Adw.PreferencesPage()
@@ -619,8 +646,16 @@ class AppsView:
             return
         self._sync_sources(enabled, force=force_remote)
 
-    def _sync_sources(self, targets: list[CatalogSource], *, force: bool = False) -> None:
+    def _sync_sources(
+        self,
+        targets: list[CatalogSource],
+        *,
+        force: bool = False,
+        on_done: Callable[[], None] | None = None,
+    ) -> None:
         if not targets or self._busy:
+            if on_done is not None:
+                on_done()
             return
         self._set_busy(True, f"Syncing {len(targets)} catalog(s)…", 0.2)
 
@@ -650,15 +685,22 @@ class AppsView:
                     self._render_sources_list()
                 if errors:
                     self._on_toast(f"Synced {synced}/{len(targets)} · {errors[0]}")
-                else:
+                elif on_done is None:
                     self._on_toast(f"Synced {synced} catalog(s)")
+                if on_done is not None:
+                    on_done()
                 return False
 
             GLib.idle_add(_done)
 
         threading.Thread(target=_w, daemon=True, name="farad-dock-catalog-sync").start()
 
-    def refresh_apps(self, *, force_headers: bool = False) -> None:
+    def refresh_apps(
+        self,
+        *,
+        force_headers: bool = False,
+        on_done: Callable[[], None] | None = None,
+    ) -> None:
         lk = self.runtime.link
         self._refresh_gen += 1
         gen = self._refresh_gen
@@ -668,6 +710,8 @@ class AppsView:
             self._installed_by_name = {}
             self._lifecycle = {"active_app_id": 0, "app_count": 0}
             self._refresh_all_ui()
+            if on_done is not None:
+                on_done()
             return
         self._dirty = False
         be = lk.fs_backend
@@ -702,10 +746,18 @@ class AppsView:
                         pending.append((len(files), full, name, size))
                 files.append(item)
 
+            if not pending:
+                def _finish_fast() -> bool:
+                    self._set_apps(gen, [dict(x) for x in files], lc)
+                    if on_done is not None and gen == self._refresh_gen:
+                        on_done()
+                    return False
+
+                GLib.idle_add(_finish_fast)
+                return
+
             GLib.idle_add(self._set_apps, gen, [dict(x) for x in files], lc)
 
-            if not pending:
-                return
             updated = False
             for idx, full, name, size in pending:
                 if gen != self._refresh_gen:
@@ -718,8 +770,16 @@ class AppsView:
                 self._meta_cache[(dev_key, full, size)] = meta
                 files[idx]["meta"] = meta
                 updated = True
-            if updated and gen == self._refresh_gen:
-                GLib.idle_add(self._set_apps, gen, [dict(x) for x in files], lc)
+
+            if gen == self._refresh_gen:
+                def _finish_headers() -> bool:
+                    if updated:
+                        self._set_apps(gen, [dict(x) for x in files], lc)
+                    if on_done is not None:
+                        on_done()
+                    return False
+
+                GLib.idle_add(_finish_headers)
 
         threading.Thread(target=_w, daemon=True, name="farad-dock-apps-refresh").start()
 

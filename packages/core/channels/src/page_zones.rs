@@ -30,28 +30,20 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
         let y = 10 + (idx as i16) * 13 - st.cur_y;
         if y >= -2 && y < 64 {
             let is_sel = idx == st.zone_sel;
+            let fg = if is_sel { COLOR_INVERT } else { COLOR_FILL };
             let flags = if is_sel { ROW_SELECTED | ROW_CHEVRON } else { ROW_CHEVRON };
+            let in_clip = y >= 7 && y + 10 <= 64;
+            let glyph: &[u8; 8];
             if idx == zcnt {
                 api.draw_menu_item(y, b"New Zone", b"", 0xFE, flags);
-                if y >= 7 && y + 10 <= 64 {
-                    api.draw_bitmap_color(
-                        5,
-                        y + 2,
-                        8,
-                        8,
-                        &PLUS_GLYPH,
-                        if is_sel { COLOR_INVERT } else { COLOR_FILL },
-                    );
-                }
+                glyph = &PLUS_GLYPH;
             } else {
                 let zi = idx as usize;
                 let is_act = st.filter == FILTER_ZONE_BASE + idx;
-                let count = st.zone_counts[zi];
                 let mut cbuf = [b' '; 4];
-                d3(count, &mut cbuf[0..3], false);
+                d3(st.zone_counts[zi], &mut cbuf[0..3], false);
                 let mut s = 0usize;
                 while s < 2 && cbuf[s] == b' ' { s += 1; }
-                let vlen = 3 - s;
 
                 let mut ztmp = [b' '; 7];
                 let nl = name_len(&st.zone_names[zi]);
@@ -63,31 +55,22 @@ fn render_zones(api: &KrxApiTable, st: &mut ChState) {
                     &ztmp
                 };
                 let mut zb = [0u8; 1];
-                let has_custom = y >= 7
-                    && y + 10 <= 64
+                let has_custom = in_clip
                     && api.read_file_at(ZONE_PATH, 16u32 + ((idx as u32) << 5) + 12, &mut zb) == 1
                     && zb[0] != 0
                     && (zb[0] & 0x80) == 0;
-                api.draw_menu_item(y, lbl, &cbuf[s..s + vlen], 0xFE, flags);
-                if is_act && y >= 7 && y + 10 <= 64 {
-                    // Clean 3x3 active-filter dot indicator next to the right-aligned count (no `*`)
-                    api.fill_rect(96, y + 5, 3, 3, if is_sel { COLOR_INVERT } else { COLOR_FILL });
+                api.draw_menu_item(y, lbl, &cbuf[s..3], 0xFE, flags);
+                if is_act && in_clip {
+                    api.fill_rect(96, y + 5, 3, 3, fg);
                 }
-                if y >= 7 && y + 10 <= 64 {
-                    let glyph = if has_custom {
-                        &CUSTOM_ICONS[(zb[0] as usize) & 15]
-                    } else {
-                        &FOLDER_GLYPH
-                    };
-                    api.draw_bitmap_color(
-                        5,
-                        y + 2,
-                        8,
-                        8,
-                        glyph,
-                        if is_sel { COLOR_INVERT } else { COLOR_FILL },
-                    );
-                }
+                glyph = if has_custom {
+                    &CUSTOM_ICONS[(zb[0] as usize) & 15]
+                } else {
+                    &FOLDER_GLYPH
+                };
+            }
+            if in_clip {
+                api.draw_bitmap_color(5, y + 2, 8, 8, glyph, fg);
             }
         }
         idx += 1;

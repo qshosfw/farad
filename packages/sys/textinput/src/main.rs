@@ -8,7 +8,6 @@
 
 mod shared;
 
-use kern_sdk::textinput::{FLAG_DIGITS_ONLY, HANDOFF_RES};
 use kern_sdk::{
     KRX_EV_CHAR, KRX_EV_ENCODER, KRX_EV_KEY, KRX_EV_MODAL, KRX_EV_TICK, KRX_OP_EVENT, KRX_OP_EXIT,
     KRX_OP_RENDER, KRX_OP_START, KrxApiTable, KrxEvent, MODAL_RESULT_SHEET_SELECTED, key,
@@ -134,19 +133,7 @@ fn apply_case(st: &TextState, ch: u8, pos: usize) -> u8 {
 
 fn finish_session(api: &KrxApiTable, st: &mut TextState, confirmed: bool) -> u32 {
     commit_tap(st);
-    set_byte(&mut st.io_scratch, 0, st.req_tag);
-    set_byte(&mut st.io_scratch, 1, u8::from(confirmed));
-    let n = if confirmed { st.len as usize } else { 0 };
-    set_byte(&mut st.io_scratch, 2, n as u8);
-    if n > 0 {
-        let _ = copy_bytes(&mut st.io_scratch, 3, subslice(&st.buf, 0, n));
-    }
-    let _ = api.ipc_handoff_put(HANDOFF_RES, subslice(&st.io_scratch, 0, 3 + n));
-    if confirmed && st.ret_len == 0 {
-        api.show_toast(b"Saved Text", 900);
-    }
-    // Always pop via kernel KRX_RETURN_STACK (returns to exact caller & NavFrame, or Home if standalone)
-    let _ = api.launch_pkg(b"");
+    let _ = call_paged(api, PAGE_IPC, st, if confirmed { 1 } else { 2 });
     1
 }
 
@@ -210,6 +197,12 @@ fn on_event(api: &KrxApiTable, st: &mut TextState, ev: &KrxEvent) -> u32 {
         KRX_EV_TICK => {
             st.blink_ticks = st.blink_ticks.wrapping_add(1);
             let mut redraw = (st.blink_ticks & 3) == 0;
+            if st.is_dialog() && st.dialog_open < DIALOG_ANIM_MAX {
+                let d = DIALOG_ANIM_MAX - st.dialog_open;
+                let s = d >> 1;
+                st.dialog_open += if s != 0 { s } else { 1 };
+                redraw = true;
+            }
             let dt = (ev.payload as u16).max(16);
             if st.tap_key != 0 {
                 if st.tap_ms > dt {
@@ -323,6 +316,12 @@ fn on_event(api: &KrxApiTable, st: &mut TextState, ev: &KrxEvent) -> u32 {
                     key::SIDE1 if !digits_only => {
                         commit_tap(st);
                         st.show_grid = u8::from(st.show_grid == 0);
+                        return 1;
+                    }
+                    key::HASH if !digits_only && st.multiline != 0 => {
+                        commit_tap(st);
+                        insert_char(st, b'\n');
+                        st.sug_len = 0;
                         return 1;
                     }
                     _ => {
@@ -450,7 +449,7 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             st.max_len = 120;
             st.sel_anchor = 0xFF;
             st.multiline = 1;
-            let _ = call_paged(api, PAGE_DICT, st, 2);
+            let _ = call_paged(api, PAGE_IPC, st, 0);
             1
         }
         KRX_OP_EVENT => {
@@ -461,9 +460,13 @@ fn app_entry(op: u32, api: &KrxApiTable, param: *const ()) -> u32 {
             }
         }
         KRX_OP_RENDER => {
-            api.clear();
-            let _ = call_paged(api, PAGE_RENDER, st, 0);
-            let _ = call_paged(api, PAGE_GUIDE, st, 1);
+            if !st.is_dialog() {
+                api.clear();
+            }
+            if call_paged(api, PAGE_CHROME, st, 0) != 0 {
+                let _ = call_paged(api, PAGE_RENDER, st, 0);
+                let _ = call_paged(api, PAGE_GUIDE, st, 1);
+            }
             1
         }
         KRX_OP_EXIT => 1,

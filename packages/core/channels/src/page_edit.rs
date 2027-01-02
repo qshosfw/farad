@@ -47,6 +47,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
     let ch = &st.cur;
 
     let nl = name_len(&ch.name);
+    let custom_sym = has_kit_tag(ch) || (has_user_tag(ch) && rec_icon_raw(ch) != 0);
     let mut fb_u = core::mem::MaybeUninit::<[u8; 7]>::uninit();
     let mut sym_y: u8 = 0;
     let mut need_ext = false;
@@ -62,11 +63,11 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
         }
         let y = 10 + (row as i16) * 13;
         let is_sel = idx == st.edit_sel;
-        let mut flags = u8::from(is_sel) | if idx != 2 { ROW_CHEVRON } else { 0 };
+        let mut flags = u8::from(is_sel) | (u8::from(idx != 2) << 1);
         let fb = unsafe { &mut *fb_u.as_mut_ptr() };
         let val: &[u8] = match idx {
             0 => if nl > 0 { &ch.name[..nl.min(10)] } else { b"None" },
-            1 => if has_kit_tag(ch) || (has_user_tag(ch) && rec_icon_raw(ch) != 0) { b"Custom" } else { b"Auto" },
+            1 => if custom_sym { b"Custom" } else { b"Auto" },
             2 => { flags |= ROW_TOGGLE | if rec_is_fav(ch) { ROW_TOGGLE_ON } else { 0 }; b"" }
             3 | 4 => {
                 let hz = if idx == 4 && ch.tx_frequency_hz != 0 { ch.tx_frequency_hz } else { ch.rx_frequency_hz };
@@ -87,7 +88,7 @@ fn entry(_cmd: u32, api: &KrxApiTable, arg: *const ()) -> u32 {
                 &fb[..n]
             }
         };
-        let has_sym = idx == 1 && (has_kit_tag(ch) || (has_user_tag(ch) && rec_icon_raw(ch) != 0));
+        let has_sym = idx == 1 && custom_sym;
         api.draw_menu_item(y, nth_packed_slice(LABELS, idx), val, if has_sym { 0xFE } else { 0xFF }, flags);
         if has_sym {
             sym_y = (y as u8) | if is_sel { 0x80 } else { 0 };
