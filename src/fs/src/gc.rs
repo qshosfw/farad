@@ -844,7 +844,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         {
             return Err(FsError::InvalidPath);
         }
-        let dst_existed = self.resolve_path(dst, true)?;
+        let dst_existed = self.resolve_path_create(dst)?;
         let dst_parent = self.cur_inode.parent_ino;
         let dst_name = self.cur_inode.name;
         let dst_name_len = self.cur_inode.name_len;

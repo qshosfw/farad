@@ -284,7 +284,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         if self.low_power {
             return Err(FsError::LowPower);
         }
-        let has_existing = self.resolve_path(path, true)?;
+        let has_existing = self.resolve_path_create(path)?;
         if has_existing {
             if self.cur_inode.is_dir() {
                 return Err(FsError::InvalidPath);
@@ -305,7 +305,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
 
     #[cfg(feature = "secure_fs")]
     fn write_file_raw(&mut self, path: &str, data: &[u8]) -> Result<(), FsError> {
-        let has_existing = self.resolve_path(path, true)?;
+        let has_existing = self.resolve_path_create(path)?;
         if has_existing && self.cur_inode.is_dir() {
             return Err(FsError::InvalidPath);
         }

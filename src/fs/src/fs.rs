@@ -552,10 +552,14 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
         self.commit_inode_at(self.cur_inode.ino, None, extra_obsolete)
     }
 
-    /// Resolves `path` and loads the target into `self.cur_inode` if found (`Ok(true)`).
-    /// When not found and `create_dirs == true`, initializes `self.cur_inode` with `parent_ino` and `basename` (`Ok(false)`).
+    /// Read-only path walk: validates `path` and descends existing directories.
+    /// Returns `Ok(0)` when the target exists (loaded into `self.cur_inode`), or a packed
+    /// non-zero `u32` describing the first missing segment:
+    /// `parent_ino | (start << 16) | (next_i << 24) | ((is_final as u32) << 31)`.
+    /// Kept strictly write/GC-free so read-only callers (`lookup_inode`, `list_dir`) never
+    /// inherit `commit_inode_at` -> `gc_reclaim_one` static stack depth.
     #[inline(never)]
-    pub(crate) fn resolve_path(&mut self, path: &str, create_dirs: bool) -> Result<bool, FsError> {
+    fn walk_path_ro(&mut self, path: &str) -> Result<u32, FsError> {
         let b = path.as_bytes();
         let mut end = b.len();
         if end == 0 || end > 31 || b[0] != b'/' {
@@ -590,33 +594,45 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 i += 1;
                 continue;
             }
-            let found = self.find_child_inode(parent, seg)?;
+            if !self.find_child_inode(parent, seg)? {
+                let final_bit = if i == end { 1u32 << 31 } else { 0 };
+                return Ok((parent as u32)
+                    | ((start as u32) << 16)
+                    | ((i as u32) << 24)
+                    | final_bit);
+            }
             if i == end {
-                if !found {
-                    if !create_dirs {
-                        return Err(FsError::NotFound);
-                    }
-                    self.init_new_cur_inode(parent, seg);
-                }
-                return Ok(found);
+                return Ok(0);
             }
+            if !self.cur_inode.is_dir() {
+                return Err(FsError::InvalidPath);
+            }
+            parent = self.cur_inode.ino;
             i += 1; // skip '/'
-            if found {
-                if !self.cur_inode.is_dir() {
-                    return Err(FsError::InvalidPath);
-                }
-                parent = self.cur_inode.ino;
-            } else {
-                if !create_dirs {
-                    return Err(FsError::NotFound);
-                }
-                let ino = self.alloc_ino()?;
-                self.init_new_cur_inode(parent, seg);
-                self.cur_inode.ino = ino;
-                self.cur_inode.flags = INODE_FLAG_DIR;
-                self.commit_cur_inode(&[])?;
-                parent = ino;
+        }
+    }
+
+    /// Resolves `path`, creating any missing parent directories.
+    /// Returns `Ok(true)` if the target already existed (loaded into `self.cur_inode`),
+    /// or `Ok(false)` with `self.cur_inode` initialized to `(parent_ino, basename)`.
+    #[inline(never)]
+    pub(crate) fn resolve_path_create(&mut self, path: &str) -> Result<bool, FsError> {
+        loop {
+            let r = self.walk_path_ro(path)?;
+            if r == 0 {
+                return Ok(true);
             }
+            let parent = r as u16;
+            let start = ((r >> 16) & 0x3F) as usize;
+            let next = ((r >> 24) & 0x3F) as usize;
+            self.init_new_cur_inode(parent, &path.as_bytes()[start..next]);
+            if (r & (1u32 << 31)) != 0 {
+                return Ok(false);
+            }
+            let ino = self.alloc_ino()?;
+            self.cur_inode.ino = ino;
+            self.cur_inode.flags = INODE_FLAG_DIR;
+            self.commit_cur_inode(&[])?;
         }
     }
 
@@ -640,7 +656,9 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 i += 1;
             }
         }
-        self.resolve_path(path, false)?;
+        if self.walk_path_ro(path)? != 0 {
+            return Err(FsError::NotFound);
+        }
         self.hot_cache_insert(hash, self.cur_inode.ino);
         Ok(())
     }
@@ -677,7 +695,7 @@ impl<'a, D: BlockDevice> KernFS<'a, D> {
                 Err(FsError::NotFound)
             };
         }
-        if self.resolve_path(path, true)? {
+        if self.resolve_path_create(path)? {
             return if self.cur_inode.is_dir() {
                 Ok(())
             } else {
